@@ -3,6 +3,7 @@ import type { SpawnFormBlock, SpawnSpecDraft } from "@/types/chat";
 import { spawnSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import { PermissionDetail } from "./permission-detail";
+import { AgentRow, useAgentTool } from "./message/agent-avatar";
 
 const MONO = "'SF Mono','Menlo','Monaco','Consolas',monospace";
 
@@ -47,6 +48,8 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   // in <mode>", and the user's click is the approval the server needs.
   const [refused, setRefused] = useState(!!block.clamp_refused);
   const mode = d.permission_mode || "default";
+  // The new agent's provider: its session's once created, else the draft's.
+  const tool = useAgentTool(createdId, d.tool);
 
   const set = (patch: Partial<SpawnSpecDraft>) => setD((prev) => ({ ...prev, ...patch }));
   const projectCandidates =
@@ -89,10 +92,10 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   //    reads like a normal agent-dispatch note in the transcript. ──
   if (status === "created") {
     return (
+      <div className="fade-in" style={{ margin: "2px 0 12px" }}>
+      <AgentRow tool={tool}>
       <div
-        className="fade-in"
         style={{
-          margin: "2px 0 12px",
           fontSize: 12.5,
           color: "var(--c-med)",
           lineHeight: 1.5,
@@ -102,7 +105,6 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
           flexWrap: "wrap",
         }}
       >
-        <span style={{ color: "var(--c-low)" }}>✓</span>
         <span>
           Created agent{" "}
           <span style={{ color: "var(--c-high)", fontWeight: 500 }}>{d.title || "Agent"}</span>
@@ -129,6 +131,8 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
           </button>
         )}
       </div>
+      </AgentRow>
+      </div>
     );
   }
 
@@ -137,6 +141,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
   return (
     <div style={{ animation: "permCardIn 0.18s cubic-bezier(0.22,1,0.36,1) both" }}>
       <style>{`@keyframes permCardIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}`}</style>
+      <AgentRow tool={tool} busy={status === "creating"}>
       <div style={SURFACE}>
         <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
           <div
@@ -256,6 +261,7 @@ export function SpawnFormCard({ block }: { block: SpawnFormBlock }) {
           </div>
         </div>
       </div>
+      </AgentRow>
     </div>
   );
 }

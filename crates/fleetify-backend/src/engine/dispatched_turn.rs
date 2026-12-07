@@ -285,6 +285,14 @@ pub(super) async fn run_dispatched_task(
     // A turn after a compaction starts a conversation of its own, with the
     // summary in front, as the composer's does: the guard cleared it as one.
     let task = reseed_after_compaction(&target, task);
+    // What the other agents of the project are doing goes first, as in a
+    // turn of the user's (`services::project_peers`); it counts as heard
+    // once the agent has the task.
+    let mut peers_note = crate::services::project_peers::turn_note(&pool, &target).await;
+    let task = match &peers_note {
+        Some(note) => format!("{}\n\n{task}", note.text),
+        None => task,
+    };
 
     // Same worktree-aware cwd resolution as the primary chat path.
     // Dispatched tasks run inside the target's isolated worktree so a
@@ -604,6 +612,17 @@ pub(super) async fn run_dispatched_task(
                     rt.publish(&staff_sid, frame).await;
                 }
 
+                // The agent answers: it had the prompt, and the note in front of it.
+                if matches!(
+                    ev,
+                    BridgeEvent::MessageDelta { .. }
+                        | BridgeEvent::Thinking { .. }
+                        | BridgeEvent::ToolStart { .. }
+                ) {
+                    if let Some(note) = peers_note.take() {
+                        note.delivered();
+                    }
+                }
                 match &ev {
                     BridgeEvent::Init {
                         claude_session_id,
@@ -648,6 +667,19 @@ pub(super) async fn run_dispatched_task(
                     } => {
                         content.push(json!({"type":"tool_result","tool_id":tool_id,
                             "output":output,"is_error":is_error}));
+                        // In the ledger like a tool of the user's own
+                        // turns, so the target's other tabs and the other
+                        // agents of its project see what the task did.
+                        crate::services::activity_logger::record_tool_end(
+                            &pool,
+                            &target_id,
+                            &target.project_path,
+                            &content,
+                            tool_id,
+                            output,
+                            *is_error,
+                        )
+                        .await;
                     }
                     BridgeEvent::Cost {
                         usage: u,
@@ -678,7 +710,7 @@ pub(super) async fn run_dispatched_task(
                         }));
                     }
                     // Terminal event of the per-turn protocol. Daemon/ACP
-                    // bridges (Codex, OpenCode, Cursor, Antigravity)
+                    // bridges (Codex, OpenCode, Grok, Antigravity)
                     // never close their `rx` on their own — the JSON-RPC
                     // client keeps a notification handler that retains a
                     // `tx.clone()` for the life of the bridge. Without this

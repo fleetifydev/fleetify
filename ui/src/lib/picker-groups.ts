@@ -145,29 +145,20 @@ const CLI_MODELS: Record<string, PickerModel[]> = {
     { id: "claude-opus-4-6-thinking",   label: "Claude Opus 4.6 (Thinking)",   ctx: "200K", effort: EFFORT_NONE, supports_effort: false },
     { id: "gpt-oss-120b-medium",        label: "GPT-OSS 120B (Medium)",        ctx: "128K", effort: EFFORT_NONE, supports_effort: false },
   ],
-  // OpenCode + Cursor source their model list LIVE from the ACP session
+  // OpenCode sources its model list LIVE from the ACP session
   // (catalog default_models is empty), surfaced via `available_models_update`
   // → dynamicCliModels, which overrides these entries once a session
   // cold-starts. Until then (a draft, or the picker viewed from another
   // agent's session) the rail would be blank, so these curated fallbacks keep
   // the picker usable. The ids are the EXACT modelIds the ACP session reports
-  // (OpenCode's `opencode/*` zen free models; Cursor's bracketed ids) so a
-  // pick made before cold start still matches + applies via set_config_option.
+  // (OpenCode's `opencode/*` zen free models) so a pick made before cold
+  // start still matches + applies via set_config_option.
+  // OpenCode 2.4's free models, as `opencode models` lists them signed out.
   opencode: [
-    { id: "opencode/big-pickle",             label: "Big Pickle",        effort: EFFORT_NONE, supports_effort: false },
-    { id: "opencode/deepseek-v4-flash-free", label: "DeepSeek V4 Flash", effort: EFFORT_NONE, supports_effort: false },
-    { id: "opencode/mimo-v2.5-free",         label: "MiMo V2.5",         effort: EFFORT_NONE, supports_effort: false },
-    { id: "opencode/nemotron-3-super-free",  label: "Nemotron 3 Super",  effort: EFFORT_NONE, supports_effort: false },
-  ],
-  "cursor-cli": [
-    { id: "default[]",                                                            label: "Auto",              effort: EFFORT_NONE, supports_effort: false },
-    { id: "composer-2.5[fast=true]",                                              label: "Composer 2.5",      effort: EFFORT_NONE, supports_effort: false },
-    { id: "claude-opus-4-8[thinking=true,context=300k,effort=high,fast=false]",   label: "Claude Opus 4.8",   ctx: "300K", effort: EFFORT_NONE, supports_effort: false },
-    { id: "claude-sonnet-4-5[thinking=true,context=200k]",                        label: "Claude Sonnet 4.5", ctx: "200K", effort: EFFORT_NONE, supports_effort: false },
-    { id: "gpt-5.5[context=272k,reasoning=medium,fast=false]",                    label: "GPT-5.5",           ctx: "272K", effort: EFFORT_NONE, supports_effort: false },
-    { id: "gpt-5.2[reasoning=medium,fast=false]",                                 label: "GPT-5.2",           effort: EFFORT_NONE, supports_effort: false },
-    { id: "gpt-5.3-codex[reasoning=medium,fast=false]",                           label: "GPT-5.3 Codex",     effort: EFFORT_NONE, supports_effort: false },
-    { id: "gemini-3.1-pro[]",                                                     label: "Gemini 3.1 Pro",    effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/big-pickle",                 label: "Big Pickle",            effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/deepseek-v4.1-flash-free",   label: "DeepSeek V4.1 Flash",   effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/mimo-v2.6-flash-free",       label: "MiMo V2.6 Flash",       effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/nemotron-3.5-super-vl-free", label: "Nemotron 3.5 Super VL", effort: EFFORT_NONE, supports_effort: false },
   ],
   // Grok Build — xAI's ACP agent. Reuses the curated GROK_MODELS lineup the
   // backend ships (shared with the Grok HTTP provider) so the rail isn't empty
@@ -237,7 +228,6 @@ const CLI_FALLBACK_LABELS: Record<string, string> = {
   "codex-cli":             "Codex CLI",
   "kimi-code":              "Kimi Code",
   opencode:          "OpenCode",
-  "cursor-cli":            "Cursor CLI",
   "grok-build":            "Grok Build",
   "antigravity-cli":               "Antigravity CLI",
   "antigravity-sdk": "Antigravity SDK",
@@ -441,7 +431,7 @@ export function buildPickerGroups(
   enabledAgentIds: string[],
   /** Model lists sourced at runtime rather than from the static catalog,
    *  keyed by catalog provider id. Covers BOTH live-model CLI agents
-   *  (OpenCode / Cursor over ACP) and HTTP providers with a discovery
+   *  (OpenCode / Grok Build over ACP) and HTTP providers with a discovery
    *  endpoint (OpenRouter's `/models`). When present + non-empty for an id,
    *  these take precedence over catalog `default_models` / CLI_MODELS. */
   dynamicModels?: Record<string, PickerModel[]>,
@@ -646,10 +636,14 @@ export function effortForDiscoveredModel(
  *  else "claude-code". `model` = the persisted `defaultModel` when it is a
  *  valid model id for that tool's group, otherwise the group's first
  *  model. This is what stops the hub from defaulting to "Auto" after
- *  onboarding pinned a real model. */
+ *  onboarding pinned a real model. `dynamicModels` (the discovered lineups,
+ *  loaded at startup) let a live-probe agent's default resolve against its
+ *  real list: against its static placeholder, a persisted real model would
+ *  heal to the placeholder. */
 export function resolveStartupDefault(
   tiles: ProviderTile[],
   persistedDefaultModel?: string | null,
+  dynamicModels?: Record<string, PickerModel[]>,
 ): { tool: string; model: string | undefined } {
   const pick =
     tiles.find((t) => t.is_default && t.connected) ?? tiles.find((t) => t.connected);
@@ -657,6 +651,7 @@ export function resolveStartupDefault(
   const groups = buildPickerGroups(
     tiles,
     tiles.filter((t) => t.spec.kind === "cli" && t.connected).map((t) => t.spec.id),
+    dynamicModels,
   );
   // Gather models across ALL groups that dispatch to this tool. Perplexity
   // splits its catalog into "perplexity" (Sonar) + "perplexity:<brand>"

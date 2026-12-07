@@ -63,7 +63,7 @@ pub(super) fn remove_materialized(install_id: &str, install_path: &std::path::Pa
 /// The paths a legacy install's files would write that exist, with no
 /// digests.
 fn legacy_paths(install_path: &std::path::Path) -> Vec<super::super::state::WrittenPath> {
-    let Ok(old) = manifest::parse_plugin(install_path) else {
+    let Ok(old) = manifest::parse_installed(install_path) else {
         return Vec::new();
     };
     old.providers

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::routers::AppState;
+use crate::session_backends::{refuses, Sink, Taken};
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/prompt/enhance", post(enhance))
@@ -26,6 +27,10 @@ struct EnhanceBody {
 }
 
 async fn enhance(State(st): State<AppState>, Json(b): Json<EnhanceBody>) -> Json<Value> {
+    // A draft for a session another backend holds goes to no helper model.
+    if refuses(Sink::HelperModel, Taken::Session(&b.session_id)) {
+        return Json(serde_json::json!({ "enhanced": b.text, "no_op": true }));
+    }
     match st
         .intelligence
         .enhance_prompt(&st.auth.pool, &b.session_id, &b.text)

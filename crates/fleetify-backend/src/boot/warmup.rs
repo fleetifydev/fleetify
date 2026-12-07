@@ -19,6 +19,16 @@ pub(super) async fn start(
     poller_cfg: Arc<AppConfig>,
     metrics_pool: SqlitePool,
 ) {
+    // The heartbeat lists the open sessions from the same database.
+    let heartbeat_pool = poller_pool.clone();
+    // Probe every installed CLI agent's models (Antigravity's `agy acp`,
+    // Hermes' inventory, OpenCode, Grok Build, …) first thing, each on its
+    // own: the renderer holds its splash for these lists
+    // (ui/src/lib/startup-models.ts), so the model picker is right the first
+    // time it opens instead of showing an agent's "(configured model)"
+    // placeholder until a probe started on open comes back. Own task, not
+    // chained after the agent scan below, so it doesn't wait on it.
+    tokio::spawn(routers::providers::prewarm_agent_models());
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the
     // first scan endpoint call falls back to a live scan.
@@ -26,10 +36,6 @@ pub(super) async fn start(
         let snapshot = routers::providers::scan_all_agents().await;
         agent_scan_cache.set(snapshot).await;
         tracing::debug!("agent_scan_cache: warmed at startup");
-        // Pre-warm Hermes' multi-provider model catalog so the model picker
-        // shows real providers + models on first open instead of flashing the
-        // static "Hermes (configured model)" placeholder while discovery runs.
-        routers::providers::prewarm_hermes_models().await;
     });
 
     // Show the Claude Code sessions that run in the user's terminals, or
@@ -99,7 +105,7 @@ pub(super) async fn start(
     } else if let Err(e) = services::telemetry::outbox::init().await {
         tracing::warn!("telemetry: outbox init failed: {e} (telemetry disabled)");
     } else {
-        tokio::spawn(services::telemetry::run_heartbeat_loop());
+        tokio::spawn(services::telemetry::run_heartbeat_loop(heartbeat_pool));
         // PostHog sink: independent from the Fleetify cloud outbox.
         // No-op without a project key: POSTHOG_API_KEY from the
         // environment, else the one compiled in at build time

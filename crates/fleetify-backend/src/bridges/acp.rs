@@ -98,14 +98,6 @@ struct Handlers {
     /// `available_commands_update` (pushed right after `session/new`) isn't
     /// dropped — without this the agent's slash commands never reach the UI.
     session_update_pending: Vec<Value>,
-    /// Handlers for arbitrary inbound *requests* keyed by method name —
-    /// used for agent-specific extension methods (e.g. Cursor's blocking
-    /// `cursor/ask_question` / `cursor/create_plan`). Consulted only after
-    /// the built-in `session/request_permission` + `fs/*` arms miss.
-    generic: HashMap<String, RequestHandler>,
-    /// Same, for arbitrary inbound *notifications* (e.g. Cursor's
-    /// `cursor/update_todos`). Consulted after `session/update` misses.
-    generic_notify: HashMap<String, NotificationHandler>,
 }
 
 /// Pipe writer abstraction — any `AsyncWrite + Unpin + Send`.
@@ -227,26 +219,6 @@ impl AcpClient {
             });
         }
     }
-    /// Register a handler for an arbitrary inbound request method (e.g. an
-    /// agent extension like `cursor/ask_question`). The handler's `Ok` value
-    /// is written back as the JSON-RPC `result`; `Err` becomes a `-32000`.
-    pub async fn on_request(&self, method: &str, h: RequestHandler) {
-        self.handlers
-            .lock()
-            .await
-            .generic
-            .insert(method.to_string(), h);
-    }
-    /// Register a handler for an arbitrary inbound notification method (e.g.
-    /// `cursor/update_todos`). Fire-and-forget; errors are not propagated.
-    pub async fn on_notification(&self, method: &str, h: NotificationHandler) {
-        self.handlers
-            .lock()
-            .await
-            .generic_notify
-            .insert(method.to_string(), h);
-    }
-
     /// Send a JSON-RPC request and await the response.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -462,35 +434,9 @@ fn extract_error_detail(data: &Value) -> Option<&str> {
     })
 }
 
-/// Does an agent's error mean "sign in first"? ACP reserves `-32000` for
-/// auth-required, worded "Authentication required" (Grok, Kimi, Cursor);
-/// neither half is enough alone, since Fleetify's own handler errors use
-/// `-32000` too and "407 Proxy Authentication Required" isn't the agent's
-/// login. Outside that code agents say "Not authenticated" (Cursor), "No
-/// authentication information found" (Copilot) or "Not logged in" (Codex),
-/// and Hermes' equivalent is having no model provider configured (`hermes
-/// model` fixes it). Matched on the formatted error text so every ACP bridge
-/// can use it on start-up and prompt errors. Fleetify's own wrappers (Kimi's
-/// "Kimi authentication failed (…)") don't count by themselves: the agent's
-/// words inside them decide.
-pub fn is_sign_in_error(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    if m.contains("-32000") && m.contains("authentication required") {
-        return true;
-    }
-    [
-        "not authenticated",
-        "unauthenticated",
-        "no authentication information found",
-        "not logged in",
-        "login required",
-        "please log in",
-        "please login",
-        "no llm provider configured",
-    ]
-    .iter()
-    .any(|phrase| m.contains(phrase))
-}
+/// Does an agent's error mean "sign in first"? It lives with
+/// `BridgeEvent::sign_in_or_error`, which reads it, in the drivers' crate.
+pub use fleetify_agents::event::is_sign_in_error;
 
 /// Format a JSON-RPC `error` object into a human-readable string.
 ///
@@ -498,8 +444,8 @@ pub fn is_sign_in_error(message: &str) -> bool {
 /// error") and put the *actionable* explanation in `error.data` (Hermes:
 /// "No LLM provider configured. Run `hermes model`…"). Surfacing that detail
 /// turns an opaque "ACP error -32603: Internal error" into something the user
-/// can act on, for every ACP bridge (Gemini / OpenCode / Cursor / GitHub
-/// Copilot / Hermes / Grok).
+/// can act on, for every ACP bridge (Gemini / OpenCode / GitHub Copilot /
+/// Hermes / Grok).
 fn format_acp_error(err: &Value) -> String {
     let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
     let message = err
@@ -615,7 +561,7 @@ async fn handle_inbound_request(
             "session/request_permission" => guard.permission.clone(),
             "fs/read_text_file" => guard.fs_read.clone(),
             "fs/write_text_file" => guard.fs_write.clone(),
-            other => guard.generic.get(other).cloned(),
+            _ => None,
         }
     };
     let Some(handler) = h else {
@@ -662,13 +608,6 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
             // the transcript: see `is_transcript_update`.
             g.session_update_pending.push(params);
         }
-        return;
-    }
-    // Agent-specific extension notifications (e.g. Cursor's
-    // `cursor/update_todos` / `cursor/task` / `cursor/generate_image`).
-    let generic = handlers.lock().await.generic_notify.get(&method).cloned();
-    if let Some(h) = generic {
-        h(params).await;
         return;
     }
     tracing::debug!(target: "acp", "notification_unhandled method={method}");

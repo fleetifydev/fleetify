@@ -36,7 +36,6 @@ const AGENT_NAMES: Record<string, string> = {
   "kimi-code": "Kimi Code",
   opencode: "OpenCode",
   "github-copilot": "GitHub Copilot CLI",
-  "cursor-cli": "Cursor CLI",
   "grok-build": "Grok Build",
   "hermes-agent": "Hermes Agent",
   "antigravity-cli": "Antigravity CLI",

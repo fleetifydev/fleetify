@@ -10,17 +10,18 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Every provider id a manifest's `providers` array may name. The first
-/// ten are CLI agents whose components materialize to an on-disk home
+/// Every provider id a manifest's `providers` array may name. All but the
+/// last are CLI agents whose components materialize to an on-disk home
 /// (see `plugins::providers`); `antigravity-sdk` is MCP-only (no home),
-/// valid in `providers` so MCP-only plugins can target it.
+/// valid in `providers` so MCP-only plugins can target it. A manifest may
+/// name others too (a retired provider, or one a newer Fleetify knows):
+/// `manifest::parse_plugin` skips those.
 pub const KNOWN_PROVIDERS: &[&str] = &[
     "claude-code",
     "codex-cli",
     "kimi-code",
     "opencode",
     "github-copilot",
-    "cursor-cli",
     "hermes-agent",
     "antigravity-cli",
     "grok-build",
@@ -159,6 +160,19 @@ pub struct MarketplaceManifest {
     pub plugins: Vec<MarketplaceEntry>,
 }
 
+/// A plugin a catalog lists but keeps in another repository: where to
+/// clone it from (an `https://github.com/<owner>/<repo>` URL), the
+/// plugin's folder there (empty for the repo root), and the commit to pin
+/// it to (the one the catalog reviewed; the default branch when absent).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteSource {
+    pub repo: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MarketplaceEntry {
     /// Either the directory name within the source repo (when `manifest`
@@ -167,7 +181,7 @@ pub struct MarketplaceEntry {
     /// `manifest.name` when `path` is empty.
     #[serde(default, alias = "name")]
     pub path: String,
-    /// Inline plugin manifest. The fleetifydev/marketplace shape embeds
+    /// Inline plugin manifest. The fleetifydev/plugins shape embeds
     /// the full manifest under this key for every entry; my earlier
     /// shape only carried a thin pointer. Optional so both shapes
     /// round-trip.
@@ -175,6 +189,10 @@ pub struct MarketplaceEntry {
     pub manifest: Option<PluginManifest>,
     #[serde(default)]
     pub featured: bool,
+    /// A connector: the plugin's server is a vendor's remote one that the
+    /// user signs in to with Connect (the catalog's build works it out).
+    #[serde(default)]
+    pub connector: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +203,9 @@ pub struct MarketplaceEntry {
     pub author: Option<Author>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Set when the plugin lives in another repository ([`RemoteSource`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteSource>,
 }
 
 // ── Regex validators (manual char-walks to avoid regex dep at parse time) ──

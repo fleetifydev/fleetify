@@ -7,6 +7,7 @@ import type { WSServerMessage } from "@/types/chat";
 import { useAppStore } from "@/stores/app-store";
 import { useUsageStore } from "@/stores/usage-store";
 import { useChatStore } from "@/stores/chat-store";
+import { sessionCapabilities } from "@/lib/session-backends";
 
 /** The chat store's state, as `handleEvent` reads it once per frame. */
 type ChatStore = ReturnType<typeof useChatStore.getState>;
@@ -20,7 +21,8 @@ export function onSubagentStart(_mgr: WSManager, sessionId: string, data: Extrac
     description: String(data.description ?? "Agent"),
     taskType: data.task_type ? String(data.task_type) : null,
   });
-  if (sessionId === useAppStore.getState().activeSessionId) {
+  // Its panes open only for a session that has them.
+  if (sessionId === useAppStore.getState().activeSessionId && sessionCapabilities(sessionId).files) {
     try {
       useAppStore.getState().addWorkspaceView("tasks");
       useAppStore.getState().addWorkspaceView("process");

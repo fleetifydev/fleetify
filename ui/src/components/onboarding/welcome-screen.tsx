@@ -8,7 +8,9 @@ import { LaunchLockup } from "./launch-lockup";
 import { LAUNCH, spring } from "./launch-motion";
 
 interface WelcomeScreenProps {
-  onAuth: (user: AuthUser, token: string, isNew: boolean) => void;
+  /** Awaited: the button stays busy until it settles (App loads the model
+   *  lists before the main shell). */
+  onAuth: (user: AuthUser, token: string, isNew: boolean) => void | Promise<void>;
   /** The first launch: the screen opens with the launch. Otherwise (after a sign-out, say) it simply fades
    *  in as one. */
   intro?: boolean;
@@ -21,7 +23,7 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
-const PROVIDERS = ["claude-code", "codex-cli", "cursor-cli", "ollama", "kimi-code"] as const;
+const PROVIDERS = ["claude-code", "codex-cli", "ollama", "kimi-code"] as const;
 
 /** fleetify.dev's legal pages: signing in accepts the Terms of Service, and
  *  the Privacy Policy says what the app and fleetify.dev collect. */
@@ -163,9 +165,9 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
         name: u.name ?? u.email?.split("@")[0] ?? "",
         email: u.email ?? "",
       };
-      // Signed in: the button stays as it is while the screen goes, rather
-      // than flicking back to "Sign in" for a moment.
-      onAuth(user, "", false);
+      // Signed in: the button stays busy while App loads the model lists
+      // and the screen goes, rather than flicking back to "Sign in".
+      await onAuth(user, "", false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
       setLoading(false);

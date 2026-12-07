@@ -55,7 +55,6 @@ pub fn login_spec(id: &str) -> Option<LoginSpec> {
         "codex-cli" => (LoginKind::Browser, &["codex", "login"], false),
         "kimi-code" => (LoginKind::Browser, &["kimi", "login"], false),
         "github-copilot" => (LoginKind::Browser, &["copilot", "login"], false),
-        "cursor-cli" => (LoginKind::Browser, &["cursor-agent", "login"], false),
         "grok-build" => (
             LoginKind::Browser,
             &["grok", "login", "--device-auth"],

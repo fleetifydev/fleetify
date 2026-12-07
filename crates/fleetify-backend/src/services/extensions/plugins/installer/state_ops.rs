@@ -65,8 +65,8 @@ pub fn set_enabled(install_id: &str, enabled: bool) -> Result<Option<PathBuf>, I
     }
     if was != enabled {
         if enabled {
-            let m =
-                manifest::parse_plugin(&dir).map_err(|e| InstallError::Manifest(e.to_string()))?;
+            let m = manifest::parse_installed(&dir)
+                .map_err(|e| InstallError::Manifest(e.to_string()))?;
             let (_, written) = materialize_providers(&m.name, &dir, &m.providers);
             let left = super::super::state::get(install_id)
                 .materialized
@@ -97,7 +97,7 @@ pub fn record_legacy_installs() {
         if id.starts_with('.') || !dir.is_dir() {
             continue;
         }
-        let Ok(m) = manifest::parse_plugin(&dir) else {
+        let Ok(m) = manifest::parse_installed(&dir) else {
             continue;
         };
         owned_mcp(&id, &dir);
@@ -178,6 +178,13 @@ pub fn uninstall(install_id: &str) -> Result<Option<PathBuf>, InstallError> {
     mcp_materialize::remove_servers(&owned);
     for name in &owned {
         crate::services::mcp::secrets::delete(name);
+    }
+    // A provider's sign-in for a service none of the servers left uses
+    // (Gmail's, once the Gmail plugin goes) goes too.
+    if !owned.is_empty() {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(crate::services::mcp::providers::release_unused());
+        }
     }
     super::super::plugin_secrets::delete(&fleetify_core::fleetify_home(), install_id);
     std::fs::remove_dir_all(&dir)?;

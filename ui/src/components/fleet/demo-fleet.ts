@@ -63,7 +63,7 @@ const msg = (role: "user" | "assistant", text: string, at: number): ChatMessage 
 
 const base = (): SessionChatState => ({
   messages: [], streamingText: "", streamingThinking: "", isStreaming: false, sdkReady: true, streamStartTime: null, activeToolCalls: {}, contentSoFar: [],
-  permissionRequest: null, cursorQuestion: null, cursorPlan: null, askQuestion: null, processLog: [], subagentTasks: {}, selectedSubagentTaskId: null,
+  permissionRequest: null, askQuestion: null, processLog: [], subagentTasks: {}, selectedSubagentTaskId: null,
   compactionPill: null, containerSetup: null,
 });
 const chatOf = (id: string) => useChatStore.getState().sessions[id] ?? base();

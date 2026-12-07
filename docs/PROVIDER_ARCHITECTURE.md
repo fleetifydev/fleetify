@@ -48,7 +48,7 @@ enum ProviderKind { Api, LocalHttp, Cli }
 ```
 
 - **`Cli`** — a local subprocess agent (Claude Code, Codex, Kimi,
-  OpenCode, Cursor, GitHub Copilot, Grok Build, Hermes, Antigravity CLI,
+  OpenCode, GitHub Copilot, Grok Build, Hermes, Antigravity CLI,
   Antigravity SDK).
   Auth is **out-of-band** (the agent's own `login`); Fleetify never holds the
   credential. Models usually live inside the binary, so `default_models` is
@@ -99,7 +99,7 @@ enum AuthIndicator {
     HomeDir { path },                         // a file exists (~/.claude/projects)
     EnvVar { name },                          // an env var is set
     JsonExpiry { path, field, unit },         // an OAuth token JSON isn't expired
-    JsonFieldPresent { path, field },         // a JSON field is non-null (Cursor authInfo)
+    JsonFieldPresent { path, field },         // a JSON field is non-null
 }
 ```
 
@@ -144,14 +144,13 @@ enum ScanProbe {
     BinOnly { bin },          // plain PATH lookup (which)
     AgyCli,                   // PATH OR ~/.gemini/antigravity-cli/installation_id marker
     PythonModule { module },  // python -c "import google.antigravity"
-    CursorCli,                // PATH OR off-PATH install dirs (Windows)
     GitHubCopilotCli,         // PATH OR npm-global / Homebrew / winget dirs
     HermesCli,                // PATH OR the pip/venv install dirs (off-PATH on Windows)
 }
 ```
 
 Several agents need more than a PATH check because their installers don't update
-a running GUI's PATH (Cursor, GitHub Copilot, Hermes) or they're a Python module
+a running GUI's PATH (GitHub Copilot, Hermes) or they're a Python module
 (Antigravity SDK). Each scan result is `{ installed, authenticated, path,
 install_hint, login_hint }` — the Settings card renders directly from it.
 
@@ -171,7 +170,6 @@ WS  { type: "send", session_id, message }
 match session.tool {
     "claude-code"                              => AnyBridge::Claude(ClaudeBridge…)
     "opencode"                                 => AnyBridge::OpenCode(…)   // ACP
-    "cursor-cli"                               => AnyBridge::Cursor(…)     // ACP
     "github-copilot"                           => AnyBridge::GitHubCopilot(…) // ACP
     "hermes-agent"                             => AnyBridge::Hermes(…)     // ACP
     "kimi-code"                                => AnyBridge::Kimi(…)       // ACP

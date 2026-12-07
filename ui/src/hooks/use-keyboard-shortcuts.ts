@@ -7,6 +7,7 @@ import { stopSession, archiveSession } from "@/lib/api";
 import { git } from "@/lib/git-api";
 import { getPlatform, type Platform } from "@/lib/utils";
 import { isOnScreen, modalOpen } from "@/hooks/use-escape-to-stop";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 
 /** A panel shortcut opens its view in the agent dived into on Fleet's map, when there is one; otherwise in the active session's panel. */
 function openView(state: ReturnType<typeof useAppStore.getState>, view: Parameters<ReturnType<typeof useAppStore.getState>["openWorkspaceView"]>[0]) {
@@ -119,6 +120,8 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
     run: (e, { state }) => {
       const { activeSessionId, staffSessionId } = state;
       if (!activeSessionId || activeSessionId === staffSessionId) return;
+      // A session of another backend isn't this app's to archive.
+      if (isDisplayOnlySession(activeSessionId)) return;
       e.preventDefault();
       state.removeSession(activeSessionId);
       archiveSession(activeSessionId).catch(() => {});
@@ -216,9 +219,10 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
     },
   },
   {
-    // Cmd+Shift+A — abort all running agents. An emergency stop, so it also
-    // works while Settings or Library hides the shell, and it ignores case:
-    // Caps Lock, or Cmd+Shift on macOS, can deliver "a".
+    // Cmd+Shift+A — abort all running agents on this machine (its /help row
+    // says so). An emergency stop, so it also works while Settings or
+    // Library hides the shell, and it ignores case: Caps Lock, or Cmd+Shift
+    // on macOS, can deliver "a".
     id: "abort-all",
     worksWhileParked: true,
     matches: (e, mod, shift) => mod && shift && e.key.toLowerCase() === "a",
@@ -236,6 +240,9 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
       }
       if (state.staffSessionId) ids.delete(state.staffSessionId);
       for (const id of ids) {
+        // Another backend's session is stopped only from its own view, by
+        // the person: this key stops what runs on this machine.
+        if (isDisplayOnlySession(id)) continue;
         wsManager.abort(id).catch(() => {});
         stopSession(id).catch(() => {});
       }

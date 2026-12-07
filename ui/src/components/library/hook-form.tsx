@@ -5,7 +5,7 @@
  *   • Command — trigger + matcher + command (+ optional handler file), written
  *     as the provider's native hook config. The trigger list is that provider's
  *     own native event set (no cross-provider intersection).
- *   • Plugin  — OpenCode: attach a .ts plugin, copied to
+ *   • Plugin  — OpenCode: attach an OpenCode 2 plugin (.ts), copied to
  *     ~/.config/opencode/plugin/<slug>.ts.
  *   • Gateway — Hermes: attach handler.py + pick events →
  *     ~/.hermes/hooks/<slug>/{HOOK.yaml,handler.py}.
@@ -57,7 +57,11 @@ export function HookForm({ editing, onClose }: { editing?: LibraryItem; onClose:
   const update = useLibraryStore((s) => s.update);
   const init = editing?.hook_spec;
 
-  const [providers, setProviders] = useState<string[]>(editing?.providers ?? []);
+  // Only the providers hooks offer: one Fleetify no longer supports (the
+  // Cursor CLI) drops off when the hook is edited.
+  const [providers, setProviders] = useState<string[]>(
+    (editing?.providers ?? []).filter((p) => (PROVIDERS_FOR_KIND.hook as readonly string[]).includes(p)),
+  );
   const [hermesGateway, setHermesGateway] = useState(init?.mode === "gateway");
   const mode = modeForProviders(providers, hermesGateway);
 
@@ -298,7 +302,7 @@ export function HookForm({ editing, onClose }: { editing?: LibraryItem; onClose:
         )}
 
         {mode === "plugin" && (
-          <Field label="Plugin file" hint="required · the .ts plugin copied to ~/.config/opencode/plugin/">
+          <Field label="Plugin file" hint="required · an OpenCode 2 plugin (.ts), copied to ~/.config/opencode/plugin/">
             <HandlerPicker handler={handler} onPick={() => fileRef.current?.click()} onClear={() => setHandler(null)} />
           </Field>
         )}

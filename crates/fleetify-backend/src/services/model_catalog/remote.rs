@@ -79,6 +79,85 @@ pub(super) fn persist_or_restore(id: &str, fetched: ProviderModelList) -> Provid
     }
 }
 
+// ── Last-known lists of the live sources ────────────────────────────────────
+// What an agent's live probe, or a provider's live `/models` call, found the
+// last time it answered. Kept on disk so a later start can show the list at
+// once while it asks again behind it, and so a probe that fails keeps the
+// list it found before instead of dropping to a placeholder.
+
+/// Where the last list of `id`'s live source is kept:
+/// `models-cache/<kind>/<id>.json`, apart from the remote catalog's
+/// `models-cache/<id>.json`. Callers pass only catalog ids (static strings),
+/// never a segment taken from a request.
+pub(crate) fn live_cache_path(kind: &str, id: &str) -> PathBuf {
+    fleetify_core::fleetify_home()
+        .join("models-cache")
+        .join(kind)
+        .join(format!("{id}.json"))
+}
+
+/// The record [`write_live_cache`] last kept for `id`, or `None` when there is
+/// none or it doesn't parse (a format from another version).
+pub(crate) fn read_live_cache<T: serde::de::DeserializeOwned>(kind: &str, id: &str) -> Option<T> {
+    let body = std::fs::read_to_string(live_cache_path(kind, id)).ok()?;
+    serde_json::from_str(&body).ok()
+}
+
+/// Keep `value` as `id`'s last-known record (atomic tmp+rename). Best-effort:
+/// a failed write only means the next start probes before it can show a list.
+/// Each call writes its own temp file: two refreshes of one provider can
+/// write at once, and with a shared one the second could truncate it after
+/// the first renamed it into place.
+pub(crate) fn write_live_cache<T: Serialize>(kind: &str, id: &str, value: &T) {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = live_cache_path(kind, id);
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let Ok(json) = serde_json::to_string(value) else {
+        return;
+    };
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{write}.tmp", std::process::id()));
+    if std::fs::write(&tmp, json).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// The lineup the embedded snapshot (`assets/models-snapshot.json`) lists for
+/// `id`, without the models it hides: the layer under the remote catalog and
+/// its disk copy, for a first start with no network. Empty when the snapshot
+/// has no entry for `id`.
+pub(crate) fn snapshot_catalog(id: &str) -> ProviderModelList {
+    let Some(entry) = crate::providers::catalog_snapshot::snapshot_providers()
+        .and_then(|providers| providers.get(id))
+    else {
+        return Vec::new();
+    };
+    let mut entry = entry.clone();
+    if let Some(models) = entry.get_mut("models").and_then(|m| m.as_array_mut()) {
+        models.retain(|m| m.get("hidden").and_then(|h| h.as_bool()) != Some(true));
+    }
+    parse_remote_catalog(&entry)
+}
+
+/// `id`'s curated lineup: the remote catalog (or the copy of it kept on disk),
+/// else the embedded snapshot. Empty only when neither lists `id`.
+pub(crate) async fn catalog_or_snapshot(id: &str) -> ProviderModelList {
+    let remote = fetch_remote_catalog(id).await;
+    if !remote.is_empty() {
+        return remote;
+    }
+    snapshot_catalog(id)
+}
+
 /// Base URL of the Fleetify model-catalog serving API. Overridable so dev/CI
 /// can point at a local mock or staging; defaults to prod.
 pub(super) fn models_api_base() -> String {

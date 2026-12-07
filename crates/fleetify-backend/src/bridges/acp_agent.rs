@@ -1007,7 +1007,7 @@ impl AcpAgentBridge {
         let mcp_servers = if in_container {
             json!([])
         } else {
-            let map = crate::services::mcp_dispatch::build_merged_map(
+            let map = crate::services::mcp_dispatch::build_session_map(
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),

@@ -109,7 +109,7 @@ export function ProvidersSection({ initialSubTab }: { initialSubTab?: ProvidersT
   const { tiles } = useProvidersConfig();
 
   // The composer's active project path drives the project-scoped live model
-  // probes (opencode/cursor/hermes); reuse it so Settings discovers the same
+  // probes (opencode/grok-build/hermes); reuse it so Settings discovers the same
   // models the composer would. Empty string when no project is selected.
   const composerProjectPath = useAppStore((s) => s.composer.projectPath);
 
@@ -120,7 +120,7 @@ export function ProvidersSection({ initialSubTab }: { initialSubTab?: ProvidersT
 
   // Live, DISCOVERED model catalogs — the SAME source the chat composer's
   // picker uses, so Settings shows the current lineup (claude/codex/gemini/kimi
-  // via `/agents/{id}/models`, OpenRouter via `/models`, opencode/cursor/hermes
+  // via `/agents/{id}/models`, OpenRouter via `/models`, opencode/grok-build/hermes
   // via a live ACP probe) instead of the static CLI_MODELS / catalog fallback.
   // `hydrate` is single-flight per app run (no-op if the composer already ran
   // it); `discoverLive` (fired from the picker's onOpen below) adds the
@@ -280,7 +280,7 @@ function DefaultSessionPicker({
 
   // Mirror the composer (chat-input.tsx): re-run the project-scoped live model
   // probes whenever the picker is open and the tiles / project path change, so
-  // the live-probe agents (opencode/cursor/hermes) resolve the same up-to-date
+  // the live-probe agents (opencode/grok-build/hermes) resolve the same up-to-date
   // models — instead of a one-shot probe on click that can miss late-loading
   // tiles or run with no project context.
   useEffect(() => {

@@ -395,51 +395,6 @@ pub(in crate::engine) async fn user_turn_bridge(
             }
             AnyBridge::Hermes(Arc::new(b))
         }
-        "cursor-cli" => {
-            let is_staff = session.is_fleet();
-            let mut b = crate::bridges::cursor::CursorBridge::new(
-                sid.clone(),
-                agent_cwd.clone(),
-                session.permission_mode.clone(),
-                session.model_name.clone(),
-                session.effort.clone(),
-                is_staff,
-                session.agent_template.clone(),
-            );
-            b.tool_overrides =
-                crate::bridges::parse_tool_overrides(session.tool_overrides.as_deref());
-            // Resume the prior Cursor ACP session if we persisted one (our Init
-            // event stamped it into session.claude_session_id).
-            b.resume_session_id = session.claude_session_id.clone();
-            // Cursor routes tool approvals over ACP `session/request_permission`
-            // in every mode except the bypass modes — wire the dialog whenever
-            // the user-facing mode could ask (mirrors the OpenCode gate).
-            if !is_staff
-                && !matches!(
-                    session.permission_mode.as_str(),
-                    "bypassPermissions" | "dontAsk"
-                )
-            {
-                b = b.with_permission_handler(waits_on_user(
-                    &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
-                ));
-                // Cursor's blocking extension methods (ask_question / create_plan)
-                // surface to the renderer through the same per-session round-trip
-                // infrastructure as permissions (see interactive_session).
-                b = b.with_cursor_request_handlers(
-                    Some(asks_user(
-                        &sid,
-                        request_handler(&ctx.prompts, "cursor_ask_question"),
-                    )),
-                    Some(asks_user(
-                        &sid,
-                        request_handler(&ctx.prompts, "cursor_create_plan"),
-                    )),
-                );
-            }
-            AnyBridge::Cursor(Arc::new(b))
-        }
         "grok-build" => {
             let is_staff = session.is_fleet();
             let mut b = crate::bridges::grok_cli::GrokCliBridge::new(
@@ -458,8 +413,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             b.resume_session_id = session.claude_session_id.clone();
             // Grok routes tool approvals over ACP `session/request_permission`
             // in every mode except the bypass modes — wire the dialog whenever
-            // the user-facing mode could ask (mirrors the Cursor gate). Grok has
-            // no blocking extension methods (no with_cursor_request_handlers).
+            // the user-facing mode could ask (mirrors the OpenCode gate).
             if !is_staff
                 && !matches!(
                     session.permission_mode.as_str(),
@@ -481,7 +435,7 @@ pub(in crate::engine) async fn user_turn_bridge(
                 session.model_name.clone(),
                 session.effort.clone(),
                 Some(serde_json::json!({
-                    "mcpServers": crate::services::mcp_dispatch::build_merged_map(
+                    "mcpServers": crate::services::mcp_dispatch::build_session_map(
                         &sid,
                         session.is_fleet(),
                         session.agent_template.as_deref(),

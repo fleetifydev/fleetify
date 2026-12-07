@@ -217,8 +217,8 @@ pub fn resolve(
                 looked_for.push(source);
             }
         }
-        // Chosen, the turn runs even with nothing to copy: Claude Code,
-        // Cursor and Copilot keep the login in the macOS keychain, and the
+        // Chosen, the turn runs even with nothing to copy: Claude Code and
+        // Copilot keep the login in the macOS keychain, and the
         // user may have signed the agent in inside the container. If not,
         // the CLI says so itself. A note says nothing was copied.
         out.missing_credential = None;
@@ -242,7 +242,6 @@ fn login_hint(provider_id: &str) -> &'static str {
         "claude-code" => "run `claude` inside the container and sign in",
         "codex-cli" => "run `codex login` inside the container",
         "kimi-code" => "run `kimi` inside the container and send `/login`",
-        "cursor-cli" => "run `cursor-agent login` inside the container",
         "grok-build" => "run `grok login` inside the container",
         "opencode" => "run `opencode auth login` inside the container",
         "github-copilot" => "run `copilot login` inside the container",

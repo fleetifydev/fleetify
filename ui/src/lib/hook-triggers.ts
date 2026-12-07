@@ -16,24 +16,24 @@ export interface HookTrigger {
 export const HOOK_TRIGGERS: HookTrigger[] = [
   { id: "pre_tool_use", label: "Before tool use", toolScoped: true, natives: {
     "claude-code": "PreToolUse", "codex-cli": "PreToolUse",
-    "cursor-cli": "preToolUse", "kimi-code": "PreToolUse", "antigravity-cli": "PreToolUse",
+    "kimi-code": "PreToolUse", "antigravity-cli": "PreToolUse",
     "github-copilot": "preToolUse" } },
   { id: "post_tool_use", label: "After tool use", toolScoped: true, natives: {
     "claude-code": "PostToolUse", "codex-cli": "PostToolUse",
-    "cursor-cli": "postToolUse", "kimi-code": "PostToolUse", "antigravity-cli": "PostToolUse",
+    "kimi-code": "PostToolUse", "antigravity-cli": "PostToolUse",
     "github-copilot": "postToolUse" } },
   { id: "user_prompt_submit", label: "User prompt submit", toolScoped: false, natives: {
     "claude-code": "UserPromptSubmit", "codex-cli": "UserPromptSubmit",
-    "cursor-cli": "beforeSubmitPrompt", "kimi-code": "UserPromptSubmit",
+    "kimi-code": "UserPromptSubmit",
     "github-copilot": "userPromptSubmitted" } },
   { id: "session_start", label: "Session start", toolScoped: false, natives: {
     "claude-code": "SessionStart", "codex-cli": "SessionStart",
-    "cursor-cli": "sessionStart", "kimi-code": "SessionStart", "github-copilot": "sessionStart" } },
+    "kimi-code": "SessionStart", "github-copilot": "sessionStart" } },
   { id: "session_end", label: "Session end", toolScoped: false, natives: {
-    "claude-code": "SessionEnd", "cursor-cli": "sessionEnd",
+    "claude-code": "SessionEnd",
     "kimi-code": "SessionEnd", "github-copilot": "sessionEnd" } },
   { id: "stop", label: "Agent stop", toolScoped: false, natives: {
-    "claude-code": "Stop", "codex-cli": "Stop", "cursor-cli": "stop",
+    "claude-code": "Stop", "codex-cli": "Stop",
     "kimi-code": "Stop", "antigravity-cli": "Stop", "github-copilot": "agentStop" } },
   { id: "before_model", label: "Before model call", toolScoped: false, natives: {
     "antigravity-cli": "PreInvocation" } },
@@ -41,7 +41,7 @@ export const HOOK_TRIGGERS: HookTrigger[] = [
     "antigravity-cli": "PostInvocation" } },
   { id: "pre_compact", label: "Before compaction", toolScoped: false, natives: {
     "claude-code": "PreCompact", "codex-cli": "PreCompact",
-    "cursor-cli": "preCompact", "kimi-code": "PreCompact", "github-copilot": "preCompact" } },
+    "kimi-code": "PreCompact", "github-copilot": "preCompact" } },
   { id: "notification", label: "Notification", toolScoped: false, natives: {
     "claude-code": "Notification", "kimi-code": "Notification",
     "github-copilot": "notification" } },

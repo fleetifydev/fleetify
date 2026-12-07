@@ -1,9 +1,9 @@
 import { useEffect, useRef, useCallback, useState, useMemo, memo, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { providerName } from "@/components/ui/provider-logo";
+import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import Lenis from "lenis";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
-import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError } from "@/stores/chat-store";
+import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError, isRendererOnlyMessage } from "@/stores/chat-store";
 import { wsManager, compactionOptimisticId, type FleetTurn, type SendOrigin } from "@/services/ws-manager";
 import { ChatInput, type Attachment } from "./chat-input";
 import { MessageContent, StreamingMessage } from "./message-content";
@@ -11,8 +11,6 @@ import { CompactionPill } from "./compaction-pill";
 import { ContainerSetupPill } from "./container-setup-pill";
 import { PermissionDialog } from "./permission-dialog";
 import { PaneSessionProvider, paneOwnsInput } from "./pane-session-context";
-import { CursorQuestionCard } from "./cursor-question-card";
-import { CursorPlanCard } from "./cursor-plan-card";
 import { SessionToolbar } from "./session-toolbar";
 import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
@@ -51,11 +49,14 @@ import { isViewSelectable } from "@/components/workspace/view-gate";
 import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
 import { FleetUnavailable } from "@/components/fleet/fleet-unavailable";
+import { FleetEarlyAccessNotice, FleetPlanBadge } from "@/components/fleet/fleet-plan";
 import { useServerFeature } from "@/lib/features/server-features";
 import { fleetAnswerText, fleetAskOf, isFleetAsk } from "@/lib/fleet-ask";
 import { capture } from "@/lib/posthog";
 import { messageSentProps } from "@/lib/product-facts";
 import { useUsageStore } from "@/stores/usage-store";
+import { isDisplayOnlySession, isLiveState, stopBackendSession, useBackendLinkStore, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
+import { BackendComposer } from "./backend-composer";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
  *  was an inline IIFE inside ChatView, which re-renders on every
@@ -221,7 +222,7 @@ export function usePaneEscapeToStop(
   useEscapeToStop(surface, streaming && ownsEscape, onStop);
 }
 
-export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
+interface ChatViewProps {
   /** When set, this ChatView instance is rendering inside a split-
    *  pane grid and is bound to THIS sessionId rather than the global
    *  activeSessionId. The store's activeSessionId still drives the
@@ -239,7 +240,23 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
    *  composer too (Fleet's own conversation, written in Fleet's composer); "header" keeps it (an agent dived
    *  into on Fleet's map keeps everything its own chat has: the branch strip, mode, model, attachments). */
   bare?: boolean | "header";
-} = {}) {
+}
+
+export function ChatView(props: ChatViewProps = {}) {
+  const storeActiveSessionId = useAppStore((s) => s.activeSessionId);
+  const composerOpen = useAppStore((s) => s.composer.open);
+  const shown = props.paneSessionId !== undefined ? props.paneSessionId : storeActiveSessionId;
+  // A session of another backend opens in a view of its own
+  // (`lib/session-backends.ts`): none of the local view's loads, marks and
+  // sends run for it. Keyed by session, so another one opens with a view of
+  // its own, following its newest message.
+  if (!composerOpen && shown && isDisplayOnlySession(shown)) {
+    return <BackendChatView key={shown} sessionId={shown} paneIdx={props.paneIdx} onClosePane={props.onClosePane} />;
+  }
+  return <LocalChatView {...props} />;
+}
+
+function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewProps = {}) {
   // ── Granular app-store selectors ──
   // Was: a single destructure of useAppStore() — Zustand returns the
   // entire state, so every notification push, sidebar toggle, status
@@ -314,7 +331,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   // migrated to the new session.
   const chatStoreKey = composerOpen ? COMPOSER_CHAT_KEY : effectiveSessionId;
   const sessionState = useChatStore(selectSession(chatStoreKey));
-  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, cursorQuestion, cursorPlan, askQuestion, compactionPill } = sessionState;
+  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, askQuestion, compactionPill } = sessionState;
   // The Fleet card the user skipped (`lib/fleet-ask.ts`): it stays closed.
   const [skippedFleetAsk, setSkippedFleetAsk] = useState<string | null>(null);
   // True while the inline compaction status owns the feedback surface.
@@ -441,14 +458,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
       cancelled = true;
     };
   }, []);
-  const startupDefault = useMemo(() => {
-    const { tool, model } = resolveStartupDefault(providerTiles, persistedDefaultModel);
-    return { tool: tool as import("@/types/session").AgentTool, model };
-  }, [providerTiles, persistedDefaultModel]);
-  const isLocalOnlyActive = activeSession?.local_only === true;
   // Live lineups, so the chip can check its id against what the catalog
-  // actually serves right now (see resolveChipModel).
+  // actually serves right now (see resolveChipModel), and the startup default
+  // resolves against an agent's real list rather than its placeholder.
   const discoveredModels = useDiscoveredModelsStore((s) => s.models);
+  const startupDefault = useMemo(() => {
+    const { tool, model } = resolveStartupDefault(providerTiles, persistedDefaultModel, discoveredModels);
+    return { tool: tool as import("@/types/session").AgentTool, model };
+  }, [providerTiles, persistedDefaultModel, discoveredModels]);
+  const isLocalOnlyActive = activeSession?.local_only === true;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // Per-session scroll position memory — saved from actual DOM scrollTop.
@@ -465,6 +483,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   const staffIdRef = useRef(staffSessionId);
   const creatingStaffRef = useRef(false);
   const loadedSessionsRef = useRef<Set<string>>(new Set());
+  // Agents whose messages Fleet's home preloaded, so it doesn't fetch them
+  // again. Kept apart from `loadedSessionsRef`, which means "the open
+  // session's load has finished".
+  const preloadedRef = useRef<Set<string>>(new Set());
   // Bumped whenever a session's initial message load settles. Refs don't
   // re-run effects, so the auto-intro gate below needs a state tick to
   // re-evaluate once `loadedSessionsRef` gains the active session.
@@ -546,6 +568,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     prune(autoIntroTitleParsedRef);
     prune(autoIntroReadyShownRef);
     prune(loadedSessionsRef);
+    prune(preloadedRef);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionIdSig]);
 
@@ -860,6 +883,13 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   useEffect(() => {
     if (!effectiveSessionId) return;
     ensureSession(effectiveSessionId);
+    // "Loaded" has to mean this open's load, not an earlier one. A mark left
+    // from before (Fleet's home preload once set it too, `preloadedRef` now)
+    // made a session with no messages then look loaded with an empty chat
+    // after messages had come in: the auto-intro fired before this fetch
+    // landed, renamed the session to its folder (or a bold word of a reply)
+    // and gave the agent a prompt nobody typed.
+    loadedSessionsRef.current.delete(effectiveSessionId);
 
     // Local-only guard: a draft (compose-phase) session has no
     // backend row yet, so fetchMessages would 404 and flash a
@@ -1152,8 +1182,10 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
         const auto = gMode === "auto";
         // The goal is a prompt the user wrote to Fleet, though the planner
         // takes it instead of the send below: counted here, once.
-        capture("message_sent", messageSentProps(
-          staffIdRef.current ?? useAppStore.getState().staffSessionId ?? "",
+        // Fleet's own session is a local one; the check keeps it so.
+        const staffId = staffIdRef.current ?? useAppStore.getState().staffSessionId ?? "";
+        if (!isDisplayOnlySession(staffId)) capture("message_sent", messageSentProps(
+          staffId,
           text,
           attachments?.length ?? 0,
           { surface: "fleet" },
@@ -1441,7 +1473,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     // One `message_sent` for the prompt the user wrote to Fleet (with how
     // many agents a broadcast reached). sendInternal itself stays silent: it
     // also carries Fleet's own synthesis and the resume after a sign-in.
-    capture("message_sent", messageSentProps(
+    if (!isDisplayOnlySession(sessionId)) capture("message_sent", messageSentProps(
       sessionId,
       text,
       attachments?.length ?? 0,
@@ -2256,20 +2288,27 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   // When Fleet is open, pre-load messages for ALL agents in the background
   // so IdleRow and RunningPanel can show last activity without user navigating.
   // eslint-disable-next-line react-hooks/rules-of-hooks
+  // The preload keeps its own marks (`preloadedRef`): "loaded" is the open
+  // session's load, which the auto-intro waits for.
   useEffect(() => {
     if (!isControlCenter) return;
     agentSessions.forEach(s => {
-      if (loadedSessionsRef.current.has(s.id)) return;
+      if (preloadedRef.current.has(s.id) || loadedSessionsRef.current.has(s.id)) return;
       const state = useChatStore.getState().sessions[s.id];
       if (state && (state.messages.length > 0 || state.isStreaming)) {
-        loadedSessionsRef.current.add(s.id);
+        preloadedRef.current.add(s.id);
         return;
       }
       ensureSession(s.id);
       fetchMessages(s.id)
         .then(msgs => {
-          if (msgs.length > 0) setMessages(s.id, msgs.map(parseContent));
-          loadedSessionsRef.current.add(s.id); // only mark loaded on success
+          // The session may have been opened, or got a message or a stream,
+          // while this was pending: what the chat holds now is newer.
+          const now = useChatStore.getState().sessions[s.id];
+          if (msgs.length > 0 && !(now && (now.messages.length > 0 || now.isStreaming))) {
+            setMessages(s.id, msgs.map(parseContent));
+          }
+          preloadedRef.current.add(s.id); // only mark preloaded on success
         })
         .catch(() => { /* will retry on next render */ });
     });
@@ -2308,6 +2347,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
       fontSize: `calc(1em * ${transcriptFontScale ?? 1})`,
     }}>
       <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, position: "relative" }}>
+        {isControlCenter && !bare && <FleetEarlyAccessNotice />}
         {/* Top bar — solid header. Below it sits a small gradient
             strip (rendered after this div) that softens the transition
             into the messages below. No blur, no mask, no overlay. */}
@@ -2376,12 +2416,15 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
               // no rename. The Fleet hub is the command center — its
               // identity isn't a per-session title the user owns, so
               // we drop both the folder slot and the edit pencil.
-              <SessionBreadcrumb
-                projectPath={null}
-                title="Fleet"
-                readonly
-                onRename={() => { /* no-op — readonly */ }}
-              />
+              <>
+                <SessionBreadcrumb
+                  projectPath={null}
+                  title="Fleet"
+                  readonly
+                  onRename={() => { /* no-op — readonly */ }}
+                />
+                <FleetPlanBadge />
+              </>
             ) : activeSession && (
               <>
                 <SessionBreadcrumb
@@ -2741,7 +2784,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
               onStop={handleStop}
           disabled={isStreaming}
           streaming={isStreaming}
-          locked={!!permissionRequest || !!cursorQuestion || !!cursorPlan}
+          locked={!!permissionRequest}
           askQuestion={shownAsk}
           onAnswerQuestion={effectiveSessionId ? (id, answers) => {
             // Fleet's own card: the answer is the user's reply to Fleet,
@@ -2764,11 +2807,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           placeholder={
             shownAsk
               ? "Type a custom answer…  or pick an option above"
-              : cursorQuestion
-              ? "Answer above to continue…"
-              : cursorPlan
-                ? "Review the plan above to continue…"
-                : permissionRequest
+              : permissionRequest
               ? permissionRequest.tool_name === "AskUserQuestion"
                 ? "Respond above to continue…"
                 : permissionRequest.tool_name === "ExitPlanMode" || permissionRequest.tool_name === "EnterPlanMode"
@@ -2965,23 +3004,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                   onDeny={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false)}
                 />
               ) : null}
-              {cursorQuestion && effectiveSessionId ? (
-                <CursorQuestionCard
-                  question={cursorQuestion}
-                  onAnswer={(id, outcome) => wsManager.sendQuestionResponse(effectiveSessionId, id, outcome)}
-                  onSkip={(id) => wsManager.sendQuestionResponse(effectiveSessionId, id, { outcome: "skipped" })}
-                />
-              ) : null}
               {/* AskUserQuestion now renders INLINE inside the composer
                   (it grows to host the options). See ChatInput's askQuestion
                   prop — no separate card above the box. */}
-              {cursorPlan && effectiveSessionId ? (
-                <CursorPlanCard
-                  plan={cursorPlan}
-                  onAccept={(id) => wsManager.sendPlanResponse(effectiveSessionId, id, { outcome: "accepted" })}
-                  onReject={(id) => wsManager.sendPlanResponse(effectiveSessionId, id, { outcome: "rejected" })}
-                />
-              ) : null}
               {/* Fleet decision card — surfaces what the co-pilot
                   thinks should happen after the last agent turn.
                   Self-gated: returns null when the session is in
@@ -3742,6 +3767,313 @@ export function PanelViewMenu({
   );
 }
 
+
+/** How many messages one page of a backend session's history holds. */
+const READ_ONLY_PAGE = 50;
+
+/* ── A session of another backend ──
+ *
+ * What the chat view shows for a session another backend holds
+ * (`lib/session-backends.ts`): its history from the messages route, and its
+ * live frames over the same socket, with the same resume, as a local
+ * session's (`wsManager.ensureConnected`). What its capabilities allow comes
+ * with it, and nothing else:
+ *
+ * - `compose`: a plain-text composer (`BackendComposer`), interrupting the
+ *   turn (its button, or Escape) and stopping the session; without it, the
+ *   composer's place says "Read only".
+ * - `answer`: a permission prompt is a card that allows, denies with an
+ *   optional reason, or allows for good when the prompt offers it; without
+ *   it, and for every other kind of prompt, the prompt shows as text.
+ * - no panels, files, memory or Fleet.
+ *
+ * While its stream is down (it ended or dropped, and its log hasn't flowed
+ * again since) and it runs, a quiet line says so. Nothing of it is kept: its messages live in the
+ * chat store, in memory, like any session's, and its draft in the
+ * composer's state. */
+function BackendChatView({ sessionId, paneIdx, onClosePane }: {
+  sessionId: string;
+  paneIdx?: number;
+  onClosePane?: () => void;
+}) {
+  const { session } = useBackendSession(sessionId);
+  const capabilities = useSessionCapabilities(sessionId);
+  const linkLost = useBackendLinkStore((s) => s.lost[sessionId] === true);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
+  const transcriptFontScale = useAppStore((s) => s.transcriptFontScale);
+  const inAppBar = useMemo(() => usesInAppTitleBar(), []);
+  const ensureSession = useChatStore((s) => s.ensureSession);
+  const setMessages = useChatStore((s) => s.setMessages);
+  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, askQuestion } =
+    useChatStore(selectSession(sessionId));
+  const latestUserMsgRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Follows the newest message unless the reader scrolled up.
+  const followRef = useRef(true);
+  // Whether older history may be left to fetch, and whether a page of
+  // history is on its way: one at a time, so pages land in order.
+  const hasOlderRef = useRef(true);
+  const loadingRef = useRef(false);
+
+  // The latest page of its history. A turn streaming meanwhile owns the
+  // view: its frames build it, and the page would overwrite them.
+  useEffect(() => {
+    ensureSession(sessionId);
+    const atStart = useChatStore.getState().sessions[sessionId];
+    if (atStart?.isStreaming) return;
+    const before = new Set((atStart?.messages ?? []).map((m) => m.id));
+    const reloadsAtStart = wsManager.transcriptReloads.get(sessionId);
+    let cancelled = false;
+    loadingRef.current = true;
+    fetchMessages(sessionId, { limit: READ_ONLY_PAGE })
+      .then((rows: unknown) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        hasOlderRef.current = rows.length >= READ_ONLY_PAGE;
+        // An attach reloaded the transcript meanwhile, leaving out the rows
+        // a running turn writes to: that page stands, and this one, which
+        // may hold them, isn't written. Unless that reload left nothing (it
+        // failed, or hasn't landed): then this page is written, and a reload
+        // that lands later replaces it with its own.
+        if (
+          wsManager.transcriptReloads.get(sessionId) !== reloadsAtStart &&
+          (useChatStore.getState().sessions[sessionId]?.messages.length ?? 0) > 0
+        ) return;
+        const now = useChatStore.getState().sessions[sessionId];
+        const shown = now?.messages ?? [];
+        // A turn ran meanwhile. The page may hold the row it writes to, and
+        // what it showed live carries IDs of its own, which the page's rows
+        // don't match: the transcript is reloaded instead once the turn is
+        // over, which takes the stored rows in place of the live ones.
+        if (now?.isStreaming) {
+          wsManager.staleViews.add(sessionId);
+          return;
+        }
+        if (shown.some((m) => !before.has(m.id) && !isRendererOnlyMessage(m))) {
+          void wsManager.reloadTranscript(sessionId);
+          return;
+        }
+        // What only the renderer added meanwhile (a notice) stays, after it.
+        const page = rows.map(parseStoredMessage);
+        const onPage = new Set(page.map((m) => m.id));
+        const since = shown.filter((m) => !before.has(m.id) && !onPage.has(m.id));
+        setMessages(sessionId, [...page, ...since]);
+      })
+      .catch(() => { /* the frames still come; the page comes with the next open */ })
+      .finally(() => { loadingRef.current = false; });
+    return () => { cancelled = true; };
+  }, [sessionId, ensureSession, setMessages]);
+
+  // Its live frames.
+  useEffect(() => {
+    wsManager.ensureConnected(sessionId).catch(() => {});
+  }, [sessionId]);
+
+  // The page of history before the oldest message shown, once the reader
+  // scrolls near the top: put above it, with the reader's place kept.
+  const loadOlder = useCallback(() => {
+    if (!hasOlderRef.current || loadingRef.current) return;
+    const oldest = useChatStore.getState().sessions[sessionId]?.messages[0];
+    if (!oldest?.timestamp) return;
+    loadingRef.current = true;
+    fetchMessages(sessionId, { limit: READ_ONLY_PAGE, before: oldest.timestamp })
+      .then((rows: unknown) => {
+        if (!Array.isArray(rows)) return;
+        if (rows.length < READ_ONLY_PAGE) hasOlderRef.current = false;
+        const shown = useChatStore.getState().sessions[sessionId]?.messages ?? [];
+        const have = new Set(shown.map((m) => m.id));
+        const older = rows.map(parseStoredMessage).filter((m) => !have.has(m.id));
+        if (older.length === 0) return;
+        // Measured now, right before the page goes in, not when it was
+        // asked for: a message that came in live meanwhile is already in
+        // the height, so only the page counts as growth above the reader.
+        const el = scrollRef.current;
+        const prevHeight = el?.scrollHeight ?? 0;
+        const prevTop = el?.scrollTop ?? 0;
+        setMessages(sessionId, [...older, ...shown]);
+        requestAnimationFrame(() => {
+          const now = scrollRef.current;
+          if (el && now) now.scrollTop = prevTop + (now.scrollHeight - prevHeight);
+        });
+      })
+      .catch(() => { /* the next scroll up tries again */ })
+      .finally(() => { loadingRef.current = false; });
+  }, [sessionId, setMessages]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && followRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages, streamingText, isStreaming]);
+
+  // A permission prompt this view can answer is a card; any other prompt
+  // shows as text.
+  const answerable = capabilities.answer ? permissionRequest : null;
+  const prompt = readOnlyPromptText({
+    permissionRequest: answerable ? null : permissionRequest,
+    askQuestion,
+  });
+  const title = session?.title || "Untitled session";
+
+  // Escape interrupts the turn, as in a local session's view.
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const interrupt = useCallback(() => { void wsManager.abort(sessionId); }, [sessionId]);
+  usePaneEscapeToStop(surfaceRef, paneIdx, isStreaming && capabilities.compose, interrupt);
+
+  const live = isStreaming || (session ? isLiveState(session.state) : false);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const stop = () => {
+    if (stopping) return;
+    setStopping(true);
+    setStopError(null);
+    stopBackendSession(sessionId)
+      .catch((err: unknown) => setStopError(err instanceof Error ? err.message : "Couldn't stop the session. Try again."))
+      .finally(() => setStopping(false));
+  };
+
+  return (
+    <PaneSessionProvider sessionId={sessionId}>
+      <div ref={surfaceRef} data-chat-surface="" style={{
+        flex: 1, display: "flex", flexDirection: "column", background: "var(--card)", overflow: "hidden",
+        minWidth: 0, position: "relative",
+        ["--chat-font-scale" as string]: String(transcriptFontScale ?? 1),
+        fontSize: `calc(1em * ${transcriptFontScale ?? 1})`,
+      }}>
+        <div className="drag-region" style={{
+          height: 44, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "space-between",
+          padding: "0 16px", background: "var(--card)",
+        }}>
+          <div className="no-drag" style={{
+            display: "flex", alignItems: "center", gap: 14, minWidth: 0,
+            paddingLeft: !inAppBar && sidebarCollapsed ? 84 : 0,
+          }}>
+            {!inAppBar && sidebarCollapsed && (paneIdx === undefined || paneIdx === 0) && (
+              <span style={{ display: "inline-flex" }}>
+                <IBtn onClick={toggleSidebar} style={{ width: 22, height: 22, borderRadius: 5 }}>
+                  <PanelLeft size={14} />
+                </IBtn>
+              </span>
+            )}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              {session?.agent && <ProviderLogo tool={session.agent} size={14} />}
+              <span style={{
+                fontSize: 13, fontWeight: 600, color: "var(--c-high)", fontFamily: "var(--font-sans)",
+                letterSpacing: "-0.02em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+              }}>
+                {title}
+              </span>
+            </span>
+          </div>
+          <div className="no-drag" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {capabilities.compose && live && (
+              <button
+                type="button"
+                onClick={stop}
+                disabled={stopping}
+                style={{
+                  height: 24, padding: "0 9px", borderRadius: 6,
+                  border: "1px solid var(--c-brd)", background: "transparent",
+                  color: "var(--c-med)", fontSize: 11.5, fontWeight: 500,
+                  cursor: stopping ? "default" : "pointer", fontFamily: "inherit",
+                  opacity: stopping ? 0.6 : 1,
+                }}
+              >
+                {stopping ? "Stopping…" : "Stop session"}
+              </button>
+            )}
+            {onClosePane && (
+              <IBtn onClick={onClosePane} style={{ width: 26, height: 26 }}>
+                <X size={14} />
+              </IBtn>
+            )}
+          </div>
+        </div>
+        <div
+          ref={scrollRef}
+          data-chat-scroll="1"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            if (el.scrollTop < 200) loadOlder();
+          }}
+          style={{ flex: 1, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
+        >
+          <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "24px 32px 8px" }}>
+            <MessageList key={sessionId} messages={messages} latestUserMsgRef={latestUserMsgRef} />
+            {isStreaming && (
+              <StreamingMessage text={streamingText} thinking={streamingThinking} sessionId={sessionId} />
+            )}
+          </div>
+        </div>
+        <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "8px 32px 16px", flexShrink: 0 }}>
+          {linkLost && live && (
+            <div role="status" style={{ marginBottom: 8, fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}>
+              Connection lost. The session keeps running; reconnecting…
+            </div>
+          )}
+          {stopError && (
+            <div role="status" style={{ marginBottom: 8, fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}>
+              {stopError}
+            </div>
+          )}
+          {answerable && (
+            // Keyed by prompt: another prompt gets a card of its own, so a
+            // reason typed for one never goes with the next.
+            <PermissionDialog
+              key={answerable.id}
+              request={answerable}
+              paneIdx={paneIdx}
+              askDenyReason
+              onAllow={(id) => { void wsManager.sendPermissionResponse(sessionId, id, true, false); }}
+              onAllowAlways={(id) => { void wsManager.sendPermissionResponse(sessionId, id, true, true); }}
+              onDeny={(id, _tool, message) => { void wsManager.sendPermissionResponse(sessionId, id, false, false, message); }}
+            />
+          )}
+          {prompt && (
+            <div style={{
+              marginBottom: 8, padding: "10px 12px", borderRadius: 10,
+              border: "1px solid var(--c-brd)", background: "rgba(var(--fg-rgb),0.03)",
+            }}>
+              <div style={{ fontSize: 11, fontWeight: 500, color: "var(--c-dim)", marginBottom: 4 }}>
+                Waiting for an answer
+              </div>
+              <div style={{
+                fontSize: 12.5, lineHeight: "18px", color: "var(--c-med)", whiteSpace: "pre-wrap",
+                wordBreak: "break-word", maxHeight: 160, overflowY: "auto",
+              }}>
+                {prompt}
+              </div>
+            </div>
+          )}
+          {capabilities.compose ? (
+            <BackendComposer sessionId={sessionId} streaming={isStreaming} locked={answerable !== null} />
+          ) : (
+            <div style={{
+              padding: "12px 14px", borderRadius: 12, border: "1px solid var(--c-brd)",
+              fontSize: 13, color: "var(--c-dim)", background: "rgba(var(--fg-rgb),0.02)",
+            }}>
+              Read only
+            </div>
+          )}
+        </div>
+      </div>
+    </PaneSessionProvider>
+  );
+}
+
+/** The prompt a backend session waits on and this view can't answer, as
+ *  plain text, or null. */
+function readOnlyPromptText({ permissionRequest, askQuestion }: {
+  permissionRequest: import("@/stores/chat-store").PermissionRequest | null;
+  askQuestion: import("@/stores/chat-store").AskQuestion | null;
+}): string | null {
+  if (permissionRequest) {
+    const head = permissionRequest.tool_description || permissionRequest.tool_name;
+    return permissionRequest.command ? `${head}\n${permissionRequest.command}` : head;
+  }
+  if (askQuestion) return askQuestion.questions.map((q) => q.question).join("\n");
+  return null;
+}
 
 function IBtn({ children, onClick, title, style }: { children: React.ReactNode; onClick?: () => void; title?: string; style?: React.CSSProperties }) {
   return (

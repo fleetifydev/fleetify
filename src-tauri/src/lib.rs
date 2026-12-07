@@ -53,10 +53,33 @@ fn mobile_main() {
     ));
 }
 
+/// What the embedded backend runs with, which the binary that starts the app
+/// picks ([`run_with`]).
+pub struct AppParts {
+    /// Fleet's logic (`fleetify_backend::ServeOptions::intelligence`).
+    pub intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::FleetIntelligence>,
+    /// The other places whose sessions the app shows read-only
+    /// (`fleetify_backend::ServeOptions::session_backends`).
+    pub session_backends:
+        Vec<std::sync::Arc<dyn fleetify_backend::session_backends::SessionBackend>>,
+}
+
 /// Starts the app. `intelligence` is the Fleet logic the embedded backend
 /// runs with (`fleetify_backend::ServeOptions::intelligence`); the binary
-/// that calls this picks it.
+/// that calls this picks it. No session backends: [`run_with`] takes them.
 pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::FleetIntelligence>) {
+    run_with(AppParts {
+        intelligence,
+        session_backends: Vec::new(),
+    });
+}
+
+/// Starts the app with `parts`.
+pub fn run_with(parts: AppParts) {
+    let AppParts {
+        intelligence,
+        session_backends,
+    } = parts;
     // WebKitGTK sends even the app's own page loads through the proxy in
     // `http_proxy`/`HTTP_PROXY`, so the loopback hosts join `NO_PROXY` (read
     // first by hyper-util) and `no_proxy` (read first by curl).
@@ -233,6 +256,12 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             shell::ipc::installers::shell_install_ollama,
             shell::ipc::git::git_watch_head,
             shell::ipc::git::git_unwatch_head,
+            shell::ipc::account::account_devices_list,
+            shell::ipc::account::account_device_rename,
+            shell::ipc::account::account_device_hide,
+            shell::ipc::account::account_device_sign_out,
+            shell::ipc::account::account_session_sign_out,
+            shell::ipc::account::account_sign_out_all,
             shell::ipc::github::github_get_link,
             shell::ipc::github::github_begin_oauth,
             shell::ipc::github::github_cancel_oauth,
@@ -678,6 +707,7 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
                     // debug. The access guard allows it as an Origin.
                     app_origins: vec![app_origin],
                     intelligence,
+                    session_backends,
                 };
                 match fleetify_backend::serve(addr, opts).await {
                     Ok(handle) => {
@@ -762,6 +792,9 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             // GitHub clone token is handed over in a task of its own once
             // the backend has bound.
             let handle = app.handle().clone();
+            // GitHub's MCP servers read the app's GitHub sign-in through the
+            // shell, which renews the OAuth link's token when GitHub refuses it.
+            crate::shell::github_link::register_mcp_renewer(handle.clone());
             let warm_up_start = backend_start_rx.clone();
             tauri::async_runtime::spawn(async move {
                 // Both telemetry gates start closed in the backend. Open the
@@ -879,19 +912,34 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
             // FLEETIFY_NOAUTH=1 has only a placeholder token, nothing the
             // cloud would accept, so the telemetry client doesn't start.
             if !shell::auth::is_no_auth() {
+                // Settings → Devices: report this install to the account at
+                // start and every 15 minutes, whether or not dashboard sync
+                // is on.
+                tauri::async_runtime::spawn(shell::account_devices::run_report_loop());
+                // A remote sign-out the cloud signals over the telemetry
+                // socket (close 4401) takes the app to its sign-in screen
+                // once the cloud also refuses a refresh.
+                fleetify_backend::services::telemetry::set_signed_out_hook(std::sync::Arc::new(
+                    || {
+                        tauri::async_runtime::spawn(shell::account_devices::on_remote_sign_out());
+                    },
+                ));
                 // Telemetry WS client → fleetify.dev. Bearer pulled from
                 // shell::auth.get_access_token() lazily per attempt so a
                 // mid-flow refresh is picked up at the next reconnect.
                 // Idles (no bearer, no socket) while cloud sync is off.
-                tauri::async_runtime::spawn(async {
-                    let source: fleetify_backend::services::telemetry::BearerSource =
-                        std::sync::Arc::new(|| {
-                            Box::pin(async {
-                                shell::auth::get_access_token(false).await.and_then(|v| {
-                                    v.get("token").and_then(|t| t.as_str()).map(String::from)
-                                })
+                let source: fleetify_backend::services::telemetry::BearerSource =
+                    std::sync::Arc::new(|| {
+                        Box::pin(async {
+                            shell::auth::get_access_token(false).await.and_then(|v| {
+                                v.get("token").and_then(|t| t.as_str()).map(String::from)
                             })
-                        });
+                        })
+                    });
+                // The backend's own calls to fleetify.dev for the user (the
+                // Google connectors' token exchange) use the same source.
+                fleetify_backend::services::cloud_auth::set_bearer_source(source.clone());
+                tauri::async_runtime::spawn(async move {
                     fleetify_backend::services::telemetry::run_ws_client_loop(source).await;
                 });
             }

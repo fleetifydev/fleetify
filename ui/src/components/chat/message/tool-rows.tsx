@@ -32,6 +32,7 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
 }) {
   const [openLocal, setOpen] = useState(false);
   const open = forceOpen || openLocal;
+  const paneSid = usePaneSessionId();
   void toolKind; // legacy plumbing — kept on the prop for ToolGroup callers
   const summary = rowSummary(toolName, input);
 
@@ -97,7 +98,7 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
             background: "var(--sidebar)",
             overflow: "hidden",
           }}>
-            {renderToolDetail(toolName, input, output, isError, done)}
+            {renderToolDetail(toolName, input, output, isError, done, paneSid)}
           </div>
         </div>
       </div>
@@ -262,6 +263,7 @@ export function ToolGroup({ tools, results, forceOpen, dropTools }: {
     Glob: "globbed", Search: "searched", Fetch: "fetched",
     Web: "searched the web", Tasks: "updated", Agent: "dispatched",
     Move: "moved", Delete: "deleted", Think: "thought",
+    Message: "messaged", Agents: "listed",
   };
   const target: Record<string, [string, string]> = {
     // [singular, plural]
@@ -277,6 +279,8 @@ export function ToolGroup({ tools, results, forceOpen, dropTools }: {
     Agent: ["an agent","agents"],
     Move:  ["a file",  "files"],
     Delete:["a file",  "files"],
+    Message:["an agent", "agents"],
+    Agents:["the agents", "agent lists"],
   };
   const phrases: string[] = [];
   for (const [verb, count] of verbBuckets) {

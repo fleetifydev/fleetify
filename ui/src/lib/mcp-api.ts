@@ -1,27 +1,60 @@
 import { apiFetch } from "./api";
 
-export type MCPType = "stdio" | "http" | "sse";
+export type MCPType = "stdio" | "http" | "sse" | "ws";
 
-export interface StdioConfig {
+/** Options every server may carry (read by Fleetify, never passed to the
+ *  agents). `${VAR}` in `env`/`headers` values reads the environment. */
+export interface ServerOptions {
+  /** Turned off: no session gets the server. */
+  disabled?: boolean;
+  /** Tools that run without asking. */
+  autoApprove?: string[];
+}
+
+/** Sign-in settings of a remote server. Discovery fills in the endpoints;
+ *  the user's own client names its authorization server's metadata. */
+export interface OAuthSettings {
+  client_id?: string;
+  client_secret?: string;
+  auth_server_metadata_url?: string;
+  scopes?: string;
+  [key: string]: unknown;
+}
+
+export interface StdioConfig extends ServerOptions {
   type: "stdio";
   command: string;
   args?: string[];
   env?: Record<string, string>;
 }
 
-export interface HttpConfig {
+interface RemoteConfig extends ServerOptions {
+  url: string;
+  headers?: Record<string, string>;
+  oauth?: OAuthSettings;
+  /** Signed in through a built-in provider (a plugin's Gmail server through
+   *  Google): its Connect runs that provider's sign-in. */
+  auth?: { provider: string };
+  description?: string;
+  /** A command whose JSON output is added to the headers. */
+  headersHelper?: string;
+}
+
+export interface HttpConfig extends RemoteConfig {
   type: "http";
-  url: string;
-  headers?: Record<string, string>;
 }
 
-export interface SseConfig {
+export interface SseConfig extends RemoteConfig {
   type: "sse";
-  url: string;
-  headers?: Record<string, string>;
 }
 
-export type MCPConfig = StdioConfig | HttpConfig | SseConfig;
+/** A WebSocket server (`ws://` or `wss://`), reached through Fleetify's
+ *  gateway so every agent can use it. */
+export interface WsConfig extends RemoteConfig {
+  type: "ws";
+}
+
+export type MCPConfig = StdioConfig | HttpConfig | SseConfig | WsConfig;
 
 export type MCPStatus = "connected" | "auth_needed" | "failed" | "checking" | "unknown";
 
@@ -128,4 +161,52 @@ export async function signOut(name: string): Promise<void> {
     method: "POST",
   });
   await handle(res);
+}
+
+/** One setting an MCP bundle asks for (its manifest's `user_config`). */
+export interface BundleSetting {
+  type?: "string" | "number" | "boolean" | "directory" | "file";
+  title?: string;
+  description?: string;
+  required?: boolean;
+  sensitive?: boolean;
+  default?: unknown;
+  multiple?: boolean;
+}
+
+/** What an inspected MCP bundle shows before it installs. */
+export interface BundleSummary {
+  id: string;
+  name: string;
+  display_name?: string | null;
+  version?: string | null;
+  description?: string | null;
+  server_type?: string | null;
+  server_name: string;
+  user_config: Record<string, BundleSetting>;
+  tools: { name: string; description?: string }[];
+}
+
+/** Read an MCP bundle file (`.mcpb` / `.dxt`) and keep it for install. */
+export async function inspectBundle(file: ArrayBuffer): Promise<BundleSummary> {
+  const res = await apiFetch("/api/mcp/mcpb/inspect", {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+  const r = await handle<{ ok: boolean; bundle?: BundleSummary; error?: string }>(res);
+  if (!r.ok || !r.bundle) throw new Error(r.error ?? "Couldn't read the bundle.");
+  return r.bundle;
+}
+
+/** Install an inspected bundle with the user's settings: the server's name. */
+export async function installBundle(id: string, userConfig: Record<string, unknown>): Promise<string> {
+  const res = await apiFetch("/api/mcp/mcpb/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, user_config: userConfig }),
+  });
+  const r = await handle<{ ok: boolean; server?: string; error?: string }>(res);
+  if (!r.ok || !r.server) throw new Error(r.error ?? "Couldn't install the bundle.");
+  return r.server;
 }

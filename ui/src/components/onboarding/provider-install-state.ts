@@ -24,7 +24,6 @@ export type ScanCliKey = keyof Pick<
   | "antigravity_cli"
   | "antigravity_sdk"
   | "opencode"
-  | "cursor_cli"
   | "grok_build"
   | "github_copilot"
   | "hermes_agent"

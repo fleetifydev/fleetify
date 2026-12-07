@@ -15,8 +15,7 @@ Settings → Agents as cards driven by `/api/agents/scan`.
 | Claude Code | `claude-code` | `claude` | subprocess `--output-format stream-json` | `npm i -g @anthropic-ai/claude-code` · `claude login` |
 | Codex CLI | `codex-cli` | `codex` | `codex app-server` (JSON-RPC/stdio) | `npm i -g @openai/codex` · `codex login` |
 | Kimi Code CLI | `kimi-code` | `kimi` | ACP (`kimi acp`) | `npm i -g @moonshot-ai/kimi-code` · `kimi login` |
-| OpenCode | `opencode` | `opencode` | ACP (`opencode acp`) | `npm i -g opencode-ai` · `opencode auth login` |
-| Cursor CLI | `cursor-cli` | `cursor-agent` | ACP (`cursor-agent acp`) + `cursor/*` extensions | shell installer · `cursor-agent login` |
+| OpenCode | `opencode` | `opencode` | ACP (`opencode acp`) | `npm i -g @opencode/cli` (an OpenCode 1 from npm goes first: `npm uninstall -g opencode-ai`) · `opencode auth login` |
 | GitHub Copilot CLI | `github-copilot` | `copilot` | ACP (`copilot --acp`) | `npm i -g @github/copilot` · `copilot login` |
 | Grok Build | `grok-build` | `grok` | ACP (`grok agent stdio`) | shell installer · `grok login` |
 | Hermes Agent | `hermes-agent` | `hermes` | ACP (`hermes acp`), multi-provider | `pip install "hermes-agent[acp]"` · `hermes model` |
@@ -41,7 +40,7 @@ provider configured. Run `hermes model`…"* until a provider is set up.
 
 Each agent declares its `auth_indicators` in the catalog. The scan endpoint
 reports `installed=true` when the binary is found (PATH, or known off-PATH install
-dirs for Cursor/Copilot/Hermes/Grok Build — see the `ScanProbe` strategies), and
+dirs for Copilot/Hermes/Grok Build — see the `ScanProbe` strategies), and
 `authenticated=true` when the first matching indicator fires:
 
 ```rust
@@ -75,7 +74,7 @@ never a string from the renderer:
   Code, Codex, Kimi, OpenCode, GitHub Copilot, Kilo, Cline, Qwen Code and Pi (Pi
   with `--ignore-scripts`, as its docs say).
 - **Vendor installer scripts**, PowerShell on Windows and a shell on
-  macOS/Linux: Cursor, Hermes, Grok Build and Antigravity CLI have their own
+  macOS/Linux: Hermes, Grok Build and Antigravity CLI have their own
   branches; Goose, Kiro, oh-my-pi and OpenClaw share `SCRIPT_PROVIDER_INSTALLERS`,
   run under `bash` with `pipefail` so a failed download fails the install, and
   unattended: Goose with `CONFIGURE=false`, OpenClaw with `-NoOnboard` on

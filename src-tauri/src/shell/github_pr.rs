@@ -372,6 +372,32 @@ async fn fetch_existing_pr(token: &str, origin: &Origin, branch: &str) -> Option
     Some((number, html_url))
 }
 
+/// Whether `origin` has the branch `branch`, by the API: `None` when the
+/// API gives no clear answer. A repository with no commits answers 409.
+async fn remote_has_branch(token: &str, origin: &Origin, branch: &str) -> Option<bool> {
+    let url = format!(
+        "{GITHUB_API}/repos/{}/{}/git/ref/heads/{}",
+        origin.owner,
+        origin.repo,
+        branch
+            .split('/')
+            .map(urlencoding_minimal)
+            .collect::<Vec<_>>()
+            .join("/")
+    );
+    let r = fleetify_core::tls::http_client()
+        .get(&url)
+        .headers(auth_headers(token).await)
+        .send()
+        .await
+        .ok()?;
+    match r.status().as_u16() {
+        200 => Some(true),
+        404 | 409 => Some(false),
+        _ => None,
+    }
+}
+
 async fn call_pr(
     token: &str,
     origin: &Origin,
@@ -543,6 +569,33 @@ pub async fn create_pr_via_link(
             }
             carved_from_default = Some(db.to_string());
             branch = new_branch;
+        }
+    }
+
+    // 4a. A retry after a bootstrap whose first push failed finds origin set
+    //     up but empty, and GitHub refuses a PR into a base it doesn't have:
+    //     the base goes first, only where origin has none, never over one.
+    //     The lease with no value refuses the push if the base appeared in
+    //     the meantime. A refused push is left to the PR call to report.
+    if !repo_created && carved_from_default.is_none() {
+        if let Some(br) = base.filter(|b| !b.is_empty() && *b != branch) {
+            let base_ref = format!("refs/heads/{br}");
+            let (rc_local, _, _) = run(
+                "git",
+                &["rev-parse", "--verify", "--quiet", &base_ref],
+                folder,
+                Duration::from_secs(10),
+            )
+            .await;
+            if rc_local == 0 && remote_has_branch(token, &origin, br).await == Some(false) {
+                let specs = [
+                    format!("--force-with-lease={base_ref}:"),
+                    format!("{base_ref}:{base_ref}"),
+                ];
+                if let Ok((push, _)) = push_command(folder, &origin, token, &specs, profile).await {
+                    let _ = run_command(push, Duration::from_secs(60)).await;
+                }
+            }
         }
     }
 

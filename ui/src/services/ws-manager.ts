@@ -7,18 +7,19 @@ import { onInit, onAvailableModelsUpdate, onSlashCommandsUpdate, onMessageDelta,
 import { onSubagentStart, onSubagentProgress, onSubagentEnd, onToolStart, onToolUpdate, onToolEnd } from "./ws/events/tools";
 import { onEnv, onTurnStats, onLive, onRouted, onContext, onUsage, onCost } from "./ws/events/usage";
 import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from "./ws/events/fleet-dispatch";
-import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
-import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
+import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onAgentMessageInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
+import { onToolPermissionRequest, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
 import { ensureConnected, subscribeFrame, ensureSocket, _sendOrQueue, command, touch, startIdleReaper, openSharedSocket, scheduleReconnect } from "./ws/socket";
-import { handleSharedEvent, onAttach, reattach, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
+import { handleSharedEvent, onAttach, reattach, subscriptionEnded, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
 import { commandExpired, sendOnItsWay, confirmed, sendNotRun, handleRuntimeFrame, noteDigest, takeDigest, takeAnswerFields } from "./ws/commands";
 import { refreshMirror, waitForStreamingClear, watchSignIns, resumeSignedIn, resumeAfterLogin } from "./ws/resume";
 import { send, sendInternal } from "./ws/send";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 import { isEnhancing, appendEnhanceDelta, finalizeEnhance, enhance } from "./ws/enhance";
-import { sendPermissionResponse, sendQuestionResponse, sendAskQuestionResponse, sendPlanResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
+import { sendPermissionResponse, sendAskQuestionResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
 export { COMPACTION_MARKER, compactionOptimisticId } from "./ws/support";
 export type { FleetTurn, SendOrigin } from "./ws/support";
 
@@ -46,6 +47,19 @@ export type { FleetTurn, SendOrigin } from "./ws/support";
  * The legacy per-session `createChatWebSocket(sid)` factory is kept
  * for any future debugging / fallback path but isn't used by the
  * manager today. */
+/** The frames a display-only session's view leaves out: they act on other
+ *  sessions, on Fleet's orchestration, on this machine's sign-ins and
+ *  terminal mirrors, or on its accounts (`usage` writes an account's plan
+ *  and windows). */
+const SHOWN_ONLY_SKIPS: ReadonlySet<string> = new Set([
+  "dispatch_ack", "spawn_form", "dispatch_progress", "dispatch_stream", "dispatch_incoming",
+  "agent_context_injected", "agent_results_injected", "dispatch_result",
+  "agent_stopped", "agent_restarted", "agent_report",
+  "dispatch_permission_request", "dispatch_permission_resolved",
+  "auth_required", "login_required", "external_open", "transcript_imported",
+  "usage",
+]);
+
 export class WSManager {
   // Single shared socket. null when no live connection.
   socket: WebSocket | null = null;
@@ -94,6 +108,10 @@ export class WSManager {
    *  number is never used twice, also after a session's entry is dropped. */
   transcriptReloads = new Map<string, number>();
   reloadCount = 0;
+  /** Per session whose subscription the backend ended: the timer that
+   *  subscribes it again, how many ended in a row soon after the last, and
+   *  when that subscribe was due. */
+  resubscribes = new Map<string, { timer: ReturnType<typeof setTimeout>; tries: number; at: number }>();
   // Last-touched timestamp per session. We bump it on every send,
   // delta arrival, and ensureConnected call. The idle reaper
   // (below) closes sockets that haven't seen activity for
@@ -353,6 +371,16 @@ export class WSManager {
     return reattach(this, sid);
   }
 
+  /** The backend ended `sid`'s subscription (`subscription_ended`). The
+   *  session is subscribed again after a wait, from the position the window
+   *  has, and what it shows stays, a streaming turn's partial output
+   *  included, unless the attach that follows can't resume. A subscription
+   *  that keeps ending soon after it starts waits longer each time, up to
+   *  30 s. */
+  subscriptionEnded(sid: string) {
+    return subscriptionEnded(this, sid);
+  }
+
   /** Forgets `sid`'s position so its next attach is a fresh one. A session
    *  that had one is marked stale, so that attach reloads its transcript
    *  even when it finds the session idle: a turn may have ended unseen. */
@@ -481,6 +509,22 @@ export class WSManager {
 
     if (this.handleRuntimeFrame(sessionId, data)) return;
 
+    // A turn another agent's message started (`agent_message_injected`) can
+    // run while an enhance waits behind it. It is not the enhance's turn: its
+    // frames stay on the chat path, and its end doesn't resolve the enhance.
+    const foreign = this.foreignTurns.has(sessionId);
+    if (foreign && (
+      data.type === "error"
+      || data.type === "external_open"
+      || (data.type === "status" && "status" in data && data.status === "done"
+        && !(data as { continues?: boolean }).continues)
+    )) {
+      this.foreignTurns.delete(sessionId);
+    }
+    if (!foreign && this.isEnhancing(sessionId) && data.type === "agent_message_injected") {
+      this.foreignTurns.add(sessionId);
+    }
+
     // While an enhance request is in flight for this session, the
     // user's CLI is rewriting their draft on our behalf. We DON'T
     // want any of those streaming events to surface in the chat
@@ -488,7 +532,7 @@ export class WSManager {
     // tool_start / tool_end / thinking get swallowed; status:done
     // resolves the promise. The frontend then drops the rewrite
     // straight into the chat-input box.
-    if (this.isEnhancing(sessionId)) {
+    if (!foreign && !this.foreignTurns.has(sessionId) && this.isEnhancing(sessionId)) {
       switch (data.type) {
         case "message_delta": {
           const text = data.delta?.text ?? "";
@@ -530,6 +574,11 @@ export class WSManager {
           return;
       }
     }
+
+    // A session of another backend is only shown (`lib/session-backends.ts`):
+    // its frames build its own view, and none that would reach other
+    // sessions, Fleet or this machine's sign-ins is followed.
+    if (isDisplayOnlySession(sessionId) && SHOWN_ONLY_SKIPS.has(data.type)) return;
 
     switch (data.type) {
       // Bridge init: SDK subprocess is now ready (distinct from WS handshake init which has model="pending")
@@ -629,6 +678,9 @@ export class WSManager {
       case "agent_results_injected":
         onAgentResultsInjected(this, sessionId, data, store);
         break;
+      case "agent_message_injected":
+        onAgentMessageInjected(this, sessionId, data, store);
+        break;
       case "dispatch_result":
         onDispatchResult(this, sessionId, data, store);
         break;
@@ -643,12 +695,6 @@ export class WSManager {
         break;
       case "tool_permission_request":
         onToolPermissionRequest(this, sessionId, data, store);
-        break;
-      case "cursor_ask_question":
-        onCursorAskQuestion(this, sessionId, data, store);
-        break;
-      case "cursor_create_plan":
-        onCursorCreatePlan(this, sessionId, data, store);
         break;
       case "ask_user_question":
         onAskUserQuestion(this, sessionId, data, store);
@@ -776,6 +822,10 @@ export class WSManager {
     commandId?: string;
   }>();
 
+  /** Sessions running a turn another agent's message started while an
+   *  enhance waits: that turn's frames go to the chat, not the enhance. */
+  foreignTurns = new Set<string>();
+
   /** True iff there's an enhance request in flight for this session.
    *  ws-manager's onMessage handler calls this to decide whether
    *  to swallow chat-store updates. */
@@ -833,26 +883,16 @@ export class WSManager {
    *  digest. `always` asks the backend to record the request's own
    *  always-allow key (the tool plus the command or path its card showed):
    *  the answer echoes the key its frame carried, and the backend records
-   *  it only when it is that prompt's own. */
+   *  it only when it is that prompt's own. A denial of another backend's
+   *  session's prompt may carry the person's `message`, for that backend. */
   async sendPermissionResponse(
     sessionId: string,
     id: string,
     approved: boolean,
     always: boolean,
+    message?: string,
   ) {
-    return sendPermissionResponse(this, sessionId, id, approved, always);
-  }
-
-  /** Answer Cursor's blocking `cursor/ask_question`. `outcome` is the ACP
-   *  outcome object, e.g. `{outcome:"answered", answers:[{questionId,
-   *  selectedOptionIds}]}` or `{outcome:"skipped"}`. Clears the card and
-   *  unblocks the agent's parked request. */
-  async sendQuestionResponse(
-    sessionId: string,
-    id: string,
-    outcome: Record<string, unknown>,
-  ) {
-    return sendQuestionResponse(this, sessionId, id, outcome);
+    return sendPermissionResponse(this, sessionId, id, approved, always, message);
   }
 
   /** Answer Claude's AskUserQuestion card. `answers` is one entry per
@@ -865,16 +905,6 @@ export class WSManager {
     answers: { header?: string; question: string; selected: string[] }[],
   ) {
     return sendAskQuestionResponse(this, sessionId, id, answered, answers);
-  }
-
-  /** Answer Cursor's blocking `cursor/create_plan`. `outcome` is e.g.
-   *  `{outcome:"accepted"}` or `{outcome:"rejected", reason}`. */
-  async sendPlanResponse(
-    sessionId: string,
-    id: string,
-    outcome: Record<string, unknown>,
-  ) {
-    return sendPlanResponse(this, sessionId, id, outcome);
   }
 
   /** Switch the live model for a runtime-sourced agent (OpenCode). The

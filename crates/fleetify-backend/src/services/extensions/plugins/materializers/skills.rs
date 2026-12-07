@@ -29,7 +29,7 @@ pub fn materialize_skill_item(
 }
 
 /// Write a library-authored skill to the shared `~/.agents/skills/<slug>/`
-/// open-standard location read by Codex, Copilot, Cursor and Kimi, so
+/// open-standard location read by Codex, Copilot and Kimi, so
 /// the skill is discoverable cross-tool regardless of which providers were
 /// selected. Recorded under the synthetic provider id `"agents"` so deletion
 /// reverses it like any other artifact.
@@ -86,8 +86,8 @@ pub(super) fn materialize_skills(
                 continue;
             }
             copy_dir_recursive(&src, &target)?;
-            // Rewrite SKILL.md `name` to equal the dir id — OpenCode/Cursor
-            // require name == directory and forbid underscores.
+            // Rewrite SKILL.md `name` to equal the dir id — OpenCode
+            // requires name == directory and forbids underscores.
             let _ = rewrite_skill_name(&target.join("SKILL.md"), &id);
         }
         r.paths.push(target.to_string_lossy().into_owned());

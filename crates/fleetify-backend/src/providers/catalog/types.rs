@@ -168,20 +168,6 @@ pub enum AuthIndicator {
     /// hands the agent at spawn (Grok Build's xAI key, the Antigravity SDK's
     /// Gemini key).
     FleetifyKey { provider: &'static str },
-    /// A JSON credential file, located like `ConfigFile`, whose `field` is a
-    /// JWT that is still valid for at least `min_ttl_secs` (its `exp` claim),
-    /// with every field in `with` holding something too. For agents that
-    /// gate on the token itself: an expired token stays on disk until the
-    /// next login (Cursor).
-    JwtInFile {
-        env: &'static str,
-        env_subdir: &'static str,
-        home_dir: &'static str,
-        file: &'static str,
-        field: &'static str,
-        with: &'static [&'static str],
-        min_ttl_secs: u64,
-    },
 }
 
 /// Per-OS install command set. Resolved at scan time by
