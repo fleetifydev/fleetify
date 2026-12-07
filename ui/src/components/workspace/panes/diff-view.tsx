@@ -146,6 +146,12 @@ function Marked({ text, q }: { text: string; q: string }) {
   return <>{parts}</>;
 }
 
+/** Text past these sizes shows without colours: highlighting a lockfile's
+ *  diff, or a multi-megabyte file's unchanged lines, froze the pane. */
+const COLOUR_MAX_LINES = 5000;
+const COLOUR_MAX_CHARS = 500_000;
+const colourable = (lines: number, chars: number) => lines <= COLOUR_MAX_LINES && chars <= COLOUR_MAX_CHARS;
+
 const SCOPE_KEY = "fleet:changes-scope";
 const VIEWED_KEY = "fleet:changes-viewed";
 
@@ -375,9 +381,11 @@ function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOp
   const [hl, setHl] = useState<{ neu: string[] | null; old: string[] | null }>({ neu: null, old: null });
   useEffect(() => {
     if (collapsed || q) return;
+    const neu = sides.neu.join("\n"), old = sides.old.join("\n");
+    if (!colourable(sides.neu.length + sides.old.length, neu.length + old.length)) return;
     let off = false;
-    Promise.all([highlightLines(sides.neu.join("\n"), lang, isDark), highlightLines(sides.old.join("\n"), lang, isDark)])
-      .then(([neu, old]) => { if (!off) setHl({ neu, old }); });
+    Promise.all([highlightLines(neu, lang, isDark), highlightLines(old, lang, isDark)])
+      .then(([n, o]) => { if (!off) setHl({ neu: n, old: o }); });
     return () => { off = true; };
   }, [sides, lang, isDark, collapsed, q]);
 
@@ -392,7 +400,7 @@ function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOp
     const lines = r.content.split("\n");
     const got = { lines, hl: null as string[] | null };
     setFull(got);
-    highlightLines(r.content, lang, isDark).then(h => setFull({ lines, hl: h }));
+    if (colourable(lines.length, r.content.length)) highlightLines(r.content, lang, isDark).then(h => setFull({ lines, hl: h }));
     return got;
   }, [full, file.status, path, lang, isDark]);
   const openGap = async (i: number) => { await needFull(); setOpened(prev => new Set(prev).add(i)); };
