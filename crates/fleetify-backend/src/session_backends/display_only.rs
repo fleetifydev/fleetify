@@ -137,7 +137,8 @@ pub enum Taken<'a> {
 /// Whether `sink` must refuse `taken`: anything of a backend's session, or
 /// JSON that carries the display-only mark or names a backend's session
 /// under an ID's key (`id`, `session_id`, `local_session_id`, `sessionIds`,
-/// …). Logs one line without the content when it does.
+/// …), or nests deeper than it is looked into. Logs one line without the
+/// content when it does.
 pub fn refuses(sink: Sink, taken: Taken<'_>) -> bool {
     let refused = match taken {
         Taken::Session(id) => is_backend_session_id(id),
@@ -155,12 +156,14 @@ fn log_refusal(sink: Sink) {
     tracing::warn!(target: "session_backends", sink = sink.as_str(), "refused display-only content");
 }
 
-/// How deep [`refuses`] looks into JSON.
+/// How deep [`refuses`] looks into JSON. What lies deeper isn't looked at,
+/// so it counts as display-only.
 const MAX_DEPTH: usize = 32;
 
 fn holds_display_only(value: &Value, depth: usize) -> bool {
+    // Past the depth looked into, nothing is known of it: refused.
     if depth > MAX_DEPTH {
-        return false;
+        return true;
     }
     match value {
         Value::Object(fields) => fields.iter().any(|(key, v)| {
