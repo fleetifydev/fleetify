@@ -339,8 +339,10 @@ export function App() {
           authGeneration.current += 1;
           clearToken();
           setAuthedUser(null);
-          // a sign-in the welcome screen was still leaving for has ended too
+          // a sign-in the welcome screen was still leaving for has ended too,
+          // and so has the entry it was playing
           setLeavingTo(null);
+          setEntering(false);
           setScreen("welcome");
         },
       }),
@@ -502,6 +504,7 @@ export function App() {
       clearToken();
       setAuthedUser(null);
       setLeavingTo(null);
+      setEntering(false);
       setSettingsOpen(false);
       setScreen("welcome");
     };
