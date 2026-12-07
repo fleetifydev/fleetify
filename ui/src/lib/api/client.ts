@@ -15,8 +15,6 @@ export const API_BASE = "/api";
  *  onboarding even though they already completed it once on this device. */
 const PERSISTENT_KEYS = new Set<string>([
   "fleet:setup-done", // chat-style onboarding completion (one-time per device)
-  // The GitHub plugin was added once: removing it stays effective (lib/github-connection).
-  "fleet:github-plugin-added",
 ]);
 
 export function clearToken(): void {

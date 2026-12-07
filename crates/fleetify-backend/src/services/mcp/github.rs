@@ -131,6 +131,13 @@ pub fn set_method(method: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// Whether `url` is GitHub's MCP server.
+pub fn serves(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .is_some_and(|u| u.scheme() == "https" && u.host_str() == Some(HOST))
+}
+
 /// The chosen sign-in's token for a request to `url`: only GitHub's MCP
 /// host gets it.
 pub fn token_for(url: &str) -> Option<String> {

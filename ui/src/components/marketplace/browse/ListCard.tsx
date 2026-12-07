@@ -13,7 +13,7 @@
 import { useState } from "react";
 import { Package } from "lucide-react";
 import type { CatalogPlugin } from "@/types/plugin";
-import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, isBuiltInPlugin } from "@/types/plugin";
 import { installFor, usePluginStore } from "@/stores/plugin-store";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
 
@@ -28,7 +28,9 @@ export function ListCard({
   // Installed from this very source and path; and while per-project scopes
   // aren't enforced there's no scope to add, so the button opens the detail.
   const installed = usePluginStore(s => !!installFor(s.installs, plugin));
-  const opensDetail = installed && !PER_PROJECT_SCOPES_ENFORCED;
+  // A built-in plugin (GitHub) is never added by hand: its button connects.
+  const builtIn = isBuiltInPlugin(plugin.manifest.name, plugin.source_is_official);
+  const opensDetail = builtIn || (installed && !PER_PROJECT_SCOPES_ENFORCED);
 
   return (
     <div
@@ -101,7 +103,7 @@ export function ListCard({
           cursor: "pointer",
         }}
       >
-        {installed ? (PER_PROJECT_SCOPES_ENFORCED ? "Add scope" : "Installed") : "Get"}
+        {builtIn ? "Connect" : installed ? (PER_PROJECT_SCOPES_ENFORCED ? "Add scope" : "Installed") : "Get"}
       </button>
     </div>
   );

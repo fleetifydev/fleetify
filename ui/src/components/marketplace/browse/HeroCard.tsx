@@ -14,7 +14,7 @@
  */
 import { Package } from "lucide-react";
 import type { CatalogPlugin } from "@/types/plugin";
-import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, isBuiltInPlugin } from "@/types/plugin";
 import { installFor, usePluginStore } from "@/stores/plugin-store";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
 
@@ -28,7 +28,9 @@ export function HeroCard({
   // Installed from this very source and path; and while per-project scopes
   // aren't enforced there's no scope to add, so the button opens the detail.
   const installed = usePluginStore(s => !!installFor(s.installs, plugin));
-  const opensDetail = installed && !PER_PROJECT_SCOPES_ENFORCED;
+  // A built-in plugin (GitHub) is never added by hand: its button connects.
+  const builtIn = isBuiltInPlugin(plugin.manifest.name, plugin.source_is_official);
+  const opensDetail = builtIn || (installed && !PER_PROJECT_SCOPES_ENFORCED);
   const primaryTag = plugin.manifest.tags?.[0];
 
   return (
@@ -123,7 +125,7 @@ export function HeroCard({
             onMouseEnter={e => (e.currentTarget as HTMLElement).style.opacity = "0.88"}
             onMouseLeave={e => (e.currentTarget as HTMLElement).style.opacity = "1"}
           >
-            {installed ? (PER_PROJECT_SCOPES_ENFORCED ? "Add scope" : "Installed") : "Install"}
+            {builtIn ? "Connect" : installed ? (PER_PROJECT_SCOPES_ENFORCED ? "Add scope" : "Installed") : "Install"}
           </button>
           <button
             onClick={e => { e.stopPropagation(); onOpen(); }}

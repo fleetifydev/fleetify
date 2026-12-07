@@ -172,6 +172,12 @@ pub fn build_merged_map(
         if off.contains(&name) || super::options::is_disabled(&cfg) {
             continue;
         }
+        // A server on a built-in provider that isn't connected (GitHub's,
+        // installed before the user connects) would only fail: no session
+        // gets it until its Connect.
+        if super::providers::is_provider_server(&cfg) && !super::providers::server_connected(&cfg) {
+            continue;
+        }
         // A plugin's server whose name isn't [A-Za-z0-9_-]{1,64} is left out
         // everywhere (new ones are refused at install); a user's added before
         // names were checked stays in the JSON configs, out of Codex's only.

@@ -196,10 +196,11 @@ install, no add or remove scope controls and no per-scope uninstall.
 
 ## 6. The marketplace repo
 
-A marketplace is a repo with a root `marketplace.json` indexing plugin subdirs
-(each with its own `.fleetify-plugin/plugin.json`). `marketplace.json` inlines
-each plugin's manifest for fast listing. The official repo is
-`fleetifydev/marketplace`. Provider-id conventions:
+A plugin catalog is a repo with a root `plugins.json` indexing plugin subdirs
+(each with its own `.fleetify-plugin/plugin.json`); Fleet falls back to a root
+`marketplace.json` (the older name, which Fleet before 0.5.0 reads) when there
+is no `plugins.json` with plugins in it. The index inlines each plugin's
+manifest for fast listing. The official repo is `fleetifydev/plugins`. Provider-id conventions:
 
 - **MCP plugins** (github, slack, postgres, …) → `providers` = the agents that
   mount MCP servers ([`MCP_INTEGRATION.md`](MCP_INTEGRATION.md) §4 lists how each

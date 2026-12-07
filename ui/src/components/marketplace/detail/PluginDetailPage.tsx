@@ -20,11 +20,12 @@ import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { SecretsEditor } from "./SecretsEditor";
 import { PluginConnections } from "./PluginConnections";
+import { clearGithubSetupError, ensureGithubPlugin, githubSetupError } from "@/lib/github-connection";
 import { ChangelogBody } from "./ChangelogBody";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { computeUpdateInfo } from "@/lib/plugin-update";
 import type { CatalogPlugin, PluginDetail, PluginInstall } from "@/types/plugin";
-import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, isBuiltInPlugin, pluginLabel } from "@/types/plugin";
 import { safeExternalUrl, usesInAppTitleBar } from "@/lib/utils";
 import { followLink } from "@/components/markdown-link";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
@@ -59,6 +60,7 @@ function localDetailFromInstall(install: PluginInstall, plugin_path: string): Pl
 export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   const installs = usePluginStore(s => s.installs);
   const applyUpdate = usePluginStore(s => s.applyUpdate);
+  const sources = usePluginStore(s => s.sources);
   const [detail, setDetail] = useState<PluginDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -148,7 +150,20 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   };
   // The install of this very source and path: another source's plugin of
   // the same name is a different plugin.
-  const installed = installFor(installs, catalogFromDetail);
+  const exact = installFor(installs, catalogFromDetail);
+  // Built in (GitHub): Fleetify keeps it installed, so no Get or Uninstall.
+  // The local fallback (offline detail) doesn't know the source is the
+  // official one; the recorded source does.
+  const officialIds = new Set(sources.filter(s => s.is_official).map(s => s.id));
+  const builtIn = isBuiltInPlugin(
+    m.name,
+    detail.source_is_official || officialIds.has(exact?.source_id ?? detail.source_id),
+  );
+  // A built-in installed from the other official source row (the
+  // repository's old and new names, both present) is the same plugin.
+  const installed =
+    exact ??
+    (builtIn ? installs.find(i => i.plugin_name === m.name && officialIds.has(i.source_id)) : undefined);
   const update = installed ? computeUpdateInfo(installed, catalogFromDetail) : null;
 
   // Uninstall now opens a scope picker — choose to remove everything,
@@ -259,14 +274,18 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
               >
                 Add scope
               </button>}
-              <button
-                onClick={onUninstall}
-                style={ghostBtn}
-              >
-                <Trash2 size={11} />
-                Uninstall
-              </button>
+              {!builtIn && (
+                <button
+                  onClick={onUninstall}
+                  style={ghostBtn}
+                >
+                  <Trash2 size={11} />
+                  Uninstall
+                </button>
+              )}
             </>
+          ) : builtIn ? (
+            <BuiltInSetup />
           ) : (
             <button
               onClick={() => setInstallOpen(true)}
@@ -358,6 +377,51 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
         />
       )}
     </Wrapper>
+  );
+}
+
+/** A built-in plugin Fleetify hasn't set up yet (it normally is, at launch):
+ *  set it up now; once installed, its Connect takes this place. */
+function BuiltInSetup() {
+  // A failure outlives this component, which remounts on every reload.
+  const [error, setError] = useState<string | null>(() => githubSetupError());
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    // A failure on show waits for Retry instead of starting over (one that
+    // landed after this mounted is shown too).
+    const stored = githubSetupError();
+    if (stored) {
+      void Promise.resolve().then(() => setError(stored));
+      return;
+    }
+    ensureGithubPlugin().then(
+      () => {},
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  }, [attempt]);
+  if (error) {
+    return (
+      <>
+        <button
+          onClick={() => {
+            clearGithubSetupError();
+            setError(null);
+            setAttempt(n => n + 1);
+          }}
+          style={primaryBtn}
+        >
+          Retry
+        </button>
+        <div role="alert" style={{ maxWidth: 260, fontSize: 11.5, color: "#f87171", textAlign: "right" }}>
+          {error}
+        </div>
+      </>
+    );
+  }
+  return (
+    <button disabled style={{ ...primaryBtn, opacity: 0.5 }}>
+      Setting up…
+    </button>
   );
 }
 
@@ -966,7 +1030,7 @@ function BackBar({ onBack }: { onBack: () => void }) {
         (e.currentTarget as HTMLElement).style.color = "var(--c-med)";
       }}
     >
-      <ArrowLeft size={13} /> Back to Marketplace
+      <ArrowLeft size={13} /> Back to Plugins
     </button>
   );
 }
