@@ -594,7 +594,9 @@ fn search_should_skip_top_level(name: &str) -> bool {
 async fn grep_files(Query(q): Query<SearchQ>) -> Json<Value> {
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let query = q.q.as_deref().unwrap_or("").trim().to_string();
-    if query.is_empty() || !std::path::Path::new(&q.root).is_dir() {
+    // No folder check here: git answers a root that is not a work tree with
+    // an error code, which is the empty result below.
+    if query.is_empty() || q.root.is_empty() {
         return Json(json!([]));
     }
     let (out, rc) = run_git(

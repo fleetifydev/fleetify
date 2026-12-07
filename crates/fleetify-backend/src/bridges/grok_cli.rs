@@ -204,6 +204,9 @@ pub struct GrokCliBridge {
     /// permission dialog (they only call read-only tools).
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// Prior Grok ACP session id to resume via `session/load` instead of
     /// `session/new`. The chat router sets this from the persisted
     /// `session.claude_session_id` (which our `Init` event populated on the
@@ -239,6 +242,7 @@ impl GrokCliBridge {
             effort,
             is_staff,
             agent_template,
+            no_mcp: false,
             resume_session_id: None,
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
@@ -514,11 +518,15 @@ impl GrokCliBridge {
         // Grok accepts ONLY http/sse MCP servers — `grok_acceptable_mcp` drops
         // every stdio entry (one with a `command`). We do NOT backfill stdio
         // `env` (grok rejects that with `-32602 Invalid params`).
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
+        let mcp_map = if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        };
         let mcp_servers = Value::Array(grok_acceptable_mcp(
             &crate::services::mcp_dispatch::to_acp_servers(&mcp_map),
         ));
@@ -815,6 +823,7 @@ impl GrokCliBridge {
             effort: self.effort.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            no_mcp: self.no_mcp,
             resume_session_id: self.resume_session_id.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),

@@ -6,12 +6,27 @@
 import { useAppStore } from "@/stores/app-store";
 import { forkSession, stopSession, restartSession, resetSession, archiveSession, apiFetch } from "@/lib/api";
 import { isTerminalLinked } from "@/lib/cli-sessions";
+import { pushChatError } from "@/stores/chat-store";
 import type { Session } from "@/types/session";
 
-/** Archive: out of the list, kept on the server (the backend's archive). */
+/** Archive: out of the list, kept on the server (the backend's archive).
+ *  Out of the list at once; when the archive fails, the session comes back
+ *  (its tombstone would hide it from every refresh) and its chat says why. */
 export function archiveSessionNow(session: Session): void {
+  const wasActive = useAppStore.getState().activeSessionId === session.id;
   useAppStore.getState().removeSession(session.id);
-  archiveSession(session.id).catch(() => {});
+  archiveSession(session.id).catch((e: unknown) => {
+    console.error(e);
+    useAppStore.setState((st) => {
+      const removed = new Set(st._removedIds);
+      removed.delete(session.id);
+      return { _removedIds: removed };
+    });
+    const st = useAppStore.getState();
+    st.addSession(session);
+    if (wasActive && !st.activeSessionId) st.setActiveSession(session.id);
+    pushChatError(session.id, `"${session.title}" wasn't archived${e instanceof Error && e.message ? ` (${e.message})` : ""}. Try again.`);
+  });
 }
 
 export async function togglePin(session: Session): Promise<void> {

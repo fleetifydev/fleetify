@@ -30,12 +30,17 @@ import { openExternalUrl } from "@/lib/links";
 import { Spinner } from "@/components/ui/spinner";
 import { Collapse } from "@/components/ui/collapse";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, pushChatError } from "@/stores/chat-store";
+import { COMPACTION_MARKER } from "@/services/ws/support";
+import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 import { useChatInfo } from "@/lib/chat-info";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { folderName } from "@/lib/utils";
 import { exportChat, messagesToMarkdown } from "@/lib/export-chat";
-import { getSessionRules, setSessionRules } from "@/lib/api";
+import { getSessionRules, setSessionRules, fetchMessages } from "@/lib/api";
+import { parseStoredMessages, type StoredMessageRow } from "@/lib/session-messages";
+import { copyText } from "@/lib/clipboard";
 import { listServers, type MCPServerRow } from "@/lib/mcp-api";
 import { git, type PRStatus } from "@/lib/git-api";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
@@ -56,24 +61,28 @@ export const useDetailsOpen = create<{ open: boolean; toggle: () => void }>((set
   },
 }));
 
-/* ── a session's pull request, read once a minute at most per folder ── */
-const usePRs = create<{ byFolder: Record<string, { pr: PRStatus | null; at: number }>; put: (f: string, pr: PRStatus | null) => void }>((set) => ({
-  byFolder: {},
-  put: (f, pr) => set(st => ({ byFolder: { ...st.byFolder, [f]: { pr, at: Date.now() } } })),
+/* ── a session's pull request, read once a minute at most per checkout and branch ── */
+// Keyed by branch too: a checkout switched to another branch must not keep
+// showing (and acting on) the pull request of the one it left.
+const prKey = (folder: string, branch: string) => `${folder}\n${branch}`;
+const usePRs = create<{ byKey: Record<string, { pr: PRStatus | null; at: number }>; put: (k: string, pr: PRStatus | null) => void }>((set) => ({
+  byKey: {},
+  put: (k, pr) => set(st => ({ byKey: { ...st.byKey, [k]: { pr, at: Date.now() } } })),
 }));
 const prInFlight = new Set<string>();
-function useSessionPR(folder: string | null, enabled: boolean): PRStatus | null {
-  const hit = usePRs(s => (folder ? s.byFolder[folder] : undefined));
+function useSessionPR(folder: string | null, branch: string | null | undefined, enabled: boolean): PRStatus | null {
+  const key = folder && branch ? prKey(folder, branch) : null;
+  const hit = usePRs(s => (key ? s.byKey[key] : undefined));
   useEffect(() => {
-    if (!folder || !enabled || prInFlight.has(folder)) return;
+    if (!folder || !key || !enabled || prInFlight.has(key)) return;
     if (hit && Date.now() - hit.at < 60_000) return;
-    prInFlight.add(folder);
+    prInFlight.add(key);
     git.prStatus(folder)
-      .then(r => usePRs.getState().put(folder, r.ok ? r.pr : null))
-      .catch(() => usePRs.getState().put(folder, null))
-      .finally(() => prInFlight.delete(folder));
-  }, [folder, enabled, hit]);
-  return hit?.pr ?? null;
+      .then(r => usePRs.getState().put(key, r.ok ? r.pr : null))
+      .catch(() => usePRs.getState().put(key, null))
+      .finally(() => prInFlight.delete(key));
+  }, [folder, key, enabled, hit]);
+  return enabled ? hit?.pr ?? null : null;
 }
 
 const AGENTS: Record<string, string> = {
@@ -321,6 +330,25 @@ function FolderChanges({ folder, label, tick, onReview }: { folder: string; labe
 }
 const NO_MESSAGES: ChatMessage[] = [];
 
+/** "Compact now": the composer's compaction path (chat-input.tsx), its
+ *  pre-flight floor first, then `/compact` tagged with the marker the
+ *  backend's compactor answers to, sent by the chat that shows the session. */
+const COMPACT_MIN_MESSAGES = 6;
+const COMPACT_MIN_CHARS = 4000;
+function compactNow(sessionId: string): void {
+  const msgs = useChatStore.getState().sessions[sessionId]?.messages ?? [];
+  const chars = msgs.reduce((sum, m) => sum + m.content.reduce((n, b) =>
+    n + ((b as { type: string }).type === "text" ? ((b as { text?: string }).text?.length ?? 0) : 0), 0), 0);
+  if (msgs.length < COMPACT_MIN_MESSAGES || chars < COMPACT_MIN_CHARS) {
+    pushChatError(sessionId, msgs.length < COMPACT_MIN_MESSAGES
+      ? `Need at least ${COMPACT_MIN_MESSAGES} messages — have ${msgs.length}.`
+      : `Need at least ${COMPACT_MIN_CHARS} chars of conversation — have ${chars}.`);
+    return;
+  }
+  useChatStore.getState().clearCompactionPill(sessionId);
+  window.dispatchEvent(new CustomEvent("fleet:send", { detail: { sessionId, text: `${COMPACTION_MARKER}/compact` } }));
+}
+
 function Section({ title, children, end, onTitle, open }: { title: string; children?: React.ReactNode; end?: React.ReactNode; onTitle?: () => void; open?: boolean }) {
   return (
     <section className="sd-sec">
@@ -434,11 +462,21 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const usage = useChatInfo(s => s.usage[session.id]);
   const openFile = useAppStore(s => s.openFile);
   const addWorkspaceView = useAppStore(s => s.addWorkspaceView);
+  const paneAddWorkspaceView = useAppStore(s => s.paneAddWorkspaceView);
   const setActiveSession = useAppStore(s => s.setActiveSession);
   const plan = lineOfUse(session, useUsageStore(useShallow(pickView)));
+  // in a split pane the view opens in that pane's own panel, not the main one
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
 
   const openView = (v: Parameters<typeof addWorkspaceView>[0]) => {
+    if (inPane && paneSid) {
+      paneAddWorkspaceView(paneSid, v);
+      showWorkspaceTab(paneSid, v);
+      return;
+    }
     addWorkspaceView(v);
+    showWorkspaceTab("main", v);
     if (!useAppStore.getState().rightPanelOpen) useAppStore.getState().toggleRightPanel();
   };
   const openSettings = (tab?: string) => window.dispatchEvent(new CustomEvent("fleet:open-settings", tab ? { detail: { tab } } : undefined));
@@ -447,14 +485,30 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const [rules, setRules] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [rulesErr, setRulesErr] = useState<string | null>(null);
+  const rulesFor = useRef(session.id);
   useEffect(() => {
+    rulesFor.current = session.id;
+    // another session's draft must never be saved to this one
+    setEditing(false);
+    setDraft("");
+    setRulesErr(null);
     let off = false;
     getSessionRules(session.id).then(r => { if (!off) setRules(r); }).catch(() => { if (!off) setRules(""); });
     return () => { off = true; };
   }, [session.id]);
   const saveRules = async () => {
-    try { setRules(await setSessionRules(session.id, draft)); } catch { /* keeps the old text */ }
-    setEditing(false);
+    const id = session.id;
+    try {
+      const saved = await setSessionRules(id, draft);
+      if (rulesFor.current !== id) return;
+      setRules(saved);
+      setRulesErr(null);
+      setEditing(false);
+    } catch (e) {
+      // the editor stays open with the draft, to try again
+      if (rulesFor.current === id) setRulesErr(`Couldn't save the instructions${e instanceof Error && e.message ? `: ${e.message}` : "."}`);
+    }
   };
 
   // connectors: the MCP servers and how each is
@@ -471,12 +525,12 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const git_ = useGitContext(folder, turnTick);
   const repo = repoOf(git_?.remoteHttpsUrl);
   const branch = git_?.branch || session.worktree_branch;
-  const pr = useSessionPR(folder, !!branch && branch !== git_?.baseBranch);
+  const pr = useSessionPR(folder, branch, !!branch && branch !== git_?.baseBranch);
   const [ready, setReady] = useState<"idle" | "busy">("idle");
   const markReady = async () => {
-    if (!folder || !pr) return;
+    if (!folder || !branch || !pr) return;
     setReady("busy");
-    try { await git.markPRReady(folder, pr.number); usePRs.getState().put(folder, { ...pr, isDraft: false }); } finally { setReady("idle"); }
+    try { await git.markPRReady(folder, pr.number); usePRs.getState().put(prKey(folder, branch), { ...pr, isDraft: false }); } finally { setReady("idle"); }
   };
 
   const outputs = useMemo(() => outputsOf(messages), [messages]);
@@ -528,7 +582,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
         )}
         <Row icon={<Shield size={15} />} label={PERMISSIONS[session.permission_mode] ?? session.permission_mode ?? "Ask before edits"} note="permissions" />
         <Row icon={<ScrollText size={15} />} label="Instructions" end={rules ? <span className="sd-row__end">Set</span> : null}
-          onClick={() => { setDraft(rules ?? ""); setEditing(v => !v); }} />
+          onClick={() => { setDraft(rules ?? ""); setRulesErr(null); setEditing(v => !v); }} />
         <Collapse open={editing}>
           <div className="sd-rules">
             <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={5} spellCheck={false}
@@ -538,6 +592,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
               <button type="button" className="sd-btn" onClick={() => setEditing(false)}>Cancel</button>
               <button type="button" className="sd-btn is-primary" onClick={() => void saveRules()}>Save</button>
             </div>
+            {rulesErr && <p role="alert" className="sd-del" style={{ margin: "6px 0 0", fontSize: 12 }}>{rulesErr}</p>}
           </div>
         </Collapse>
         <Row icon={<Brain size={15} />} label="Memory" onClick={() => openView("memories")} />
@@ -589,7 +644,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
               <div className="sd-ctx__foot">
                 <span>{trail.compactedAt ? `Compacted ${ago(trail.compactedAt)}` : "Not compacted yet"}</span>
                 <button type="button" className="sd-btn" disabled={streaming}
-                  onClick={() => window.dispatchEvent(new CustomEvent("fleet:send", { detail: { sessionId: session.id, text: "/compact" } }))}>Compact now</button>
+                  onClick={() => compactNow(session.id)}>Compact now</button>
               </div>
             </div>
           );
@@ -787,7 +842,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
                   <RowMenu title="Pull request" items={[
                     { label: "Open on GitHub", run: () => void git.openPR(folder, pr.number) },
                     ...(pr.url ? [{ label: "Copy link", run: () => void navigator.clipboard.writeText(pr.url) }] : []),
-                    { label: "Refresh", run: () => { usePRs.getState().put(folder, pr); git.prStatus(folder, pr.number).then(r => r.ok && usePRs.getState().put(folder, r.pr)); } },
+                    ...(branch ? [{ label: "Refresh", run: () => { const k = prKey(folder, branch); usePRs.getState().put(k, pr); git.prStatus(folder, pr.number).then(r => r.ok && usePRs.getState().put(k, r.pr)); } }] : []),
                   ]}><MoreHorizontal size={15} /></RowMenu>
                 </span>
                 <span className="sd-pr-row__l2">
@@ -899,6 +954,25 @@ export function DetailsToggle() {
   );
 }
 
+/** Every message of a session for an export: the chat loads only its latest
+ *  page, so the older pages are fetched back to the start. */
+const HISTORY_PAGE = 200;
+async function wholeHistory(session: Session): Promise<ChatMessage[]> {
+  let all = useChatStore.getState().sessions[session.id]?.messages ?? [];
+  if (session.local_only) return all;
+  for (;;) {
+    const before = all[0]?.timestamp;
+    if (!before) return all;
+    const rows = await fetchMessages(session.id, { limit: HISTORY_PAGE, before }) as StoredMessageRow[];
+    if (!Array.isArray(rows) || rows.length === 0) return all;
+    const seen = new Set(all.map(m => m.id));
+    const older = parseStoredMessages(rows).filter(m => !seen.has(m.id));
+    if (!older.length) return all;
+    all = [...older, ...all];
+    if (rows.length < HISTORY_PAGE) return all;
+  }
+}
+
 export function ShareMenu({ session }: { session: Session }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -908,16 +982,24 @@ export function ShareMenu({ session }: { session: Session }) {
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
   }, [open]);
-  const msgs = () => useChatStore.getState().sessions[session.id]?.messages ?? [];
-  const doExport = (format: "md" | "json") => exportChat({ title: session.title, sessionId: session.id, messages: msgs(), format });
-  const copy = () => {
-    void navigator.clipboard.writeText(messagesToMarkdown(session.title, msgs()));
+  // the whole conversation, not only the pages the chat has loaded so far
+  const [busy, setBusy] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  const withHistory = async (act: (msgs: ChatMessage[]) => void | Promise<void>) => {
+    setBusy(true); setExportErr(null);
+    try { await act(await wholeHistory(session)); }
+    catch { setExportErr("Couldn't load the whole conversation, so nothing was exported. Try again."); }
+    finally { setBusy(false); }
+  };
+  const doExport = (format: "md" | "json") => void withHistory(msgs => exportChat({ title: session.title, sessionId: session.id, messages: msgs, format }));
+  const copy = () => void withHistory(async msgs => {
+    if (!(await copyText(messagesToMarkdown(session.title, msgs)))) { setExportErr("Couldn't copy to the clipboard."); return; }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
-  };
+  });
   return (
     <>
-      <button type="button" className={`chat-head-btn${open ? " is-on" : ""}`} title="Share session" onClick={() => setOpen(true)}>
+      <button type="button" className={`chat-head-btn${open ? " is-on" : ""}`} title="Share session" onClick={() => { setExportErr(null); setOpen(true); }}>
         <Share size={16} strokeWidth={1.75} />
       </button>
       {open && createPortal(
@@ -939,11 +1021,12 @@ export function ShareMenu({ session }: { session: Session }) {
             <div className="share-dlg__row">
               <span className="share-dlg__label">Export a copy</span>
               <span className="share-dlg__btns">
-                <button type="button" className="sd-btn" onClick={copy}>{copied ? "Copied" : "Copy as Markdown"}</button>
-                <button type="button" className="sd-btn" onClick={() => doExport("md")}>Markdown</button>
-                <button type="button" className="sd-btn" onClick={() => doExport("json")}>JSON</button>
+                <button type="button" className="sd-btn" disabled={busy} onClick={copy}>{copied ? "Copied" : "Copy as Markdown"}</button>
+                <button type="button" className="sd-btn" disabled={busy} onClick={() => doExport("md")}>Markdown</button>
+                <button type="button" className="sd-btn" disabled={busy} onClick={() => doExport("json")}>JSON</button>
               </span>
             </div>
+            {exportErr && <p role="alert" className="share-dlg__note sd-del">{exportErr}</p>}
             <p className="share-dlg__note">Don’t share personal information or other people’s content without their permission.</p>
             <div className="share-dlg__warn">
               <TriangleAlert size={17} />
@@ -966,7 +1049,7 @@ export function HeaderSessionTitle({ session, onRename, onClear, canClear }: {
 }) {
   const del = useSessionDelete(session);
   const folder = session.worktree_path || session.project_path || null;
-  const pr = useSessionPR(folder, !!session.worktree_branch);
+  const pr = useSessionPR(folder, session.worktree_branch, !!session.worktree_branch);
   const isActive = ["running", "waiting", "starting"].includes(session.status);
   return (
     <>

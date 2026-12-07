@@ -6,7 +6,7 @@
  * the feature diff that follows is readable on its own.
  */
 
-import { useState, useEffect, useRef, useCallback, useContext } from "react";
+import { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import {
   ArrowLeft, ArrowRight, Globe, Search, Star, ChevronDown, ChevronLeft, ChevronRight, Check, X, ExternalLink,
   MoreHorizontal, History, MousePointer2, Server, Pencil, Square, Type, Undo2, RotateCw,
@@ -71,6 +71,12 @@ const VIEWPORTS: { id: ViewportId; label: string; size?: string; width?: number 
 ];
 
 function hostOf(url: string): string { try { return new URL(url).host; } catch { return url; } }
+
+/** Whether the panel holding this view is shown. The main right panel stays
+ *  mounted while closed (app-shell.tsx), and the native webview paints above
+ *  the DOM, so a closed panel tucks it away. A split pane unmounts its panel
+ *  on close, so it needs no provider. */
+const BrowserHostOpenContext = createContext(true);
 
 function BrowserView() {
   const requestClose = useContext(PaneCloseContext);
@@ -142,6 +148,8 @@ function BrowserView() {
   });
   const slotRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef(false);
+  const hostOpen = useContext(BrowserHostOpenContext);
+  const hostOpenRef = useRef(hostOpen);
   const lastRect = useRef("");
   // The native webview renders ABOVE the DOM, so it would occlude our
   // toolbar popovers. While one is open we tuck the webview away.
@@ -171,8 +179,9 @@ function BrowserView() {
   // Keep the native webview glued to the slot rect; only push when it moved.
   const syncBounds = useCallback(() => {
     if (!activeRef.current) return;
-    if (popoverOpenRef.current) {
-      // Tuck the native webview to a 1px corner so the DOM popover shows.
+    if (popoverOpenRef.current || !hostOpenRef.current) {
+      // Tuck the native webview to a 1px corner so the DOM popover shows,
+      // or so it doesn't stay over the chat while its panel is closed.
       if (lastRect.current !== "hidden") {
         lastRect.current = "hidden";
         void tauriInvoke("browser_embed_set_bounds", { x: 0, y: 0, width: 1, height: 1 });
@@ -186,6 +195,10 @@ function BrowserView() {
     lastRect.current = key;
     void tauriInvoke("browser_embed_set_bounds", b);
   }, [measure]);
+
+  // The panel closing or opening moves neither the slot's size nor its
+  // position, so sync on the change itself: tuck on close, restore on open.
+  useEffect(() => { hostOpenRef.current = hostOpen; syncBounds(); }, [hostOpen, syncBounds]);
 
   // Create the embedded webview if needed, else navigate the existing one.
   // Every URL the panel opens passes the URL policy first (lib/browser-url;
@@ -937,4 +950,4 @@ function BrowserPopItem({ onClick, disabled, children }: { onClick?: () => void;
 }
 
 // resolveTarget is exported for its unit tests only.
-export { BrowserView, resolveTarget };
+export { BrowserView, BrowserHostOpenContext, resolveTarget };

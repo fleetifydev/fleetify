@@ -76,6 +76,9 @@ pub struct KimiBridge {
     pub system_prompt: Option<String>,
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// Live tool-permission callback. When set AND the ACP approval mode is
     /// `"default"`, the ACP client's `on_permission_request` routes through
     /// this handler (the renderer's permission dialog). Unset → auto-deny.
@@ -104,6 +107,7 @@ impl KimiBridge {
             system_prompt: None,
             is_staff,
             agent_template,
+            no_mcp: false,
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
@@ -344,11 +348,15 @@ impl KimiBridge {
 
         // Materialize merged MCP map (user registry + fleet built-ins) for ACP
         // session/new — same wiring as the OpenCode / Hermes / Grok bridges.
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
+        let mcp_map = if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        };
         let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
         let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
         tracing::info!(
@@ -566,6 +574,7 @@ impl KimiBridge {
         let system_prompt = self.system_prompt.clone();
         let is_staff = self.is_staff;
         let agent_template = self.agent_template.clone();
+        let no_mcp = self.no_mcp;
         let state = self.state.clone();
         let permission_handler = self.permission_handler.clone();
         let tool_overrides = self.tool_overrides.clone();
@@ -578,6 +587,7 @@ impl KimiBridge {
                 system_prompt,
                 is_staff,
                 agent_template,
+                no_mcp,
                 permission_handler,
                 tool_overrides,
                 aborted: Arc::new(AtomicBool::new(false)),

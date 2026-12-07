@@ -77,6 +77,9 @@ pub struct AntigravitySdkBridge {
     conversation_id: Arc<Mutex<Option<String>>>,
     is_staff: bool,
     agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// System prompt → the SDK's `LocalAgentConfig(system_instructions=)`.
     system_prompt: Option<String>,
     /// In-flight Python subprocess. `abort()` writes to `aborted` and
@@ -210,6 +213,7 @@ impl AntigravitySdkBridge {
             autonomy_mode: autonomy_mode_from_permission(&permission_mode).to_string(),
             is_staff,
             agent_template,
+            no_mcp: false,
             system_prompt,
             conversation_id: Arc::new(Mutex::new(None)),
             child: Arc::new(Mutex::new(None)),
@@ -372,11 +376,15 @@ impl AntigravitySdkBridge {
         // Merge fleet builtins + user registry for THIS session, then
         // render to the SDK's transport-tagged server list. Computed here
         // (sync registry read) and moved into the spawn task below.
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
+        let mcp_map = if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        };
         let mcp_servers = crate::services::mcp_dispatch::to_sdk_mcp_servers(&mcp_map);
         let system_instructions = self.system_prompt.clone();
 

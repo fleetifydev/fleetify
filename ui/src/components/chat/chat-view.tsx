@@ -36,6 +36,7 @@ import { PlanPreviewCard } from "@/components/dashboard/fleet-panel/plan-preview
 import { BatchProgressCard } from "@/components/dashboard/fleet-panel/batch-progress-card";
 import { useFleetStore, AUTO_CHAIN_CAP } from "@/stores/fleet-store";
 import { usePanelRows, PanelRow } from "@/components/workspace/panel-views";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 import { SessionBreadcrumb, HeaderSessionTitle, SessionDetailsPanel, TranscriptOutline, ShareMenu, DetailsToggle, useDetailsOpen } from "./session-details";
 import { isLandingLayout } from "./landing-layout";
 import { EmptyFleetMap, LandingStarts } from "./landing-extras";
@@ -2574,6 +2575,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               return (
                 <PanelViewMenu
                   open={inPane ? paneOpen : rightPanelOpen}
+                  tabKey={sid ?? undefined}
                   activeViews={activeViews}
                   onToggle={inPane && sid != null
                     ? () => togglePaneRight(sid)
@@ -3410,11 +3412,14 @@ export function LandingHeadline({ composing = false }: { composing?: boolean }) 
  * Ctrl+Shift+… equivalents on Windows / Linux). */
 /** Exported for tests. */
 export function PanelViewMenu({
-  open, activeViews, onSelectView, onRemoveView, sessionId, withAgent, onToggle,
+  open, activeViews, onSelectView, onRemoveView, sessionId, tabKey, withAgent, onToggle,
 }: {
   open: boolean;
   /** the session whose workspace this picks for, when it is not the active one (an agent dived into on Fleet's map) */
   sessionId?: string | null;
+  /** the panel whose tab a pick brings to the front (workspace/panes/active-tab.ts): a split pane's session, else
+   *  `sessionId`, else the main panel */
+  tabKey?: string;
   /** list the Agent view too: on Fleet every view of the agent can be opened by hand */
   withAgent?: boolean;
   activeViews: WorkspaceView[];
@@ -3457,11 +3462,14 @@ export function PanelViewMenu({
     return () => { document.removeEventListener("mousedown", click); document.removeEventListener("keydown", esc); };
   }, [menuOpen]);
 
+  // A row reads as checked only while the panel is open, so a pick with the panel closed opens that view (and
+  // brings its tab to the front) even when the closed panel still holds it; only a checked row removes it.
+  const frontKey = tabKey ?? sessionId ?? "main";
   const toggle = useCallback((v: WorkspaceView) => {
-    if (activeViews.includes(v)) onRemoveView(v);
-    else                          onSelectView(v);
+    if (open && activeViews.includes(v)) onRemoveView(v);
+    else { onSelectView(v); showWorkspaceTab(frontKey, v); }
     setMenuOpen(false);
-  }, [activeViews, onSelectView, onRemoveView]);
+  }, [open, activeViews, onSelectView, onRemoveView, frontKey]);
 
   // the panel button opens and closes the panel itself (an empty panel lists its views, panel-views.tsx);
   // the chevron beside it, or a right-click, picks a view from the menu

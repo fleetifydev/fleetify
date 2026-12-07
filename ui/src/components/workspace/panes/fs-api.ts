@@ -79,8 +79,14 @@ async function fileAction(url: string, method: "POST" | "DELETE" | "PUT", body: 
 }
 
 /* ─── Save API ─── */
+/* Saves to one path go one after another, so the last one sent is the last
+   one written: the backend writes each request as it comes, unordered. */
+const saving = new Map<string, Promise<boolean>>();
 export async function apiSave(path: string, content: string): Promise<boolean> {
-  return fileAction("/api/fs/file", "PUT", { path, content });
+  const run = (saving.get(path) ?? Promise.resolve(true)).then(() => fileAction("/api/fs/file", "PUT", { path, content }));
+  saving.set(path, run);
+  void run.finally(() => { if (saving.get(path) === run) saving.delete(path); });
+  return run;
 }
 
 /* ─── Text search (the Files pane's "? query") ─── */

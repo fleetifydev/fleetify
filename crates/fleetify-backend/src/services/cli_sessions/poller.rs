@@ -56,10 +56,15 @@ const MIN_POLL_MS: u64 = 2000;
 /// How often the import loop looks at the transcripts.
 const IMPORT_INTERVAL_MS: u64 = 1000;
 
-/// What `app_flags` holds for the switch while the user has not been asked
-/// yet: a new install, until they answer the question on the Fleet page.
-/// The switch counts as off, so nothing from the terminals shows up first.
+/// What an earlier build of the question stored for the switch while the
+/// user had not been asked yet. Still read as off, and as a question.
 pub const ASK: &str = "ask";
+
+/// The `app_flags` key that marks the switch as not answered yet: a new
+/// install, until the user answers the question on the Fleet page. The
+/// switch itself is stored as `0` meanwhile, so that nothing from the
+/// terminals shows up first, also for a build that knows no question.
+const ASK_KEY: &str = "cli_sessions.ask";
 
 /// What `app_flags` holds for the switch, as stored.
 async fn read_stored(pool: &SqlitePool) -> sqlx::Result<Option<String>> {
@@ -70,42 +75,65 @@ async fn read_stored(pool: &SqlitePool) -> sqlx::Result<Option<String>> {
 }
 
 /// What `app_flags` holds for the switch. With nothing stored it is on; a
-/// stored `0` turns it off, and so does [`ASK`] until the user answers.
+/// stored `0` turns it off (also while the user is still to be asked), and
+/// so does an earlier build's [`ASK`].
 async fn read_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
     let stored = read_stored(pool).await?;
     Ok(!matches!(stored.as_deref(), Some("0") | Some(ASK)))
 }
 
 /// Whether the user is still to be asked if Fleet should show the sessions
-/// open in their terminals ([`ASK`]). False when it can't be read: nothing
-/// is asked then.
-pub async fn asking(pool: &SqlitePool) -> bool {
-    matches!(read_stored(pool).await, Ok(Some(v)) if v == ASK)
+/// open in their terminals ([`ASK_KEY`]).
+pub async fn asking(pool: &SqlitePool) -> sqlx::Result<bool> {
+    let marked: Option<i64> = sqlx::query_scalar("SELECT 1 FROM app_flags WHERE key = ?")
+        .bind(ASK_KEY)
+        .fetch_optional(pool)
+        .await?;
+    Ok(marked.is_some() || read_stored(pool).await?.as_deref() == Some(ASK))
 }
 
-/// On a new install, store [`ASK`], so that the sessions a new user already
-/// has open in their terminals don't fill Fleet before they said they want
-/// them there. A new install is one with nothing stored for the switch and
-/// no session at all. An install that has sessions keeps the switch as it
-/// was: on, unless the user turned it off.
-async fn ask_on_new_install(pool: &SqlitePool) {
-    let seeded = sqlx::query(
-        "INSERT INTO app_flags (key, value) SELECT ?, ? \
-         WHERE NOT EXISTS (SELECT 1 FROM app_flags WHERE key = ?) \
-         AND NOT EXISTS (SELECT 1 FROM sessions)",
-    )
-    .bind(FLAG_KEY)
-    .bind(ASK)
-    .bind(FLAG_KEY)
-    .execute(pool)
+/// On a new install, turn the switch off and mark it [`ASK_KEY`], so that
+/// the sessions a new user already has open in their terminals don't fill
+/// Fleet before they said they want them there. A new install is one with
+/// nothing stored for the switch and no session at all. An install that has
+/// sessions keeps the switch as it was: on, unless the user turned it off.
+/// False when it could not be found out: the listing loop then lists
+/// nothing, and tries again before its next pass.
+async fn ask_on_new_install(pool: &SqlitePool) -> bool {
+    let seeded: sqlx::Result<bool> = async {
+        let mut tx = pool.begin().await?;
+        let done = sqlx::query(
+            "INSERT INTO app_flags (key, value) SELECT ?, '0' \
+             WHERE NOT EXISTS (SELECT 1 FROM app_flags WHERE key = ?) \
+             AND NOT EXISTS (SELECT 1 FROM sessions)",
+        )
+        .bind(FLAG_KEY)
+        .bind(FLAG_KEY)
+        .execute(&mut *tx)
+        .await?;
+        let new_install = done.rows_affected() > 0;
+        if new_install {
+            sqlx::query("INSERT OR REPLACE INTO app_flags (key, value) VALUES (?, '1')")
+                .bind(ASK_KEY)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(new_install)
+    }
     .await;
     match seeded {
-        Ok(done) if done.rows_affected() > 0 => {
+        Ok(true) => {
             tracing::info!("new install: terminal sessions wait until the user is asked");
+            true
         }
-        Ok(_) => {}
+        Ok(false) => true,
         Err(e) => {
-            tracing::warn!("could not mark a new install for the terminal sessions question: {e}")
+            tracing::warn!(
+                "could not mark a new install for the terminal sessions question, \
+                 so nothing is listed until it can: {e}"
+            );
+            false
         }
     }
 }
@@ -150,16 +178,23 @@ pub async fn enabled(pool: &SqlitePool) -> bool {
     })
 }
 
-/// Turn "Show sessions from terminals" on or off.
+/// Turn "Show sessions from terminals" on or off. This answers the question
+/// of a new install too.
 pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO app_flags (key, value) VALUES (?, ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(FLAG_KEY)
     .bind(if on { "1" } else { "0" })
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM app_flags WHERE key = ?")
+        .bind(ASK_KEY)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -193,16 +228,26 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
     let listing_pool = pool.clone();
     tokio::spawn(async move {
         let pool = listing_pool;
-        ask_on_new_install(&pool).await;
+        // Until a new install is known to be marked for the question, no
+        // pass lists anything: one could bring in a terminal session before
+        // the user was asked.
+        let seeded = AtomicBool::new(ask_on_new_install(&pool).await);
         let health = ListingHealth::default();
         let failures = reconcile::Failures::default();
         listing_loop(
             listing_period,
             || reconcile::backfill_adopted(&pool),
-            || {
+            || async {
+                if !seeded.load(Ordering::Relaxed) {
+                    if !ask_on_new_install(&pool).await {
+                        return;
+                    }
+                    seeded.store(true, Ordering::Relaxed);
+                }
                 listing_tick(&pool, sm, &cfg, &health, &failures, Utc::now(), || {
                     claude::list_live(&pool)
                 })
+                .await
             },
         )
         .await;

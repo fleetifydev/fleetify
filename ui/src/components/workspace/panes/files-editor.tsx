@@ -4,6 +4,8 @@
  * follows the file on disk while there are no unsaved edits (an agent writing
  * it shows at once), jumps to a line on request, and a "+" by the hovered
  * line puts a reference to it (or to the selected lines) in the composer.
+ * A save never replaces a file that changed on disk since it was loaded or
+ * last saved: the edit stays unsaved and a note offers reload or overwrite.
  */
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from "react";
 import type { EditorView as View } from "@codemirror/view";
@@ -49,20 +51,46 @@ async function language(ext: string) {
 const DARK = { kw: "#c4a1ff", ctl: "#7fb4ff", str: "#b5d98a", num: "#f2b97a", fn: "#82b8ff", type: "#79d4c8", prop: "#e6e6e6", com: "#6b6f76", punc: "#9aa0a8", tag: "#ff9b8f" };
 const LIGHT = { kw: "#7c3aed", ctl: "#1d63d8", str: "#2f7d32", num: "#b45309", fn: "#1f5fbf", type: "#0f766e", prop: "#24292f", com: "#8b949e", punc: "#57606a", tag: "#c2410c" };
 
+/* The file's line break, so a save writes back the endings it read: CRLF
+   only when every line has it; else "\n", which keeps a stray "\r" as text. */
+function lineBreakOf(text: string): string {
+  const lf = text.split("\n").length - 1;
+  return lf > 0 && text.split("\r\n").length - 1 === lf ? "\r\n" : "\n";
+}
+
+/* Unsaved edits of a file that was closed (or whose write failed as it
+   closed), with the disk text they started from: reopening it brings them back. */
+const drafts = new Map<string, { text: string; base: string | null }>();
+
+type Note = "conflict" | "failed" | "restored";
+
 export const FilesEditor = forwardRef<FilesEditorApi, {
   path: string;
   root?: string;
   /** a line to show, with a nonce so the same line can be asked for twice */
   jump?: { line: number; n: number } | null;
   onDirty: (dirty: boolean) => void;
-}>(function FilesEditor({ path, root, jump, onDirty }, ref) {
+  /** the text as it loads and as it changes (typed or from disk) */
+  onText?: (text: string) => void;
+}>(function FilesEditor({ path, root, jump, onDirty, onText }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const view = useRef<View | null>(null);
-  const comps = useRef<{ wrap: Compartment; tab: Compartment; EditorView: typeof View; EditorState: typeof import("@codemirror/state").EditorState; indentUnit: typeof import("@codemirror/language").indentUnit } | null>(null);
+  const comps = useRef<{
+    wrap: Compartment; tab: Compartment; theme: Compartment; br: Compartment;
+    themeOf: (dark: boolean) => import("@codemirror/state").Extension;
+    EditorView: typeof View; EditorState: typeof import("@codemirror/state").EditorState; indentUnit: typeof import("@codemirror/language").indentUnit;
+  } | null>(null);
   const dirty = useRef(false);
   const remote = useRef(false);
   const saveTimer = useRef<number | null>(null);
+  /** the disk text the buffer was loaded from, last saved as, or last followed */
+  const base = useRef<string | null>(null);
+  /** counts edits and saves, so a disk read that started before one is dropped */
+  const edits = useRef(0);
+  /** saves run one at a time */
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const [note, setNote] = useState<Note | null>(null);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [hover, setHover] = useState<{ line: number; top: number; h: number } | null>(null);
@@ -70,23 +98,70 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const { wrap, tab, autosave } = useFilesSettings();
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;
+  const onTextRef = useRef(onText);
+  onTextRef.current = onText;
   const sid = usePaneSessionId();
   const ext = (path.split(/[\\/]/).pop() ?? "").split(".").pop()?.toLowerCase() ?? "";
 
   const setDirty = (d: boolean) => { if (dirty.current !== d) { dirty.current = d; onDirty(d); } };
 
-  const save = async () => {
+  // Put disk text in the buffer as is, with its own line break, without marking it edited.
+  const replaceDoc = (v: View, text: string) => {
+    const c = comps.current;
+    if (!c) return;
+    const br = lineBreakOf(text);
+    if (br !== v.state.lineBreak) v.dispatch({ effects: c.br.reconfigure(c.EditorState.lineSeparator.of(br)) });
+    const doc = v.state.toText(text);
+    remote.current = true;
+    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: doc }, selection: { anchor: Math.min(v.state.selection.main.head, doc.length) } });
+    remote.current = false;
+  };
+
+  // Write the buffer, unless the file changed on disk since it was loaded or
+  // last saved: then it stays unsaved and the note offers reload or overwrite.
+  const write = async (force: boolean) => {
     const v = view.current;
     if (!v) return;
-    if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
-    const text = v.state.doc.toString();
-    if (await apiSave(path, text)) {
-      // edits typed while the save was on its way stay unsaved
-      if (view.current?.state.doc.toString() === text) setDirty(false);
+    edits.current++;
+    const text = v.state.sliceDoc();
+    if (!force) {
+      const disk = await apiFile(path);
+      if (typeof disk.content !== "string") { setNote("failed"); return; }
+      if (disk.content !== base.current) {
+        if (disk.content !== text) { setNote("conflict"); return; }
+        // the disk already holds this text
+        base.current = text; drafts.delete(path); setNote(null);
+        if (view.current?.state.sliceDoc() === text) setDirty(false);
+        return;
+      }
     }
+    if (await apiSave(path, text)) {
+      base.current = text; drafts.delete(path); setNote(null);
+      // edits typed while the save was on its way stay unsaved
+      if (view.current?.state.sliceDoc() === text) setDirty(false);
+    } else {
+      setNote("failed");
+    }
+  };
+  const save = (force = false) => {
+    if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+    const run = chain.current.then(() => write(force));
+    chain.current = run.catch(() => {});
+    return run;
   };
   const saveRef = useRef(save);
   saveRef.current = save;
+
+  // Drop the edits here for what is on disk now.
+  const reload = async () => {
+    const r = await apiFile(path);
+    const v = view.current;
+    if (!v || typeof r.content !== "string") { setNote("failed"); return; }
+    edits.current++;
+    replaceDoc(v, r.content);
+    base.current = r.content; drafts.delete(path);
+    setDirty(false); setNote(null);
+  };
 
   useImperativeHandle(ref, () => ({
     save: () => { void saveRef.current(); },
@@ -94,13 +169,13 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const v = view.current;
       if (v) void import("@codemirror/search").then(m => m.openSearchPanel(v));
     },
-    text: () => view.current?.state.doc.toString() ?? "",
+    text: () => view.current?.state.sliceDoc() ?? "",
   }), []);
 
   // Build the editor for this file.
   useEffect(() => {
     let gone = false;
-    setLoading(true); setErr(""); setHover(null);
+    setLoading(true); setErr(""); setHover(null); setNote(null);
     dirty.current = false; onDirty(false);
     (async () => {
       const [
@@ -119,56 +194,67 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       ]);
       if (gone || !host.current) return;
       if (file.error) { setErr(file.error); setLoading(false); return; }
-      const c = isDark ? DARK : LIGHT;
-      const style = HighlightStyle.define([
-        { tag: [t.keyword, t.definitionKeyword, t.modifier, t.operatorKeyword], color: c.kw },
-        { tag: [t.controlKeyword, t.moduleKeyword], color: c.ctl },
-        { tag: [t.string, t.special(t.string), t.regexp, t.character], color: c.str },
-        { tag: [t.number, t.bool, t.null, t.atom], color: c.num },
-        { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: c.fn },
-        { tag: [t.typeName, t.className, t.namespace, t.self], color: c.type },
-        { tag: [t.propertyName, t.attributeName], color: c.prop },
-        { tag: [t.variableName, t.labelName], color: "var(--c-high)" },
-        { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: c.com },
-        { tag: [t.operator, t.punctuation, t.separator, t.bracket], color: c.punc },
-        { tag: [t.tagName, t.angleBracket], color: c.tag },
-        { tag: [t.heading], color: c.fn, fontWeight: "600" },
-        { tag: t.link, color: c.ctl, textDecoration: "underline" },
-        { tag: t.url, color: c.str },
-        { tag: t.emphasis, fontStyle: "italic" },
-        { tag: t.strong, fontWeight: "600" },
-        { tag: t.invalid, color: "#ff5f57" },
-      ]);
-      const sel = isDark ? "rgba(122,170,255,.26)" : "rgba(29,99,216,.18)";
-      const chrome = EditorView.theme({
-        "&": { height: "100%", background: "transparent", color: "var(--c-high)" },
-        "&.cm-focused": { outline: "none" },
-        ".cm-scroller": { fontFamily: MONO, fontSize: "12.5px", lineHeight: "1.7", overflow: "auto" },
-        ".cm-content": { padding: "10px 0 40vh", caretColor: "var(--c-high)" },
-        ".cm-line": { padding: "0 16px 0 6px" },
-        ".cm-gutters": { background: "transparent", border: "none", color: "var(--c-ghost)" },
-        ".cm-lineNumbers .cm-gutterElement": { minWidth: "4ch", padding: "0 10px 0 18px", fontSize: "11.5px", textAlign: "right" },
-        ".cm-foldGutter .cm-gutterElement": { width: "14px", color: "var(--c-dim)", opacity: "0", transition: "opacity .15s" },
-        ".cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
-        ".cm-activeLine": { background: "rgba(var(--fg-rgb), .035)" },
-        ".cm-activeLineGutter": { background: "transparent", color: "var(--c-med)" },
-        ".cm-cursor": { borderLeft: "1.5px solid var(--c-high)" },
-        "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { background: `${sel} !important` },
-        ".cm-selectionMatch": { background: "rgba(var(--fg-rgb), .09)" },
-        ".cm-matchingBracket": { background: "rgba(var(--fg-rgb), .1)", outline: "1px solid rgba(var(--fg-rgb), .22)", borderRadius: "2px" },
-        ".cm-searchMatch": { background: "rgba(255, 200, 80, .22)", borderRadius: "2px" },
-        ".cm-searchMatch-selected": { background: "rgba(255, 200, 80, .45)" },
-        ".cm-panels": { background: "var(--card)", color: "var(--c-high)", border: "none" },
-        ".cm-panels-top": { borderBottom: "1px solid var(--c-brd)" },
-        ".cm-foldPlaceholder": { background: "rgba(var(--fg-rgb), .08)", border: "none", color: "var(--c-dim)", padding: "0 6px", borderRadius: "4px" },
-        ".fx-flash": { background: isDark ? "rgba(255, 214, 102, .14)" : "rgba(255, 196, 0, .18)", transition: "background 1s" },
-      }, { dark: isDark });
+      const themeOf = (dark: boolean) => {
+        const c = dark ? DARK : LIGHT;
+        const style = HighlightStyle.define([
+          { tag: [t.keyword, t.definitionKeyword, t.modifier, t.operatorKeyword], color: c.kw },
+          { tag: [t.controlKeyword, t.moduleKeyword], color: c.ctl },
+          { tag: [t.string, t.special(t.string), t.regexp, t.character], color: c.str },
+          { tag: [t.number, t.bool, t.null, t.atom], color: c.num },
+          { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: c.fn },
+          { tag: [t.typeName, t.className, t.namespace, t.self], color: c.type },
+          { tag: [t.propertyName, t.attributeName], color: c.prop },
+          { tag: [t.variableName, t.labelName], color: "var(--c-high)" },
+          { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: c.com },
+          { tag: [t.operator, t.punctuation, t.separator, t.bracket], color: c.punc },
+          { tag: [t.tagName, t.angleBracket], color: c.tag },
+          { tag: [t.heading], color: c.fn, fontWeight: "600" },
+          { tag: t.link, color: c.ctl, textDecoration: "underline" },
+          { tag: t.url, color: c.str },
+          { tag: t.emphasis, fontStyle: "italic" },
+          { tag: t.strong, fontWeight: "600" },
+          { tag: t.invalid, color: "#ff5f57" },
+        ]);
+        const sel = dark ? "rgba(122,170,255,.26)" : "rgba(29,99,216,.18)";
+        const chrome = EditorView.theme({
+          "&": { height: "100%", background: "transparent", color: "var(--c-high)" },
+          "&.cm-focused": { outline: "none" },
+          ".cm-scroller": { fontFamily: MONO, fontSize: "12.5px", lineHeight: "1.7", overflow: "auto" },
+          ".cm-content": { padding: "10px 0 40vh", caretColor: "var(--c-high)" },
+          ".cm-line": { padding: "0 16px 0 6px" },
+          ".cm-gutters": { background: "transparent", border: "none", color: "var(--c-ghost)" },
+          ".cm-lineNumbers .cm-gutterElement": { minWidth: "4ch", padding: "0 10px 0 18px", fontSize: "11.5px", textAlign: "right" },
+          ".cm-foldGutter .cm-gutterElement": { width: "14px", color: "var(--c-dim)", opacity: "0", transition: "opacity .15s" },
+          ".cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
+          ".cm-activeLine": { background: "rgba(var(--fg-rgb), .035)" },
+          ".cm-activeLineGutter": { background: "transparent", color: "var(--c-med)" },
+          ".cm-cursor": { borderLeft: "1.5px solid var(--c-high)" },
+          "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { background: `${sel} !important` },
+          ".cm-selectionMatch": { background: "rgba(var(--fg-rgb), .09)" },
+          ".cm-matchingBracket": { background: "rgba(var(--fg-rgb), .1)", outline: "1px solid rgba(var(--fg-rgb), .22)", borderRadius: "2px" },
+          ".cm-searchMatch": { background: "rgba(255, 200, 80, .22)", borderRadius: "2px" },
+          ".cm-searchMatch-selected": { background: "rgba(255, 200, 80, .45)" },
+          ".cm-panels": { background: "var(--card)", color: "var(--c-high)", border: "none" },
+          ".cm-panels-top": { borderBottom: "1px solid var(--c-brd)" },
+          ".cm-foldPlaceholder": { background: "rgba(var(--fg-rgb), .08)", border: "none", color: "var(--c-dim)", padding: "0 6px", borderRadius: "4px" },
+          ".fx-flash": { background: dark ? "rgba(255, 214, 102, .14)" : "rgba(255, 196, 0, .18)", transition: "background 1s" },
+        }, { dark });
+        return [chrome, syntaxHighlighting(style)];
+      };
       const wrapC = new Compartment();
       const tabC = new Compartment();
+      const themeC = new Compartment();
+      const brC = new Compartment();
       const s = useFilesSettings.getState();
+      // edits left unsaved when this file last closed come back
+      const draft = drafts.get(path);
+      const disk = file.content ?? "";
+      const doc = draft ? draft.text : disk;
+      base.current = draft ? draft.base : disk;
       const state = EditorState.create({
-        doc: file.content ?? "",
+        doc,
         extensions: [
+          brC.of(EditorState.lineSeparator.of(lineBreakOf(doc))),
           lineNumbers(), foldGutter({ openText: "⌄", closedText: "›" }), highlightActiveLineGutter(), highlightActiveLine(), highlightSpecialChars(),
           drawSelection(), dropCursor(), rectangularSelection(), crosshairCursor(), history(), indentOnInput(), bracketMatching(),
           highlightSelectionMatches(), search({ top: true }),
@@ -178,13 +264,19 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
           ]),
           wrapC.of(s.wrap ? EditorView.lineWrapping : []),
           tabC.of([EditorState.tabSize.of(s.tab), indentUnit.of(" ".repeat(s.tab))]),
-          chrome, syntaxHighlighting(style),
+          themeC.of(themeOf(isDark)),
           EditorView.updateListener.of(u => {
-            if (!u.docChanged || remote.current) return;
+            if (!u.docChanged) return;
+            onTextRef.current?.(u.state.sliceDoc());
+            if (remote.current) return;
+            edits.current++;
             setDirty(true);
             if (autosaveRef.current) {
               if (saveTimer.current) window.clearTimeout(saveTimer.current);
-              saveTimer.current = window.setTimeout(() => { void saveRef.current(); }, 700);
+              saveTimer.current = window.setTimeout(() => {
+                saveTimer.current = null;
+                if (autosaveRef.current) void saveRef.current();
+              }, 700);
             }
           }),
           ...(lang ? [lang as import("@codemirror/state").Extension] : []),
@@ -194,23 +286,41 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       host.current.innerHTML = "";
       const v = new EditorView({ state, parent: host.current });
       view.current = v;
-      comps.current = { wrap: wrapC, tab: tabC, EditorView, EditorState, indentUnit };
+      comps.current = { wrap: wrapC, tab: tabC, theme: themeC, br: brC, themeOf, EditorView, EditorState, indentUnit };
       v.scrollDOM.addEventListener("scroll", () => setHover(null), { passive: true });
+      if (draft) { setDirty(true); setNote("restored"); }
+      onTextRef.current?.(v.state.sliceDoc());
       setLoading(false);
     })().catch(e => { if (!gone) { setErr(String(e)); setLoading(false); } });
     return () => {
       gone = true;
-      // an edit waiting on auto save is written before the file goes
-      if (saveTimer.current && view.current && dirty.current) {
-        window.clearTimeout(saveTimer.current);
-        void apiSave(path, view.current.state.doc.toString());
+      if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+      // unsaved edits are kept for when the file opens again; with auto save
+      // on they are written now too, unless the file changed on disk meanwhile
+      const v = view.current;
+      if (v && dirty.current) {
+        const text = v.state.sliceDoc(), was = base.current;
+        drafts.set(path, { text, base: was });
+        if (autosaveRef.current) {
+          void chain.current.then(async () => {
+            const disk = await apiFile(path);
+            if (typeof disk.content !== "string" || disk.content !== was) return;
+            if (await apiSave(path, text) && drafts.get(path)?.text === text) drafts.delete(path);
+          });
+        }
       }
-      saveTimer.current = null;
       try { view.current?.destroy(); } catch { /* gone */ }
       view.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, isDark]);
+  }, [path]);
+
+  // The theme changes on the open editor, keeping what is typed in it.
+  useEffect(() => {
+    const v = view.current, c = comps.current;
+    if (!v || !c) return;
+    v.dispatch({ effects: c.theme.reconfigure(c.themeOf(isDark)) });
+  }, [isDark, loading]);
 
   // Settings change live.
   useEffect(() => {
@@ -222,23 +332,29 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     ] });
   }, [wrap, tab, loading]);
 
-  // Turning auto save on writes what is waiting.
-  useEffect(() => { if (autosave && dirty.current) void saveRef.current(); }, [autosave]);
+  // Turning auto save on writes what is waiting; turning it off drops a write
+  // still waiting to go, and the edit stays unsaved.
+  useEffect(() => {
+    if (!autosave) {
+      if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+      return;
+    }
+    if (dirty.current) void saveRef.current();
+  }, [autosave]);
 
   // Follow the file on disk while nothing here is unsaved.
   useEffect(() => {
     const id = window.setInterval(async () => {
       const v = view.current;
       if (!v || dirty.current) return;
+      const n = edits.current;
       const r = await apiFile(path);
       const now = view.current;
-      if (!now || now !== v || dirty.current || r.error || typeof r.content !== "string") return;
-      const cur = now.state.doc.toString();
-      if (r.content === cur) return;
-      remote.current = true;
-      const head = Math.min(now.state.selection.main.head, r.content.length);
-      now.dispatch({ changes: { from: 0, to: cur.length, insert: r.content }, selection: { anchor: head } });
-      remote.current = false;
+      // an edit or save since the read began makes what it read stale
+      if (!now || now !== v || dirty.current || n !== edits.current || r.error || typeof r.content !== "string") return;
+      base.current = r.content;
+      if (r.content === now.state.sliceDoc()) return;
+      replaceDoc(now, r.content);
     }, 2500);
     return () => window.clearInterval(id);
   }, [path]);
@@ -297,6 +413,17 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     <div ref={wrapRef} className="fx-code" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
       {loading && <div className="fx-code__loading" />}
       <div ref={host} className="fx-code__host" />
+      {note && !loading && (
+        <div className="fx-code__note" role="status">
+          <span>{note === "conflict" ? "Changed on disk since you opened it." : note === "failed" ? "Couldn’t save this file." : "Unsaved edits from before."}</span>
+          {note === "conflict" && <>
+            <button type="button" onClick={() => void reload()}>Reload</button>
+            <button type="button" onClick={() => void saveRef.current(true)}>Overwrite</button>
+          </>}
+          {note === "failed" && <button type="button" onClick={() => void saveRef.current()}>Retry</button>}
+          {note === "restored" && <button type="button" onClick={() => void reload()}>Discard</button>}
+        </div>
+      )}
       {hover && !loading && (
         <button type="button" className="fx-addref" style={{ top: hover.top + (hover.h - 18) / 2 }}
           title="Add to chat" aria-label={`Add line ${hover.line} to chat`} onMouseDown={e => e.preventDefault()} onClick={addRef}>

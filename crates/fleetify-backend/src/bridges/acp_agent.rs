@@ -774,6 +774,9 @@ pub struct AcpAgentBridge {
     pub model_name: Option<String>,
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// The agent's session id from the last turn, to resume it.
     pub resume_session_id: Option<String>,
     /// Staff orchestrator prompt or agent-template prompt (see
@@ -812,6 +815,7 @@ impl AcpAgentBridge {
             model_name,
             is_staff,
             agent_template,
+            no_mcp: false,
             resume_session_id: None,
             system_prompt: None,
             permission_handler: None,
@@ -1003,8 +1007,9 @@ impl AcpAgentBridge {
             .unwrap_or(Value::Null);
 
         // Fleet's MCP servers (user registry + built-ins). In a container
-        // the built-ins point at host paths that don't exist inside.
-        let mcp_servers = if in_container {
+        // the built-ins point at host paths that don't exist inside; a side
+        // question gets none.
+        let mcp_servers = if in_container || self.no_mcp {
             json!([])
         } else {
             let map = crate::services::mcp_dispatch::build_session_map(
@@ -1451,6 +1456,7 @@ impl AcpAgentBridge {
             model_name: self.model_name.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            no_mcp: self.no_mcp,
             resume_session_id: self.resume_session_id.clone(),
             system_prompt: self.system_prompt.clone(),
             permission_handler: self.permission_handler.clone(),

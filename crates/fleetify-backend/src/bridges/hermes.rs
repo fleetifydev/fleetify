@@ -311,6 +311,9 @@ pub struct HermesBridge {
     /// permission dialog (they only call read-only tools).
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// Prior Hermes ACP session id to resume via `session/load` instead of
     /// `session/new`. The chat router sets this from the persisted
     /// `session.claude_session_id` (which our `Init` event populated on the
@@ -347,6 +350,7 @@ impl HermesBridge {
             effort,
             is_staff,
             agent_template,
+            no_mcp: false,
             resume_session_id: None,
             system_prompt: None,
             permission_handler: None,
@@ -615,11 +619,15 @@ impl HermesBridge {
         // ACP. Hermes supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field Hermes requires on stdio entries.
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
+        let mcp_map = if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        };
         let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
         let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
 
@@ -890,6 +898,7 @@ impl HermesBridge {
             effort: self.effort.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            no_mcp: self.no_mcp,
             resume_session_id: self.resume_session_id.clone(),
             system_prompt: self.system_prompt.clone(),
             permission_handler: self.permission_handler.clone(),

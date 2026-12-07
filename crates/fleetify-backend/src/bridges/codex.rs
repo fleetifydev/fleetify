@@ -73,6 +73,9 @@ pub struct CodexBridge {
     /// Builtin template id (e.g. `"reverse_engineering"`) — opts the
     /// session into extra stdio MCPs like `fleet_reveng`.
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// The Staff Agent's orchestrator prompt (incl. any global FLEET.md
     /// rules) or a template's system prompt. Codex has no
     /// system-prompt flag, so when set we prepend it to the turn's input item
@@ -170,6 +173,7 @@ impl CodexBridge {
             sandbox: None,
             is_staff,
             agent_template,
+            no_mcp: false,
             system_prompt: None,
             permission_handler: None,
             question_asker: None,
@@ -259,11 +263,15 @@ impl CodexBridge {
         // The merged MCP map (user registry + fleet builtins). Logged so a
         // missing fleet_dispatch on a non-staff session is visible without
         // strace-ing the spawn.
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
+        let mcp_map = if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        };
         let launch = codex_launch(&self.effort, &mcp_map, in_container, &preflight.args);
         tracing::info!(
             target: "codex",
@@ -582,6 +590,7 @@ impl CodexBridge {
         let sandbox = self.sandbox.clone();
         let is_staff = self.is_staff;
         let agent_template = self.agent_template.clone();
+        let no_mcp = self.no_mcp;
         let system_prompt = self.system_prompt.clone();
         let state = self.state.clone();
         let permission_handler = self.permission_handler.clone();
@@ -596,6 +605,7 @@ impl CodexBridge {
                 sandbox,
                 is_staff,
                 agent_template,
+                no_mcp,
                 system_prompt,
                 aborted: Arc::new(AtomicBool::new(false)),
                 slash_advertised: Arc::new(AtomicBool::new(false)),

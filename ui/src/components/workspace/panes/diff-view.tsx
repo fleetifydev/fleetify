@@ -24,6 +24,7 @@ import {
   ArrowUpRight, ArrowRight, FileText, File as FileIcon, Globe, Code2, Image as ImageIcon, StickyNote, Check, X,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
+import { usePaneSessionId, useIsInPane } from "@/components/chat/pane-session-context";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { langFromPath, highlightLines } from "@/lib/shiki";
@@ -151,6 +152,9 @@ const VIEWED_KEY = "fleet:changes-viewed";
 export function DiffView() {
   const activeCwd = useActiveCwd();
   const openFile = useAppStore(s => s.openFile);
+  const paneAddView = useAppStore(s => s.paneAddWorkspaceView);
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
   const projectName = useAppStore(s => {
     const id = s.activeSessionId;
     const sess = id ? s.sessions.find(x => x.id === id) : undefined;
@@ -158,7 +162,8 @@ export function DiffView() {
     return p.replace(/\/+$/, "").split("/").pop() || "";
   });
 
-  const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null } | null>(null);
+  // `dirty`: the files with uncommitted edits, whose working copy isn't a branch diff's new side
+  const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null; dirty: Set<string> } | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [scope, setScopeState] = useState<DiffScope>(() => (localStorage.getItem(SCOPE_KEY) as DiffScope) || "auto");
@@ -181,12 +186,19 @@ export function DiffView() {
     return () => { off = true; };
   }, [activeCwd]);
 
+  // only the latest read lands: one for a comparison picked since is dropped
+  const gen = useRef(0);
   const refresh = useCallback(() => {
     if (!activeCwd) return;
+    const id = ++gen.current;
     setLoading(true); setErr("");
-    apiGitDiff(activeCwd, undefined, scope).then(r => {
+    Promise.all([apiGitDiff(activeCwd, undefined, scope), apiGit(activeCwd)]).then(([r, g]) => {
+      if (id !== gen.current) return;
       if (r.error) setErr(r.error);
-      else setDiff({ cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null });
+      else setDiff({
+        cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null,
+        dirty: new Set([...(g.staged ?? []), ...(g.modified ?? []), ...(g.untracked ?? [])]),
+      });
       setLoading(false);
     });
   }, [activeCwd, scope]);
@@ -218,7 +230,13 @@ export function DiffView() {
     return next;
   });
   const toggleFile = (f: string) => setCollapsed(prev => { const n = new Set(prev); if (n.has(f)) n.delete(f); else n.add(f); return n; });
-  const openInPane = (f: string) => { if (activeCwd) openFile(`${activeCwd.replace(/[\\/]+$/, "")}/${f}`); };
+  // in a split pane the file opens in that pane's Files; the main panel's open the global way
+  const openInPane = (f: string) => {
+    if (!activeCwd) return;
+    const p = `${activeCwd.replace(/[\\/]+$/, "")}/${f}`;
+    if (inPane && paneSid) { useAppStore.setState({ openFilePath: p }); paneAddView(paneSid, "files"); }
+    else openFile(p);
+  };
   const jumpTo = (f: string) => {
     setActiveFile(f);
     setCollapsed(prev => { const n = new Set(prev); n.delete(f); return n; });
@@ -299,6 +317,7 @@ export function DiffView() {
           {q && files.length > 0 && shown.length === 0 && <PaneEmpty icon={<Search size={18} />} title="No match" text={`Nothing in the changes reads “${q}”.`} />}
           {shown.map(f => (
             <FileSection key={f.file} file={f} cwd={activeCwd ?? ""} q={q}
+              diskIsNewSide={current?.scope !== "branch" || !current.dirty.has(f.file)}
               collapsed={collapsed.has(f.file)} viewed={isViewed(f.file)}
               onToggle={() => toggleFile(f.file)} onViewed={() => toggleViewed(f.file)} onOpen={() => openInPane(f.file)} />
           ))}
@@ -328,8 +347,10 @@ export function DiffView() {
 }
 
 /* ─── One file ─── */
-function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOpen }: {
+function FileSection({ file, cwd, q, diskIsNewSide, collapsed, viewed, onToggle, onViewed, onOpen }: {
   file: DiffFile; cwd: string; q: string; collapsed: boolean; viewed: boolean;
+  /** the file on disk is the diff's new side, so its unchanged lines can be read from it */
+  diskIsNewSide: boolean;
   onToggle: () => void; onViewed: () => void; onOpen: () => void;
 }) {
   const { dir, name } = splitPath(file.file);
@@ -355,22 +376,36 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
     return () => { off = true; };
   }, [sides, lang, isDark, collapsed, q]);
 
-  // the whole file, read when the user opens an unchanged stretch
+  // the whole file, read when the user opens an unchanged stretch; only while
+  // it still matches the diff's new side, and read again for a new diff
   const [full, setFull] = useState<{ lines: string[]; hl: string[] | null } | null>(null);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [tail, setTail] = useState(0);
+  const [stale, setStale] = useState(false);
+  const seen = useRef(file);
+  useEffect(() => {
+    if (seen.current === file) return;
+    seen.current = file;
+    setFull(null); setOpened(new Set()); setTail(0); setStale(false);
+  }, [file]);
+  const canExpand = diskIsNewSide && !stale;
   const needFull = useCallback(async () => {
-    if (full || file.status === "deleted") return full;
+    if (full || file.status === "deleted" || !diskIsNewSide) return full;
     const r = await apiFile(path);
     if (r.content == null) return null;
     const lines = r.content.split("\n");
+    // the diff's lines must sit where it says, or the file moved on since it was read
+    if (file.hunks.some(h => h.lines.some(l => l.kind !== "del" && l.newN != null && lines[l.newN - 1] !== l.text))) { setStale(true); return null; }
     const got = { lines, hl: null as string[] | null };
     setFull(got);
-    highlightLines(r.content, lang, isDark).then(h => setFull({ lines, hl: h }));
+    highlightLines(r.content, lang, isDark).then(h => setFull(f => (f?.lines === lines ? { lines, hl: h } : f)));
     return got;
-  }, [full, file.status, path, lang, isDark]);
-  const openGap = async (i: number) => { await needFull(); setOpened(prev => new Set(prev).add(i)); };
-  const showMore = async () => { await needFull(); setTail(t => t + 40); };
+  }, [full, file, diskIsNewSide, path, lang, isDark]);
+  const openGap = async (i: number) => { if (await needFull()) setOpened(prev => new Set(prev).add(i)); };
+  const showMore = async () => { if (await needFull()) setTail(t => t + 40); };
+  const noExpandWhy = !diskIsNewSide
+    ? "The file has uncommitted edits, so the branch's version of these lines can't be shown"
+    : "The file changed since these changes were read: refresh to show these lines";
 
   const hlFor = (() => {
     let ni = 0, oi = 0;
@@ -405,7 +440,7 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
       })}</>;
     }
     return (
-      <button type="button" className="cg-gap" onClick={() => void openGap(i)} title="Show these lines">
+      <button type="button" className="cg-gap" onClick={() => void openGap(i)} disabled={!canExpand} title={canExpand ? "Show these lines" : noExpandWhy}>
         <ChevronUp size={13} />
         <span className="cg-gap__count">{fmt(g.count)} unmodified {g.count === 1 ? "line" : "lines"}</span>
         {file.hunks[i]!.context && <span className="cg-gap__ctx pk-mono">{file.hunks[i]!.context}</span>}
@@ -460,7 +495,7 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
             const n = tailFrom + k;
             return <Line key={`t${n}`} kind="ctx" oldN={n + tailOffset} newN={n} text={full.lines[n - 1] ?? ""} html={full.hl?.[n - 1]} q={q} />;
           })}
-          {file.hunks.length > 0 && file.status !== "deleted" && file.status !== "added" && (tailLeft == null || tail < tailLeft) && (
+          {canExpand && file.hunks.length > 0 && file.status !== "deleted" && file.status !== "added" && (tailLeft == null || tail < tailLeft) && (
             <button type="button" className="cg-more" onClick={() => void showMore()}>
               <ChevronDown size={13} /> Show more lines
             </button>

@@ -924,7 +924,29 @@ pub async fn pr_ready_rest(folder: &Path, token: &str, pr_number: u64) -> Value 
         .send()
         .await;
     match res {
-        Ok(r) if r.status().is_success() => json!({ "ok": true }),
+        // GraphQL reports a failed mutation in the body of a 200.
+        Ok(r) if r.status().is_success() => {
+            let body = r.json::<Value>().await.unwrap_or(Value::Null);
+            if let Some(errs) = body
+                .get("errors")
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+            {
+                let msg = errs
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                return fail("GRAPHQL", &msg);
+            }
+            let is_draft = body
+                .pointer("/data/markPullRequestReadyForReview/pullRequest/isDraft")
+                .and_then(|v| v.as_bool());
+            if is_draft != Some(false) {
+                return fail("GRAPHQL", "the pull request is still a draft");
+            }
+            json!({ "ok": true })
+        }
         Ok(r) => fail("HTTP", &format!("graphql ready: {}", r.status())),
         Err(e) => fail("NET", &e.to_string()),
     }
