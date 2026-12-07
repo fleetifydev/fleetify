@@ -175,7 +175,7 @@ pub fn build_merged_map(
         // A server on a built-in provider that isn't connected (GitHub's,
         // installed before the user connects) would only fail: no session
         // gets it until its Connect.
-        if super::providers::knows(&cfg) && !super::providers::server_connected(&cfg) {
+        if super::providers::is_provider_server(&cfg) && !super::providers::server_connected(&cfg) {
             continue;
         }
         // A plugin's server whose name isn't [A-Za-z0-9_-]{1,64} is left out

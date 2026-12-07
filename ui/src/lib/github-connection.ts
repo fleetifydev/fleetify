@@ -7,7 +7,7 @@
  */
 import { apiFetch } from "./api";
 import { listCatalog } from "./plugin-api";
-import { usePluginStore } from "@/stores/plugin-store";
+import { installFor, usePluginStore } from "@/stores/plugin-store";
 
 const KEY_METHOD = "fleet:github-auth-method";
 const KEY_ENABLED = "fleet:settings:github-enabled";
@@ -41,30 +41,58 @@ export function syncGithubMethod(): Promise<void> {
 }
 
 let adding: Promise<void> | null = null;
+/** Why the last setup failed, kept here: the plugin page reloads (and its
+ *  setup button remounts) whenever the install list refreshes. */
+let setupError: string | null = null;
+
+export function githubSetupError(): string | null {
+  return setupError;
+}
+
+export function clearGithubSetupError(): void {
+  setupError = null;
+}
 
 /** Install the GitHub plugin from the official catalog when it's missing.
- *  Rejects when it can't (offline, not in the catalog yet). */
+ *  Rejects when it can't (offline, not in the catalog yet, another plugin
+ *  named github in its place). */
 export function ensureGithubPlugin(): Promise<void> {
-  adding ??= addOnce().finally(() => {
-    adding = null;
-  });
+  adding ??= addOnce()
+    .then(
+      () => {
+        setupError = null;
+      },
+      (e: unknown) => {
+        setupError = e instanceof Error ? e.message : String(e);
+        throw e;
+      },
+    )
+    .finally(() => {
+      adding = null;
+    });
   return adding;
 }
 
 async function addOnce(): Promise<void> {
   const store = usePluginStore.getState();
   await store.refreshInstalls();
-  if (usePluginStore.getState().installs.some((i) => i.plugin_name === "github")) return;
   const catalog = await listCatalog({ q: "github" });
+  const entry = catalog.find((c) => c.source_is_official && c.manifest.name === "github");
+  if (!entry) throw new Error("GitHub isn't in the official plugin catalog yet.");
+  const installs = usePluginStore.getState().installs;
+  // The official one, at any version: updates bring the rest.
+  if (installFor(installs, entry)) return;
+  // Another plugin by that name holds its place: say so instead of skipping.
+  if (installs.some((i) => i.plugin_name === "github")) {
+    throw new Error(
+      "Another plugin named github is installed. Remove it in Plugins → Installed so Fleetify can set up GitHub.",
+    );
+  }
   // Only the version that signs in with the app's GitHub sign-in: an older
   // catalog's GitHub plugin asks for a token the user would have to paste.
-  const entry = catalog.find(
-    (c) =>
-      c.source_is_official &&
-      c.manifest.name === "github" &&
-      (c.manifest.requires_secrets ?? []).length === 0,
-  );
-  if (!entry) throw new Error("GitHub isn't in the official plugin catalog yet.");
+  if ((entry.manifest.requires_secrets ?? []).length > 0) {
+    throw new Error("GitHub isn't in the official plugin catalog yet.");
+  }
   await store.install({
     source_id: entry.source_id,
     plugin_path: entry.path,

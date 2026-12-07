@@ -187,26 +187,25 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
     //    including those that need this version's server keys), then
     //    `marketplace.json` (the older name, which older versions read and
     //    other catalogs use). A `plugins.json` that isn't a catalog (some
-    //    repos have one for other reasons) falls through to the next.
-    let mut unreadable = None;
-    for name in ["plugins.json", "marketplace.json"] {
-        let url = gh_raw_url(repo_url, name)?;
-        let Some(raw) = http_get_json(&url).await? else {
-            continue;
-        };
-        match serde_json::from_value::<MarketplaceManifest>(raw) {
-            // Every field has a default, so any JSON object parses: a
-            // `plugins.json` without plugins isn't taken for a catalog.
-            Ok(mm) if mm.plugins.is_empty() && name == "plugins.json" => {}
-            Ok(mut mm) => {
+    //    repos have one for other reasons: not JSON, not a catalog, no
+    //    plugins) is passed over as if it weren't there.
+    let plugins_url = gh_raw_url(repo_url, "plugins.json")?;
+    if let Ok(Some(raw)) = http_get_json(&plugins_url).await {
+        if let Ok(mut mm) = serde_json::from_value::<MarketplaceManifest>(raw) {
+            // Every field has a default, so any JSON object parses: one
+            // without plugins isn't taken for a catalog.
+            if !mm.plugins.is_empty() {
                 fill_inline_manifests(repo_url, &mut mm).await;
                 return Ok(mm);
             }
-            Err(e) => unreadable = Some(anyhow!("{name} parse failed: {e}")),
         }
     }
-    if let Some(e) = unreadable {
-        return Err(e);
+    let url = gh_raw_url(repo_url, "marketplace.json")?;
+    if let Some(raw) = http_get_json(&url).await? {
+        let mut mm: MarketplaceManifest = serde_json::from_value(raw)
+            .map_err(|e| anyhow!("marketplace.json parse failed: {e}"))?;
+        fill_inline_manifests(repo_url, &mut mm).await;
+        return Ok(mm);
     }
     // 2. A Claude Code catalog: its plugins kept in the same repo.
     let claude_url = gh_raw_url(repo_url, ".claude-plugin/marketplace.json")?;

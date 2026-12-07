@@ -280,6 +280,23 @@ pub fn knows(cfg: &Value) -> bool {
     of(cfg).is_some() || github::names(cfg)
 }
 
+/// Whether the server `cfg` is a built-in provider's own: a remote server
+/// whose URL is a service the provider connects (an entry edited to stdio
+/// or another endpoint, which keeps a stale `auth`, isn't).
+pub fn is_provider_server(cfg: &Value) -> bool {
+    let remote = matches!(
+        cfg.get("type").and_then(Value::as_str),
+        Some("http" | "sse" | "ws")
+    );
+    remote
+        && (service_of(cfg).is_some()
+            || (github::names(cfg)
+                && cfg
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(github::serves)))
+}
+
 /// Whether the server `cfg` has a token from its built-in provider.
 pub fn server_connected(cfg: &Value) -> bool {
     if github::names(cfg) {

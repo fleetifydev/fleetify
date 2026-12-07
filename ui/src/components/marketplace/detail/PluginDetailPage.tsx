@@ -20,7 +20,7 @@ import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { SecretsEditor } from "./SecretsEditor";
 import { PluginConnections } from "./PluginConnections";
-import { ensureGithubPlugin } from "@/lib/github-connection";
+import { clearGithubSetupError, ensureGithubPlugin, githubSetupError } from "@/lib/github-connection";
 import { ChangelogBody } from "./ChangelogBody";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { computeUpdateInfo } from "@/lib/plugin-update";
@@ -60,6 +60,7 @@ function localDetailFromInstall(install: PluginInstall, plugin_path: string): Pl
 export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   const installs = usePluginStore(s => s.installs);
   const applyUpdate = usePluginStore(s => s.applyUpdate);
+  const sources = usePluginStore(s => s.sources);
   const [detail, setDetail] = useState<PluginDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -152,7 +153,12 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   const installed = installFor(installs, catalogFromDetail);
   const update = installed ? computeUpdateInfo(installed, catalogFromDetail) : null;
   // Built in (GitHub): Fleetify keeps it installed, so no Get or Uninstall.
-  const builtIn = isBuiltInPlugin(m.name, detail.source_is_official);
+  // The local fallback (offline detail) doesn't know the source is the
+  // official one; the recorded source does.
+  const officialSource =
+    detail.source_is_official ||
+    !!sources.find(s => s.id === (installed?.source_id ?? detail.source_id))?.is_official;
+  const builtIn = isBuiltInPlugin(m.name, officialSource);
 
   // Uninstall now opens a scope picker — choose to remove everything,
   // just the user-scope, or one specific project. Replaces the old
@@ -371,9 +377,12 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
 /** A built-in plugin Fleetify hasn't set up yet (it normally is, at launch):
  *  set it up now; once installed, its Connect takes this place. */
 function BuiltInSetup() {
-  const [error, setError] = useState<string | null>(null);
+  // A failure outlives this component, which remounts on every reload.
+  const [error, setError] = useState<string | null>(() => githubSetupError());
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    // A failure on show waits for Retry instead of starting over.
+    if (githubSetupError()) return;
     ensureGithubPlugin().then(
       () => {},
       (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
@@ -382,7 +391,14 @@ function BuiltInSetup() {
   if (error) {
     return (
       <>
-        <button onClick={() => { setError(null); setAttempt(n => n + 1); }} style={primaryBtn}>
+        <button
+          onClick={() => {
+            clearGithubSetupError();
+            setError(null);
+            setAttempt(n => n + 1);
+          }}
+          style={primaryBtn}
+        >
           Retry
         </button>
         <div role="alert" style={{ maxWidth: 260, fontSize: 11.5, color: "#f87171", textAlign: "right" }}>
