@@ -3790,7 +3790,7 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
   const inAppBar = useMemo(() => usesInAppTitleBar(), []);
   const ensureSession = useChatStore((s) => s.ensureSession);
   const setMessages = useChatStore((s) => s.setMessages);
-  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, cursorQuestion, cursorPlan, askQuestion } =
+  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, askQuestion } =
     useChatStore(selectSession(sessionId));
   const latestUserMsgRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -3890,7 +3890,7 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
     if (el && followRef.current) el.scrollTop = el.scrollHeight;
   }, [messages, streamingText, isStreaming]);
 
-  const prompt = readOnlyPromptText({ permissionRequest, cursorQuestion, cursorPlan, askQuestion });
+  const prompt = readOnlyPromptText({ permissionRequest, askQuestion });
   const title = session?.title || "Untitled session";
 
   return (
@@ -3981,10 +3981,8 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
 }
 
 /** The prompt a read-only session waits on, as plain text, or null. */
-function readOnlyPromptText({ permissionRequest, cursorQuestion, cursorPlan, askQuestion }: {
+function readOnlyPromptText({ permissionRequest, askQuestion }: {
   permissionRequest: import("@/stores/chat-store").PermissionRequest | null;
-  cursorQuestion: import("@/stores/chat-store").CursorQuestion | null;
-  cursorPlan: import("@/stores/chat-store").CursorPlan | null;
   askQuestion: import("@/stores/chat-store").AskQuestion | null;
 }): string | null {
   if (permissionRequest) {
@@ -3992,10 +3990,6 @@ function readOnlyPromptText({ permissionRequest, cursorQuestion, cursorPlan, ask
     return permissionRequest.command ? `${head}\n${permissionRequest.command}` : head;
   }
   if (askQuestion) return askQuestion.questions.map((q) => q.question).join("\n");
-  if (cursorQuestion) {
-    return [cursorQuestion.title, ...cursorQuestion.questions.map((q) => q.prompt)].filter(Boolean).join("\n");
-  }
-  if (cursorPlan) return [cursorPlan.name, cursorPlan.overview, cursorPlan.plan].filter(Boolean).join("\n\n");
   return null;
 }
 
