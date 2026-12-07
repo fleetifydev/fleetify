@@ -4036,7 +4036,10 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
             </div>
           )}
           {answerable && (
+            // Keyed by prompt: another prompt gets a card of its own, so a
+            // reason typed for one never goes with the next.
             <PermissionDialog
+              key={answerable.id}
               request={answerable}
               paneIdx={paneIdx}
               askDenyReason
