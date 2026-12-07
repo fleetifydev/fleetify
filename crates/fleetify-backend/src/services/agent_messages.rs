@@ -380,13 +380,22 @@ pub async fn agent_activity(
     .await
     .unwrap_or_default();
     let worktree = target.worktree_path.as_deref().filter(|p| !p.is_empty());
+    // Commit subjects are free text too, masked like the rest.
     let branch_changes = match worktree {
         Some(wt) => {
             crate::services::git::worktree::worktree_changes(&target.project_path, wt, CHANGES_MAX)
                 .await
         }
         None => None,
-    };
+    }
+    .map(|mut c| {
+        c.commits = c
+            .commits
+            .iter()
+            .map(|s| project_peers::mask_secrets(s))
+            .collect();
+        c
+    });
     Ok(serde_json::json!({
         "id": &target.id,
         "title": project_peers::mask_secrets(&target.title),

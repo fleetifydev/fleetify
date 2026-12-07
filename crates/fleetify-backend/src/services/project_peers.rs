@@ -469,7 +469,7 @@ pub fn mask_secrets(text: &str) -> String {
                 r#"${1}"***""#,
             ),
             (
-                r#"(?i)\b([a-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|credentials?)[a-z0-9_-]*\s*:\s*)[^\s"',}]{6,}"#,
+                r#"(?i)\b([a-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|credentials?)[a-z0-9_-]*\s*:\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',}]{6,})"#,
                 "${1}***",
             ),
             (r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}", "${1} ***"),

@@ -203,7 +203,8 @@ pub(super) async fn run_send_flow(
     // What the other agents of the project are doing goes first
     // (`services::project_peers`); it counts as heard once the agent has
     // the prompt.
-    let mut peers_note = if hidden_work {
+    // A slash command (Codex's `/review`) must reach the agent as typed.
+    let mut peers_note = if hidden_work || text.trim_start().starts_with('/') {
         None
     } else {
         crate::services::project_peers::turn_note(&st.auth.pool, &session).await
