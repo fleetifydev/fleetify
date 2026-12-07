@@ -130,6 +130,10 @@ export interface SubagentTask {
   /** Agent type (general-purpose / code-reviewer / custom name).
    *  Used for the "Agent" badge on the card. */
   taskType: string | null;
+  /** What kind of task the agent said it is (Claude Code: `local_bash`
+   *  for a command it left running, `local_agent`, `local_workflow`).
+   *  Null for tasks Fleetify mirrors itself (Fleet dispatch, history). */
+  kind?: string | null;
   /** Lifecycle status. "running" until TaskNotificationMessage lands. */
   status: "running" | "completed" | "failed" | "stopped";
   /** Wall-clock millis of TaskStartedMessage receipt — anchors the
@@ -498,8 +502,12 @@ interface ChatState {
       toolUseId: string | null;
       description: string;
       taskType: string | null;
+      kind?: string | null;
     },
   ) => void;
+  /** The turn ended: the tasks the agent itself reported (`kind` set)
+   *  that are still running were stopped with it (`-p` mode ends them). */
+  settleSubagents: (sessionId: string) => void;
   /** Update live metrics from a TaskProgressMessage. */
   updateSubagentProgress: (
     sessionId: string,
@@ -1150,12 +1158,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // Idempotent: if the task already exists (duplicate
         // TaskStartedMessage), preserve its accumulated state.
         if (s.subagentTasks[task.id]) return {};
+        // One tool call is one task: the agent's own event and the card
+        // read back from the message may name it with different ids.
+        if (task.toolUseId && Object.values(s.subagentTasks).some(t => t.toolUseId === task.toolUseId)) return {};
         const now = Date.now();
         const fresh: SubagentTask = {
           id: task.id,
           toolUseId: task.toolUseId,
           description: task.description,
           taskType: task.taskType,
+          kind: task.kind ?? null,
           status: "running",
           startedAt: now,
           endedAt: null,
@@ -1173,9 +1185,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
           subagentTasks: { ...s.subagentTasks, [task.id]: fresh },
           // Auto-focus this task if no other is selected yet. Lets
           // the Agent pane snap to the newest dispatch without the
-          // user clicking.
-          selectedSubagentTaskId: s.selectedSubagentTaskId ?? task.id,
+          // user clicking. A command the agent left running is not one
+          // the Agent pane can show.
+          selectedSubagentTaskId: s.selectedSubagentTaskId ?? (task.kind === "local_bash" ? null : task.id),
         };
+      }),
+    ),
+
+  settleSubagents: (sessionId) =>
+    set((state) =>
+      patch(state, sessionId, (s) => {
+        const now = Date.now();
+        let changed = false;
+        const next = { ...s.subagentTasks };
+        for (const t of Object.values(s.subagentTasks)) {
+          if (t.status !== "running" || !t.kind) continue;
+          changed = true;
+          next[t.id] = {
+            ...t, status: "stopped", endedAt: now,
+            durationMs: Math.max(t.durationMs, now - t.startedAt),
+            activeToolCalls: {}, streamingText: "", streamingThinking: "",
+          };
+        }
+        return changed ? { subagentTasks: next } : {};
       }),
     ),
 
@@ -1210,8 +1242,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             [taskId]: {
               ...cur,
               status,
-              summary,
-              endedAt: Date.now(),
+              summary: summary ?? cur.summary,
+              // a second end (the task's update, then its notice) keeps the first one's time
+              endedAt: cur.status === "running" ? Date.now() : (cur.endedAt ?? Date.now()),
               // Prefer the terminal usage; fall back to the last
               // progress snapshot if the notification omits it.
               totalTokens: usage?.totalTokens ?? cur.totalTokens,

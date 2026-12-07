@@ -5,6 +5,7 @@ import { SplashScreen } from "@/components/onboarding/splash-screen";
 import { WelcomeScreen } from "@/components/onboarding/welcome-screen";
 import { DashboardSyncNotice } from "@/components/onboarding/dashboard-sync-notice";
 import { OnboardingBackdrop } from "@/components/onboarding/onboarding-backdrop";
+import { EntryLockup } from "@/components/onboarding/entry-lockup";
 import { UpdateBannerSlotContext, UpdateReadyBanner } from "@/components/layout/update-ready-banner";
 import { useAppStore } from "@/stores/app-store";
 import { usePluginStore } from "@/stores/plugin-store";
@@ -125,6 +126,8 @@ export function App() {
     setBackdropExiting(screen === "main" && prevScreen !== "main" && !prefersReducedMotion());
   }
   const [introReveal, setIntroReveal] = useState(false);
+  // The way into the app at the end of onboarding, carried by the lockup.
+  const [entering, setEntering] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<string>("General");
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -383,6 +386,13 @@ export function App() {
     leaveWelcome(complete ? "main" : "onboarding-chat");
   }, [leaveWelcome]);
 
+  /** The chat has gone: into the main shell. */
+  const leaveChat = useCallback(() => {
+    setLeavingTo(null);
+    setIntroReveal(true);
+    setScreen("main");
+  }, []);
+
   const handleOnboardingDone = useCallback(() => {
     // Legacy origin-scoped marker — kept for back-compat with any reader.
     localStorage.setItem("fleet:setup-done", "1");
@@ -399,8 +409,16 @@ export function App() {
         /* best-effort */
       }
     })();
-    setIntroReveal(true);
-    setScreen("main");
+    // The chat goes out of view first (OnboardingChat `leaving`), then the
+    // window opens into the main shell (setWindowSize animates on macOS).
+    if (prefersReducedMotion()) {
+      setIntroReveal(true);
+      setScreen("main");
+    } else {
+      // Fleetify's lockup carries the way in (EntryLockup).
+      setEntering(true);
+      setLeavingTo("main");
+    }
   }, []);
 
   const beginDraft = useAppStore(s => s.beginDraft);
@@ -560,16 +578,28 @@ export function App() {
           {/* The chat mounts as the welcome screen starts to go, under it, so
               one comes into focus while the other goes out of it. */}
           {(screen === "onboarding-chat" || leavingTo === "onboarding-chat") && chatModule && (
-            <chatModule.OnboardingChat user={authedUser} onDone={handleOnboardingDone} />
+            <chatModule.OnboardingChat
+              user={authedUser}
+              onDone={handleOnboardingDone}
+              leaving={screen === "onboarding-chat" && leavingTo === "main"}
+              onLeft={leaveChat}
+            />
           )}
           {(screen === "onboarding-chat" || leavingTo === "onboarding-chat") && !chatModule && (
             // nothing of its own while the chat's code arrives: the backdrop shows through
             <Suspense fallback={null}>
-              <OnboardingChat user={authedUser} onDone={handleOnboardingDone} />
+              <OnboardingChat
+                user={authedUser}
+                onDone={handleOnboardingDone}
+                leaving={screen === "onboarding-chat" && leavingTo === "main"}
+                onLeft={leaveChat}
+              />
             </Suspense>
           )}
         </div>
       )}
+
+      {entering && <EntryLockup main={screen === "main"} onDone={() => setEntering(false)} />}
 
       {/* The dashboard sync question for an install that finished
           onboarding before onboarding asked it: the main screen is past

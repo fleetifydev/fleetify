@@ -26,6 +26,7 @@ pub mod providers;
 pub mod routing;
 pub mod runtime;
 pub mod sessions;
+pub mod side_question;
 pub mod ssh;
 pub mod usage;
 pub mod user;

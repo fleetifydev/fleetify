@@ -624,6 +624,16 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // Mirrors the onMergeRef pattern already used for the resolve-watcher.
   const doWorktreeNextRoundRef = useRef<(base: string) => void>(() => {});
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  // The session's details panel (session-details.tsx) has a Create PR button too: it asks this strip, which
+  // owns the flow (auth, preflight, the PR text), to run it.
+  const createPRRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      if ((e as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) void createPRRef.current?.();
+    };
+    window.addEventListener("fleet:create-pr", onAsk);
+    return () => window.removeEventListener("fleet:create-pr", onAsk);
+  }, [sessionId]);
   const createMenuRef = useRef<HTMLDivElement>(null);
   // Create PR pushes and opens a real PR, so a click only asks first: a
   // stray click used to publish one.
@@ -2022,6 +2032,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     }
     await executeCreatePR();
   };
+  createPRRef.current = submitCreatePR;
 
   // Action button — what we render at the right edge depends on PR state.
   // `showCreatePR` covers no-git, feature branches, and main+diff+no-remote

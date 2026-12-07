@@ -1,369 +1,548 @@
 /**
- * The Files pane: the active folder's tree with a filter; picking a file
- * opens it in the File pane.
+ * The Files pane, laid out like an IDE: the open file's editor and, beside
+ * it, the folder's tree. The bar carries the file's path, collapse all, the
+ * tree toggle and the settings menu. The tree marks what git sees changed
+ * (M, U), folders holding changes, and the open file; its filter finds files
+ * by name across the project, and "?" before a word searches inside files.
  */
-import { useState, useEffect, useRef, useContext } from "react";
-import { ChevronRight, RefreshCw, X, Search, FileCode, Folder } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  ChevronRight, ChevronLeft, Folder, Search, X, Check, FoldVertical, List, MoreHorizontal,
+  File as FileIcon, Code, StickyNote, FileImage, Eye, Code2,
+} from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
-import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
-import { PaneCloseContext } from "@/components/workspace/pane-close-context";
-import { MONO, SANS } from "@/components/workspace/typography";
-import { apiDir, entriesEqual, type FsEntry, sortEntries } from "./fs-api";
-import { TermActionBtn } from "./terminal-view";
+import { useFilesSettings, type TreePos } from "@/lib/files-settings";
+import { searchProjectFiles, type FileSearchEntry } from "@/lib/api/session-info";
+import { formatShortcut } from "@/lib/keyboard-shortcuts";
+import { apiDir, apiGit, apiGrep, entriesEqual, sortEntries, type FsEntry, type GrepHit } from "./fs-api";
+import { FilesEditor, type FilesEditorApi } from "./files-editor";
+import { MarkdownPreview } from "./markdown-preview";
+import { PaneEmpty } from "./pane-kit";
 
-/* ══════════════════════════════════════════════════════════
-   FilesView — project file tree.
-
-   Header mirrors TerminalView / DiffView (44px, picker + close
-   buttons on the right). Body is a lazy file-tree: each folder is
-   rendered collapsed by default and only fetches its children
-   when the user expands it. Filter input at the top narrows the
-   visible set by name (subset match — typing "ts" surfaces every
-   .ts file in expanded folders).
-
-   Rooted at the active session's worktree_path → project_path,
-   matching how Terminal / Diff resolve their cwd.
-   ══════════════════════════════════════════════════════════ */
-export function FilesView() {
-  const requestClose = useContext(PaneCloseContext);
-  const _paneSid_cwd = usePaneSessionId();
-  // Read BOTH paths so we can self-heal a broken worktree (effect
-  // below). Two separate selectors — combining them into one selector
-  // that returns a fresh object literal would re-fire on every
-  // unrelated store update and tank the panel's render perf.
-  const worktreePath = useAppStore(s => {
-    const id = _paneSid_cwd ?? s.activeSessionId;
-    if (!id) return undefined;
-    return s.sessions.find(x => x.id === id)?.worktree_path || undefined;
+/* ── where the pane is rooted: the session's worktree, else its folder ── */
+function useFilesRoot(): string | undefined {
+  const sidPane = usePaneSessionId();
+  const worktree = useAppStore(s => {
+    const id = sidPane ?? s.activeSessionId;
+    return id ? s.sessions.find(x => x.id === id)?.worktree_path || undefined : undefined;
   });
-  const projectPath = useAppStore(s => {
-    const id = _paneSid_cwd ?? s.activeSessionId;
-    if (!id) return undefined;
-    return s.sessions.find(x => x.id === id)?.project_path || undefined;
+  const project = useAppStore(s => {
+    const id = sidPane ?? s.activeSessionId;
+    return id ? s.sessions.find(x => x.id === id)?.project_path || undefined : undefined;
   });
-  const preferred = worktreePath || projectPath;
-  const [effectiveCwd, setEffectiveCwd] = useState<string | undefined>(preferred);
-
-  // Reset to preferred whenever the active session changes.
-  useEffect(() => { setEffectiveCwd(preferred); }, [preferred]);
-
-  // Self-heal: if the preferred root lists empty AND project_path is
-  // a different path, retry with project_path so the panel never
-  // surfaces "(empty)" on a session that demonstrably has files.
+  const preferred = worktree || project;
+  const [root, setRoot] = useState(preferred);
+  useEffect(() => { setRoot(preferred); }, [preferred]);
+  // a worktree that lists empty (removed under us) falls back to the project folder
   useEffect(() => {
-    if (!worktreePath || !projectPath || worktreePath === projectPath) return;
-    let cancelled = false;
-    apiDir(worktreePath).then(res => {
-      if (cancelled) return;
-      if (res.length === 0) setEffectiveCwd(projectPath);
-    });
-    return () => { cancelled = true; };
-  }, [worktreePath, projectPath]);
-
-  const activeCwd = effectiveCwd;
-
-  const [filter, setFilter] = useState("");
-  // Manual refresh — bumps the key passed to FileTreeNode which
-  // forces a fresh apiDir call. Saves the user from a stuck "Loading…"
-  // if a fetch races a drag-reorder or a network blip.
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  return (
-    <div style={{
-      display: "flex", flexDirection: "column",
-      height: "100%", minHeight: 0,
-      background: "var(--sidebar)",
-    }}>
-      {/* ── Header ── */}
-      <div style={{
-        height: 44, flexShrink: 0,
-        display: "flex", alignItems: "center",
-        padding: "0 8px 2px 8px",
-        gap: 4,
-      }}>
-        <span data-pane-handle="true" style={{
-          flex: 1, fontSize: 12.5, fontWeight: 600, color: "#e6e6e6",
-          letterSpacing: 0.1, cursor: "grab",
-        }}>Files</span>
-        <TermActionBtn title="Refresh" onClick={() => setRefreshKey(k => k + 1)}>
-          <RefreshCw size={13} />
-        </TermActionBtn>
-        <TermActionBtn title="Close files pane" onClick={() => requestClose?.("files")}>
-          <X size={13} />
-        </TermActionBtn>
-      </div>
-
-      {/* ── Filter input — full-width, focus-ringed, with a visible
-          shortcut hint. Uses the global focus class so the same
-          purple ring used by the PR dialog inputs lights up here
-          for visual consistency. */}
-      <div style={{
-        flexShrink: 0,
-        padding: "0 10px 10px",
-      }}>
-        <FilterInput value={filter} onChange={setFilter} />
-      </div>
-
-      {/* ── Tree body ── */}
-      <div className="scroll-subtle" style={{
-        flex: 1, minHeight: 0, overflowY: "auto",
-        padding: "0 4px 8px",
-      }}>
-        {!activeCwd ? (
-          <div style={{
-            display: "flex", flexDirection: "column",
-            alignItems: "center", justifyContent: "center",
-            gap: 8, padding: "60px 20px",
-            color: "#9a9a9a",
-          }}>
-            <Folder size={20} color="#5a5a5a" />
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#c8c8c8", fontFamily: SANS }}>
-              No active project
-            </span>
-            <span style={{ fontSize: 11.5, color: "#7a7a7a", fontFamily: SANS, textAlign: "center" }}>
-              Open a session to browse its files.
-            </span>
-          </div>
-        ) : (
-          <FileTreeNode path={activeCwd} depth={0} filter={filter} refreshKey={refreshKey} />
-        )}
-      </div>
-    </div>
-  );
+    if (!worktree || !project || worktree === project) return;
+    let off = false;
+    apiDir(worktree).then(r => { if (!off && r.length === 0) setRoot(project); });
+    return () => { off = true; };
+  }, [worktree, project]);
+  return root?.replace(/[\\/]+$/, "");
 }
 
-/* Search input shared by FilesView (and reusable for any future
-   pane that needs a filter). Focus state lifts the ring color to
-   the project's purple accent so it reads as "active". The ⌘F-style
-   keyboard hint quietly tucks into the right edge — present until
-   the user types, then replaced by the clear-button. */
-function FilterInput({
-  value, onChange,
-}: { value: string; onChange: (v: string) => void }) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <div style={{
-      display: "flex", alignItems: "center", gap: 6,
-      padding: "4px 8px",
-      background: focused ? "var(--c-srf)" : "var(--c-srf2)",
-      border: focused
-        ? "1px solid var(--c-brd2)"
-        : "1px solid var(--c-brd)",
-      borderRadius: 6,
-      transition: "background 0.12s, border-color 0.12s",
-    }}>
-      <Search size={11} color={focused ? "var(--c-fg)" : "var(--c-dim)"} style={{ flexShrink: 0 }} />
-      <input
-        value={value}
-        onChange={e => onChange(e.target.value)}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        placeholder="Filter files… (?text to search contents)"
-        spellCheck={false}
-        style={{
-          flex: 1, minWidth: 0,
-          background: "transparent", border: "none", outline: "none",
-          color: "#d4d4d4", fontSize: 11.5, fontFamily: SANS,
-          fontWeight: 400,
-        }}
-      />
-      {value ? (
-        <button
-          onClick={() => onChange("")}
-          title="Clear"
-          style={{
-            display: "inline-flex", alignItems: "center", justifyContent: "center",
-            width: 16, height: 16, borderRadius: 4,
-            background: "rgba(255,255,255,0.06)",
-            border: "none", outline: "none",
-            color: "#9a9a9a", cursor: "pointer",
-            transition: "color 0.1s, background 0.1s",
-            flexShrink: 0,
-          }}
-          onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.12)"; e.currentTarget.style.color = "#e6e6e6"; }}
-          onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.06)"; e.currentTarget.style.color = "#9a9a9a"; }}
-        >
-          <X size={10} />
+/* ── git marks: M / U per file, and the folders that hold them ── */
+type Mark = "M" | "U";
+interface GitMarks { files: Map<string, Mark>; dirs: Map<string, Mark>; untrackedDirs: string[] }
+const NO_MARKS: GitMarks = { files: new Map(), dirs: new Map(), untrackedDirs: [] };
+
+function useGitMarks(root: string | undefined): GitMarks {
+  const [marks, setMarks] = useState<GitMarks>(NO_MARKS);
+  const last = useRef("");
+  useEffect(() => {
+    if (!root) { setMarks(NO_MARKS); return; }
+    let off = false;
+    const pull = () => apiGit(root).then(g => {
+      if (off) return;
+      const files = new Map<string, Mark>(), dirs = new Map<string, Mark>(), untrackedDirs: string[] = [];
+      const put = (raw: string, m: Mark) => {
+        const isDir = raw.endsWith("/");
+        const rel = isDir ? raw.slice(0, -1) : raw;
+        if (isDir) untrackedDirs.push(rel); else files.set(rel, m);
+        const parts = rel.split("/");
+        // every folder above it (and an untracked folder itself) holds a change
+        for (let i = 1; i <= parts.length - (isDir ? 0 : 1); i++) {
+          const d = parts.slice(0, i).join("/");
+          if (m === "M" || dirs.get(d) !== "M") dirs.set(d, m);
+        }
+      };
+      for (const f of g.untracked ?? []) put(f, "U");
+      for (const f of g.staged ?? []) put(f, "M");
+      for (const f of g.modified ?? []) put(f, "M");
+      const sig = JSON.stringify([[...files], [...dirs], untrackedDirs]);
+      if (sig !== last.current) { last.current = sig; setMarks({ files, dirs, untrackedDirs }); }
+    });
+    void pull();
+    const id = window.setInterval(pull, 4000);
+    return () => { off = true; window.clearInterval(id); };
+  }, [root]);
+  return marks;
+}
+
+const relOf = (root: string | undefined, p: string) => (root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p);
+const CODE = /^(m?[jt]sx?|cjs|mts|rs|py|go|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|sh|zsh|bash|toml|ya?ml|json5?|jsonc|xml|html?|css|scss|sass|less|vue|svelte|sql|graphql|gql|lua|dart|ex|exs|zig|nix|gradle)$/;
+function FileGlyph({ name }: { name: string }) {
+  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  if (/^(md|mdx|markdown|txt|rst)$/.test(ext)) return <StickyNote size={14} strokeWidth={1.6} />;
+  if (/^(png|jpe?g|gif|webp|svg|ico|icns|avif|bmp)$/.test(ext)) return <FileImage size={14} strokeWidth={1.6} />;
+  if (CODE.test(ext)) return <Code size={14} strokeWidth={1.75} />;
+  return <FileIcon size={14} strokeWidth={1.6} />;
+}
+
+/* ── the tree's shared state ── */
+interface TreeCtxT {
+  root: string;
+  open: Set<string>;
+  toggle: (p: string) => void;
+  marks: GitMarks;
+  active: string | null;
+  openFile: (p: string) => void;
+  menu: (e: React.MouseEvent, entry: FsEntry) => void;
+}
+const TreeCtx = createContext<TreeCtxT | null>(null);
+const ROW_INDENT = 12;
+
+/* ── a small menu with pages, under a button or at the pointer ── */
+type MenuItem =
+  | { label: string; run?: () => void; on?: boolean; note?: string; keys?: string; disabled?: boolean; page?: MenuItem[] }
+  | "sep";
+function FloatMenu({ at, items, onClose, width = 250 }: { at: { top: number; left?: number; right?: number }; items: MenuItem[]; onClose: () => void; width?: number }) {
+  const [stack, setStack] = useState<{ title: string; items: MenuItem[] }[]>([]);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) onClose(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); if (stack.length) setStack(s => s.slice(0, -1)); else onClose(); } };
+    document.addEventListener("mousedown", down, true);
+    document.addEventListener("keydown", esc, true);
+    return () => { document.removeEventListener("mousedown", down, true); document.removeEventListener("keydown", esc, true); };
+  }, [onClose, stack.length]);
+  const page = stack[stack.length - 1];
+  const list = page ? page.items : items;
+  const top = Math.min(at.top, window.innerHeight - 40);
+  const left = at.left !== undefined ? Math.min(at.left, window.innerWidth - width - 8) : undefined;
+  return createPortal(
+    <div ref={box} role="menu" className="ctx-menu chat-panel-menu fx-menu" style={{ top, left, right: at.right, width }} onClick={e => e.stopPropagation()}>
+      {page && (
+        <button type="button" className="ctx-row fx-menu__back" onClick={() => setStack(s => s.slice(0, -1))}>
+          <ChevronLeft size={14} /><span className="ctx-row__label">{page.title}</span>
         </button>
-      ) : (
-        <span style={{
-          fontSize: 10, color: "#5a5a5a",
-          fontFamily: MONO, padding: "1px 5px",
-          border: "1px solid var(--c-brd)", borderRadius: 3,
-          flexShrink: 0,
-        }}>{formatShortcut(["Mod", "F"])}</span>
       )}
-    </div>
+      {page && <div className="ctx-sep" role="separator" />}
+      {list.map((it, i) => it === "sep"
+        ? <div key={`s${i}`} className="ctx-sep" role="separator" />
+        : (
+          <button key={it.label} type="button" role="menuitem" className="ctx-row" disabled={it.disabled}
+            onClick={() => { if (it.page) { const sub = it.page; setStack(s => [...s, { title: it.label, items: sub }]); return; } onClose(); it.run?.(); }}>
+            <span className="ctx-row__label">{it.label}</span>
+            {it.on && <Check size={15} className="fx-menu__tick" />}
+            {it.note && <span className="ctx-row__note">{it.note}</span>}
+            {it.keys && <span className="fx-menu__keys">{it.keys}</span>}
+            {it.page && <ChevronRight size={14} className="fx-menu__chev" />}
+          </button>
+        ))}
+    </div>,
+    document.body,
   );
 }
 
-/* Lazy tree node — fetches children only when first opened. The
-   root node mounts open=true so the project's top level is visible
-   at first paint. Cache lives on the node's local state, so when
-   the user collapses + reopens a folder we re-render without
-   re-fetching, but a full pane unmount drops the cache (matching
-   the user's expectation of a fresh tree on reopen). */
-function FileTreeNode({
-  path, depth, filter, refreshKey,
-}: {
-  path: string;
-  depth: number;
-  filter: string;
-  refreshKey?: number;
-}) {
-  const [entries, setEntries] = useState<FsEntry[] | null>(null);
-  const [loading, setLoading] = useState(true);
+/* ══════════════════════════════════════════════════════════ */
+export function FilesView() {
+  const root = useFilesRoot();
+  const path = useAppStore(s => s.openFilePath);
+  const openFileStore = useAppStore(s => s.openFile);
+  const settings = useFilesSettings();
+  const marks = useGitMarks(root);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const [filter, setFilter] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [jump, setJump] = useState<{ line: number; n: number } | null>(null);
+  const [md, setMd] = useState<{ on: boolean; src: string }>({ on: false, src: "" });
+  const [menuAt, setMenuAt] = useState<{ top: number; right: number } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ at: { top: number; left: number }; entry: FsEntry } | null>(null);
+  const [width, setWidth] = useState(0);
+  const pane = useRef<HTMLDivElement>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const editor = useRef<FilesEditorApi>(null);
+  const inRoot = !!(path && root && path.startsWith(root + "/"));
+  const ext = path ? (path.split(".").pop() ?? "").toLowerCase() : "";
+  const isMd = ext === "md" || ext === "mdx" || ext === "markdown";
 
-  // Fetch via a request-id ref so out-of-order responses can't
-  // overwrite a newer one. Earlier we used a `cancelled` boolean +
-  // strict-mode double-mount + drag re-renders sometimes left the
-  // tree stuck on "Loading…" because the pre-cleanup fetch came
-  // back AFTER cleanup had cancelled it but BEFORE the next mount
-  // had a chance to run a fresh fetch. The ref-based version always
-  // accepts the LATEST request and ignores stale ones.
-  const reqIdRef = useRef(0);
-  // First load + manual refresh — trigger the loading spinner.
   useEffect(() => {
-    const myId = ++reqIdRef.current;
-    setLoading(true);
-    apiDir(path).then(res => {
-      if (myId !== reqIdRef.current) return;
-      const sorted = sortEntries(res);
-      setEntries(sorted);
-      setLoading(false);
+    const el = pane.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setWidth(e?.contentRect.width ?? 0));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // A file opened from anywhere (the chat, Changes) shows in the tree: its folders open.
+  useEffect(() => {
+    if (!path || !root || !path.startsWith(root + "/")) return;
+    const parts = path.slice(root.length + 1).split("/").slice(0, -1);
+    if (!parts.length) return;
+    setOpen(prev => {
+      const next = new Set(prev);
+      let cur = root, changed = false;
+      for (const p of parts) { cur = `${cur}/${p}`; if (!next.has(cur)) { next.add(cur); changed = true; } }
+      return changed ? next : prev;
     });
-  }, [path, refreshKey]);
-
-  // ── Background poll ──
-  // Only open folders are mounted (collapsed folders unmount their
-  // children), so each visible level polls itself every 4 s and we
-  // never poll branches the user can't see. Diff-then-set keeps
-  // unchanged trees from triggering re-renders / Loading flickers.
+  }, [path, root]);
+  // …and scrolls into view once drawn
   useEffect(() => {
-    const id = window.setInterval(() => {
-      const myId = ++reqIdRef.current;
-      apiDir(path).then(res => {
-        if (myId !== reqIdRef.current) return;
-        const sorted = sortEntries(res);
-        setEntries(prev => entriesEqual(prev, sorted) ? prev : sorted);
-      });
-    }, 4_000);
-    return () => window.clearInterval(id);
+    if (!path) return;
+    const t = window.setTimeout(() => {
+      pane.current?.querySelector<HTMLElement>(`.fx-row[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" });
+    }, 160);
+    return () => window.clearTimeout(t);
   }, [path]);
 
-  const lowerFilter = filter.toLowerCase();
-  const matchesFilter = (name: string) =>
-    !lowerFilter || name.toLowerCase().includes(lowerFilter);
+  // markdown opens as its page; the page reads what the editor holds, saved or not
+  useEffect(() => { setMd({ on: isMd, src: "" }); }, [path, isMd]);
+  useEffect(() => {
+    if (!md.on || !path) return;
+    let n = 0;
+    const id = window.setInterval(() => {
+      const t = editor.current?.text() ?? "";
+      if (t || ++n > 20) { window.clearInterval(id); setMd(m => (m.src === t ? m : { ...m, src: t })); }
+    }, 60);
+    return () => window.clearInterval(id);
+  }, [md.on, path]);
 
-  const visible = entries?.filter(e => {
-    if (!lowerFilter) return true;
-    if (e.type === "folder") return true; // always show folders so user can drill
-    return matchesFilter(e.name);
-  }) ?? null;
+  const toggle = useCallback((p: string) => setOpen(prev => {
+    const next = new Set(prev);
+    if (next.has(p)) next.delete(p); else next.add(p);
+    return next;
+  }), []);
+  const openFile = useCallback((p: string, line?: number) => {
+    openFileStore(p);
+    if (line) { setMd(m => ({ ...m, on: false })); setJump({ line, n: Date.now() }); }
+  }, [openFileStore]);
 
-  return (
-    <>
-      {(visible ?? []).map(e => (
-        e.type === "folder"
-          ? <FolderRow key={e.path} entry={e} depth={depth} filter={filter} />
-          : <FileRow key={e.path} entry={e} depth={depth} dim={!matchesFilter(e.name)} />
-      ))}
-      {loading && (
-        <div style={{
-          padding: `2px 6px 2px ${depth * 12 + 24}px`,
-          fontSize: 11, color: "#7a7a7a", fontFamily: SANS,
-        }}>Loading…</div>
-      )}
-      {!loading && entries !== null && entries.length === 0 && (
-        <div style={{
-          padding: `2px 6px 2px ${depth * 12 + 24}px`,
-          fontSize: 11, color: "#7a7a7a", fontFamily: SANS, fontStyle: "italic",
-        }}>(empty)</div>
-      )}
-    </>
-  );
-}
+  const copy = (t: string) => { void navigator.clipboard?.writeText(t).catch(() => {}); };
+  const reveal = (p: string) => { void window.electronAPI?.showItemInFolder?.(p).catch(() => {}); };
+  const focusFilter = () => {
+    if (!settings.tree) settings.set({ tree: true });
+    requestAnimationFrame(() => { filterRef.current?.focus(); filterRef.current?.select(); });
+  };
 
-function FolderRow({ entry, depth, filter }: {
-  entry: FsEntry; depth: number; filter: string;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <div
-        onClick={() => setOpen(o => !o)}
-        title={entry.path}
-        style={{
-          display: "flex", alignItems: "center", gap: 6,
-          padding: "3px 8px",
-          paddingLeft: depth * 14 + 8,
-          height: 24,
-          cursor: "pointer",
-          fontSize: 12.5, fontFamily: SANS, fontWeight: 400,
-          color: "#d8d8d8",
-          borderRadius: 5,
-          userSelect: "none",
-        }}
-        onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,0.05)"; }}
-        onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = "transparent"; }}
-      >
-        {/* Reference matches the Cursor / minimal-tree look the user
-            pinned: just a chevron, no folder icon. The chevron's
-            rotation is the only visual marker for collapsed/open. */}
-        <ChevronRight
-          size={11}
-          color="#8D8D8D"
-          style={{
-            transform: open ? "rotate(90deg)" : "rotate(0deg)",
-            transition: "transform 0.14s",
-            flexShrink: 0,
-          }}
-        />
-        <span style={{
-          flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>{entry.name}</span>
+  const onKey = (e: React.KeyboardEvent) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.shiftKey && !e.altKey && (e.key === "p" || e.key === "P")) { e.preventDefault(); e.stopPropagation(); focusFilter(); }
+  };
+
+  // "Automatic" puts the tree on the right, and over the editor when the pane is too narrow for both
+  const side: "left" | "right" = settings.pos === "left" ? "left" : "right";
+  const overlay = settings.pos === "auto" && !!path && width > 0 && width < 480;
+  const treeW = overlay ? Math.min(280, width - 40) : Math.min(settings.treeWidth, Math.max(180, width - 280));
+
+  const startResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX, w0 = treeW;
+    const move = (ev: PointerEvent) => {
+      const d = side === "right" ? x0 - ev.clientX : ev.clientX - x0;
+      settings.set({ treeWidth: Math.round(Math.max(160, Math.min(520, w0 + d))) });
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); document.body.style.cursor = ""; };
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const crumbs = path ? relOf(root, path).split("/") : [];
+  const posLabel: Record<TreePos, string> = { auto: "Automatic", left: "Left", right: "Right" };
+  const menuItems: MenuItem[] = [
+    { label: "Go to file or search", keys: formatShortcut(["Mod", "P"]), run: focusFilter },
+    "sep",
+    { label: "Show file tree", on: settings.tree, run: () => settings.set({ tree: !settings.tree }) },
+    { label: "File tree position", note: posLabel[settings.pos], page: (["auto", "left", "right"] as TreePos[]).map(p => ({ label: posLabel[p], on: settings.pos === p, run: () => settings.set({ pos: p, tree: true }) })) },
+    "sep",
+    { label: "Collapse all folders", disabled: open.size === 0, run: () => setOpen(new Set()) },
+    "sep",
+    { label: "Word wrap", on: settings.wrap, run: () => settings.set({ wrap: !settings.wrap }) },
+    { label: "Auto save", on: settings.autosave, run: () => settings.set({ autosave: !settings.autosave }) },
+    { label: "Tab size", note: String(settings.tab), page: [2, 4, 8].map(n => ({ label: `${n} spaces`, on: settings.tab === n, run: () => settings.set({ tab: n }) })) },
+    { label: "More settings", page: [
+      { label: "Save now", keys: formatShortcut(["Mod", "S"]), disabled: !path || !dirty, run: () => editor.current?.save() },
+      { label: "Find in file", keys: formatShortcut(["Mod", "F"]), disabled: !path || md.on, run: () => editor.current?.find() },
+      "sep",
+      { label: "Copy path", disabled: !path, run: () => path && copy(path) },
+      { label: "Copy relative path", disabled: !path, run: () => path && copy(relOf(root, path)) },
+      { label: "Reveal in Finder", disabled: !path && !root, run: () => reveal(path ?? root!) },
+      "sep",
+      { label: "Close file", disabled: !path, run: () => useAppStore.setState({ openFilePath: null }) },
+    ] },
+  ];
+
+  const tree = root && (
+    <aside className={`fx-tree${overlay ? " is-over" : ""}`} style={{ width: treeW }} aria-label="Files">
+      <div className="fx-filter">
+        <Search size={14} className="fx-filter__icon" />
+        <input ref={filterRef} className="fx-filter__input" value={filter} spellCheck={false}
+          placeholder="Filter, or ? to search" aria-label="Filter files, or ? and a word to search inside them"
+          onChange={e => setFilter(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === "Escape") { if (filter) { e.stopPropagation(); setFilter(""); } else filterRef.current?.blur(); }
+            if (e.key === "ArrowDown") { e.preventDefault(); pane.current?.querySelector<HTMLElement>(".fx-tree__list .fx-row")?.focus(); }
+          }} />
+        {filter && <button type="button" className="fx-filter__x" title="Clear" aria-label="Clear filter" onClick={() => setFilter("")}><X size={12} /></button>}
       </div>
-      {open && <FileTreeNode path={entry.path} depth={depth + 1} filter={filter} />}
-    </>
+      <div className="fx-tree__list scroll-subtle" role="tree" onKeyDown={treeKeys}>
+        {filter.trim()
+          ? filter.trimStart().startsWith("?")
+            ? <GrepResults root={root} q={filter.trimStart().slice(1).trim()} onOpen={openFile} />
+            : <NameResults root={root} q={filter.trim()} marks={marks} active={path} onOpen={p => openFile(p)} />
+          : (
+            <TreeCtx.Provider value={{ root, open, toggle, marks, active: path, openFile: p => openFile(p), menu: (e, entry) => { e.preventDefault(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry }); } }}>
+              <Dir path={root} depth={0} />
+            </TreeCtx.Provider>
+          )}
+      </div>
+    </aside>
   );
-}
 
-function FileRow({ entry, depth, dim }: {
-  entry: FsEntry; depth: number; dim?: boolean;
-}) {
-  const openFile = useAppStore(s => s.openFile);
-  const openFilePath = useAppStore(s => s.openFilePath);
-  const active = openFilePath === entry.path;
-  // Each file gets a small `</>` code icon — the only visual icon
-  // in the tree, picked to match the Cursor reference exactly.
-  // Folder rows don't carry an icon (just a chevron) so files read
-  // as the "leaf nodes" without ambiguity.
   return (
-    <div
-      title={entry.path}
-      onClick={() => openFile(entry.path)}
-      style={{
-        display: "flex", alignItems: "center", gap: 6,
-        padding: "3px 8px",
-        paddingLeft: depth * 14 + 25,
-        height: 24,
-        cursor: "pointer",
-        fontSize: 12.5, fontFamily: SANS,
-        color: dim ? "#5a5a5a" : (active ? "#ffffff" : "#bdbdbd"),
-        background: active ? "rgba(255,255,255,0.06)" : "transparent",
-        opacity: dim ? 0.5 : 1,
-        borderRadius: 5,
-        userSelect: "none",
-        fontWeight: 400,
-      }}
-      onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,0.05)"; }}
-      onMouseLeave={e => { if (!active) (e.currentTarget as HTMLElement).style.background = "transparent"; }}
-    >
-      <FileCode size={12} color={active ? "#c0c0c0" : "#7a7a7a"} style={{ flexShrink: 0 }} />
-      <span style={{
-        flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-      }}>{entry.name}</span>
+    <div ref={pane} className="pk-cf-pane fx" onKeyDownCapture={onKey}>
+      <div className="fx-bar">
+        <div className="fx-crumbs" title={path ?? undefined}>
+          {crumbs.map((c, i) => {
+            const last = i === crumbs.length - 1;
+            const dirPath = root ? `${root}/${crumbs.slice(0, i + 1).join("/")}` : "";
+            return (
+              <span key={i} className={`fx-crumbs__seg${last ? " is-last" : ""}`}>
+                {last
+                  ? <span className="fx-crumbs__file">{c}</span>
+                  : <button type="button" className="fx-crumbs__dir" disabled={!inRoot} title="Show in the tree"
+                      onClick={() => { setOpen(prev => new Set(prev).add(dirPath)); if (!settings.tree) settings.set({ tree: true }); }}>{c}</button>}
+                {!last && <span className="fx-crumbs__sep">/</span>}
+              </span>
+            );
+          })}
+          {path && dirty && <span className="fx-dot" title="Unsaved changes" aria-label="Unsaved changes" />}
+        </div>
+        <div className="fx-bar__actions">
+          {path && isMd && (
+            <button type="button" className="pk-btn" title={md.on ? "Edit source" : "Show the page"} aria-label={md.on ? "Edit source" : "Show the page"}
+              onClick={() => setMd(m => ({ on: !m.on, src: editor.current?.text() ?? m.src }))}>
+              {md.on ? <Code2 size={15} strokeWidth={1.75} /> : <Eye size={15} strokeWidth={1.75} />}
+            </button>
+          )}
+          <button type="button" className="pk-btn" title="Collapse all folders" aria-label="Collapse all folders" disabled={open.size === 0 || !settings.tree}
+            onClick={() => setOpen(new Set())}>
+            <FoldVertical size={15} strokeWidth={1.75} />
+          </button>
+          <button type="button" className={`pk-btn${settings.tree ? " is-on" : ""}`} title={settings.tree ? "Hide file tree" : "Show file tree"} aria-label={settings.tree ? "Hide file tree" : "Show file tree"} aria-pressed={settings.tree}
+            onClick={() => settings.set({ tree: !settings.tree })}>
+            <List size={15} strokeWidth={1.75} />
+          </button>
+          <button type="button" className={`pk-btn${menuAt ? " is-on" : ""}`} title="More" aria-label="More" aria-haspopup="menu"
+            onClick={e => { if (menuAt) { setMenuAt(null); return; } const r = e.currentTarget.getBoundingClientRect(); setMenuAt({ top: r.bottom + 6, right: window.innerWidth - r.right }); }}>
+            <MoreHorizontal size={15} strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+
+      {!root ? (
+        <PaneEmpty icon={<Folder size={18} />} title="No folder" text="Open a session to browse its files." />
+      ) : (
+        <div className={`fx-body is-${side}`}>
+          <div className="fx-editor">
+            {path ? (
+              <>
+                <FilesEditor key={path} ref={editor} path={path} root={root} jump={jump} onDirty={setDirty} />
+                {isMd && md.on && <div className="fx-md scroll-subtle"><MarkdownPreview source={md.src} /></div>}
+              </>
+            ) : (
+              <div className="fx-empty">
+                <Folder size={22} strokeWidth={1.5} className="fx-empty__icon" />
+                <div className="fx-empty__title">Open files appear here</div>
+                <div className="fx-empty__text">Pick a file in the tree, or click a file path in the conversation.</div>
+              </div>
+            )}
+          </div>
+          {settings.tree && !overlay && <div className="fx-split" onPointerDown={startResize} role="separator" aria-orientation="vertical" aria-label="Resize file tree" />}
+          {settings.tree && tree}
+        </div>
+      )}
+
+      {menuAt && <FloatMenu at={menuAt} items={menuItems} onClose={() => setMenuAt(null)} />}
+      {rowMenu && root && (
+        <FloatMenu at={rowMenu.at} width={220} onClose={() => setRowMenu(null)} items={[
+          rowMenu.entry.type === "file"
+            ? { label: "Open", run: () => openFile(rowMenu.entry.path) }
+            : { label: open.has(rowMenu.entry.path) ? "Collapse" : "Expand", run: () => toggle(rowMenu.entry.path) },
+          "sep",
+          { label: "Copy path", run: () => copy(rowMenu.entry.path) },
+          { label: "Copy relative path", run: () => copy(relOf(root, rowMenu.entry.path)) },
+          { label: "Reveal in Finder", run: () => reveal(rowMenu.entry.path) },
+        ]} />
+      )}
     </div>
   );
+}
+
+/* Arrow keys walk the rows; → opens a folder, ← closes it or goes up. */
+function treeKeys(e: React.KeyboardEvent<HTMLDivElement>) {
+  if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  const rows = [...e.currentTarget.querySelectorAll<HTMLElement>(".fx-row")];
+  const i = rows.indexOf(document.activeElement as HTMLElement);
+  if (i < 0) return;
+  e.preventDefault();
+  const row = rows[i]!;
+  const expanded = row.getAttribute("aria-expanded");
+  if (e.key === "ArrowDown") rows[i + 1]?.focus();
+  else if (e.key === "ArrowUp") rows[i - 1]?.focus();
+  else if (e.key === "Home") rows[0]?.focus();
+  else if (e.key === "End") rows[rows.length - 1]?.focus();
+  else if (e.key === "ArrowRight") { if (expanded === "false") row.click(); else rows[i + 1]?.focus(); }
+  else {
+    if (expanded === "true") { row.click(); return; }
+    const depth = Number(row.dataset.depth ?? 0);
+    for (let j = i - 1; j >= 0; j--) if (Number(rows[j]!.dataset.depth ?? 0) < depth) { rows[j]!.focus(); break; }
+  }
+}
+
+/* A folder's children, loaded when it first opens and polled while shown. */
+function Dir({ path, depth }: { path: string; depth: number }) {
+  const [entries, setEntries] = useState<FsEntry[] | null>(null);
+  const req = useRef(0);
+  useEffect(() => {
+    const pull = () => {
+      const id = ++req.current;
+      apiDir(path).then(res => {
+        if (id !== req.current) return;
+        const sorted = sortEntries(res);
+        setEntries(prev => (entriesEqual(prev, sorted) ? prev : sorted));
+      });
+    };
+    pull();
+    const t = window.setInterval(pull, 4000);
+    return () => window.clearInterval(t);
+  }, [path]);
+  if (entries === null) return depth === 0 ? <div className="fx-note">Loading…</div> : null;
+  if (entries.length === 0) {
+    return depth === 0
+      ? <div className="fx-note">This folder is empty.</div>
+      : <div className="fx-note fx-note--row" style={{ paddingLeft: 10 + depth * ROW_INDENT + 22 }}><Guides depth={depth} />Empty</div>;
+  }
+  return <>{entries.map(e => <Row key={e.path} entry={e} depth={depth} />)}</>;
+}
+
+function Guides({ depth }: { depth: number }) {
+  if (!depth) return null;
+  return <>{Array.from({ length: depth }, (_, i) => <span key={i} className="fx-guide" style={{ left: 17 + i * ROW_INDENT }} />)}</>;
+}
+
+function Row({ entry, depth }: { entry: FsEntry; depth: number }) {
+  const ctx = useContext(TreeCtx)!;
+  const rel = relOf(ctx.root, entry.path);
+  const folder = entry.type === "folder";
+  const isOpen = folder && ctx.open.has(entry.path);
+  const underUntracked = ctx.marks.untrackedDirs.some(d => rel === d || rel.startsWith(d + "/"));
+  const mark: Mark | undefined = folder
+    ? (ctx.marks.dirs.get(rel) ?? (underUntracked ? "U" : undefined))
+    : (ctx.marks.files.get(rel) ?? (underUntracked ? "U" : undefined));
+  const active = !folder && ctx.active === entry.path;
+  return (
+    <>
+      <button type="button" role="treeitem" data-path={entry.path} data-depth={depth}
+        className={`fx-row${active ? " is-active" : ""}${mark ? ` is-${mark === "U" ? "new" : "mod"}` : ""}`}
+        aria-expanded={folder ? isOpen : undefined} aria-selected={active || undefined}
+        title={rel}
+        style={{ paddingLeft: 10 + depth * ROW_INDENT }}
+        onClick={() => (folder ? ctx.toggle(entry.path) : ctx.openFile(entry.path))}
+        onContextMenu={e => ctx.menu(e, entry)}>
+        <Guides depth={depth} />
+        <span className="fx-row__lead">
+          {folder ? <ChevronRight size={13} strokeWidth={2} className={`fx-chev${isOpen ? " is-open" : ""}`} /> : <FileGlyph name={entry.name} />}
+        </span>
+        <span className="fx-row__name">{entry.name}</span>
+        {mark && (folder ? <span className="fx-row__dot" aria-label="Has changes" /> : <span className="fx-row__mark">{mark}</span>)}
+      </button>
+      {isOpen && <Dir path={entry.path} depth={depth + 1} />}
+    </>
+  );
+}
+
+/* Filter text: files whose name holds it, anywhere in the project. */
+function NameResults({ root, q, marks, active, onOpen }: { root: string; q: string; marks: GitMarks; active: string | null; onOpen: (p: string) => void }) {
+  const [hits, setHits] = useState<FileSearchEntry[] | null>(null);
+  useEffect(() => {
+    let off = false;
+    setHits(null);
+    const t = window.setTimeout(() => {
+      searchProjectFiles(root, q, 120).then(r => { if (!off) setHits(r.filter(h => h.type === "file")); }).catch(() => { if (!off) setHits([]); });
+    }, 120);
+    return () => { off = true; window.clearTimeout(t); };
+  }, [root, q]);
+  if (hits === null) return <div className="fx-note">Searching…</div>;
+  if (!hits.length) return <div className="fx-note">No file name has “{q}” in it.</div>;
+  return (
+    <>
+      {hits.map(h => {
+        const dir = h.relative.includes("/") ? h.relative.slice(0, h.relative.lastIndexOf("/")) : "";
+        const m = marks.files.get(h.relative);
+        return (
+          <button key={h.path} type="button" data-path={h.path} data-depth={0} title={h.relative}
+            className={`fx-row fx-row--hit${active === h.path ? " is-active" : ""}${m ? ` is-${m === "U" ? "new" : "mod"}` : ""}`}
+            style={{ paddingLeft: 10 }} onClick={() => onOpen(h.path)}>
+            <span className="fx-row__lead"><FileGlyph name={h.name} /></span>
+            <span className="fx-row__name"><Hl text={h.name} q={q} /></span>
+            {dir && <span className="fx-row__dir">{dir}</span>}
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+/* "?" and a word: the lines that hold it, grouped by file. */
+function GrepResults({ root, q, onOpen }: { root: string; q: string; onOpen: (p: string, line?: number) => void }) {
+  const [hits, setHits] = useState<GrepHit[] | null>(null);
+  useEffect(() => {
+    if (!q) { setHits([]); return; }
+    let off = false;
+    setHits(null);
+    const t = window.setTimeout(() => { apiGrep(root, q).then(r => { if (!off) setHits(r); }); }, 200);
+    return () => { off = true; window.clearTimeout(t); };
+  }, [root, q]);
+  const groups = useMemo(() => {
+    const m = new Map<string, GrepHit[]>();
+    for (const h of hits ?? []) { const a = m.get(h.path); if (a) a.push(h); else m.set(h.path, [h]); }
+    return [...m];
+  }, [hits]);
+  if (!q) return <div className="fx-note">Type a word after “?” to search inside files.</div>;
+  if (hits === null) return <div className="fx-note">Searching…</div>;
+  if (!hits.length) return <div className="fx-note">Nothing in these files says “{q}”.</div>;
+  return (
+    <>
+      <div className="fx-note fx-note--count">{hits.length}{hits.length >= 200 ? "+" : ""} results in {groups.length} {groups.length === 1 ? "file" : "files"}</div>
+      {groups.map(([rel, list]) => (
+        <div key={rel} className="fx-grep">
+          <button type="button" className="fx-row fx-row--hit" data-depth={0} style={{ paddingLeft: 10 }} title={rel} onClick={() => onOpen(`${root}/${rel}`, list[0]?.line)}>
+            <span className="fx-row__lead"><FileGlyph name={rel} /></span>
+            <span className="fx-row__name">{rel.split("/").pop()}</span>
+            <span className="fx-row__dir">{rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : ""}</span>
+            <span className="fx-row__count">{list.length}</span>
+          </button>
+          {list.slice(0, 20).map(h => (
+            <button key={h.line} type="button" className="fx-row fx-row--line" data-depth={1} style={{ paddingLeft: 32 }} onClick={() => onOpen(`${root}/${rel}`, h.line)}>
+              <span className="fx-row__ln">{h.line}</span>
+              <span className="fx-row__name"><Hl text={h.text} q={q} /></span>
+            </button>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Hl({ text, q }: { text: string; q: string }) {
+  if (!q) return <>{text}</>;
+  const i = text.toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return <>{text}</>;
+  return <>{text.slice(0, i)}<mark className="fx-hl">{text.slice(i, i + q.length)}</mark>{text.slice(i + q.length)}</>;
 }

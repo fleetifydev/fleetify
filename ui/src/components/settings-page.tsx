@@ -19,7 +19,7 @@ import { useState, useEffect, useCallback } from "react";
 import {
   Settings, Cpu, Plug, Cable, Route, Mic,
   FileCode, Webhook, FileText, FolderOpen, Loader2, Bug,
-  Check, User, ArrowUpRight, HelpCircle, ArrowLeft,
+  Check, User, ArrowUpRight, HelpCircle,
   Copy, MessageCircle, Pencil,
   // Palette — icon for the Theme (appearance) settings tab.
   Palette,
@@ -44,8 +44,8 @@ import { ProvidersSection } from "./settings/providers-section";
 import { GeneralSection as GeneralSectionV2 } from "./settings/general/general-section";
 import { WindowsTitleBar } from "./layout/windows-title-bar";
 import { openDocs } from "./layout/sidebar";
-import { SidebarShell, SideRow } from "./layout/sidebar-shell";
-import { AccountFooter } from "./layout/account-footer";
+import { SideRow } from "./layout/sidebar-shell";
+import { PageSidebar } from "./layout/page-sidebar";
 import { FeedbackModal } from "./feedback-modal";
 import { ThemeModeCards } from "@/components/theme/theme-mode-cards";
 
@@ -629,14 +629,14 @@ function PluginsSection({ onClose }: { onClose: () => void }) {
   };
   return (
     <>
-      <SectionHeader>Marketplace</SectionHeader>
+      <SectionHeader>Plugins</SectionHeader>
       <Card>
         <Row title="Browse plugins" desc="Discover agents, tools, and rule packs published by the community.">
           <GhostButton onClick={goMarketplace}>
             Open <ArrowUpRight size={11} />
           </GhostButton>
         </Row>
-        <Row title="Installed plugins" desc="Manage what you've installed. Switch to the Installed tab inside Marketplace." last>
+        <Row title="Installed plugins" desc="Manage what you've installed. Switch to the Installed tab inside Plugins." last>
           <GhostButton onClick={goMarketplace}>
             Manage <ArrowUpRight size={11} />
           </GhostButton>
@@ -875,35 +875,22 @@ export function SettingsSidebar({
   // reads the shared sidebar width from the store and passes it to the
   // shell — keeping it in lockstep with the Fleet sidebar the user drags.
   const leftWidth = useAppStore(s => s.leftWidth);
-  const backArrow = usesInAppTitleBar() ? null : (
-    <button onClick={onClose} title="Back (Esc)" style={{
-      width: 24, height: 24, borderRadius: 5, flexShrink: 0,
-      display: "flex", alignItems: "center", justifyContent: "center",
-      background: "none", border: "none", cursor: "pointer", color: "var(--c-dim)", outline: "none",
-      transition: "background 0.1s, color 0.1s",
-    }}
-      onMouseEnter={e => { e.currentTarget.style.background = "var(--c-srf)"; e.currentTarget.style.color = "var(--c-med)"; }}
-      onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.color = "var(--c-dim)"; }}
-    ><ArrowLeft size={12} /></button>
-  );
   return (
-    <SidebarShell
+    <PageSidebar
+      title="Settings"
       width={leftWidth}
-      caption={{ icon: <Settings size={13} />, label: "Settings" }}
-      topBar={backArrow}
-      footer={
-        <>
-          <SideRow icon={<HelpCircle size={16} />} label="Get Help" onClick={openDocs} />
-          <SideRow icon={<MessageCircle size={16} />} label="Give Feedback" onClick={() => setFeedbackOpen(true)} />
-          <AccountFooter onClickAccount={() => setActive("Account")} />
-        </>
-      }
+      onBack={onClose}
+      onClickAccount={() => setActive("Account")}
+      footerRows={<>
+        <SideRow icon={<HelpCircle size={16} />} label="Get Help" onClick={openDocs} />
+        <SideRow icon={<MessageCircle size={16} />} label="Give Feedback" onClick={() => setFeedbackOpen(true)} />
+      </>}
     >
       {NAV.map(item => (
         <SideRow key={item.id} icon={<item.icon size={16} />} label={item.id}
           active={active === item.id} onClick={() => setActive(item.id)} />
       ))}
-    </SidebarShell>
+    </PageSidebar>
   );
 }
 
@@ -926,6 +913,7 @@ export function SettingsPage({ initialTab = "General", onClose }: SettingsProps)
   const [active, setActive] = useState(initialResolved.active);
   const [providersInitialSubTab, setProvidersInitialSubTab] = useState(initialResolved.subTab);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const leftWidth = useAppStore(s => s.leftWidth);
   useEffect(() => {
     const next = normalizeInitialTab(initialTab);
     setActive(next.active);
@@ -942,13 +930,14 @@ export function SettingsPage({ initialTab = "General", onClose }: SettingsProps)
   }, [onClose]);
 
   return (
-    <div style={{
+    <div className="side-page" style={{
       width: "100vw",
       height: "100vh",
       background: "var(--card)",
       display: "flex", flexDirection: "column", overflow: "hidden",
       position: "relative",
-    }}>
+      ["--sb-w" as string]: `${leftWidth}px`,
+    } as React.CSSProperties}>
       {/* Windows-only caption row. macOS returns null so this is a
           zero-cost mount everywhere else. ``backTo`` swaps the
           sidebar-controls trio for a single back arrow that closes
@@ -959,9 +948,8 @@ export function SettingsPage({ initialTab = "General", onClose }: SettingsProps)
       <div style={{
         flex: 1, minHeight: 0,
         display: "flex", overflow: "hidden",
-        // Inner shell carries the 8px L/R gutters so the title bar
-        // above can span the full window width like the main shell.
-        padding: "0 8px",
+        // The sidebar runs flush to the window's left edge, as Fleet's does.
+        padding: "0 8px 0 0",
       }}>
       {/* ── Sidebar ── */}
       <SettingsSidebar

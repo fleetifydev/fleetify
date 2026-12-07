@@ -49,6 +49,10 @@ export interface WSSubagentStart {
   tool_use_id: string | null;
   description: string;
   task_type: string | null;
+  /** The agent's own word for the task, when it says (Claude Code:
+   *  `local_bash` for a command it left running, `local_agent` for a
+   *  sub-agent, `local_workflow`). */
+  kind?: string | null;
 }
 
 /** Live progress beat from the SDK's TaskProgressMessage — fires every

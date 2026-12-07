@@ -93,7 +93,16 @@ tauri-plugin-macos-fps = "0.1"
 # The main window's open animation (setup() in lib.rs), and the desktop
 # picture of the window's screen (shell::wallpaper). Already in the tree
 # through tauri-runtime-wry and tao; this names the AppKit API they use.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSWindow", "NSScreen", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSWindow", "NSScreen", "NSWorkspace", "NSAnimation", "NSButton", "NSControl", "NSView"] }
+# The geometry the main window's animated resize takes (shell::ipc::window),
+# and the main dispatch queue it is queued on. Already in the tree through
+# objc2-app-kit and tao.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "block2", "NSNotification", "NSOperation", "NSString"] }
+# shell::traffic_lights: it watches the window buttons' frames
+# (NSNotificationCenter with a block). Already in the tree through tao.
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
 # The property list in the wallpaper store and in a dynamic desktop picture's
 # metadata (shell::wallpaper). Already in the tree through tauri-utils.
 plist = "1"

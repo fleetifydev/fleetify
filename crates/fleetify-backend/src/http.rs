@@ -16,7 +16,7 @@ use crate::log_budget::LogBudget;
 use crate::routers::{
     accounts, auth as auth_router, browser, chat, cli_sessions, docker, events, features, fleet,
     fs, groups, internal, library, marketplace, mcp, messages, metrics, plugins, prompt, prompts,
-    providers, routing, runtime, sessions, ssh, usage, user, workspace, AppState,
+    providers, routing, runtime, sessions, side_question, ssh, usage, user, workspace, AppState,
 };
 use crate::ui::{self, UiAssets, UiFiles};
 
@@ -58,6 +58,7 @@ pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Route
         .merge(user::router())
         .merge(workspace::router())
         .merge(prompt::router())
+        .merge(side_question::router())
         .merge(extra);
 
     // Loopback-gated internal endpoints (no JWT auth): each handler checks

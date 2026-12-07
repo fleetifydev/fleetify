@@ -76,6 +76,7 @@ export type WorkspaceView =
   | "file"      // singular — single-file viewer; reads openFilePath
   | "tasks"
   | "memories"  // session memory list (read + add via API)
+  | "side"      // side chat: ask about the session, answered beside it
   | "process"   // live sub-agent activity; auto-opens on Task tool dispatch
   // Legacy id — superseded by the list above. Kept so the big
   // workspace-panel.tsx (2.8k lines) compiles while we refactor it
@@ -239,7 +240,7 @@ interface AppState {
    *  sidebars at the same width the user dragged the Fleet sidebar to.
    *  app-shell owns the resize (clamped to LEFT_MIN/LEFT_MAX there);
    *  Settings/Library just read it and pass it to SidebarShell. Default
-   *  mirrors SIDEBAR_DEFAULT_WIDTH (224) from sidebar-shell — kept as a
+   *  is wider than SIDEBAR_DEFAULT_WIDTH (224, Settings / Library): Fleet's sidebar holds the window buttons, back / forward and the Map / Chat switch in its top row from sidebar-shell — kept as a
    *  literal so the store doesn't import a React component module. Held
    *  in-memory (session-scoped); the cross-route share is the
    *  requirement, not survival across restarts. */
@@ -452,9 +453,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   transcriptView: (localStorage.getItem("fleet:transcriptView") as AppState["transcriptView"]) || "normal",
   transcriptFontScale: parseFloat(localStorage.getItem("fleet:transcriptFontScale") || "1"),
   sidebarCollapsed: false,
-  // Default mirrors SIDEBAR_DEFAULT_WIDTH (224) from sidebar-shell.tsx —
-  // kept as a literal so the store doesn't import a component module.
-  leftWidth: 224,
+  // Wider than SIDEBAR_DEFAULT_WIDTH (224, Settings / Library, sidebar-shell.tsx):
+  // Fleet's sidebar holds the window buttons, back / forward and the Map / Chat
+  // switch in its top row. A literal so the store doesn't import a component.
+  leftWidth: 256,
   sidebarSearchOpen: false,
   sidebarSearchVal: "",
   sidebarSortBy: ((): "recent" | "status" | "name" => {
@@ -784,18 +786,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   toggleRightPanel: () =>
     set((state) => {
+      // Opening with no views shows the panel's own list of them (panel-views.tsx PanelLauncher), as
+      // Claude's side pane does, rather than picking Files for the user. `workspaceView` is cleared too: a
+      // legacy view left in it would otherwise fill the empty grid (WorkspacePanel).
       const opening = !state.rightPanelOpen;
-      // If opening with no views configured, default to Files so the
-      // panel never reads as blank. WorkspaceGrid returns null on an
-      // empty view list and the right panel ends up showing nothing —
-      // disorienting for a user who just toggled it on.
-      if (opening && state.openWorkspaceViews.length === 0) {
-        return {
-          rightPanelOpen: true,
-          openWorkspaceViews: ["files"],
-          workspaceView: "files",
-        };
-      }
+      if (opening && state.openWorkspaceViews.length === 0) return { rightPanelOpen: true, workspaceView: "editor" };
       return { rightPanelOpen: opening };
     }),
   setWorkspaceView: (view) => set({
@@ -859,17 +854,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Same add-or-keep semantics as addWorkspaceView, but always
       // updates openFilePath so an already-open File pane refreshes
       // to the newly clicked file instead of staying on the old one.
-      const present = state.openWorkspaceViews.includes("file");
-      let next = state.openWorkspaceViews;
-      if (!present) {
+      // The Files view holds the editor beside its tree, so a file opens there
+      // (an old lone "file" view folds into it).
+      let next = state.openWorkspaceViews.filter(v => v !== "file");
+      if (!next.includes("files")) {
         next = next.length >= WORKSPACE_VIEW_LIMIT
-          ? [...next.slice(0, -1), "file"]
-          : [...next, "file"];
+          ? [...next.slice(0, -1), "files"]
+          : [...next, "files"];
       }
       return {
         openFilePath: path,
         openWorkspaceViews: next,
-        workspaceView: next[0] ?? "file",
+        workspaceView: next[0] ?? "files",
         rightPanelOpen: true,
         rightPanelTab: "workspace",
       };

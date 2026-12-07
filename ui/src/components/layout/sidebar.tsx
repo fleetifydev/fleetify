@@ -2,18 +2,18 @@ import { useCallback, useState, useRef, useEffect, useMemo, memo } from "react";
 import { ReactLenis } from "lenis/react";
 import {
   Plus, Search, Settings, HelpCircle, Library, MessageCircle,
-  LayoutGrid, Store, Repeat,
+  Plug, Repeat, ArrowUpRight,
   Pin, PinOff,
   SlidersHorizontal, X, Check, MoreHorizontal,
-  PanelLeft, PanelLeftClose,
+  PanelLeftClose, ChevronLeft, ChevronRight, ChevronDown, Network, MessageSquare, Workflow,
 } from "lucide-react";
 import { create } from "zustand";
 import { useAppStore } from "@/stores/app-store";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { useChatStore, pushChatError } from "@/stores/chat-store";
 import { useShallow } from "zustand/react/shallow";
-import { SessionContextMenu } from "@/components/layout/session-context-menu";
-import { forkSession, fetchBulkStats, stopSession, restartSession, resetSession, deleteSession, apiFetch } from "@/lib/api";
+import { SessionContextMenu, CtxRadio } from "@/components/layout/session-context-menu";
+import { fetchBulkStats, deleteSession, apiFetch } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { openExternalUrl } from "@/lib/links";
@@ -22,11 +22,18 @@ import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { isStudioTool } from "@/lib/studio-tools";
 import { STUDIO_ENABLED } from "@/lib/feature-flags";
 import { isTerminalLinked } from "@/lib/cli-sessions";
+import { archiveSessionNow, togglePin, forkAndOpen, stopAgent, restartAgent, resetAgent } from "@/lib/session-actions";
 import type { Session } from "@/types/session";
 import { FeedbackModal } from "@/components/feedback-modal";
 import { useHoverIntent } from "@/hooks/use-hover-intent";
 import { SessionHoverPreview } from "@/components/layout/session-hover-preview";
 import { SideRow, SidebarShell } from "./sidebar-shell";
+import { agentDetail, firstAsk } from "./agent-detail";
+import { lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
+import { Spinner } from "@/components/ui/spinner";
+import { Collapse } from "@/components/ui/collapse";
+import { useFleetView, useNavHistory, goBack, goForward, listenToNavigation, type FleetView } from "@/lib/fleet-nav";
+import { flushSync, createPortal } from "react-dom";
 export { SideRow } from "./sidebar-shell"; // keep existing import sites working
 import { AccountFooter } from "./account-footer";
 import { StateMark, type MarkKind } from "@/components/ui/state-mark";
@@ -65,6 +72,94 @@ export function Ib({ children, onClick, title }: { children: React.ReactNode; on
       onMouseEnter={e => { e.currentTarget.style.background = "var(--c-srf)"; e.currentTarget.style.color = "var(--c-med)"; }}
       onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.color = "var(--c-dim)"; }}
     >{children}</button>
+  );
+}
+
+/** Hide / show the sidebar: a wide window with a short bar at its left, the
+ *  proportions of the window buttons' row (lucide's panel icon is square). */
+function SidebarGlyph() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+      <rect x="2.75" y="5" width="18.5" height="14" rx="3.75" />
+      <path d="M8 9v6" />
+    </svg>
+  );
+}
+
+/** Fleet's row: Fleetify's mark drawn as lines, the weight of the other
+ *  icons. Still while the fleet rests; while an agent works its three bars
+ *  ease in and out one after another, a fleet under way; a pointer over the
+ *  row sends one wave through them. No motion with reduced motion (globals.css). */
+function FleetGlyph({ working }: { working: boolean }) {
+  return (
+    <svg className={`fleet-glyph${working ? " is-working" : ""}`} width="16" height="16" viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden>
+      <line x1="4" y1="5.5" x2="20" y2="5.5" />
+      <line x1="4" y1="12" x2="14" y2="12" />
+      <line x1="4" y1="18.5" x2="9.5" y2="18.5" />
+    </svg>
+  );
+}
+
+/** A heading in the agent list (a project, or Pinned): its name, the count
+ *  and the fold arrow under the pointer; a dot when folded agents wait on you. */
+function GroupHeader({ name, count, folded, alert, onToggle, onMenu }: {
+  name: string; count: number; folded?: boolean; alert?: boolean; onToggle?: () => void;
+  /** right-click: the list's menu */
+  onMenu?: (x: number, y: number) => void;
+}) {
+  return (
+    <button type="button" className={`side-grp${folded ? " is-folded" : ""}`} onClick={onToggle} disabled={!onToggle}
+      onContextMenu={onMenu ? e => { e.preventDefault(); onMenu(e.clientX, e.clientY); } : undefined}
+      aria-expanded={onToggle ? !folded : undefined} title={onToggle ? (folded ? `Show ${name}` : `Fold ${name}`) : undefined}>
+      <span className="side-grp__name">{name}</span>
+      {alert && <i className="side-grp__alert" aria-label="An agent here is waiting on you" />}
+      <span className="side-grp__n">{count}</span>
+      {onToggle && <ChevronDown size={11} strokeWidth={2.2} className="side-grp__chev" />}
+    </button>
+  );
+}
+
+/** Back / forward through the pages and sessions visited (lib/fleet-nav.ts). */
+function NavArrow({ dir }: { dir: "back" | "forward" }) {
+  useEffect(listenToNavigation, []);
+  const enabled = useNavHistory(h => dir === "back" ? h.index > 0 : h.index < h.stack.length - 1);
+  return (
+    <button type="button" className="side-icon" disabled={!enabled}
+      onClick={dir === "back" ? goBack : goForward}
+      title={dir === "back" ? "Back" : "Forward"} aria-label={dir === "back" ? "Back" : "Forward"}>
+      {dir === "back" ? <ChevronLeft size={20} strokeWidth={1.75} /> : <ChevronRight size={20} strokeWidth={1.75} />}
+    </button>
+  );
+}
+
+/** Map is Fleet's main surface; Chat is the plain conversation with Fleet, for
+ *  those who'd rather talk than look at the map. Either one opens Fleet's home.
+ *  The chosen side wears a pill that slides across; the page swaps under it with
+ *  a short crossfade (a view transition, globals.css), or at once with reduced
+ *  motion or where the browser has no view transitions. */
+function FleetViewSwitch({ onPick }: { onPick: () => void }) {
+  const view = useFleetView(v => v.view);
+  const setView = useFleetView(v => v.setView);
+  const pick = (v: FleetView) => {
+    if (v === view) { onPick(); return; }
+    const swap = () => flushSync(() => { setView(v); onPick(); });
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (doc.startViewTransition && !still) {
+      document.documentElement.dataset.fleetSwap = v;
+      const t = doc.startViewTransition(swap) as { finished?: Promise<void> };
+      t.finished?.finally(() => { delete document.documentElement.dataset.fleetSwap; });
+    } else swap();
+  };
+  return (
+    <div className="no-drag side-mode" role="tablist" aria-label="Fleet view" data-view={view}>
+      <span className="side-mode__thumb" aria-hidden />
+      <button type="button" role="tab" aria-selected={view === "map"} className={view === "map" ? "is-on" : undefined}
+        onClick={() => pick("map")} title="Map view" aria-label="Map view"><Network size={17} strokeWidth={1.7} /></button>
+      <button type="button" role="tab" aria-selected={view === "chat"} className={view === "chat" ? "is-on" : undefined}
+        onClick={() => pick("chat")} title="Chat view" aria-label="Chat view"><MessageSquare size={17} strokeWidth={1.7} /></button>
+    </div>
   );
 }
 
@@ -162,31 +257,12 @@ function StashNoticeDialog() {
    N=20 sessions and a status-update arriving every few seconds,
    this drops sidebar work from "re-render every row" to "re-
    render only the row whose stats / status actually changed". */
-function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop, onRestart, onReset, onDragStart, onDragOver, onDrop, onDragEnd, isDragging, isDropTarget, shortcutIndex }: {
-  session: Session; isActive: boolean; stats?: SessionStats;
-  onClick: () => void; onPin: () => void; onFork: () => void;
-  onStop: () => void; onRestart: () => void; onReset: () => void;
-  onDragStart: (e: React.DragEvent) => void;
-  onDragOver: (e: React.DragEvent) => void;
-  onDrop: () => void; onDragEnd: () => void;
-  isDragging: boolean; isDropTarget: boolean;
-  shortcutIndex?: number; // 1-based, 1-9
-}) {
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+/** Deleting a session for good, from any surface (a sidebar row, the chat
+ *  header's menu): `ask` opens the confirm dialog, `dialog` is what to render. */
+export function useSessionDelete(session: Session): { ask: () => void; dialog: React.ReactNode } {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const removeSession = useAppStore(s => s.removeSession);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [hovered, setHovered] = useState(false);
-  const rowRef = useRef<HTMLDivElement>(null);
-  const preview = useHoverIntent({ openDelay: 400, closeDelay: 200 });
-
-  useEffect(() => {
-    if (!menu) return;
-    const h = (e: MouseEvent) => { if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null); };
-    document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
-  }, [menu]);
-
+  const setActiveSession = useAppStore(s => s.setActiveSession);
   // Permanent delete. The backend removes the git worktree Fleetify made for
   // the session, so what the session left uncommitted there is saved first,
   // as a named git stash: nothing is committed and no branch moves, and the
@@ -205,7 +281,6 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
   const linked = isTerminalLinked(session);
   const worktree = session.worktree_path || null;
   const stashesFirst = worktree != null && !linked;
-  const setActiveSession = useAppStore(s => s.setActiveSession);
   const deleting = useRef(false);
   const doDelete = useCallback(() => {
     if (deleting.current) return;
@@ -246,10 +321,62 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
       }, (e: unknown) => keep(e instanceof Error ? e.message : String(e)));
   }, [stashesFirst, worktree, session.id, session.title, session.project_path, removeSession, setActiveSession]);
 
+  const dialog = <ConfirmDialog
+          title={`Delete "${session.title}"?`}
+          message={stashesFirst
+            ? "This permanently removes the session, its messages and its worktree. Uncommitted changes in the worktree are kept in a git stash first; ignored files and nested repositories in it are not. If the stash can't be made, nothing is deleted. This can't be undone."
+            : linked && worktree
+              ? "This permanently removes the session and its messages. Its worktree is kept: a terminal may be using it. This can't be undone."
+              : "This permanently removes the session and its messages. This can't be undone."}
+          confirmLabel="Delete"
+          destructive
+          onConfirm={() => { setConfirmDelete(false); doDelete(); }}
+          onCancel={() => setConfirmDelete(false)}
+        />;
+  return { ask: () => setConfirmDelete(true), dialog: confirmDelete ? dialog : null };
+}
+
+function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop, onRestart, onReset, onArchive, onDragStart, onDragOver, onDrop, onDragEnd, isDragging, isDropTarget, shortcutIndex, nestedSessions = 0, nestHidden = false, onToggleNest, depth = 0 }: {
+  session: Session; isActive: boolean; stats?: SessionStats;
+  onClick: () => void; onPin: () => void; onFork: () => void;
+  onStop: () => void; onRestart: () => void; onReset: () => void;
+  onDragStart: (e: React.DragEvent) => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDrop: () => void; onDragEnd: () => void;
+  isDragging: boolean; isDropTarget: boolean;
+  shortcutIndex?: number; // 1-based, 1-9
+  onArchive?: () => void;
+  /** sessions started from this one (parent_id) that show under it */
+  nestedSessions?: number;
+  /** its nested sessions and sub-agents are folded away */
+  nestHidden?: boolean;
+  onToggleNest?: () => void;
+  /** 1 for a session shown under its parent: one line, set in */
+  depth?: number;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const preview = useHoverIntent({ openDelay: 400, closeDelay: 200 });
+
+  useEffect(() => {
+    if (!menu) return;
+    const h = (e: MouseEvent) => { if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [menu]);
+
+  const del = useSessionDelete(session);
+
+  // What its use reads as, by the app's one rule (stores/usage-store.ts): on
+  // a subscription its plan's window ("5-hour 42%"), never a price; on an API
+  // key what it cost. Nothing while the billing isn't known.
+  const usage = useUsageStore(useShallow(pickView));
   const cost = stats?.total_cost_usd;
-  const costLabel = cost != null && cost > 0
-    ? cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`
-    : null;
+  const useLine = lineOfUse({ ...session, budget_used: cost ?? session.budget_used }, usage);
+  // a plan with no window yet says only its name: not worth the row's room
+  const costLabel = useLine && (useLine.kind === "money" || /[0-9]/.test(useLine.text)) ? useLine.text : null;
 
   // Live streaming signal from the chat store — authoritative for "is this
   // session working RIGHT NOW", independent of the DB `status` column (which a
@@ -258,15 +385,30 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
   // the agent is actually producing output.
   const isStreaming = useChatStore(s => s.sessions[session.id]?.isStreaming ?? false);
   const effectiveStatus = isStreaming && session.status !== "running" ? "running" : session.status;
-  const isRunning = effectiveStatus === "running";
-  const bgColor = isActive ? "var(--c-srf2)" : hovered ? "var(--c-srf)" : "transparent";
-  // Left accent bar: ONLY waiting sessions earn an attention-orange strip (so a
-  // session that needs you pops out of the list). The selected row no longer
-  // draws the white --primary strip — selection is communicated by the row
-  // background (--c-srf2) + bolder title alone. Drawn as an inset shadow — no
-  // layout shift.
-  const accentColor = effectiveStatus === "waiting" ? "#fb923c" : null;
+  // What the row says it is at: a terminal holding the session can say it
+  // needs you too.
+  const state: "waiting" | "running" | "error" | "starting" | "idle" =
+    effectiveStatus === "waiting" || session.external_state === "needs_you" ? "waiting"
+    : effectiveStatus === "running" || session.external_state === "working" ? "running"
+    : effectiveStatus === "error" ? "error"
+    : effectiveStatus === "starting" ? "starting" : "idle";
+  const detail = useChatStore(s => agentDetail(s.sessions[session.id]));
+  const subagents = useChatStore(s => Object.keys(s.sessions[session.id]?.subagentTasks ?? {}).length);
+  const nestCount = nestedSessions + subagents;
+  // A new session is named after its project, which its heading already
+  // says: the row shows what was asked instead, or that it is new.
+  const namedForProject = session.title === folderName(session.project_path);
+  const asked = useChatStore(s => namedForProject ? firstAsk(s.sessions[session.id]) : "");
+  const title = namedForProject ? asked || "New session" : session.title;
   const timeLabel = timeAgo(session.last_accessed ?? session.created_at);
+  // The second line is plain words: what it asks, runs or said. The state
+  // itself sits at the row's end, in the same quiet greys: a pill when it is
+  // your turn or it failed, the turning ring while it works, else the time.
+  const line = state === "waiting" ? detail || "Waiting for you"
+    : state === "running" ? detail || "Working…"
+    : state === "error" ? detail || "Stopped with an error"
+    : state === "starting" ? "Starting…"
+    : [session.worktree_branch, detail && `“${detail}”`].filter(Boolean).join(" · ") || "Ready";
 
   return (
     <div
@@ -288,108 +430,60 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
       )}
 
       <button
+        className={`agent-row s-${state}${isActive ? " is-on" : ""}${depth > 0 ? " is-nested" : ""}`}
         onClick={onClick}
         onContextMenu={e => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}
-        style={{
-          display: "flex", alignItems: "center", gap: 10,
-          width: "100%", padding: "6px 10px",
-          borderRadius: 7, border: "none", cursor: "pointer", textAlign: "left",
-          transition: "none",
-          background: bgColor,
-          boxShadow: accentColor ? `inset 2px 0 0 ${accentColor}` : undefined,
-        }}
       >
-        {/* Status indicator — the only visual ‘state’ signal. The active
-            row carries it via background; nothing else needs to compete. */}
-        <AgentStatusIcon status={effectiveStatus} size={13} />
-
-        {/* Title — single line, ellipsis. Active OR running uses --c-high;
-            everything else stays at --c-med so the live work stands out. */}
-        <span style={{
-          flex: 1, minWidth: 0,
-          fontSize: 13, fontWeight: isActive ? 600 : 400, lineHeight: "18px",
-          color: isRunning || isActive ? "var(--c-high)" : "var(--c-med)",
-          whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-        }}>
-          {session.title}
-        </span>
-
-        {/* Right meta — at rest: just the time. On hover: provider logo +
-            cost (or ⌘N if no cost yet). One thing per state, never both,
-            so the row stops feeling like an info dump. */}
-        {hovered ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <ProviderLogo tool={session.tool} size={12} />
-            {costLabel ? (
-              <span style={{
-                fontSize: 10.5, color: "var(--c-dim)",
-                fontFamily: "var(--font-mono)", lineHeight: 1,
-                fontVariantNumeric: "tabular-nums",
-              }}>
-                {costLabel}
-              </span>
-            ) : shortcutIndex != null && shortcutIndex <= 9 ? (
-              <span style={{
-                fontSize: 9.5, color: "var(--c-ghost)",
-                fontFamily: "var(--font-mono)",
-                border: "1px solid var(--c-brd2)", borderRadius: 3,
-                padding: "0px 3px", lineHeight: "13px",
-              }}>
-                {formatShortcut(["Mod", String(shortcutIndex)])}
-              </span>
-            ) : null}
-            <span
-              role="button"
-              title="More actions"
-              onClick={e => { e.stopPropagation(); preview.close(); setMenu({ x: e.clientX, y: e.clientY }); }}
-              style={{
-                display: "inline-flex", alignItems: "center", justifyContent: "center",
-                width: 20, height: 20, borderRadius: 4, flexShrink: 0,
-                color: "var(--c-ghost)", cursor: "pointer", marginRight: -2,
-              }}
-              onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = "var(--c-srf2)"; (e.currentTarget as HTMLElement).style.color = "var(--c-high)"; }}
-              onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = "none"; (e.currentTarget as HTMLElement).style.color = "var(--c-ghost)"; }}
-            >
-              <MoreHorizontal size={15} />
+        <span className="agent-row__l1">
+          <span className="agent-row__t">{title}</span>
+          {nestCount > 0 && (
+            <span role="button" className={`agent-row__nest${nestHidden ? " is-hidden" : ""}`}
+              title={nestHidden ? "Show nested sessions" : "Hide nested sessions"}
+              onClick={e => { e.stopPropagation(); onToggleNest?.(); }}>
+              <ChevronDown size={12} strokeWidth={2.2} />
+              <Workflow size={12} strokeWidth={1.8} />{nestCount}
             </span>
-          </div>
-        ) : (
-          <span style={{
-            fontSize: 11, color: "var(--c-ghost)", flexShrink: 0,
-            fontFamily: "var(--font-mono)", lineHeight: 1,
-            fontVariantNumeric: "tabular-nums",
-          }}>
-            {timeLabel}
-          </span>
-        )}
-
-        {session.pinned && !hovered && (
-          <Pin size={11} style={{ color: "var(--c-ghost)", flexShrink: 0, opacity: 0.55 }} />
-        )}
+          )}
+          {/* At rest: the time. Under the pointer: the agent, its cost or
+              its key, and the actions menu. */}
+          {hovered ? (
+            <span className="agent-row__meta">
+              <ProviderLogo tool={session.tool} size={12} />
+              {costLabel ? (
+                <span className="agent-row__cost">{costLabel}</span>
+              ) : shortcutIndex != null && shortcutIndex <= 9 ? (
+                <span className="agent-row__key">{formatShortcut(["Mod", String(shortcutIndex)])}</span>
+              ) : null}
+              <span
+                role="button"
+                title="More actions"
+                className="agent-row__more"
+                onClick={e => { e.stopPropagation(); preview.close(); setMenu({ x: e.clientX, y: e.clientY }); }}
+              >
+                <MoreHorizontal size={15} />
+              </span>
+            </span>
+          ) : (
+            state === "waiting" ? <span className="agent-row__pill">Your turn</span>
+            : state === "error" ? <span className="agent-row__pill is-fail">Failed</span>
+            : state === "running" || state === "starting" ? <span className="agent-row__ago"><Spinner size={11} stroke={1.7} /></span>
+            : <span className="agent-row__ago">{session.pinned ? <Pin size={10} /> : null}{timeLabel}</span>
+          )}
+        </span>
+        {depth === 0 && <span className="agent-row__l2"><span>{line}</span></span>}
       </button>
 
       {menu && (
         <SessionContextMenu x={menu.x} y={menu.y} menuRef={menuRef} session={session}
           onClose={() => setMenu(null)} onPin={onPin} onFork={onFork}
-          onStop={onStop} onRestart={onRestart} onReset={onReset}
-          onDelete={() => setConfirmDelete(true)} />
+          onStop={onStop} onRestart={onRestart} onReset={onReset} onArchive={onArchive}
+          onDelete={del.ask}
+          nested={onToggleNest ? { count: nestCount, hidden: nestHidden, toggle: onToggleNest } : undefined} />
       )}
-      {confirmDelete && (
-        <ConfirmDialog
-          title={`Delete "${session.title}"?`}
-          message={stashesFirst
-            ? "This permanently removes the session, its messages and its worktree. Uncommitted changes in the worktree are kept in a git stash first; ignored files and nested repositories in it are not. If the stash can't be made, nothing is deleted. This can't be undone."
-            : linked && worktree
-              ? "This permanently removes the session and its messages. Its worktree is kept: a terminal may be using it. This can't be undone."
-              : "This permanently removes the session and its messages. This can't be undone."}
-          confirmLabel="Delete"
-          destructive
-          onConfirm={() => { setConfirmDelete(false); doDelete(); }}
-          onCancel={() => setConfirmDelete(false)}
-        />
-      )}
+      {del.dialog}
       <SessionHoverPreview
         session={session}
+        cost={useLine?.text ?? null}
         anchor={rowRef}
         open={preview.open}
         popupProps={preview.popupProps}
@@ -410,8 +504,102 @@ const AgentRow = memo(AgentRowImpl, (prev, next) => {
     && prev.stats === next.stats
     && prev.isDragging === next.isDragging
     && prev.isDropTarget === next.isDropTarget
-    && prev.shortcutIndex === next.shortcutIndex;
+    && prev.shortcutIndex === next.shortcutIndex
+    && prev.nestedSessions === next.nestedSessions
+    && prev.nestHidden === next.nestHidden
+    && prev.depth === next.depth;
 });
+
+/** A sub-agent a session dispatched (the chat store's subagent tasks), shown
+ *  under it: what it was asked, and how it is doing at the end. Opens the
+ *  session on that sub-agent. */
+function SubagentRows({ parentId }: { parentId: string }) {
+  const tasks = useChatStore(useShallow(s => Object.values(s.sessions[parentId]?.subagentTasks ?? {})));
+  const setActiveSession = useAppStore(s => s.setActiveSession);
+  const setMainView = useAppStore(s => s.setMainView);
+  if (!tasks.length) return null;
+  return (
+    <>
+      {tasks.map(t => (
+        <button key={t.id} type="button" className="agent-row is-nested is-sub" onClick={() => {
+          setMainView("fleet"); setActiveSession(parentId);
+          useChatStore.getState().setSelectedSubagentTask(parentId, t.id);
+        }}>
+          <span className="agent-row__l1">
+            <span className="agent-row__t">{t.description || t.taskType || "Sub-agent"}</span>
+            {t.status === "running"
+              ? <span className="agent-row__ago"><Spinner size={11} stroke={1.7} /></span>
+              : <span className="agent-row__ago">{t.status === "completed" ? "Done" : t.status === "failed" ? "Failed" : "Stopped"}</span>}
+          </span>
+        </button>
+      ))}
+    </>
+  );
+}
+
+/** The agent list's menu (its "…" at the top right, a right-click on a
+ *  heading): start a session, how the list groups and sorts (pages that open
+ *  in place), fold or show every group, and the whole list's archive and
+ *  delete. The session menu's glass and rows. */
+function ListMenu({ x, y, onClose, groupBy, setGroupBy, sortBy, setSortBy, anyFolded, onFoldAll, onShowAll, count, onNew, onArchiveAll, onDeleteAll }: {
+  x: number; y: number; onClose: () => void;
+  groupBy: "project" | "status" | "none"; setGroupBy: (v: "project" | "status" | "none") => void;
+  sortBy: string; setSortBy: (v: "recent" | "status" | "name") => void;
+  anyFolded: boolean; onFoldAll: () => void; onShowAll: () => void;
+  count: number; onNew: () => void; onArchiveAll: () => void; onDeleteAll: () => void;
+}) {
+  const [page, setPage] = useState<"main" | "group" | "sort">("main");
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const away = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { if (page !== "main") setPage("main"); else onClose(); } };
+    document.addEventListener("mousedown", away);
+    window.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); window.removeEventListener("keydown", esc); };
+  }, [onClose, page]);
+  const GROUPS = { project: "Project", status: "Status", none: "None" } as const;
+  const SORTS = { recent: "Recent", status: "Status", name: "Name" } as const;
+  const run = (fn: () => void) => () => { onClose(); fn(); };
+  const row = (label: string, onClick: () => void, end?: React.ReactNode, danger = false, disabled = false) => (
+    <button type="button" role="menuitem" className={`ctx-row${danger ? " is-danger" : ""}`} onClick={onClick} disabled={disabled}>
+      <span className="ctx-row__label">{label}</span>{end}
+    </button>
+  );
+  const sub = (value: string) => <><span className="ctx-row__note">{value}</span><ChevronRight size={14} className="ctx-row__chev" /></>;
+  const back = (label: string) => (
+    <button type="button" className="ctx-row ctx-row--back" onClick={() => setPage("main")}><ChevronLeft size={15} /><span className="ctx-row__label">{label}</span></button>
+  );
+  const top = Math.max(8, Math.min(y, window.innerHeight - 290));
+  const left = Math.max(8, Math.min(x, window.innerWidth - 250));
+  return createPortal(
+    <div ref={ref} role="menu" className="ctx-menu" style={{ left, top }} onContextMenu={e => e.preventDefault()}>
+      {page === "group" ? (
+        <div className="ctx-page" key="g">
+          {back("Group by")}<div className="ctx-sep" />
+          {(Object.keys(GROUPS) as (keyof typeof GROUPS)[]).map(k => <CtxRadio key={k} label={GROUPS[k]} on={groupBy === k} onClick={() => setGroupBy(k)} />)}
+        </div>
+      ) : page === "sort" ? (
+        <div className="ctx-page" key="s">
+          {back("Sort by")}<div className="ctx-sep" />
+          {(Object.keys(SORTS) as (keyof typeof SORTS)[]).map(k => <CtxRadio key={k} label={SORTS[k]} on={sortBy === k} onClick={() => setSortBy(k)} />)}
+        </div>
+      ) : (
+        <div className="ctx-page" key="m">
+          {row("New session", run(onNew))}
+          <div className="ctx-sep" />
+          {row("Group by", () => setPage("group"), sub(GROUPS[groupBy]))}
+          {row("Sort by", () => setPage("sort"), sub(SORTS[(sortBy in SORTS ? sortBy : "recent") as keyof typeof SORTS]))}
+          {row("Collapse all", run(onFoldAll), undefined, false, groupBy === "none")}
+          {row("Expand all", run(onShowAll), undefined, false, !anyFolded)}
+          <div className="ctx-sep" />
+          {row(`Archive all (${count})`, run(onArchiveAll))}
+          {row(`Delete all sessions (${count})`, run(onDeleteAll), undefined, true)}
+        </div>
+      )}
+    </div>,
+    document.body,
+  );
+}
 
 /* ── sort menu ──
    `align` controls which side of the trigger the menu hangs from:
@@ -550,7 +738,7 @@ function CollapsedRail({ showLogo }: { showLogo: boolean }) {
       <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 4 }}>
         {railBtn("Expand sidebar", <PanelLeftClose size={18} style={{ transform: "rotate(180deg)" }} />, toggleSidebar)}
         {railBtn("New agent",      <Plus size={18} strokeWidth={2} />, handleNew, false, "new-agent")}
-        {railBtn("Fleet",          <LayoutGrid size={17} />, () => setActiveSession(null), !activeSessionId, "fleet-hub")}
+        {railBtn("Fleet",          <FleetGlyph working={false} />, () => setActiveSession(null), !activeSessionId, "fleet-hub")}
         {railBtn("Search",         <Search size={17} />, () => {
           window.dispatchEvent(new Event("fleet:new-agent"));
         })}
@@ -587,7 +775,6 @@ export function Sidebar() {
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const staffSessionId = useAppStore(s => s.staffSessionId);
   const setActiveSession = useAppStore(s => s.setActiveSession);
-  const addSession = useAppStore(s => s.addSession);
   const updateSession = useAppStore(s => s.updateSession);
   const mainView = useAppStore(s => s.mainView);
   const setMainView = useAppStore(s => s.setMainView);
@@ -646,7 +833,6 @@ export function Sidebar() {
   // differs.
   const searchOpen = useAppStore(s => s.sidebarSearchOpen);
   const setSearchOpen = useAppStore(s => s.setSidebarSearchOpen);
-  const toggleSearch = useAppStore(s => s.toggleSidebarSearch);
   const searchVal = useAppStore(s => s.sidebarSearchVal);
   const setSearchVal = useAppStore(s => s.setSidebarSearchVal);
   const sortBy = useAppStore(s => s.sidebarSortBy);
@@ -661,6 +847,49 @@ export function Sidebar() {
   // component; the modal itself is position:fixed so DOM placement
   // doesn't affect stacking.
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  // the chat header's session menu asks for it too
+  useEffect(() => {
+    const open = () => setFeedbackOpen(true);
+    window.addEventListener("fleet:feedback", open);
+    return () => window.removeEventListener("fleet:feedback", open);
+  }, []);
+  // Sessions whose nested sessions and sub-agents are folded away, and how
+  // the list is grouped: remembered across launches.
+  const [foldedNests, setFoldedNests] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("fleet:folded-nests") || "[]")); } catch { return new Set(); }
+  });
+  const toggleNest = useCallback((id: string) => {
+    setFoldedNests(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      try { localStorage.setItem("fleet:folded-nests", JSON.stringify([...next])); } catch { /* not remembered */ }
+      return next;
+    });
+  }, []);
+  const [groupBy, setGroupByState] = useState<"project" | "status" | "none">(() => {
+    const v = localStorage.getItem("fleet:group-by");
+    return v === "status" || v === "none" ? v : "project";
+  });
+  const setGroupBy = (v: "project" | "status" | "none") => { setGroupByState(v); try { localStorage.setItem("fleet:group-by", v); } catch { /* not remembered */ } };
+  const [listMenu, setListMenu] = useState<{ x: number; y: number } | null>(null);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  // Project headings the user folded, remembered across launches.
+  const [foldedGroups, setFoldedGroups] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("fleet:folded-groups") || "[]")); } catch { return new Set(); }
+  });
+  const setFoldedGroupsAll = (names: string[]) => {
+    const next = new Set(names);
+    setFoldedGroups(next);
+    try { localStorage.setItem("fleet:folded-groups", JSON.stringify([...next])); } catch { /* not remembered */ }
+  };
+  const toggleGroup = useCallback((name: string) => {
+    setFoldedGroups(prev => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name); else next.add(name);
+      try { localStorage.setItem("fleet:folded-groups", JSON.stringify([...next])); } catch { /* not remembered */ }
+      return next;
+    });
+  }, []);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (searchOpen) searchRef.current?.focus(); }, [searchOpen]);
@@ -681,54 +910,15 @@ export function Sidebar() {
     window.dispatchEvent(new Event("fleet:new-agent"));
   }, []);
 
-  const handlePin = useCallback(async (session: Session) => {
-    const p = !session.pinned;
-    await apiFetch(`/api/sessions/${session.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: p }) });
-    updateSession(session.id, { pinned: p });
-  }, [updateSession]);
-
-  const handleFork = useCallback(async (session: Session) => {
-    try { const f = await forkSession(session.id); addSession(f); setActiveSession(f.id); }
-    catch (e) { console.error(e); }
-  }, [addSession, setActiveSession]);
-
-  const handleStop = useCallback(async (session: Session) => {
-    try {
-      await stopSession(session.id);
-      updateSession(session.id, { status: "idle" });
-    } catch (e) { console.error(e); }
-  }, [updateSession]);
-
-  const handleRestart = useCallback(async (session: Session) => {
-    try {
-      await restartSession(session.id);
-      updateSession(session.id, { status: "idle" });
-    } catch (e) { console.error(e); }
-  }, [updateSession]);
-
-  const handleReset = useCallback(async (session: Session) => {
-    // Confirm-then-reset. Mirrors the prompt() pattern used for
-    // rename and archive — keeps the destructive action one keypress
-    // away without dragging in a full modal.
-    const ok = typeof window === "undefined" ? true : window.confirm(
-      `Reset "${session.title}"?\n\n` +
-      "This wipes the Claude conversation cursor and starts the next " +
-      "message in a brand-new Claude session. Your chat history here " +
-      "is preserved — only the upstream resume id is dropped. " +
-      "Use this if the agent is stuck on \"No conversation found\"."
-    );
-    if (!ok) return;
-    try {
-      await resetSession(session.id);
-      // Mirror the backend write — null the resume id in the client
-      // store so the UI doesn't show stale state until the next refetch.
-      // Not on a terminal-linked row: that one stays on its CLI
-      // conversation, and the backend keeps its id.
-      updateSession(session.id, isTerminalLinked(session)
-        ? { status: "idle" }
-        : { status: "idle", claude_session_id: null });
-    } catch (e) { console.error(e); }
-  }, [updateSession]);
+  // Archive: out of the list, kept on the server (the backend's archive).
+  const sidebarRemove = useAppStore(s => s.removeSession);
+  // What a row's menu does (lib/session-actions.ts, shared with the chat header's title menu)
+  const handleArchive = useCallback((session: Session) => archiveSessionNow(session), []);
+  const handlePin = useCallback((session: Session) => togglePin(session), []);
+  const handleFork = useCallback((session: Session) => forkAndOpen(session), []);
+  const handleStop = useCallback((session: Session) => stopAgent(session), []);
+  const handleRestart = useCallback((session: Session) => restartAgent(session), []);
+  const handleReset = useCallback((session: Session) => resetAgent(session), []);
 
   // Local-only (compose-phase) sessions stay out of the sidebar
   // list until the user sends their first message — commitDraft()
@@ -825,25 +1015,58 @@ export function Sidebar() {
     setDragId(null); setDropId(null);
   }, [dragId, dndList, allAgents, handlePin, persistOrder]);
 
+  // Sessions started from another one in the list (parent_id) show under it,
+  // not on their own; a pinned one stays in Pinned.
+  const visibleIds = new Set(sorted.map(s => s.id));
+  const childrenOf = new Map<string, Session[]>();
+  for (const s of sorted) {
+    if (!s.pinned && s.parent_id && s.parent_id !== s.id && visibleIds.has(s.parent_id)) {
+      if (!childrenOf.has(s.parent_id)) childrenOf.set(s.parent_id, []);
+      childrenOf.get(s.parent_id)!.push(s);
+    }
+  }
+  const isNestedChild = (s: Session) => !s.pinned && !!s.parent_id && s.parent_id !== s.id && visibleIds.has(s.parent_id);
   const pinnedAgents = sorted.filter(s => s.pinned);
-  const unpinned = sorted.filter(s => !s.pinned);
+  const unpinned = sorted.filter(s => !s.pinned && !isNestedChild(s));
+  const stateGroup = (s: Session) => s.status === "waiting" || waitingIds.has(s.id) || s.external_state === "needs_you" ? "Your turn"
+    : s.status === "running" || s.status === "starting" || s.external_state === "working" ? "Working"
+    : s.status === "error" ? "Failed" : "Idle";
   const groupByFolder = (list: Session[]) => {
+    if (groupBy === "none") return list.length ? [{ name: "", items: list }] : [];
     const map = new Map<string, Session[]>();
+    if (groupBy === "status") for (const k of ["Your turn", "Working", "Failed", "Idle"]) map.set(k, []);
     for (const s of list) {
-      const key = folderName(s.project_path) ?? "";
+      const key = groupBy === "status" ? stateGroup(s) : folderName(s.project_path) ?? "";
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(s);
     }
-    return Array.from(map.entries()).map(([name, items]) => ({ name, items }));
+    return Array.from(map.entries()).filter(([, items]) => items.length).map(([name, items]) => ({ name, items }));
   };
   const unpinnedGrouped = useMemo(() => groupByFolder(unpinned),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessions, searchVal, sortBy]);
+    [sessions, searchVal, sortBy, groupBy, waitingIds]);
   // The Pin section keeps the same workspace grouping as the normal list —
   // a pinned session still appears under its workspace header.
   const pinnedGrouped = useMemo(() => groupByFolder(pinnedAgents),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessions, searchVal, sortBy]);
+    [sessions, searchVal, sortBy, groupBy, waitingIds]);
+
+  // A session with nested sessions or sub-agents, and the rows under it.
+  const renderRow = (s: Session): React.ReactNode => {
+    const kids = childrenOf.get(s.id) ?? [];
+    const hidden = foldedNests.has(s.id);
+    return (
+      <div key={s.id}>
+        <AgentRow {...agentRowProps(s)} nestedSessions={kids.length} nestHidden={hidden} onToggleNest={() => toggleNest(s.id)} />
+        <Collapse open={!hidden}>
+          <div className="agent-nest">
+            {kids.map(k => <AgentRow key={k.id} {...agentRowProps(k)} depth={1} />)}
+            <SubagentRows parentId={s.id} />
+          </div>
+        </Collapse>
+      </div>
+    );
+  };
 
   // Build a 1-based shortcut index map over sorted sessions (1–9 only)
   const shortcutIndexMap = useMemo(() => {
@@ -868,6 +1091,7 @@ export function Sidebar() {
     onStop: () => handleStop(s),
     onRestart: () => handleRestart(s),
     onReset: () => handleReset(s),
+    onArchive: () => handleArchive(s),
     isDragging: dragId === s.id,
     isDropTarget: dropId === s.id && dragId !== s.id,
     onDragStart: (e: React.DragEvent) => {
@@ -898,19 +1122,20 @@ export function Sidebar() {
       chrome={false}
       scroll={false}
       navTour="sidebar-rail"
+      topBarFill
       topBar={
         <>
-          {/* ── Vertical alignment math (macOS) ──
-                traffic-light top      = y:16 (main.cjs)  → center y:22
-                chat-view IBtn (30×30) = (44-30)/2 = top y:7  → center y:22
-                sidebar starts at window y:8 (outer 8px inset)
-                sidebar Ib (24×24) centered in 44px bar would land at
-                  window y: 8 + (44-24)/2 + 12 = y:30 — 8px below the rest
-                the shell's -8 marginTop on the topBar row pulls it back to y:22 ✓
-              All three icon centers sit on a single horizontal line. */}
-          <Ib onClick={toggleSidebar} title="Hide sidebar"><PanelLeft size={14} /></Ib>
-          <Ib onClick={toggleSearch} title="Search"><Search size={14} /></Ib>
-          <SortMenu value={sortBy} onChange={setSortBy} />
+          {/* Top left, after the traffic lights: hide the sidebar, back / forward,
+              then the Map / Chat switch. The gaps between stay a drag region. */}
+          <div className="no-drag side-topnav">
+            <button type="button" className="side-icon" onClick={toggleSidebar} title="Hide sidebar" aria-label="Hide sidebar">
+              <SidebarGlyph />
+            </button>
+            <NavArrow dir="back" />
+            <NavArrow dir="forward" />
+          </div>
+          <div style={{ flex: 1 }} />
+          <FleetViewSwitch onPick={() => { closeStudioComposer(); setMainView("fleet"); setActiveSession(null); }} />
         </>
       }
       aboveScroll={searchOpen && (
@@ -942,16 +1167,14 @@ export function Sidebar() {
            Settings / Get Help / Account stack tightly at the bottom. The
            shell's footer wrapper supplies flexShrink:0 + padding; we keep
            Fleet's own borderTop separator (Settings/Library have none). */
-        <div style={{ borderTop: "1px solid var(--c-brd)" }}>
-          <SideRow icon={<Library size={16} />} label="Library"
-            onClick={() => window.dispatchEvent(new Event("fleet:open-library"))} />
-          <SideRow icon={<Settings size={16} />} label="Settings"
-            onClick={() => window.dispatchEvent(new Event("fleet:open-settings"))}
-            tourKey="settings" />
-          <SideRow icon={<HelpCircle size={16} />} label="Get Help" onClick={openDocs} />
-          <SideRow icon={<MessageCircle size={16} />} label="Give Feedback"
-            onClick={() => setFeedbackOpen(true)} />
-          <AccountFooter />
+        <div style={{ borderTop: "1px solid var(--c-brd)", paddingTop: 6 }}>
+          {/* Just the account row, as in the sign-in pages' sidebar; Settings,
+              help and feedback open from it. */}
+          <AccountFooter menu={[
+            { icon: <Settings size={16} strokeWidth={1.75} />, label: "Settings", shortcut: formatShortcut(["Mod", ","]), onClick: () => window.dispatchEvent(new Event("fleet:open-settings")) },
+            { icon: <HelpCircle size={16} strokeWidth={1.75} />, label: "Help", trailing: <ArrowUpRight size={14} />, onClick: openDocs },
+            { icon: <MessageCircle size={16} strokeWidth={1.75} />, label: "Send feedback", onClick: () => setFeedbackOpen(true) },
+          ]} />
           <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
           <StashNoticeDialog />
         </div>
@@ -962,7 +1185,8 @@ export function Sidebar() {
           Fleet owns its own scroller (Lenis smooth-scroll) inside the shell's
           non-overflow (scroll={false}) flex:1 area — no double scroll container. */}
       <ReactLenis className="scroll-subtle" style={{ flex: 1, overflow: "hidden", minHeight: 0, overscrollBehavior: "none" }} options={{ lerp: 0.09, smoothWheel: true, wheelMultiplier: 0.9, easing: (t: number) => 1 - Math.pow(1 - t, 4) }}>
-        <div style={{ padding: "0 6px" }}>
+        {/* a little air under the window buttons' row before the first page */}
+        <div style={{ padding: "4px 6px 0" }}>
 
         {/* ── Primary nav stack ──
             One unified vertical list: action + 3 main views + utilities.
@@ -1020,11 +1244,14 @@ export function Sidebar() {
             tourKey="new-agent"
           />
         )}
+        {/* Search is the command palette (⌘K): sessions, pages and actions in one place */}
+        <SideRow icon={<Search size={16} />} label="Search" hint={formatShortcut(["Mod", "K"])}
+          onClick={() => window.dispatchEvent(new CustomEvent("fleet:cmd-palette", { detail: { action: "open" } }))} />
 
         {/* Real Fleet surfaces — the SAME shared operations center in both
             Workspace and Studio modes. */}
         <SideRow
-          icon={<LayoutGrid size={16} />}
+          icon={<FleetGlyph working={allAgents.some(a => a.status === "running" || a.status === "starting")} />}
           label="Fleet"
           active={mainView === "fleet" && !activeSessionId && !studioComposerOpen}
           count={allAgents.length}
@@ -1040,135 +1267,118 @@ export function Sidebar() {
               onClick={() => { setMainView("workflows"); setActiveSession(null); }}
             />
             <SideRow
-              icon={<Store size={16} />}
-              label="Marketplace"
+              icon={<Plug size={16} />}
+              label="Plugins"
               active={mainView === "marketplace"}
               onClick={() => { setMainView("marketplace"); setActiveSession(null); }}
             />
           </>
         )}
-        {/* Subtle gap before sessions */}
-        <div style={{ height: 6 }} />
-
+        <SideRow icon={<Library size={16} />} label="Library"
+          onClick={() => window.dispatchEvent(new Event("fleet:open-library"))} />
+        {/* A clear break between the pages and the agents, then their header
+            with the sort menu */}
         {/* Sessions — Studio lists generation sessions, Workspace lists agents;
             both flow through the same AgentRow / folder-group / drag-and-drop
-            pipeline (the `allAgents` filter above is mode-aware). */}
-        <div style={{ paddingBottom: 8 }}>
+            pipeline (the `allAgents` filter above is mode-aware). No heading:
+            the projects head their agents; the sort menu shows under the
+            pointer, at the list's top right. */}
+        <div className="side-agents">
+          {sorted.length > 0 && (
+            <div className="side-agents__sort">
+              <Ib title="List options" onClick={() => {
+                const b = document.querySelector(".side-agents__sort")?.getBoundingClientRect();
+                setListMenu(b ? { x: b.left - 196, y: b.bottom + 4 } : { x: 40, y: 200 });
+              }}><MoreHorizontal size={15} /></Ib>
+            </div>
+          )}
+          {listMenu && (
+            <ListMenu x={listMenu.x} y={listMenu.y} onClose={() => setListMenu(null)}
+              groupBy={groupBy} setGroupBy={setGroupBy} sortBy={sortBy} setSortBy={setSortBy}
+              anyFolded={foldedGroups.size > 0}
+              onFoldAll={() => { const all = unpinnedGrouped.map(g => g.name).filter(Boolean); setFoldedGroupsAll(all); }}
+              onShowAll={() => setFoldedGroupsAll([])}
+              count={sorted.length}
+              onNew={handleNew}
+              onArchiveAll={() => { for (const s of sorted) handleArchive(s); }}
+              onDeleteAll={() => setConfirmDeleteAll(true)} />
+          )}
+          {confirmDeleteAll && (
+            <ConfirmDialog
+              title={`Delete all ${sorted.length} sessions?`}
+              message="This permanently removes every session in the list and its messages. Worktrees Fleetify made are removed too; what they left uncommitted is not saved. This can't be undone."
+              confirmLabel="Delete all"
+              destructive
+              onConfirm={() => { setConfirmDeleteAll(false); for (const s of sorted) { sidebarRemove(s.id); deleteSession(s.id).catch(() => {}); } }}
+              onCancel={() => setConfirmDeleteAll(false)}
+            />
+          )}
             {sorted.length === 0 ? (
+              !searchVal && appMode !== "studio" ? (
+                // No agents yet: a quiet note on where they will show, not a link (Fleet's page has the ways to start)
+                <div className="side-empty">
+                  <span>Agents you start show up here, grouped by project.</span>
+                </div>
+              ) : (
               <div style={{ padding: "4px 10px", fontSize: 11.5, color: "var(--c-ghost)", lineHeight: 1.5 }}>
                 {searchVal ? "No results." : (
-                  <button onClick={appMode === "studio" ? openStudioComposer : handleNew} style={{ background: "none", border: "none", color: "var(--c-ghost)", cursor: "pointer", fontSize: 11.5, padding: 0, fontFamily: "inherit", textAlign: "left" }}>
-                    {appMode === "studio" ? "No generations yet. Create one →" : "No agents yet. Create one →"}
+                  <button onClick={openStudioComposer} style={{ background: "none", border: "none", color: "var(--c-ghost)", cursor: "pointer", fontSize: 11.5, padding: 0, fontFamily: "inherit", textAlign: "left" }}>
+                    No generations yet. Create one →
                   </button>
                 )}
               </div>
+              )
             ) : (
               <>
-                {/* ── Pinned section — always visible (matches reference) ── */}
-                <div style={{ marginBottom: 2 }}>
-                  <div style={{
-                    padding: "10px 10px 4px",
-                    display: "flex", alignItems: "center", gap: 6,
-                  }}>
-                    <span style={{
-                      flex: 1,
-                      fontSize: 10.5, color: "var(--c-ghost)", fontWeight: 500,
-                      letterSpacing: 0.5, textTransform: "uppercase",
-                    }}>
-                      Pinned
-                    </span>
-                    {pinnedAgents.length > 0 && (
-                      <span style={{
-                        fontSize: 11, color: "var(--c-ghost)",
-                        fontVariantNumeric: "tabular-nums", lineHeight: 1,
-                      }}>
-                        {pinnedAgents.length}
-                      </span>
-                    )}
-                  </div>
-                  {/* Pinned sessions keep their workspace grouping — same
-                      headers as the normal list below, tighter spacing. */}
+                {/* ── Pinned: only when something is pinned, or while a drag
+                    could pin something ── */}
+                {(pinnedAgents.length > 0 || !!dragId) && (
+                <div>
+                  {pinnedAgents.length > 0 && <GroupHeader name="Pinned" count={pinnedAgents.length} />}
+                  {/* Pinned sessions keep their workspace grouping, with the
+                      project as a quiet sub-heading. */}
                   {pinnedGrouped.map(({ name, items }) => (
                     <div key={name || "__none__"}>
-                      {name && (
-                        <div style={{ padding: "4px 10px 2px", display: "flex", alignItems: "center" }}>
-                          <span style={{
-                            flex: 1,
-                            fontSize: 10.5, fontWeight: 500,
-                            letterSpacing: 0.5, textTransform: "uppercase",
-                            color: "var(--c-ghost)", opacity: 0.8,
-                            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                          }}>
-                            {name}
-                          </span>
-                        </div>
-                      )}
-                      {items.map(s => <AgentRow key={s.id} {...agentRowProps(s)} />)}
+                      {name && pinnedGrouped.length > 1 && <div className="side-subgrp">{name}</div>}
+                      {items.map(renderRow)}
                     </div>
                   ))}
 
-                  {/* Drag target for pin state changes: pins while dragging an
-                      unpinned session, unpins while dragging a pinned one. */}
-                  {(() => {
-                    const draggingPinned = !!dragId && !!allAgents.find(s => s.id === dragId)?.pinned;
+                  {/* While dragging: the drop place that pins (or, for a pinned
+                      session, unpins). */}
+                  {!!dragId && (() => {
+                    const draggingPinned = !!allAgents.find(s => s.id === dragId)?.pinned;
                     return (
                       <div
+                        className={`side-pin-drop${dropPinZone ? " is-over" : ""}`}
                         onDragOver={e => { e.preventDefault(); setDropPinZone(true); }}
                         onDragLeave={() => setDropPinZone(false)}
                         onDrop={e => { e.preventDefault(); (draggingPinned ? handleDropToUnpin : handleDropToPin)(); }}
-                        style={{
-                          display: "flex", alignItems: "center", gap: 10,
-                          padding: "6px 10px",
-                          borderRadius: 7,
-                          background: dropPinZone ? "var(--c-srf)" : "transparent",
-                          transition: "none",
-                        }}
                       >
-                        {draggingPinned
-                          ? <PinOff size={13} style={{ color: dropPinZone ? "var(--c-med)" : "var(--c-ghost)", flexShrink: 0 }} />
-                          : <Pin size={13} style={{ color: dropPinZone ? "var(--c-med)" : "var(--c-ghost)", flexShrink: 0 }} />}
-                        <span style={{ fontSize: 13, color: dropPinZone ? "var(--c-low)" : "var(--c-ghost)" }}>
-                          {draggingPinned ? "Drag here to unpin" : "Drag to pin"}
-                        </span>
+                        {draggingPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                        <span>{draggingPinned ? "Drop here to unpin" : "Drop here to pin"}</span>
                       </div>
                     );
                   })()}
                 </div>
+                )}
 
-                {/* ── Project groups ── */}
-                {unpinnedGrouped.map(({ name, items }, gi) => (
-                  <div key={name || "__none__"}>
-                    {name ? (
-                      <div style={{
-                        padding: "12px 10px 4px",
-                        display: "flex", alignItems: "center", gap: 6,
-                      }}>
-                        <span style={{
-                          flex: 1,
-                          fontSize: 10.5, fontWeight: 500,
-                          letterSpacing: 0.5, textTransform: "uppercase",
-                          color: "var(--c-ghost)",
-                          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                        }}>
-                          {name}
-                        </span>
-                        <span style={{
-                          fontSize: 11, color: "var(--c-ghost)",
-                          fontVariantNumeric: "tabular-nums", lineHeight: 1,
-                          flexShrink: 0,
-                        }}>
-                          {items.length}
-                        </span>
-                      </div>
-                    ) : (
-                      /* unnamed group — add spacing when not first */
-                      gi > 0 || pinnedAgents.length > 0
-                        ? <div style={{ height: 6 }} />
-                        : null
-                    )}
-                    {items.map(s => <AgentRow key={s.id} {...agentRowProps(s)} />)}
-                  </div>
-                ))}
+                {/* ── Project groups: a quiet heading that folds its agents
+                    away (remembered); folded, it still shows a dot when one
+                    of them is waiting on you ── */}
+                {unpinnedGrouped.map(({ name, items }) => {
+                  const folded = !!name && foldedGroups.has(name);
+                  const asks = items.some(s => s.status === "waiting" || s.external_state === "needs_you");
+                  return (
+                    <div key={name || "__none__"}>
+                      {name && (
+                        <GroupHeader name={name} count={items.length} folded={folded} alert={folded && asks}
+                          onToggle={() => toggleGroup(name)} onMenu={(x, y) => setListMenu({ x, y })} />
+                      )}
+                      <Collapse open={!folded}>{items.map(renderRow)}</Collapse>
+                    </div>
+                  );
+                })}
               </>
             )}
         </div>

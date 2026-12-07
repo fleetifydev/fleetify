@@ -78,10 +78,10 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
     run: (e, { state }) => { e.preventDefault(); state.toggleSidebar(); },
   },
   {
-    // Cmd+Shift+P — preview panel
+    // Cmd+Shift+P — what was the preview panel: its dev servers are the browser's now
     id: "panel-preview",
     matches: (e, mod, shift) => mod && shift && (e.key === "P" || e.key === "p"),
-    run: (e, { state }) => { e.preventDefault(); openView(state, "preview"); },
+    run: (e, { state }) => { e.preventDefault(); openView(state, "browser"); },
   },
   {
     // Cmd+Shift+D — diff panel
@@ -101,6 +101,16 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
     id: "panel-terminal",
     matches: (e) => e.ctrlKey && !e.metaKey && e.key === "`",
     run: (e, { state }) => { e.preventDefault(); openView(state, "terminal"); },
+  },
+  {
+    // Cmd+; — side chat: ask about the session while its agent works
+    id: "panel-side",
+    matches: (e, mod, shift) => mod && !shift && e.key === ";",
+    run: (e, { state }) => {
+      e.preventDefault();
+      openView(state, "side");
+      window.setTimeout(() => window.dispatchEvent(new Event("fleet:focus-side-chat")), 60);
+    },
   },
   {
     // New draft session — Cmd+N on macOS, Ctrl+T (the new-tab convention) on

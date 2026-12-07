@@ -44,6 +44,7 @@ mod provider_urls;
 mod read_agent;
 mod routing_ctx;
 mod send_flow;
+mod side_question;
 mod stream_util;
 mod turn_cwd;
 
@@ -73,6 +74,9 @@ pub(crate) use read_agent::asks_user;
 pub use read_agent::staff_text;
 pub use read_agent::MAX_HISTORY_ROUNDS;
 pub use send_flow::unwrap_hidden_markers;
+pub(crate) use side_question::{
+    side_context, side_cwd, side_prompt, side_question_bridge, side_transcript,
+};
 
 /// The hidden marker the renderer's prompt rewrite (Enhance) starts its
 /// send with: the rest asks the session's agent to rewrite the user's draft.

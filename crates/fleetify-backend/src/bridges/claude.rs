@@ -123,6 +123,66 @@ fn s(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(|x| x.as_str()).map(String::from)
 }
 
+/// A background task event of Claude Code's (`task_started`, `task_progress`, `task_notification`,
+/// and `task_updated` when it ends a task) as the renderer's `subagent_*` frame; `None` for other
+/// subtypes and for a `task_updated` that does not end its task. A command the agent left running
+/// is a task too (`task_type: "local_bash"`); `-p` mode stops it when the turn ends.
+fn task_frame(subtype: &str, event: &Value) -> Option<Value> {
+    let id = s(event, "task_id")?;
+    let usage = event.get("usage").cloned().unwrap_or(json!({}));
+    let n = |k: &str| usage.get(k).and_then(|x| x.as_u64());
+    match subtype {
+        "task_started" => Some(json!({
+            "type": "subagent_start",
+            "task_id": id,
+            "tool_use_id": event.get("tool_use_id"),
+            "description": s(event, "description").unwrap_or_default(),
+            "task_type": event.get("subagent_type"),
+            "kind": event.get("task_type"),
+        })),
+        "task_progress" => Some(json!({
+            "type": "subagent_progress",
+            "task_id": id,
+            "description": s(event, "description").unwrap_or_default(),
+            "total_tokens": n("total_tokens").unwrap_or(0),
+            "tool_uses": n("tool_uses").unwrap_or(0),
+            "duration_ms": n("duration_ms").unwrap_or(0),
+            "last_tool_name": event.get("last_tool_name"),
+        })),
+        "task_notification" => Some(json!({
+            "type": "subagent_end",
+            "task_id": id,
+            "status": match event.get("status").and_then(|x| x.as_str()) {
+                Some("failed") => "failed",
+                Some("stopped") | Some("killed") => "stopped",
+                _ => "completed",
+            },
+            "summary": s(event, "summary").filter(|x| !x.is_empty()),
+            "total_tokens": n("total_tokens"),
+            "tool_uses": n("tool_uses"),
+            "duration_ms": n("duration_ms"),
+        })),
+        "task_updated" => {
+            let status = match event.get("patch")?.get("status")?.as_str()? {
+                "completed" => "completed",
+                "failed" => "failed",
+                "killed" | "stopped" => "stopped",
+                _ => return None,
+            };
+            Some(json!({
+                "type": "subagent_end",
+                "task_id": id,
+                "status": status,
+                "summary": null,
+                "total_tokens": null,
+                "tool_uses": null,
+                "duration_ms": null,
+            }))
+        }
+        _ => None,
+    }
+}
+
 /// Self-heal an orphaned resume target in a built `claude` argv: replace the
 /// `--resume <id>` pair with a single `--continue`. `--continue` resumes the
 /// most-recent conversation in the working directory (preserving context),
@@ -355,6 +415,8 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                         detail: json!({ "tokens": n }),
                     });
                 }
+            } else if let Some(frame) = task_frame(subtype, event) {
+                out.push(BridgeEvent::Task { frame });
             } else if subtype == "compact_boundary" {
                 let meta = event.get("compact_metadata").cloned().unwrap_or(json!({}));
                 out.push(BridgeEvent::CompactBoundary {
@@ -869,6 +931,11 @@ pub struct ClaudeBridge {
     /// (served by `fleet_permission`). Independent of `permission_handler` —
     /// staff agents ask the user too, with no per-tool approval dialog.
     pub ask_user_enabled: bool,
+    /// A side question (`engine::side_question`): one throwaway answer with
+    /// no tools at all (`--tools ""`), none of the MCP servers
+    /// (`--strict-mcp-config`), nothing saved to disk
+    /// (`--no-session-persistence`) and no `--name`. Off by default.
+    pub side_question: bool,
     child: Arc<Mutex<Option<Child>>>,
     aborted: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -891,6 +958,7 @@ impl ClaudeBridge {
             agent_template: None,
             permission_handler: None,
             ask_user_enabled: false,
+            side_question: false,
             child: Arc::new(Mutex::new(None)),
             aborted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -957,7 +1025,17 @@ impl ClaudeBridge {
         // `--name` renames the CLI session to the row's title. A session
         // that mirrors one of the user's own keeps the name they gave it in
         // their terminal.
-        if let Some(t) = self.session_title.as_ref().filter(|_| !self.keep_upstream) {
+        if self.side_question {
+            c.push("--tools".into());
+            c.push(String::new());
+            c.push("--strict-mcp-config".into());
+            c.push("--no-session-persistence".into());
+        }
+        if let Some(t) = self
+            .session_title
+            .as_ref()
+            .filter(|_| !self.keep_upstream && !self.side_question)
+        {
             c.push("--name".into());
             c.push(t.clone());
         }
@@ -1222,7 +1300,7 @@ impl ClaudeBridge {
         // host `.exe` paths and the HTTP loopbacks point at 127.0.0.1,
         // which inside a container is the container. Writing a temp file
         // the CLI could never read is pure waste.
-        let mcp_config: Option<McpConfigFile> = if in_container {
+        let mcp_config: Option<McpConfigFile> = if in_container || self.side_question {
             None
         } else {
             match self.build_mcp_config() {

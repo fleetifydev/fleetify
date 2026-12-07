@@ -590,7 +590,9 @@ pub(crate) const SELECT_JS: &str = r#"/* fleetify:browser-embed */
   function postMeta() {
     if (metaSent) return; metaSent = true;
     try {
-      location.href = 'https://fleet.internal/meta/' + encodeURIComponent(JSON.stringify({ title: document.title || '', url: location.href }));
+      var link = document.querySelector('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
+      var icon = (link && link.href) || (location.origin && location.origin !== 'null' ? location.origin + '/favicon.ico' : '');
+      location.href = 'https://fleet.internal/meta/' + encodeURIComponent(JSON.stringify({ title: document.title || '', url: location.href, icon: icon }));
     } catch (e) {}
   }
   if (document.readyState === 'complete') postMeta();
@@ -1018,6 +1020,147 @@ pub async fn browser_embed_clear_data(app: tauri::AppHandle) -> serde_json::Valu
         }
     } else {
         serde_json::json!({ "ok": false, "error": "no embed webview" })
+    }
+}
+
+/// A picture of the page in the Browser panel, as PNG: for "Save
+/// screenshot" (`save`: written to the Downloads folder, its path returned)
+/// and for marking up (the image handed back, base64, for the renderer to
+/// draw on and stage in the composer). macOS only: WKWebView's own snapshot.
+#[tauri::command]
+pub async fn browser_embed_snapshot(
+    app: tauri::AppHandle,
+    save: Option<bool>,
+) -> serde_json::Value {
+    use base64::Engine as _;
+    use tauri::Manager;
+    let Some(wv) = app.get_webview(BROWSER_EMBED_LABEL) else {
+        return serde_json::json!({ "ok": false, "error": "no page is open" });
+    };
+    let png = match snapshot_png(&wv).await {
+        Ok(png) => png,
+        Err(e) => return serde_json::json!({ "ok": false, "error": e }),
+    };
+    let mut out = serde_json::json!({
+        "ok": true,
+        "png": base64::engine::general_purpose::STANDARD.encode(&png),
+    });
+    if save.unwrap_or(false) {
+        let dir = match app.path().download_dir() {
+            Ok(d) => d,
+            Err(e) => return serde_json::json!({ "ok": false, "error": e.to_string() }),
+        };
+        let stamp = chrono::Local::now().format("%Y-%m-%d at %H.%M.%S");
+        let path = dir.join(format!("Fleetify screenshot {stamp}.png"));
+        if let Err(e) = std::fs::write(&path, &png) {
+            return serde_json::json!({ "ok": false, "error": e.to_string() });
+        }
+        out["path"] = serde_json::Value::String(path.to_string_lossy().into_owned());
+    }
+    out
+}
+
+/// Saves a PNG the Browser panel made (a screenshot the user marked up) to the
+/// Downloads folder, and returns its path. Only PNG data is written: the bytes
+/// must start with the PNG signature.
+#[tauri::command]
+pub async fn browser_save_png(app: tauri::AppHandle, png: String) -> serde_json::Value {
+    use base64::Engine as _;
+    use tauri::Manager;
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(png.trim()) {
+        Ok(b) => b,
+        Err(e) => return serde_json::json!({ "ok": false, "error": e.to_string() }),
+    };
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return serde_json::json!({ "ok": false, "error": "not a PNG image" });
+    }
+    let dir = match app.path().download_dir() {
+        Ok(d) => d,
+        Err(e) => return serde_json::json!({ "ok": false, "error": e.to_string() }),
+    };
+    let stamp = chrono::Local::now().format("%Y-%m-%d at %H.%M.%S");
+    let path = dir.join(format!("Fleetify screenshot {stamp}.png"));
+    match std::fs::write(&path, &bytes) {
+        Ok(()) => serde_json::json!({ "ok": true, "path": path.to_string_lossy() }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/// The panel page as PNG bytes, from WKWebView's snapshot on the main thread.
+#[cfg(target_os = "macos")]
+async fn snapshot_png(wv: &tauri::Webview) -> Result<Vec<u8>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
+    wv.with_webview(move |platform| snapshot::take(platform.inner(), tx))
+        .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|_| "the page took too long to capture".to_string())?
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn snapshot_png(_wv: &tauri::Webview) -> Result<Vec<u8>, String> {
+    Err("screenshots of the browser panel are macOS-only for now".into())
+}
+
+#[cfg(target_os = "macos")]
+mod snapshot {
+    use block2::RcBlock;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use std::sync::{mpsc::Sender, Mutex};
+
+    /// `-[WKWebView takeSnapshotWithConfiguration:completionHandler:]`, the image sent back as PNG.
+    pub fn take(webview: *mut std::ffi::c_void, tx: Sender<Result<Vec<u8>, String>>) {
+        let wk = webview.cast::<AnyObject>();
+        if wk.is_null() {
+            let _ = tx.send(Err("no page is open".into()));
+            return;
+        }
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+            let Some(tx) = tx.lock().ok().and_then(|mut slot| slot.take()) else {
+                return;
+            };
+            let png = if image.is_null() {
+                None
+            } else {
+                // SAFETY: `image` is the NSImage WebKit hands the handler, alive for the call.
+                unsafe { png_of(image) }
+            };
+            let _ = tx.send(png.ok_or_else(|| "the page could not be captured".to_string()));
+        });
+        // SAFETY: `wk` is the panel's WKWebView, and this runs on the main thread (`with_webview`).
+        unsafe {
+            let _: () = msg_send![wk, takeSnapshotWithConfiguration: std::ptr::null_mut::<AnyObject>(), completionHandler: &*done];
+        }
+    }
+
+    /// NSImage → TIFF → NSBitmapImageRep → PNG bytes.
+    unsafe fn png_of(image: *mut AnyObject) -> Option<Vec<u8>> {
+        let tiff: *mut AnyObject = msg_send![image, TIFFRepresentation];
+        if tiff.is_null() {
+            return None;
+        }
+        let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff];
+        if rep.is_null() {
+            return None;
+        }
+        let props: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+        // NSBitmapImageFileTypePNG
+        let data: *mut AnyObject =
+            msg_send![rep, representationUsingType: 4usize, properties: props];
+        if data.is_null() {
+            return None;
+        }
+        let len: usize = msg_send![data, length];
+        let bytes: *const u8 = msg_send![data, bytes];
+        if bytes.is_null() || len == 0 {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(bytes, len).to_vec())
     }
 }
 

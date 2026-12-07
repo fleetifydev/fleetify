@@ -185,6 +185,8 @@ export function onStatus(mgr: WSManager, sessionId: string, data: Extract<WSServ
     if (data.continues) store.continueStreaming(sessionId);
     else {
       store.clearStreaming(sessionId);
+      // what the agent left running ended with its turn
+      useChatStore.getState().settleSubagents(sessionId);
       // A transcript reload that failed while the turn ran is tried
       // again now that it has ended.
       if (mgr.staleViews.delete(sessionId)) void mgr.reloadTranscript(sessionId);

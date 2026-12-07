@@ -771,6 +771,9 @@ pub fn map_pr_status(pull: &Value, checks: &Value) -> Value {
         "headRefName": pull.get("head").and_then(|h| h.get("ref")).cloned().unwrap_or(Value::Null),
         "checks": checks_obj,
         "commentsCount": pull.get("comments").cloned().unwrap_or(json!(0)),
+        "title": pull.get("title").cloned().unwrap_or(Value::Null),
+        "additions": pull.get("additions").cloned().unwrap_or(Value::Null),
+        "deletions": pull.get("deletions").cloned().unwrap_or(Value::Null),
     })
 }
 

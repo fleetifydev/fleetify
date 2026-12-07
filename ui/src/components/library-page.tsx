@@ -26,7 +26,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowLeft, Library as LibraryIcon, FileText, Sparkles, Webhook,
+  FileText, Sparkles, Webhook,
   Workflow, LayoutTemplate, Cable, Package, HelpCircle, MessageCircle,
   Plus, Trash2, Pencil, Bot, ScrollText,
   MoreHorizontal, FolderOpen, Copy, Search, X,
@@ -45,8 +45,8 @@ import { usesInAppTitleBar } from "@/lib/utils";
 import { WindowsTitleBar } from "./layout/windows-title-bar";
 import { openDocs } from "./layout/sidebar";
 import { FeedbackModal } from "./feedback-modal";
-import { SidebarShell, SideRow } from "./layout/sidebar-shell";
-import { AccountFooter } from "./layout/account-footer";
+import { SideRow } from "./layout/sidebar-shell";
+import { PageSidebar } from "./layout/page-sidebar";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
 
 interface Props {
@@ -155,41 +155,15 @@ export function LibrarySidebar({
   // reads the shared sidebar width from the store and passes it to the
   // shell — keeping it in lockstep with the Fleet sidebar the user drags.
   const leftWidth = useAppStore(s => s.leftWidth);
-  const backArrow = usesInAppTitleBar() ? null : (
-    <button
-      onClick={onClose}
-      title="Back (Esc)"
-      style={{
-        width: 24, height: 24, borderRadius: 5, flexShrink: 0,
-        display: "flex", alignItems: "center", justifyContent: "center",
-        background: "none", border: "none", cursor: "pointer",
-        color: "var(--c-dim)", outline: "none",
-        transition: "background 0.1s, color 0.1s",
-      }}
-      onMouseEnter={e => {
-        e.currentTarget.style.background = "var(--c-srf)";
-        e.currentTarget.style.color = "var(--c-med)";
-      }}
-      onMouseLeave={e => {
-        e.currentTarget.style.background = "none";
-        e.currentTarget.style.color = "var(--c-dim)";
-      }}
-    >
-      <ArrowLeft size={12} />
-    </button>
-  );
   return (
-    <SidebarShell
+    <PageSidebar
+      title="Library"
       width={leftWidth}
-      caption={{ icon: <LibraryIcon size={13} />, label: "Library" }}
-      topBar={backArrow}
-      footer={
-        <>
-          <SideRow icon={<HelpCircle size={16} />} label="Get Help" onClick={openDocs} />
-          <SideRow icon={<MessageCircle size={16} />} label="Give Feedback" onClick={() => setFeedbackOpen(true)} />
-          <AccountFooter />
-        </>
-      }
+      onBack={onClose}
+      footerRows={<>
+        <SideRow icon={<HelpCircle size={16} />} label="Get Help" onClick={openDocs} />
+        <SideRow icon={<MessageCircle size={16} />} label="Give Feedback" onClick={() => setFeedbackOpen(true)} />
+      </>}
     >
       {NAV.map(item => (
         <SideRow
@@ -201,7 +175,7 @@ export function LibrarySidebar({
           onClick={() => setActive(item.id)}
         />
       ))}
-    </SidebarShell>
+    </PageSidebar>
   );
 }
 
@@ -212,6 +186,7 @@ export function LibraryPage({ onClose }: Props) {
   const loadingInstalls = usePluginStore(s => s.loadingInstalls);
   const refreshInstalls = usePluginStore(s => s.refreshInstalls);
   const setMainView = useAppStore(s => s.setMainView);
+  const pageSidebarWidth = useAppStore(s => s.leftWidth);
   const libraryItems = useLibraryStore(s => s.items);
   const refreshLibrary = useLibraryStore(s => s.refresh);
   const removeLibraryItem = useLibraryStore(s => s.remove);
@@ -272,13 +247,14 @@ export function LibraryPage({ onClose }: Props) {
   };
 
   return (
-    <div style={{
+    <div className="side-page" style={{
       width: "100vw",
       height: "100vh",
       background: "var(--card)",
       display: "flex", flexDirection: "column", overflow: "hidden",
       position: "relative",
-    }}>
+      ["--sb-w" as string]: `${pageSidebarWidth}px`,
+    } as React.CSSProperties}>
       {/* Windows-only caption row. macOS returns null so this is a
           zero-cost mount everywhere else. ``backTo`` swaps the
           sidebar-controls trio for a single back arrow that closes
@@ -289,10 +265,8 @@ export function LibraryPage({ onClose }: Props) {
       <div style={{
         flex: 1, minHeight: 0,
         display: "flex", overflow: "hidden",
-        // 8px L/R gutters live on the inner shell so the title bar
-        // above can span the full window width (matching the main
-        // AppShell, where the title bar abuts the OS window edge).
-        padding: "0 8px",
+        // The sidebar runs flush to the window's left edge, as Fleet's does.
+        padding: "0 8px 0 0",
       }}>
       {/* ── Sidebar — rendered by shared SidebarShell (same chrome as Settings). */}
       <LibrarySidebar

@@ -12,8 +12,9 @@
  * key instead, the Antigravity SDK a Gemini key.
  *
  * Once the agent is signed in — here or anywhere else — the WS manager
- * resumes the prompt and marks the block signed in; the card then shows a
- * one-line result.
+ * resumes the prompt and marks the block signed in. The card says so in its
+ * own frame while the message goes out, then folds away: the sign-in leaves no
+ * line in the chat. With nothing to resume it stays, saying to send again.
  */
 import { useEffect, useState } from "react";
 import { Check, ExternalLink, KeyRound, LogIn } from "lucide-react";
@@ -76,6 +77,12 @@ function cardKind(block: CliLoginBlock): CardKind {
 // Cards that already started their sign-in: React StrictMode mounts twice,
 // and a cancelled sign-in must not restart when the card remounts.
 const startedLogins = new Set<string>();
+// Cards that folded away after their sign-in: they stay gone when the
+// transcript draws them again.
+const foldedLogins = new Set<string>();
+/** How long the signed-in card stays while the message goes out, and its fold. */
+const SIGNED_IN_HOLD_MS = 1600;
+const FOLD_MS = 320;
 
 interface Props {
   block: CliLoginBlock;
@@ -92,6 +99,18 @@ export function CliLoginCard({ block, messageId }: Props) {
   const login = useCliLoginStore((s) => s.logins[loginKey(provider, accountId)]);
   const start = useCliLoginStore((s) => s.start);
   const [stillSignedOut, setStillSignedOut] = useState(false);
+  // The card folds away only after this mount saw it waiting: an old,
+  // finished sign-in in the transcript doesn't show at all.
+  const [sawPending] = useState(!block.signed_in);
+  const resuming = block.signed_in && block.resumed !== false;
+  const [folding, setFolding] = useState(false);
+  const [folded, setFolded] = useState(() => foldedLogins.has(messageId));
+  useEffect(() => {
+    if (!resuming || folded) return;
+    const fold = setTimeout(() => setFolding(true), SIGNED_IN_HOLD_MS);
+    const gone = setTimeout(() => { foldedLogins.add(messageId); setFolded(true); }, SIGNED_IN_HOLD_MS + FOLD_MS);
+    return () => { clearTimeout(fold); clearTimeout(gone); };
+  }, [resuming, folded, messageId]);
 
   // The agent's name and Hermes' providers come from the scan: load it if
   // nothing has yet.
@@ -109,13 +128,24 @@ export function CliLoginCard({ block, messageId }: Props) {
   }, [messageId]);
 
   if (block.signed_in) {
+    if (resuming && (folded || !sawPending)) return null;
     return (
-      <div role="status" style={successWrap}>
-        <Check size={13} style={{ color: "var(--c-low)", flexShrink: 0 }} />
-        <span>
-          Signed in to {name}
-          {block.resumed === false ? ". Send your message again." : " — resuming your message…"}
-        </span>
+      <div role="status" style={{
+        ...cardWrap,
+        overflow: "hidden",
+        transition: `opacity ${FOLD_MS}ms ease, max-height ${FOLD_MS}ms ease, margin ${FOLD_MS}ms ease, padding ${FOLD_MS}ms ease`,
+        maxHeight: folding ? 0 : 120,
+        opacity: folding ? 0 : 1,
+        ...(folding ? { marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0, borderWidth: 0 } : {}),
+      }}>
+        <div style={headerRow}>
+          <ProviderLogo tool={provider} size={15} />
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--c-high)", flex: 1 }}>
+            Signed in to {name}
+            {block.resumed === false ? ". Send your message again." : " — resuming your message…"}
+          </span>
+          <span style={doneMark}><Check size={11} strokeWidth={2.4} /></span>
+        </div>
       </div>
     );
   }
@@ -271,15 +301,15 @@ const cardWrap: React.CSSProperties = {
   background: "var(--c-srf)",
   fontFamily: "var(--font-sans)",
 };
-const successWrap: React.CSSProperties = {
-  margin: "6px 0",
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 7,
-  fontFamily: "var(--font-sans)",
-  fontSize: 13,
-  fontWeight: 500,
-  color: "var(--c-low)",
+const doneMark: React.CSSProperties = {
+  display: "grid",
+  placeItems: "center",
+  width: 18,
+  height: 18,
+  borderRadius: "50%",
+  flexShrink: 0,
+  background: "color-mix(in srgb, #30d158 18%, transparent)",
+  color: "#30d158",
 };
 const headerRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 8 };
 const detailLine: React.CSSProperties = { fontSize: 11.5, color: "var(--c-dim)", lineHeight: 1.5 };

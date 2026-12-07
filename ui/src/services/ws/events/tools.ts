@@ -19,8 +19,10 @@ export function onSubagentStart(_mgr: WSManager, sessionId: string, data: Extrac
     toolUseId: data.tool_use_id ? String(data.tool_use_id) : null,
     description: String(data.description ?? "Agent"),
     taskType: data.task_type ? String(data.task_type) : null,
+    kind: data.kind ? String(data.kind) : null,
   });
-  if (sessionId === useAppStore.getState().activeSessionId) {
+  // a command the agent left running shows in Tasks; it does not open panes
+  if (data.kind !== "local_bash" && sessionId === useAppStore.getState().activeSessionId) {
     try {
       useAppStore.getState().addWorkspaceView("tasks");
       useAppStore.getState().addWorkspaceView("process");

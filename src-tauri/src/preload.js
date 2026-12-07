@@ -149,13 +149,13 @@ document.addEventListener("mousedown", function (e) {
         return invoke("window_set_size", {
           width: Number(w),
           height: Number(h),
-          // `animate` was an Electron-era affordance that Tauri doesn't
-          // expose — silently dropped. `center` matters: every screen
-          // mode (onboarding 760×740, onboarding-chat 760×820, main
+          // `center` matters: every screen mode (onboarding 760×740, main
           // 1500×960) has a different size, so after a resize the window
-          // would otherwise stay anchored to its previous top-left
-          // corner. Forward it so the Rust handler can recenter.
+          // would otherwise stay anchored to its previous top-left corner.
+          // `animate` (with center): on macOS the window grows or shrinks
+          // around the middle with the system's own resize animation.
           center: !!o.center,
+          animate: !!o.animate,
         });
       },
       // System-theme-aware OS taskbar icon. variant: "light" | "dark".
@@ -165,6 +165,9 @@ document.addEventListener("mousedown", function (e) {
       // Whether closing the window keeps Fleetify running here (Windows:
       // only while its notification-area icon is there; macOS: always).
       windowCanKeepRunning: function () { return invoke("window_can_keep_running"); },
+      // The window's own light / dark look, as the app's theme sets it
+      // ("light" | "dark"), or the system's ("system").
+      setWindowAppearance: function (mode) { return invoke("window_set_appearance", { mode: String(mode || "system") }); },
       getProjectRoot: function () { return invoke("fs_get_project_root"); },
       scaffoldPlugin: function (opts) {
         var o = opts || {};
