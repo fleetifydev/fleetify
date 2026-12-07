@@ -547,11 +547,22 @@ mod mac {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let handle = app.clone();
                 // AppKit hands out the window's screen on the main thread only
-                app.run_on_main_thread(move || {
+                let asked = app.run_on_main_thread(move || {
                     let _ = tx.send(desktop_picture(&handle));
-                })
-                .ok()?;
-                super::StoreChoice::File(rx.await.ok()??, None)
+                });
+                let picture = match asked {
+                    Ok(()) => rx.await.ok().flatten(),
+                    Err(_) => None,
+                };
+                let Some(picture) = picture else {
+                    // no picture at all: no colour stands either, so the
+                    // sign-in pages don't carry the last picture's
+                    if let Ok(mut last) = LAST.lock() {
+                        *last = None;
+                    }
+                    return None;
+                };
+                super::StoreChoice::File(picture, None)
             }
         };
         let (picture, style) = match &choice {
@@ -587,7 +598,9 @@ mod mac {
             Some(format!("#{r:02x}{g:02x}{b:02x}"))
         })
         .await
-        .ok()?;
+        // a worker that failed: no colour, kept like any other answer
+        .ok()
+        .flatten();
         if let Ok(mut last) = LAST.lock() {
             *last = Some((key, tint.clone()));
         }
