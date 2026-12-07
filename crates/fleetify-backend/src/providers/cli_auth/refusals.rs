@@ -53,14 +53,30 @@ pub fn note_sign_in_rejected(agent_id: &str) {
     record_refusal(agent_id, fleetify_keys_fingerprint(spec));
 }
 
-/// [`note_sign_in_rejected`], against `keys`: the fingerprint of the Fleetify
-/// keys the refused process was given ([`keys_fingerprint_given`]) rather
-/// than of those there are by the time it answered. A key the shell pushes
-/// meanwhile then makes the refusal stale, as any later key change does.
+/// [`note_sign_in_rejected`] by a process given the Fleetify keys with the
+/// fingerprint `keys` ([`keys_fingerprint_given`]). Only a verdict on the
+/// current keys counts: one on keys since replaced (a probe started before
+/// the shell pushed them) neither replaces the slot, which may hold a
+/// refusal of the current keys, nor adds a refusal that is already stale.
 pub fn note_sign_in_rejected_with(agent_id: &str, keys: u64) {
-    if crate::providers::find_agent(agent_id).is_some() {
+    if keys_current(agent_id, keys) {
         record_refusal(agent_id, keys);
     }
+}
+
+/// [`note_signed_in`] by a process given the Fleetify keys with the
+/// fingerprint `keys`: it clears a refusal only if those are the current
+/// keys, since working with replaced keys says nothing about the current ones.
+pub fn note_signed_in_with(agent_id: &str, keys: u64) {
+    if keys_current(agent_id, keys) {
+        note_signed_in(agent_id);
+    }
+}
+
+/// Whether `keys` is the fingerprint of `agent_id`'s Fleetify keys now.
+fn keys_current(agent_id: &str, keys: u64) -> bool {
+    crate::providers::find_agent(agent_id)
+        .is_some_and(|spec| fleetify_keys_fingerprint(spec) == keys)
 }
 
 fn record_refusal(agent_id: &str, keys: u64) {

@@ -292,17 +292,20 @@ pub(super) fn note_probe_verdict<T>(id: &str, res: anyhow::Result<T>) -> anyhow:
 }
 
 /// [`note_probe_verdict`], for a probe whose child was given Fleetify keys
-/// with the fingerprint `keys`: a refusal is noted against those, so a key the
-/// shell pushes while the probe runs (the boot probes start before it pushes
-/// the keychain keys) makes it stale instead of reading as a refusal of the
-/// new key.
+/// with the fingerprint `keys`: its verdict counts only if those are still
+/// the current keys. A key the shell pushes while the probe runs (the boot
+/// probes start before it pushes the keychain keys) leaves the verdict
+/// unrecorded, whichever way it went.
 fn note_probe_verdict_against<T>(
     id: &str,
     keys: Option<u64>,
     res: anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     match &res {
-        Ok(_) => cli_auth::note_signed_in(id),
+        Ok(_) => match keys {
+            Some(keys) => cli_auth::note_signed_in_with(id, keys),
+            None => cli_auth::note_signed_in(id),
+        },
         Err(e) if crate::bridges::acp::is_sign_in_error(&format!("{e:#}")) => match keys {
             Some(keys) => cli_auth::note_sign_in_rejected_with(id, keys),
             None => cli_auth::note_sign_in_rejected(id),
