@@ -239,6 +239,9 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         services::plugins::installer::record_legacy_installs();
         // Retry what earlier removals couldn't take out.
         services::plugins::installer::retry_leftovers_at_startup();
+        // OpenCode sub-agents written before OpenCode 2 get their `mode`.
+        services::plugins::installer::mark_opencode_subagents();
+        services::library::materialize::mark_opencode_subagents();
         // Sign-ins stored before secrets were bound get bound, once, to the
         // server their name points at now, except under a name a plugin
         // owns: those sign in again.

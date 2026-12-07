@@ -167,6 +167,22 @@ fn materialize_into(
     Ok(())
 }
 
+/// Library sub-agents written for OpenCode before OpenCode 2 have no
+/// `mode`, so OpenCode 2 takes them for primary agents. Mark each one a
+/// sub-agent, as materializing one does now; a file that names a mode is
+/// left alone. Run at startup.
+pub fn mark_opencode_subagents() {
+    for item in store::list(Some(LibraryKind::Subagent)) {
+        for m in item
+            .materialized
+            .iter()
+            .filter(|m| m.provider == "opencode")
+        {
+            let _ = materializers::ensure_opencode_subagent(Path::new(&m.path));
+        }
+    }
+}
+
 /// Reverse a materialization: delete standalone artifacts, un-merge hooks, and
 /// strip merged rule blocks. A file written for a provider Fleetify no longer
 /// supports ([`providers::is_retired`]) stays where it is: the record is
