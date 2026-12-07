@@ -58,9 +58,11 @@ interface Props {
   apiRef?: React.MutableRefObject<XtermApi | null>;
   /** the shell's process ended */
   onExit?: () => void;
+  /** a shell process started: the first, or a new one when `cwd` changed */
+  onSpawn?: () => void;
 }
 
-export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props) {
+export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit, onSpawn }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -68,6 +70,8 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
   fontRef.current = fontSize;
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
+  const onSpawnRef = useRef(onSpawn);
+  useEffect(() => { onSpawnRef.current = onSpawn; });
   const barRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const scrollToRef = useRef<((ratio: number) => void) | null>(null);
@@ -240,6 +244,7 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
           return;
         }
         ptyId = res.id;
+        onSpawnRef.current?.();
         sent = `${cols}x${rows}`;
         // a size that changed while the shell was starting
         if (term.cols !== cols || term.rows !== rows) { sent = `${term.cols}x${term.rows}`; api.ptyResize(ptyId, term.cols, term.rows); }

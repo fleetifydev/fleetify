@@ -228,7 +228,9 @@ export function TerminalView() {
         {terms.map(t => (
           <div key={`${t.id}:${t.gen}`} className="pk-tw-shell" style={{ display: t.id === activeId ? "block" : "none" }}>
             <XtermShell cwd={activeCwd} fontSize={font} apiRef={apiOf(t.id)}
-              onExit={() => setTerms(list => list.map(x => (x.id === t.id ? { ...x, exited: true } : x)))} />
+              onExit={() => setTerms(list => list.map(x => (x.id === t.id ? { ...x, exited: true } : x)))}
+              // a change of folder starts the shell over in place: it is live again, not exited
+              onSpawn={() => setTerms(list => (list.some(x => x.id === t.id && x.exited) ? list.map(x => (x.id === t.id ? { ...x, exited: false } : x)) : list))} />
             {t.exited && (
               <button type="button" className="tm-restart" onClick={() => { restart(t.id); focusActive(t.id); }}>
                 <RotateCw size={13} strokeWidth={2} /> Restart terminal
