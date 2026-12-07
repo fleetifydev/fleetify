@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { X, Maximize2, Minimize2, PanelRight, File as FileIcon } from "lucide-react";
 import { useAppStore, type WorkspaceView } from "@/stores/app-store";
 import { usePaneSessionId, useIsInPane } from "@/components/chat/pane-session-context";
+import { useFleetDive } from "@/components/fleet/dive-store";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { AddViewButton, PANEL_VIEWS, AGENT_VIEW, PanelLauncher } from "@/components/workspace/panel-views";
 import { PaneChromeContext, PaneSlotContext } from "./pane-kit";
@@ -76,7 +77,8 @@ export function WorkspaceTabs({ views: given }: { views: WorkspaceView[] }) {
   const closePanel = () => {
     const st = useAppStore.getState();
     if (st.rightPanelFullscreen) st.setRightPanelFullscreen(false);
-    if (inPane && sid) st.togglePaneRightPanel(sid);
+    // a split pane's panel is its own; the agent dived into on Fleet's map is shown in the app's right panel
+    if (inPane && sid && sid !== useFleetDive.getState().id) st.togglePaneRightPanel(sid);
     else st.toggleRightPanel();
   };
 
