@@ -285,6 +285,12 @@ pub(super) async fn run_dispatched_task(
     // A turn after a compaction starts a conversation of its own, with the
     // summary in front, as the composer's does: the guard cleared it as one.
     let task = reseed_after_compaction(&target, task);
+    // What the other agents of the project are doing goes first, as in a
+    // turn of the user's (`services::project_peers`).
+    let task = match crate::services::project_peers::turn_note(&pool, &target).await {
+        Some(note) => format!("{note}\n\n{task}"),
+        None => task,
+    };
 
     // Same worktree-aware cwd resolution as the primary chat path.
     // Dispatched tasks run inside the target's isolated worktree so a
@@ -648,6 +654,19 @@ pub(super) async fn run_dispatched_task(
                     } => {
                         content.push(json!({"type":"tool_result","tool_id":tool_id,
                             "output":output,"is_error":is_error}));
+                        // In the ledger like a tool of the user's own
+                        // turns, so the target's other tabs and the other
+                        // agents of its project see what the task did.
+                        crate::services::activity_logger::record_tool_end(
+                            &pool,
+                            &target_id,
+                            &target.project_path,
+                            &content,
+                            tool_id,
+                            output,
+                            *is_error,
+                        )
+                        .await;
                     }
                     BridgeEvent::Cost {
                         usage: u,

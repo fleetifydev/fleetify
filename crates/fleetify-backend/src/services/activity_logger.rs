@@ -20,7 +20,7 @@ use super::telemetry;
 /// to the generic 'tool' bucket.
 pub fn classify_tool(name: &str) -> &'static str {
     match name {
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "file_edit",
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Delete" | "Move" => "file_edit",
         "Read" => "file_read",
         "Bash" => "command",
         "WebFetch" | "WebSearch" => "web_fetch",
@@ -52,8 +52,8 @@ pub fn summarise_tool_input(name: &str, tool_input: &Value) -> String {
             pick_str("command").unwrap_or_else(|| "(empty command)".into()),
             200,
         ),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Read" => cap(
-            pick_str("file_path").unwrap_or_else(|| format!("({name})")),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Delete" | "Move" | "Read" => cap(
+            file_path_of(tool_input).unwrap_or_else(|| format!("({name})")),
             200,
         ),
         "WebFetch" => cap(pick_str("url").unwrap_or_else(|| "(WebFetch)".into()), 200),
@@ -79,6 +79,29 @@ pub fn summarise_tool_input(name: &str, tool_input: &Value) -> String {
             name.to_string()
         }
     }
+}
+
+/// The file a file tool works on. Agents name it differently: Claude's
+/// tools and the ACP bridges `file_path`, others `path`, `filePath` or
+/// `notebook_path`, Codex's file changes each change's `path` (the first
+/// one), and an ACP call its first location.
+fn file_path_of(tool_input: &Value) -> Option<String> {
+    let text = |v: Option<&Value>| {
+        v.and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    for key in ["file_path", "path", "filePath", "notebook_path"] {
+        if let Some(p) = text(tool_input.get(key)) {
+            return Some(p);
+        }
+    }
+    ["changes", "locations"].into_iter().find_map(|key| {
+        tool_input
+            .get(key)
+            .and_then(|v| v.as_array())
+            .and_then(|items| items.iter().find_map(|item| text(item.get("path"))))
+    })
 }
 
 /// Direct write into the activity ledger. Best-effort: write failures
@@ -231,6 +254,47 @@ async fn record_activity_batch(
     });
 
     Ok(())
+}
+
+/// Records the tool whose call `tool_id` just ended, finding its name and
+/// input among the turn's `content` blocks so far (its `tool_use` block).
+/// Both turn loops call it, the user's turns' and a dispatched task's, so a
+/// task Fleet gave out shows in the ledger like one the user typed.
+pub async fn record_tool_end(
+    pool: &SqlitePool,
+    session_id: &str,
+    project_path: &str,
+    content: &[Value],
+    tool_id: &str,
+    output: &str,
+    is_error: bool,
+) {
+    let Some((tool_name, tool_input)) = content.iter().rev().find_map(|b| {
+        (b.get("type").and_then(|x| x.as_str()) == Some("tool_use")
+            && b.get("tool_id").and_then(|x| x.as_str()) == Some(tool_id))
+        .then(|| {
+            (
+                b.get("tool_name").and_then(|x| x.as_str()).unwrap_or(""),
+                b.get("input"),
+            )
+        })
+    }) else {
+        return;
+    };
+    if tool_name.is_empty() {
+        return;
+    }
+    let _ = record_tool_event(
+        pool,
+        session_id,
+        Some(project_path),
+        tool_name,
+        tool_input,
+        Some(output),
+        is_error,
+        None,
+    )
+    .await;
 }
 
 /// Persist one tool-end event from the bridge's stream loop. Special-

@@ -195,6 +195,19 @@ pub(super) async fn run_send_flow(
     } else {
         text.clone()
     };
+    // What the other agents of the project are doing goes first, when it
+    // changed since the agent last heard (`services::project_peers`). Not
+    // in the app's hidden turns (an auto-intro, an enhance), which do no
+    // work in the project.
+    let peers_note = if persist_user {
+        crate::services::project_peers::turn_note(&st.auth.pool, &session).await
+    } else {
+        None
+    };
+    let effective_text = match peers_note {
+        Some(note) => format!("{note}\n\n{effective_text}"),
+        None => effective_text,
+    };
 
     // ── Provider routing per turn ── (`user_turn_bridge_context`)
     let (bridge_ctx, login_account_id) = user_turn_bridge_context(&st, &session, &resolution).await;
@@ -403,42 +416,20 @@ pub(super) async fn run_send_flow(
             } => {
                 content.push(json!({"type":"tool_result","tool_id":tool_id,
                     "output":output,"is_error":is_error}));
-                // Record one row in the activity ledger so the Activity /
-                // Files / Commands tabs reflect the tool use. Best-effort —
-                // any write failure is swallowed inside record_tool_event.
-                // Walk back to find the matching tool_use block for name + input.
-                let (tool_name, tool_input) = content
-                    .iter()
-                    .rev()
-                    .find_map(|b| {
-                        if b.get("type").and_then(|x| x.as_str()) == Some("tool_use")
-                            && b.get("tool_id").and_then(|x| x.as_str()) == Some(tool_id.as_str())
-                        {
-                            Some((
-                                b.get("tool_name")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                b.get("input").cloned(),
-                            ))
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_default();
-                if !tool_name.is_empty() {
-                    let _ = crate::services::activity_logger::record_tool_event(
-                        &st.auth.pool,
-                        &sid,
-                        Some(session.project_path.as_str()),
-                        &tool_name,
-                        tool_input.as_ref(),
-                        Some(output.as_str()),
-                        *is_error,
-                        None,
-                    )
-                    .await;
-                }
+                // One row in the activity ledger, for the Activity / Files /
+                // Commands tabs and for what other agents hear of this one
+                // (`services::project_peers`). Best-effort: a failed write is
+                // swallowed.
+                crate::services::activity_logger::record_tool_end(
+                    &st.auth.pool,
+                    &sid,
+                    &session.project_path,
+                    &content,
+                    tool_id,
+                    output,
+                    *is_error,
+                )
+                .await;
             }
             BridgeEvent::Cost {
                 usage: u,
