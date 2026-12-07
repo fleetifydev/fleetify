@@ -43,6 +43,25 @@ pub fn is_retired(provider: &str) -> bool {
     RETIRED_PROVIDERS.contains(&provider)
 }
 
+/// The vendor folders of retired providers (`.cursor`). A plugin may still
+/// ship components only there; they are read as a source for the other
+/// agents ([`source_vendor_dirs`]).
+const RETIRED_VENDOR_DIRS: &[&str] = &["cursor"];
+
+/// The vendor folders (`.claude`, `.codex`, …) a plugin's components are
+/// read from, in fan-out order: every component provider's
+/// ([`component_basename`]), then the retired ones. For reading what a
+/// plugin ships only: what is written, and what may be removed, stays within
+/// [`COMPONENT_PROVIDERS`]' homes.
+pub fn source_vendor_dirs() -> Vec<&'static str> {
+    let mut dirs: Vec<&'static str> = COMPONENT_PROVIDERS
+        .iter()
+        .map(|p| component_basename(p))
+        .collect();
+    dirs.extend_from_slice(RETIRED_VENDOR_DIRS);
+    dirs
+}
+
 /// How a provider consumes lifecycle hooks. Drives the materializer's
 /// per-provider strategy: a standalone file/dir we can copy, or a shared
 /// config file we must carefully merge into (and un-merge on uninstall).

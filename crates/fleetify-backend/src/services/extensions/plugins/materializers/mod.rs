@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::providers::{self, COMPONENT_PROVIDERS};
+use super::providers;
 use crate::services::fs::copy_dir_recursive;
 
 mod commands;
@@ -233,14 +233,15 @@ fn has_symlink(path: &Path) -> bool {
 
 /// The source dir for `subdir` (e.g. "skills") for `provider`: the provider's
 /// own `.{provider}/{subdir}` if present, else the first existing
-/// `.{p}/{subdir}` across the known providers (canonical fan-out). Lets a
-/// plugin ship one `.claude/skills/…` and reach every agent.
+/// `.{vendor}/{subdir}` across the source vendor folders (canonical fan-out,
+/// [`providers::source_vendor_dirs`]). Lets a plugin ship one
+/// `.claude/skills/…` and reach every agent.
 fn component_source(install_path: &Path, provider: &str, subdir: &str) -> Option<PathBuf> {
-    let vendor = |p: &str| format!(".{}", providers::component_basename(p));
-    plain_dir(install_path, &[&vendor(provider), subdir]).or_else(|| {
-        COMPONENT_PROVIDERS
-            .iter()
-            .find_map(|p| plain_dir(install_path, &[&vendor(p), subdir]))
+    let own = format!(".{}", providers::component_basename(provider));
+    plain_dir(install_path, &[&own, subdir]).or_else(|| {
+        providers::source_vendor_dirs()
+            .into_iter()
+            .find_map(|v| plain_dir(install_path, &[&format!(".{v}"), subdir]))
     })
 }
 
