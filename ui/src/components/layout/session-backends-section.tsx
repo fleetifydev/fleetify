@@ -12,6 +12,10 @@
  * session: no title, prompt or command. Nothing goes outside the app (no
  * system notification).
  *
+ * The listing's polling and the window title live in `SessionBackendsWatch`,
+ * which the app's shell mounts once, so they go on while the sidebar is
+ * collapsed; the sections only show the listing.
+ *
  * Shown only while the backend says it has session backends
  * (`useSessionBackendsFeature`); otherwise the sidebar is as it was. Nothing
  * of a backend's session is kept: the listing lives in memory, and a
@@ -313,8 +317,12 @@ function BackendSection({ backend, search, awaiting }: {
   );
 }
 
-/** The sections of every session backend, while the backend has any. */
-export function SessionBackendsSections({ search }: { search: string }) {
+/** Keeps the session backends' listing fresh while the backend has any
+ *  (`useSessionBackendsPolling`), and the window's title saying when one of
+ *  their sessions waits on an answer. Renders nothing. Mounted once, by the
+ *  app's shell, so neither stops while the sidebar is collapsed or shows
+ *  something else. */
+export function SessionBackendsWatch() {
   const enabled = useSessionBackendsFeature();
   useSessionBackendsPolling(enabled);
   const backends = useSessionBackendsStore((s) => s.backends);
@@ -324,6 +332,15 @@ export function SessionBackendsSections({ search }: { search: string }) {
     return backends.filter((b) => ids.has(b.id)).map((b) => b.label);
   }, [awaiting, backends]);
   useApprovalTitle(enabled ? awaitingLabels : []);
+  return null;
+}
+
+/** The sections of every session backend, while the backend has any, from
+ *  the listing `SessionBackendsWatch` keeps fresh. */
+export function SessionBackendsSections({ search }: { search: string }) {
+  const enabled = useSessionBackendsFeature();
+  const backends = useSessionBackendsStore((s) => s.backends);
+  const awaiting = useAwaitingIds(backends);
   if (!enabled) return null;
   return (
     <>
