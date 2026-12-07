@@ -197,9 +197,10 @@ impl OpenCodeBridge {
             preflight,
         } = super::spawn::prepare(&self.project_path, "opencode", mount_credentials).await?;
 
-        let bin = which::which("opencode")
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "opencode".to_string());
+        // Where detection and model discovery found it too: PATH, else the
+        // dir OpenCode's installer uses, which a desktop app's PATH lacks.
+        let bin = crate::providers::cli_auth::resolve_bin("opencode", "opencode")
+            .unwrap_or_else(|| "opencode".to_string());
 
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")

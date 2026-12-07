@@ -259,7 +259,9 @@ pub(super) fn is_runnable(path: &Path) -> bool {
 
 /// Where an agent's own installer puts its binary, for when that dir isn't
 /// on the PATH a desktop app inherits (a GUI login session often lacks
-/// `~/.local/bin`, and Kilo's installer uses `~/.kilo/bin`).
+/// `~/.local/bin`, and Kilo's installer uses `~/.kilo/bin`). OpenCode's
+/// install script puts it in `~/.opencode/bin` and adds that only to the
+/// shell's rc files, which a desktop app never reads.
 pub(super) fn installer_paths(id: &str, home: &Path) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -267,6 +269,7 @@ pub(super) fn installer_paths(id: &str, home: &Path) -> Vec<PathBuf> {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("AppData").join("Local"));
         match id {
+            "opencode" => vec![home.join(".opencode").join("bin").join("opencode.exe")],
             "oh-my-pi" => vec![local.join("omp").join("omp.exe")],
             "qwen-code" => vec![local.join("qwen-code").join("bin").join("qwen.cmd")],
             "goose" => vec![home.join(".local").join("bin").join("goose.exe")],
@@ -279,6 +282,7 @@ pub(super) fn installer_paths(id: &str, home: &Path) -> Vec<PathBuf> {
     {
         let local_bin = home.join(".local").join("bin");
         match id {
+            "opencode" => vec![home.join(".opencode/bin/opencode")],
             "kilo-cli" => vec![home.join(".kilo/bin/kilo"), local_bin.join("kilo")],
             "kiro-cli" => vec![local_bin.join("kiro-cli")],
             "oh-my-pi" => vec![local_bin.join("omp")],
