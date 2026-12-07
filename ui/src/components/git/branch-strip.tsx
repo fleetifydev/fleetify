@@ -2067,6 +2067,26 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // but goes disabled while the working branch already has an open PR
   // (spec §6). The merge cluster below targets the SELECTED PR
   // independently.
+  // The auth-method picker executeCreatePR waits on. It sits above the Create PR control when that shows
+  // (below); otherwise at the right end of the strip (further down), so the flow never waits on a picker
+  // that isn't on screen: a retry from the recovery or preflight dialog can need it while GitHub is
+  // disconnected and the Create PR control is hidden, or while the PR status is read again.
+  const authPicker = authChoiceOpen ? (
+    <AuthChoicePopover
+      onChoose={(method) => {
+        try { localStorage.setItem("fleet:github-auth-method", method); } catch { /* private mode */ }
+        setAuthChoiceOpen(false);
+        authChoiceResolverRef.current?.(method);
+        authChoiceResolverRef.current = null;
+      }}
+      onDismiss={() => {
+        setAuthChoiceOpen(false);
+        authChoiceResolverRef.current?.(null);
+        authChoiceResolverRef.current = null;
+      }}
+    />
+  ) : null;
+  let authPickerInSlot = false;
   let createSlot: React.ReactNode = null;
   if (checkingPr) {
     // Quiet placeholder so the slot stays the same width during the
@@ -2089,6 +2109,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       </span>
     );
   } else if ((showCreatePR || branchOpenPr) && !createBlocked) {
+    authPickerInSlot = true;
     // Split button: main "Create PR" + chevron-down for variants
     // (draft PR / manually create on the GitHub website). Not rendered
     // at all while blocked (open PR exists / empty diff) — see
@@ -2292,21 +2313,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             without ceremony, and the popover stays open through the gh
             device-code dance so the user sees the code without leaving
             the page. */}
-        {authChoiceOpen && (
-          <AuthChoicePopover
-            onChoose={(method) => {
-              try { localStorage.setItem("fleet:github-auth-method", method); } catch { /* private mode */ }
-              setAuthChoiceOpen(false);
-              authChoiceResolverRef.current?.(method);
-              authChoiceResolverRef.current = null;
-            }}
-            onDismiss={() => {
-              setAuthChoiceOpen(false);
-              authChoiceResolverRef.current?.(null);
-              authChoiceResolverRef.current = null;
-            }}
-          />
-        )}
+        {authPicker}
       </div>
     );
   }
@@ -2695,6 +2702,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           {createSlot}
           {createSlot != null && mergeSlot != null && <span aria-hidden style={{ opacity: 0.4 }}>·</span>}
           {mergeSlot}
+          {/* the auth picker's place when the Create PR control isn't there: a zero-width anchor at the
+              actions' right end, taking back the gap before it */}
+          {!authPickerInSlot && authPicker && (
+            <span style={{ position: "relative", alignSelf: "stretch", marginLeft: -8 }}>{authPicker}</span>
+          )}
         </div>
       </div>
 
