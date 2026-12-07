@@ -71,7 +71,7 @@ export function AddSourceDialog({ onClose }: Props) {
             margin: 0, fontSize: 16, fontWeight: 600,
             color: "var(--c-high)", letterSpacing: "-0.01em",
           }}>
-            Add marketplace
+            Add a plugin source
           </h2>
           <button
             type="button"

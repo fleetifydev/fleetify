@@ -463,7 +463,7 @@ git commit -m "init plugin"
 git remote add origin git@github.com:you/your-plugin.git
 git push -u origin main</pre>
           </li>
-          <li>In Fleet: <strong>Marketplace → Sources → Add source</strong>, paste the repo URL.</li>
+          <li>In Fleet: <strong>Plugins → Sources → Add source</strong>, paste the repo URL.</li>
           <li>
             Want it in Fleet Official? Open a PR against{" "}
             <a
