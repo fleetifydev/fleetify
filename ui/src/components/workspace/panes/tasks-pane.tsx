@@ -1,422 +1,406 @@
 /**
- * The Tasks pane: one card per sub-agent task of the active session, with
- * its status, tool steps and token use.
+ * The Tasks pane, as Claude's "Background tasks": everything the session has
+ * going on beside the chat, in two groups, Running and Finished.
+ *
+ *  - sub-agents the agent handed work to (with their tokens, tool uses, result),
+ *  - commands the agent left running (`run_in_background`), with their live output,
+ *  - dev servers the terminal or the agent started, up while their port answers.
+ *
+ * Each is a quiet card: a title, a dim line under it, the time on the right and,
+ * while it runs, a stop square. A card folds open to its command and output, its
+ * result, or its address.
  */
-import { useState, useEffect, useMemo, useContext } from "react";
-import { X, CheckSquare } from "lucide-react";
+import { Collapse } from "@/components/ui/collapse";
+import { useState, useEffect, useMemo, useRef, useContext, useCallback } from "react";
+import { createPortal } from "react-dom";
+import { ChevronRight, ListChecks, Trash2, Globe, ArrowUpRight } from "lucide-react";
+import { create } from "zustand";
 import { useAppStore } from "@/stores/app-store";
 import { formatTokens } from "@/lib/format";
-import { PaneCloseContext } from "@/components/workspace/pane-close-context";
-import { useChatStore, selectSession } from "@/stores/chat-store";
+import { useChatStore, selectSession, type SubagentTask } from "@/stores/chat-store";
 import { wsManager } from "@/services/ws-manager";
+import { useDevServers, type DevServer } from "@/lib/dev-servers";
+import { openInBrowser } from "@/lib/browser-open";
+import { useIsInPane } from "@/components/chat/pane-session-context";
+import { PaneHeader, PaneEmpty, PaneSlotContext, PaneBtn } from "./pane-kit";
+import { showWorkspaceTab } from "./active-tab";
+import { apiOpenPorts, apiTaskOutput, type TaskOutput } from "./fs-api";
 
-/* ─── Tasks pane (card list) ───
- *
- * Lists agent tasks (one per user prompt → assistant response cycle)
- * as Claude-Code-Desktop-style cards. Each card shows: status icon,
- * task title (derived from the user prompt), and a metadata sub-line
- * with model · status · elapsed · tokens · tool count. The card for
- * the currently-running turn carries a Stop button that calls the
- * existing abort RPC.
- *
- * Two sections: Running (the in-flight turn, if any) on top,
- * Completed (every prior assistant message) below — most-recent first
- * so newly-finished tasks slide in just under the divider.
- *
- * Title derivation: walks back from each assistant message to the
- * nearest preceding user message and uses its first text block,
- * trimmed to 80 chars. If there's no preceding user message (very
- * rare — first message in session was assistant somehow), falls back
- * to a generic "Agent turn N" label so the card still has a name.
- */
+type State = "running" | "done" | "failed" | "stopped" | "ended";
+
+interface Item {
+  key: string;
+  kind: "agent" | "command" | "server";
+  title: string;
+  sub: string;
+  state: State;
+  startedAt: number | null;
+  endedAt: number | null;
+  /** a duration the agent reported, preferred over the clock */
+  durationMs: number;
+  task?: SubagentTask;
+  command?: string;
+  outputFile?: string | null;
+  /** what the agent's tool call printed, when there is no output file to read */
+  output?: string;
+  server?: DevServer;
+}
+
+/* Finished cards the user cleared, per session: history the messages would bring back. */
+const useDismissed = create<{ bySession: Record<string, string[]>; add: (sid: string, keys: string[]) => void }>((set) => ({
+  bySession: {},
+  add: (sid, keys) => set(s => ({ bySession: { ...s.bySession, [sid]: [...(s.bySession[sid] ?? []), ...keys] } })),
+}));
+
+/* When each dev server was first seen up, for as long as the app runs. */
+const useServerSince = create<{ byUrl: Record<string, number> }>(() => ({ byUrl: {} }));
+const EMPTY_PORTS = new Set<number>();
+
+const OUTPUT_FILE = /Output is being written to:\s*(\S+?\.output)\b/;
+const SHELL_TOOL = /^(bash|shell|run_shell_command|execute|exec_command)$/i;
+
+function portOf(url: string): number | null {
+  try {
+    const u = new URL(url);
+    return Number(u.port || (u.protocol === "https:" ? 443 : 80)) || null;
+  } catch { return null; }
+}
+const hostOf = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+
+/** "48s", "12m 05s", "20h 21m 01s", "1d 18h 39m" */
+export function fmtElapsed(ms: number): string {
+  if (!(ms > 0)) return "";
+  const t = Math.floor(ms / 1000);
+  const d = Math.floor(t / 86400), h = Math.floor((t % 86400) / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  const p = (n: number) => String(n).padStart(2, "0");
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${p(m)}m ${p(s)}s`;
+  if (m > 0) return `${m}m ${p(s)}s`;
+  return `${s}s`;
+}
+
+/** Which of these ports answer, asked every 4 s; null until the first answer. */
+function useOpenPorts(ports: number[]): Set<number> | null {
+  const [open, setOpen] = useState<Set<number> | null>(null);
+  const key = ports.join(",");
+  useEffect(() => {
+    if (!key) return;
+    let dead = false;
+    const list = key.split(",").map(Number);
+    const tick = async () => {
+      const r = await apiOpenPorts(list);
+      if (!dead && r) setOpen(new Set(r));
+    };
+    void tick();
+    const iv = window.setInterval(tick, 4000);
+    return () => { dead = true; window.clearInterval(iv); };
+  }, [key]);
+  return key ? open : EMPTY_PORTS;
+}
+
 export function TaskCardsWorkspace({ sessionId }: { sessionId: string | null }) {
-  const requestClose = useContext(PaneCloseContext);
-  const sessionState = useChatStore(selectSession(sessionId));
+  const session = useChatStore(selectSession(sessionId));
   const setSelected = useChatStore(s => s.setSelectedSubagentTask);
   const clearFinished = useChatStore(s => s.clearFinishedSubagents);
   const addView = useAppStore(s => s.addWorkspaceView);
-  const { subagentTasks, selectedSubagentTaskId } = sessionState;
+  const servers = useDevServers(sessionId);
+  const dismissed = useDismissed(s => (sessionId ? s.bySession[sessionId] : undefined));
+  const dismiss = useDismissed(s => s.add);
+  const slot = useContext(PaneSlotContext);
+  const inPane = useIsInPane();
+  const { subagentTasks, messages, selectedSubagentTaskId } = session;
 
-  // 500ms ticker — keeps the live duration on Running cards counting
-  // up between TaskProgressMessage events (those arrive every few
-  // seconds, the ticker fills the gap).
-  const hasRunning = useMemo(
-    () => Object.values(subagentTasks).some(t => t.status === "running"),
-    [subagentTasks],
-  );
+  const ports = useMemo(() => [...new Set(servers.map(s => portOf(s.url)).filter((p): p is number => !!p))].sort((a, b) => a - b), [servers]);
+  const open = useOpenPorts(ports);
+  const since = useServerSince(s => s.byUrl);
+  // note when each server came up, and forget the ones that went down
+  useEffect(() => {
+    if (open == null) return;
+    const cur = useServerSince.getState().byUrl;
+    const next: Record<string, number> = {};
+    for (const s of servers) {
+      const k = s.url.replace(/\/$/, "");
+      const port = portOf(s.url);
+      if (port && open.has(port)) next[k] = cur[k] ?? Date.now();
+    }
+    const same = Object.keys(next).length === Object.keys(cur).length && Object.keys(next).every(k => cur[k] === next[k]);
+    if (!same) useServerSince.setState({ byUrl: next });
+  }, [open, servers]);
+
+  // what the agent's shell calls asked and printed, by tool call
+  const calls = useMemo(() => {
+    const byId = new Map<string, { command: string; background: boolean; at: number | null; output?: string; isError?: boolean }>();
+    for (const m of messages ?? []) {
+      if (!Array.isArray(m.content)) continue;
+      const at = m.timestamp ? Date.parse(m.timestamp) : NaN;
+      for (const raw of m.content) {
+        const b = raw as { type: string; tool_id?: string; tool_name?: string; input?: Record<string, unknown>; output?: string; is_error?: boolean };
+        if (b.type === "tool_use" && b.tool_id && typeof b.input?.command === "string" && SHELL_TOOL.test(b.tool_name ?? "")) {
+          byId.set(b.tool_id, { command: b.input.command, background: b.input.run_in_background === true, at: Number.isFinite(at) ? at : null });
+        } else if (b.type === "tool_result" && b.tool_id) {
+          const c = byId.get(b.tool_id);
+          if (c) { c.output = typeof b.output === "string" ? b.output : ""; c.isError = !!b.is_error; }
+        }
+      }
+    }
+    return byId;
+  }, [messages]);
+
+  const items = useMemo<Item[]>(() => {
+    const out: Item[] = [];
+    const covered = new Set<string>();
+    for (const t of Object.values(subagentTasks)) {
+      if (t.toolUseId) covered.add(t.toolUseId);
+      const state: State = t.status === "running" ? "running" : t.status === "completed" ? "done" : t.status;
+      if (t.kind === "local_bash") {
+        const c = t.toolUseId ? calls.get(t.toolUseId) : undefined;
+        out.push({
+          key: `t:${t.id}`, kind: "command", title: t.description || c?.command.split("\n")[0] || "Command",
+          sub: "Background command", state, startedAt: t.startedAt, endedAt: t.endedAt, durationMs: 0, task: t,
+          command: c?.command ?? t.description, outputFile: c?.output ? OUTPUT_FILE.exec(c.output)?.[1] ?? null : null,
+          output: t.summary && t.summary !== t.description ? t.summary : undefined,
+        });
+      } else {
+        const bits = [t.taskType || (t.kind === "local_workflow" ? "Workflow" : "Agent")];
+        if (t.totalTokens > 0) bits.push(`${formatTokens(t.totalTokens, { millions: false })} tokens`);
+        if (t.toolUses > 0) bits.push(`${t.toolUses} ${t.toolUses === 1 ? "tool use" : "tool uses"}`);
+        out.push({
+          key: `t:${t.id}`, kind: "agent", title: t.description || "Agent", sub: bits.join(" · "),
+          state, startedAt: t.startedAt, endedAt: t.endedAt, durationMs: t.durationMs, task: t,
+        });
+      }
+    }
+    // commands the agent left running in turns this window did not watch: they ended with their turn
+    for (const [id, c] of calls) {
+      if (!c.background || covered.has(id)) continue;
+      out.push({
+        key: `c:${id}`, kind: "command", title: c.command.trim().split("\n")[0] || "Command", sub: "Background command",
+        state: c.isError ? "failed" : "ended", startedAt: c.at, endedAt: null, durationMs: 0,
+        command: c.command, outputFile: c.output ? OUTPUT_FILE.exec(c.output)?.[1] ?? null : null,
+      });
+    }
+    for (const s of servers) {
+      const port = portOf(s.url);
+      const up = open == null ? true : !!port && open.has(port);
+      const k = s.url.replace(/\/$/, "");
+      out.push({
+        key: `s:${k}`, kind: "server", title: s.label, sub: hostOf(s.url), state: up ? "running" : "stopped",
+        startedAt: up ? since[k] ?? null : null, endedAt: null, durationMs: 0, server: s,
+      });
+    }
+    const gone = new Set(dismissed ?? []);
+    return out.filter(i => i.state === "running" || !gone.has(i.key));
+  }, [subagentTasks, calls, servers, open, since, dismissed]);
+
+  const running = useMemo(() => items.filter(i => i.state === "running")
+    .sort((a, b) => (a.kind === "server" ? 0 : 1) - (b.kind === "server" ? 0 : 1) || (b.startedAt ?? 0) - (a.startedAt ?? 0)), [items]);
+  const finished = useMemo(() => items.filter(i => i.state !== "running")
+    .sort((a, b) => (b.endedAt ?? b.startedAt ?? 0) - (a.endedAt ?? a.startedAt ?? 0)), [items]);
+
+  // the clock the running cards count with
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!hasRunning) return;
-    const iv = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(iv);
-  }, [hasRunning]);
+    if (!running.length) return;
+    const iv = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(iv);
+  }, [running.length]);
 
-  const taskList = useMemo(() => Object.values(subagentTasks), [subagentTasks]);
-  // Running first (newest first), Completed below (newest first).
-  // Cards inside each section render most-recent-first so a newly-
-  // dispatched task lands at the top of Running, and a freshly-
-  // completed one lands at the top of Completed.
-  const runningCards = useMemo(
-    () => taskList.filter(t => t.status === "running")
-      .sort((a, b) => b.startedAt - a.startedAt),
-    [taskList],
-  );
-  const finishedCards = useMemo(
-    () => taskList.filter(t => t.status !== "running")
-      .sort((a, b) => (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt)),
-    [taskList],
-  );
+  const [finishedOpen, setFinishedOpen] = useState(true);
+  const [shown, setShown] = useState(40);
 
-  const fmt = (ms: number) => {
-    if (ms <= 0) return "—";
-    const s = Math.round(ms / 1000);
-    if (s < 60) return `${s}s`;
-    const m = Math.floor(s / 60), rs = s % 60;
-    return rs > 0 ? `${m}m ${rs}s` : `${m}m`;
-  };
-  const fmtTokens = (n: number) => formatTokens(n, { millions: false });
-
-  const onPick = (taskId: string) => {
+  const clear = useCallback(() => {
     if (!sessionId) return;
-    // Click opens the Agent pane and selects this task. When the task
-    // is backed by a real session (Fleet dispatch), SubagentContent
-    // pulls that session's full chat history straight from chat-store
-    // — so the user sees every tool call with real input + output
-    // without leaving their current workspace.
+    clearFinished(sessionId);
+    dismiss(sessionId, finished.map(i => i.key));
+  }, [sessionId, clearFinished, dismiss, finished]);
+
+  const openAgent = (taskId: string) => {
+    if (!sessionId) return;
     setSelected(sessionId, taskId);
-    try { addView("process"); } catch { /* noop */ }
+    try { addView("process"); } catch { /* hydrating */ }
   };
+  const openServer = (url: string) => {
+    openInBrowser(url);
+    try { addView("browser"); } catch { /* hydrating */ }
+    showWorkspaceTab(inPane && sessionId ? sessionId : "main", "browser");
+  };
+  const stopTurn = sessionId ? () => wsManager.abort(sessionId) : undefined;
+
+  const empty = !running.length && !finished.length;
+  const clearBtn = finished.length > 0 && (
+    <button type="button" className="chat-head-btn" title="Clear finished" aria-label="Clear finished" onClick={clear} onMouseDown={e => e.preventDefault()}>
+      <Trash2 size={15} strokeWidth={1.75} />
+    </button>
+  );
+
+  const card = (i: Item) => (
+    <TaskCard key={i.key} item={i} now={now}
+      selected={!!i.task && i.kind === "agent" && i.task.id === selectedSubagentTaskId}
+      onStop={i.state === "running" && i.kind !== "server" ? stopTurn : undefined}
+      onOpenAgent={i.task && i.kind === "agent" ? () => openAgent(i.task!.id) : undefined}
+      onOpenServer={i.server ? () => openServer(i.server!.url) : undefined} />
+  );
 
   return (
-    <div style={{
-      flex: 1, display: "flex", flexDirection: "column",
-      minHeight: 0, height: "100%",
-      background: "var(--sidebar)",
-    }}>
-      <div style={{
-        height: 40, flexShrink: 0,
-        display: "flex", alignItems: "center", justifyContent: "space-between",
-        padding: "0 12px",
-      }}>
-        <span data-pane-handle="true" style={{
-          fontSize: 12.5, fontWeight: 600, color: "var(--c-high)",
-          letterSpacing: 0.1, cursor: "grab",
-        }}>Tasks</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-        {finishedCards.length > 0 && (
-          <button
-            onClick={() => sessionId && clearFinished(sessionId)}
-            style={{
-              padding: "2px 8px", borderRadius: 5,
-              background: "transparent", border: "none",
-              cursor: "pointer", color: "var(--c-ghost)",
-              fontSize: 11, fontWeight: 500, fontFamily: "inherit",
-              transition: "background 0.12s, color 0.12s",
-            }}
-            onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = "var(--c-high)"; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = "var(--c-ghost)"; }}
-            title="Clear finished tasks"
-          >
-            Clear
-          </button>
-        )}
-        <button
-          onClick={() => requestClose?.("tasks")}
-          style={{
-            display: "inline-flex", alignItems: "center", justifyContent: "center",
-            width: 22, height: 22, borderRadius: 5,
-            background: "transparent", border: "none",
-            cursor: "pointer", color: "var(--c-ghost)",
-            transition: "background 0.12s, color 0.12s",
-          }}
-          onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = "var(--c-srf)"; (e.currentTarget as HTMLElement).style.color = "var(--c-med)"; }}
-          onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = "transparent"; (e.currentTarget as HTMLElement).style.color = "var(--c-ghost)"; }}
-          title="Close pane"
-        >
-          <X size={13} strokeWidth={1.8} />
-        </button>
-        </div>
-      </div>
-
-      <div className="scroll-subtle" style={{
-        flex: 1, minHeight: 0, overflowY: "auto",
-        padding: "12px 14px 16px",
-      }}>
-        {runningCards.length === 0 && finishedCards.length === 0 ? (
-          <div style={{
-            display: "flex", flexDirection: "column",
-            alignItems: "center", justifyContent: "center",
-            height: "100%", gap: 8, opacity: 0.5, textAlign: "center", padding: "0 24px",
-          }}>
-            <CheckSquare size={22} color="var(--c-ghost)" />
-            <span style={{ fontSize: 12, color: "var(--c-dim)" }}>
-              No tasks yet
-            </span>
-            <span style={{ fontSize: 11, color: "var(--c-ghost)", lineHeight: 1.5 }}>
-              When the agent dispatches a Task, it appears here with live
-              tokens, tool uses, and duration.
-            </span>
-          </div>
+    <div className="pk-tm-pane bt">
+      {slot && clearBtn && createPortal(clearBtn, slot)}
+      {!slot && (
+        <PaneHeader title="Tasks" note={running.length ? `${running.length} running` : undefined} view="tasks">
+          {finished.length > 0 && <PaneBtn title="Clear finished" onClick={clear}><Trash2 size={14} /></PaneBtn>}
+        </PaneHeader>
+      )}
+      <div className="pk-tm-body scroll-subtle">
+        {empty ? (
+          <PaneEmpty
+            icon={<ListChecks size={18} />}
+            title="No background tasks"
+            text="Sub-agents, commands the agent leaves running and your dev servers show up here while they work."
+          />
         ) : (
-          <>
-            {runningCards.length > 0 && (
+          <div className="bt-list">
+            {running.length > 0 && (
               <>
-                <SectionLabel>Running</SectionLabel>
-                {runningCards.map(t => (
-                  <SubagentTaskCard
-                    key={t.id}
-                    task={t}
-                    nowMs={now}
-                    selected={selectedSubagentTaskId === t.id}
-                    fmt={fmt}
-                    fmtTokens={fmtTokens}
-                    onPick={() => onPick(t.id)}
-                    onStop={sessionId ? () => wsManager.abort(sessionId) : undefined}
-                  />
-                ))}
+                <div className="bt-cap">Running <span>{running.length}</span></div>
+                {running.map(card)}
               </>
             )}
-            {finishedCards.length > 0 && (
+            {finished.length > 0 && (
               <>
-                <SectionLabel style={{ marginTop: runningCards.length > 0 ? 14 : 0 }}>
-                  Finished
-                </SectionLabel>
-                {finishedCards.map(t => (
-                  <SubagentTaskCard
-                    key={t.id}
-                    task={t}
-                    nowMs={now}
-                    selected={selectedSubagentTaskId === t.id}
-                    fmt={fmt}
-                    fmtTokens={fmtTokens}
-                    onPick={() => onPick(t.id)}
-                  />
-                ))}
+                <button type="button" className={`bt-cap is-btn${finishedOpen ? " is-open" : ""}`} aria-expanded={finishedOpen}
+                  onClick={() => setFinishedOpen(o => !o)} onMouseDown={e => e.preventDefault()}>
+                  <ChevronRight size={13} className="bt-cap__chev" />Finished <span>{finished.length}</span>
+                </button>
+                {finishedOpen && finished.slice(0, shown).map(card)}
+                {finishedOpen && finished.length > shown && (
+                  <button type="button" className="bt-more" onClick={() => setShown(n => n + 40)}>Show {Math.min(40, finished.length - shown)} more</button>
+                )}
               </>
             )}
-          </>
+          </div>
         )}
       </div>
     </div>
   );
 }
 
-function SectionLabel({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) {
-  return (
-    <div style={{
-      fontSize: 11, color: "var(--c-dim)",
-      letterSpacing: 0.04, fontWeight: 500,
-      margin: "0 0 8px 4px",
-      ...(style ?? {}),
-    }}>
-      {children}
-    </div>
-  );
-}
-
-/* ─── Card rendered for each entry in the Tasks pane ───
- *
- * Pure presentation — reads from a SubagentTask straight from the
- * store. Live state (Running's elapsed counter, last_tool_name) comes
- * directly from TaskProgressMessage, so the card always shows real
- * per-sub-agent metrics, not parent aggregates.
- *
- * Selection highlight: the currently-viewed task in the Agent pane
- * gets a lifted background + accent border. Click → setSelected
- * pushes that task into the Agent pane view.
- */
-function SubagentTaskCard({
-  task, nowMs, selected, fmt, fmtTokens, onPick, onStop,
-}: {
-  task: import("@/stores/chat-store").SubagentTask;
-  nowMs: number;
+function TaskCard({ item: i, now, selected, onStop, onOpenAgent, onOpenServer }: {
+  item: Item;
+  now: number;
   selected: boolean;
-  fmt: (ms: number) => string;
-  fmtTokens: (n: number) => string;
-  onPick: () => void;
-  /** Optional — when set, renders a Stop button on running cards.
-   *  Today this calls wsManager.abort(sessionId) which terminates
-   *  the WHOLE session (parent + any sub-agents) — see commit log
-   *  for why. */
   onStop?: () => void;
+  onOpenAgent?: () => void;
+  onOpenServer?: () => void;
 }) {
-  const running = task.status === "running";
-  const failed = task.status === "failed" || task.status === "stopped";
-  const statusLabel = running ? "Running"
-    : task.status === "stopped" ? "Stopped"
-    : task.status === "failed"  ? "Failed"
-    : "Completed";
-
-  // Duration: running cards tick locally so the counter moves between
-  // progress events; finished cards use the SDK-reported duration.
+  const [open, setOpen] = useState(false);
+  const running = i.state === "running";
   const elapsed = running
-    ? Math.max(task.durationMs, nowMs - task.startedAt)
-    : task.durationMs;
+    ? (i.startedAt ? Math.max(i.durationMs, now - i.startedAt) : 0)
+    : i.durationMs || (i.startedAt && i.endedAt ? i.endedAt - i.startedAt : 0);
+  const stateWord = i.state === "failed" ? "Failed" : i.state === "stopped" ? (i.kind === "server" ? "Not running" : "Stopped") : null;
 
-  // Third-line detail: what is/was the agent actually doing?
-  // Priority: running → active tool input; completed → summary first line
-  // (only if it adds info beyond the title); fallback → lastToolName.
-  // Returns null when there's nothing meaningful — the third line then
-  // collapses so we don't repeat the title.
-  const detailLine = (() => {
-    if (running) {
-      const active = Object.values(task.activeToolCalls ?? {})[0];
-      if (active) {
-        const peek = peekToolInput(active.name, active.input);
-        if (peek) return peek;
-      }
-      if (task.lastToolName) return `Running ${task.lastToolName}`;
-      return "Starting…";
-    }
-    if (task.summary) {
-      const first = task.summary.split("\n").map(s => s.trim()).find(Boolean);
-      if (first && first !== task.description) return first;
-    }
-    if (task.lastToolName) return `Last: ${task.lastToolName}`;
-    return null;
+  // a running sub-agent's line: what it is doing now
+  const live = (() => {
+    if (!running || i.kind !== "agent" || !i.task) return null;
+    const active = Object.values(i.task.activeToolCalls ?? {})[0];
+    if (active) { const peek = peekToolInput(active.name, active.input); if (peek) return peek; }
+    return i.task.lastToolName ? `Running ${i.task.lastToolName}` : null;
   })();
 
+  const toggle = () => setOpen(o => !o);
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onPick}
-      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(); } }}
-      style={{
-        display: "flex", flexDirection: "column", gap: 3,
-        width: "100%", textAlign: "left",
-        padding: "8px 10px",
-        marginBottom: 6,
-        borderRadius: 7,
-        background: "rgba(255,255,255,0.025)",
-        border: "1px solid var(--c-brd)",
-        cursor: "pointer",
-        transition: "background 0.10s, border-color 0.10s",
-        fontFamily: "inherit",
-        outline: "none",
-      }}
-      onMouseEnter={e => {
-        (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,0.04)";
-        (e.currentTarget as HTMLElement).style.borderColor = "var(--c-brd2)";
-      }}
-      onMouseLeave={e => {
-        (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,0.025)";
-        (e.currentTarget as HTMLElement).style.borderColor = "var(--c-brd)";
-      }}
-    >
-      {/* Title row — status icon, description, chevron-down. */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{
-          flexShrink: 0, width: 12, height: 12,
-          display: "inline-flex", alignItems: "center", justifyContent: "center",
-        }}>
-          {running ? (
-            <span style={{
-              width: 6, height: 6, borderRadius: "50%",
-              background: "var(--c-med)",
-              animation: "fleetPulse 1.4s ease-in-out infinite",
-            }}/>
-          ) : (
-            // Static dot — gray when completed, red when failed/stopped
-            // (matches the Claude-Code Tasks panel's leading dot).
-            <span style={{
-              width: 6, height: 6, borderRadius: "50%",
-              background: failed ? "#f87171" : "var(--c-low)",
-            }}/>
+    <div className={`bt-card${open ? " is-open" : ""}${selected ? " is-on" : ""}`}>
+      <div role="button" tabIndex={0} className="bt-card__head" aria-expanded={open} onClick={toggle}
+        onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(); } }}>
+        <ChevronRight size={13} className="bt-card__chev" />
+        <span className="bt-card__text">
+          <span className="bt-card__title" title={i.title}>{i.title}</span>
+          {(i.sub || stateWord || live) && (
+            <span className="bt-card__sub">
+              {stateWord && <span className={`bt-state${i.state === "failed" ? " is-fail" : ""}`}>{stateWord}</span>}
+              {stateWord && (i.sub || live) && <span className="bt-sep">·</span>}
+              <span className={live ? "pk-mono" : ""}>{live ?? i.sub}</span>
+            </span>
           )}
         </span>
-        <span style={{
-          flex: 1, minWidth: 0,
-          fontSize: 12.5, fontWeight: 600,
-          color: "var(--c-high)", letterSpacing: -0.005,
-          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>{task.description}</span>
-        {running && onStop && (
-          <span
-            role="button"
-            tabIndex={0}
-            onClick={e => { e.stopPropagation(); onStop(); }}
-            onMouseDown={e => e.preventDefault()}
-            style={{
-              flexShrink: 0,
-              padding: "1px 6px",
-              borderRadius: 4,
-              background: "var(--c-srf2)",
-              border: "1px solid var(--sidebar-border)",
-              color: "var(--c-med)",
-              fontSize: 10.5, fontWeight: 500,
-              cursor: "pointer",
-              fontFamily: "inherit",
-            }}
-            onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = "var(--c-high)"; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = "var(--c-med)"; }}
-          >Stop</span>
+        {elapsed > 0 && <span className="bt-card__time">{fmtElapsed(elapsed)}</span>}
+        {onStop && (
+          <button type="button" className="bt-stop" title="Stop — ends the agent's turn" aria-label="Stop"
+            onClick={e => { e.stopPropagation(); onStop(); }} onKeyDown={e => e.stopPropagation()} onMouseDown={e => e.preventDefault()}>
+            <span />
+          </button>
         )}
       </div>
-
-      {/* Row 2 — "<Agent type>  <Status>  <duration>" (Claude-Code Tasks layout). */}
-      <div style={{
-        marginLeft: 20, marginTop: 3,
-        fontSize: 11, color: "var(--c-dim)",
-        display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap",
-      }}>
-        <span style={{ color: "var(--c-med)" }}>{task.taskType || "Agent"}</span>
-        <span className={running ? "status-sheen" : undefined} data-label={statusLabel}>{statusLabel}</span>
-        {elapsed > 0 && <span style={{ fontFamily: "var(--font-mono)" }}>{fmt(elapsed)}</span>}
-      </div>
-
-      {/* Row 3 — "<N> Tokens  <N> Tool uses  View transcript". */}
-      <div style={{
-        marginLeft: 20, marginTop: 3,
-        fontSize: 11, color: "var(--c-dim)",
-        display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap",
-      }}>
-        {task.totalTokens > 0 && (
-          <span>
-            <span style={{ color: "var(--c-med)", fontFamily: "var(--font-mono)" }}>{fmtTokens(task.totalTokens)}</span> Tokens
-          </span>
-        )}
-        {task.toolUses > 0 && (
-          <span>
-            <span style={{ color: "var(--c-med)", fontFamily: "var(--font-mono)" }}>{task.toolUses}</span> {task.toolUses === 1 ? "Tool use" : "Tool uses"}
-          </span>
-        )}
-        <span
-          role="button"
-          tabIndex={0}
-          onClick={e => { e.stopPropagation(); onPick(); }}
-          onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.stopPropagation(); onPick(); } }}
-          style={{ color: "rgb(110,162,228)", cursor: "pointer", fontWeight: 500 }}
-          onMouseEnter={e => { (e.currentTarget as HTMLElement).style.textDecoration = "underline"; }}
-          onMouseLeave={e => { (e.currentTarget as HTMLElement).style.textDecoration = "none"; }}
-        >View transcript</span>
-      </div>
-
-      {/* Live activity line — only while running, shows the current tool. */}
-      {running && detailLine && (
-        <div style={{
-          marginLeft: 20, marginTop: 4,
-          fontSize: 11, color: "var(--c-med)",
-          lineHeight: 1.4,
-          overflow: "hidden", textOverflow: "ellipsis",
-          display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical",
-        }}>{detailLine}</div>
-      )}
-
-      <style>{`@keyframes fleetPulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }`}</style>
-      {/* `selected` no longer paints a special chrome — the user explicitly
-          asked for no blue tint. Selection is implicit (the side panel
-          mirrors whichever card was last clicked). Suppressing the prop
-          access lint without dropping the API for callers. */}
-      <span style={{ display: "none" }} aria-hidden>{selected ? "1" : "0"}</span>
+      <Collapse open={open}>
+        <div className="bt-card__body">
+          {i.kind === "command" && <CommandDetail item={i} live={running && open} />}
+          {i.kind === "agent" && i.task && <AgentDetail task={i.task} onOpen={onOpenAgent} />}
+          {i.kind === "server" && i.server && (
+            <div className="bt-detail">
+              <div className="bt-kv"><Globe size={12} /><span className="pk-mono">{i.server.url}</span></div>
+              {i.server.cwd && <div className="bt-kv bt-dim">{i.server.cwd.replace(/^\/Users\/[^/]+/, "~")}</div>}
+              {onOpenServer && (
+                <button type="button" className="bt-link" onClick={onOpenServer}>Open in Browser <ArrowUpRight size={12} /></button>
+              )}
+            </div>
+          )}
+        </div>
+      </Collapse>
     </div>
   );
 }
 
-/* Best-effort "what is this tool doing right now" string for the
-   detail line. Keeps the card readable without dumping the full
-   tool input. Matches the reference target where Bash shows the
-   command, Edit shows the file, etc. */
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r(?!\n)/g;
+
+/** A command and what it printed: its output file's tail, followed while it runs. */
+function CommandDetail({ item, live }: { item: Item; live: boolean }) {
+  const [out, setOut] = useState<TaskOutput | null | undefined>(undefined);
+  const pre = useRef<HTMLPreElement>(null);
+  const stick = useRef(true);
+  const file = item.outputFile;
+  useEffect(() => {
+    if (!file) return;
+    let dead = false;
+    const read = async () => { const r = await apiTaskOutput(file); if (!dead) setOut(r); };
+    void read();
+    if (!live) return () => { dead = true; };
+    const iv = window.setInterval(read, 1500);
+    return () => { dead = true; window.clearInterval(iv); };
+  }, [file, live]);
+  const got = file ? out : null;
+  const text = (got?.text ?? item.output ?? "").replace(ANSI, "").replace(/\s+$/, "");
+  useEffect(() => {
+    const el = pre.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  return (
+    <div className="bt-detail">
+      {item.command && <pre className="bt-cmd"><span className="bt-cmd__ps">$</span>{item.command.trim()}</pre>}
+      <div className="bt-rule" />
+      {text ? (
+        <pre ref={pre} className="bt-out" onScroll={e => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
+          {got?.truncated && <span className="bt-dim">…{"\n"}</span>}{text}
+        </pre>
+      ) : (
+        <div className="bt-dim bt-pad">{got === undefined ? "Reading output…" : item.state === "running" ? "No output yet" : "No output"}</div>
+      )}
+    </div>
+  );
+}
+
+/** A sub-agent's result, and the way to its transcript. */
+function AgentDetail({ task, onOpen }: { task: SubagentTask; onOpen?: () => void }) {
+  const result = task.status !== "running" && task.summary ? task.summary.trim() : "";
+  return (
+    <div className="bt-detail">
+      {result ? <div className="bt-result">{result}</div>
+        : <div className="bt-dim bt-pad">{task.status === "running" ? "Working…" : "No result"}</div>}
+      {onOpen && <button type="button" className="bt-link" onClick={onOpen}>View transcript <ArrowUpRight size={12} /></button>}
+    </div>
+  );
+}
+
+/* Best-effort "what is this tool doing right now": the command, the file, the pattern. */
 function peekToolInput(name: string, input: Record<string, unknown>): string | null {
   const lower = name.toLowerCase();
   if (lower === "bash" || lower === "shell") {
@@ -425,10 +409,7 @@ function peekToolInput(name: string, input: Record<string, unknown>): string | n
   }
   if (lower === "edit" || lower === "write" || lower === "multiedit" || lower === "read") {
     const path = String(input.file_path ?? input.path ?? "").trim();
-    if (path) {
-      const parts = path.split("/").filter(Boolean);
-      return parts.slice(-2).join("/") || path;
-    }
+    if (path) return path.split("/").filter(Boolean).slice(-2).join("/") || path;
   }
   if (lower === "grep" || lower === "glob") {
     const pat = String(input.pattern ?? input.query ?? "").trim();
@@ -438,11 +419,8 @@ function peekToolInput(name: string, input: Record<string, unknown>): string | n
     const url = String(input.url ?? input.query ?? "").trim();
     if (url) return url;
   }
-  // Fall back to the first stringy field.
   for (const v of Object.values(input)) {
-    if (typeof v === "string" && v.trim().length > 0) {
-      return v.trim().slice(0, 120);
-    }
+    if (typeof v === "string" && v.trim()) return v.trim().slice(0, 120);
   }
   return null;
 }

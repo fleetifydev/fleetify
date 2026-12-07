@@ -1,0 +1,308 @@
+/**
+ * The Files pane's editor: the open file in CodeMirror, editable as in an
+ * IDE, with word wrap, tab size and auto save from the pane's settings. It
+ * follows the file on disk while there are no unsaved edits (an agent writing
+ * it shows at once), jumps to a line on request, and a "+" by the hovered
+ * line puts a reference to it (or to the selected lines) in the composer.
+ */
+import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from "react";
+import type { EditorView as View } from "@codemirror/view";
+import type { Compartment } from "@codemirror/state";
+import { Plus } from "lucide-react";
+import { useThemeStore } from "@/stores/theme-store";
+import { usePaneSessionId } from "@/components/chat/pane-session-context";
+import { useFilesSettings } from "@/lib/files-settings";
+import { MONO } from "@/components/workspace/typography";
+import { apiFile, apiSave } from "./fs-api";
+
+export interface FilesEditorApi {
+  save: () => void;
+  find: () => void;
+  text: () => string;
+}
+
+async function language(ext: string) {
+  const js = () => import("@codemirror/lang-javascript");
+  const map: Record<string, () => Promise<unknown>> = {
+    js: () => js().then(m => m.javascript()), mjs: () => js().then(m => m.javascript()), cjs: () => js().then(m => m.javascript()),
+    jsx: () => js().then(m => m.javascript({ jsx: true })),
+    ts: () => js().then(m => m.javascript({ typescript: true })), mts: () => js().then(m => m.javascript({ typescript: true })),
+    tsx: () => js().then(m => m.javascript({ jsx: true, typescript: true })),
+    json: () => import("@codemirror/lang-json").then(m => m.json()), jsonc: () => import("@codemirror/lang-json").then(m => m.json()),
+    md: () => import("@codemirror/lang-markdown").then(m => m.markdown()), mdx: () => import("@codemirror/lang-markdown").then(m => m.markdown()),
+    html: () => import("@codemirror/lang-html").then(m => m.html()), htm: () => import("@codemirror/lang-html").then(m => m.html()),
+    css: () => import("@codemirror/lang-css").then(m => m.css()), scss: () => import("@codemirror/lang-css").then(m => m.css()),
+    rs: () => import("@codemirror/lang-rust").then(m => m.rust()),
+    py: () => import("@codemirror/lang-python").then(m => m.python()),
+    c: () => import("@codemirror/lang-cpp").then(m => m.cpp()), h: () => import("@codemirror/lang-cpp").then(m => m.cpp()),
+    cpp: () => import("@codemirror/lang-cpp").then(m => m.cpp()), hpp: () => import("@codemirror/lang-cpp").then(m => m.cpp()),
+    java: () => import("@codemirror/lang-java").then(m => m.java()),
+    sql: () => import("@codemirror/lang-sql").then(m => m.sql()),
+    yml: () => import("@codemirror/lang-yaml").then(m => m.yaml()), yaml: () => import("@codemirror/lang-yaml").then(m => m.yaml()),
+  };
+  const fn = map[ext];
+  return fn ? fn() : null;
+}
+
+/* Calm IDE colours, one set per appearance: keywords violet, control flow
+   blue, strings green, numbers amber, comments grey. */
+const DARK = { kw: "#c4a1ff", ctl: "#7fb4ff", str: "#b5d98a", num: "#f2b97a", fn: "#82b8ff", type: "#79d4c8", prop: "#e6e6e6", com: "#6b6f76", punc: "#9aa0a8", tag: "#ff9b8f" };
+const LIGHT = { kw: "#7c3aed", ctl: "#1d63d8", str: "#2f7d32", num: "#b45309", fn: "#1f5fbf", type: "#0f766e", prop: "#24292f", com: "#8b949e", punc: "#57606a", tag: "#c2410c" };
+
+export const FilesEditor = forwardRef<FilesEditorApi, {
+  path: string;
+  root?: string;
+  /** a line to show, with a nonce so the same line can be asked for twice */
+  jump?: { line: number; n: number } | null;
+  onDirty: (dirty: boolean) => void;
+}>(function FilesEditor({ path, root, jump, onDirty }, ref) {
+  const host = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const view = useRef<View | null>(null);
+  const comps = useRef<{ wrap: Compartment; tab: Compartment; EditorView: typeof View; EditorState: typeof import("@codemirror/state").EditorState; indentUnit: typeof import("@codemirror/language").indentUnit } | null>(null);
+  const dirty = useRef(false);
+  const remote = useRef(false);
+  const saveTimer = useRef<number | null>(null);
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [hover, setHover] = useState<{ line: number; top: number; h: number } | null>(null);
+  const isDark = useThemeStore(s => s.theme) === "dark";
+  const { wrap, tab, autosave } = useFilesSettings();
+  const autosaveRef = useRef(autosave);
+  autosaveRef.current = autosave;
+  const sid = usePaneSessionId();
+  const ext = (path.split(/[\\/]/).pop() ?? "").split(".").pop()?.toLowerCase() ?? "";
+
+  const setDirty = (d: boolean) => { if (dirty.current !== d) { dirty.current = d; onDirty(d); } };
+
+  const save = async () => {
+    const v = view.current;
+    if (!v) return;
+    if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+    const text = v.state.doc.toString();
+    if (await apiSave(path, text)) {
+      // edits typed while the save was on its way stay unsaved
+      if (view.current?.state.doc.toString() === text) setDirty(false);
+    }
+  };
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
+  useImperativeHandle(ref, () => ({
+    save: () => { void saveRef.current(); },
+    find: () => {
+      const v = view.current;
+      if (v) void import("@codemirror/search").then(m => m.openSearchPanel(v));
+    },
+    text: () => view.current?.state.doc.toString() ?? "",
+  }), []);
+
+  // Build the editor for this file.
+  useEffect(() => {
+    let gone = false;
+    setLoading(true); setErr(""); setHover(null);
+    dirty.current = false; onDirty(false);
+    (async () => {
+      const [
+        { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars },
+        { EditorState, Compartment },
+        { defaultKeymap, history, historyKeymap, indentWithTab },
+        { syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput, foldGutter, foldKeymap, indentUnit },
+        { search, searchKeymap, highlightSelectionMatches },
+        { tags: t },
+        lang,
+        file,
+      ] = await Promise.all([
+        import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/commands"),
+        import("@codemirror/language"), import("@codemirror/search"),
+        import("@lezer/highlight"), language(ext), apiFile(path),
+      ]);
+      if (gone || !host.current) return;
+      if (file.error) { setErr(file.error); setLoading(false); return; }
+      const c = isDark ? DARK : LIGHT;
+      const style = HighlightStyle.define([
+        { tag: [t.keyword, t.definitionKeyword, t.modifier, t.operatorKeyword], color: c.kw },
+        { tag: [t.controlKeyword, t.moduleKeyword], color: c.ctl },
+        { tag: [t.string, t.special(t.string), t.regexp, t.character], color: c.str },
+        { tag: [t.number, t.bool, t.null, t.atom], color: c.num },
+        { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: c.fn },
+        { tag: [t.typeName, t.className, t.namespace, t.self], color: c.type },
+        { tag: [t.propertyName, t.attributeName], color: c.prop },
+        { tag: [t.variableName, t.labelName], color: "var(--c-high)" },
+        { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: c.com },
+        { tag: [t.operator, t.punctuation, t.separator, t.bracket], color: c.punc },
+        { tag: [t.tagName, t.angleBracket], color: c.tag },
+        { tag: [t.heading], color: c.fn, fontWeight: "600" },
+        { tag: t.link, color: c.ctl, textDecoration: "underline" },
+        { tag: t.url, color: c.str },
+        { tag: t.emphasis, fontStyle: "italic" },
+        { tag: t.strong, fontWeight: "600" },
+        { tag: t.invalid, color: "#ff5f57" },
+      ]);
+      const sel = isDark ? "rgba(122,170,255,.26)" : "rgba(29,99,216,.18)";
+      const chrome = EditorView.theme({
+        "&": { height: "100%", background: "transparent", color: "var(--c-high)" },
+        "&.cm-focused": { outline: "none" },
+        ".cm-scroller": { fontFamily: MONO, fontSize: "12.5px", lineHeight: "1.7", overflow: "auto" },
+        ".cm-content": { padding: "10px 0 40vh", caretColor: "var(--c-high)" },
+        ".cm-line": { padding: "0 16px 0 6px" },
+        ".cm-gutters": { background: "transparent", border: "none", color: "var(--c-ghost)" },
+        ".cm-lineNumbers .cm-gutterElement": { minWidth: "4ch", padding: "0 10px 0 18px", fontSize: "11.5px", textAlign: "right" },
+        ".cm-foldGutter .cm-gutterElement": { width: "14px", color: "var(--c-dim)", opacity: "0", transition: "opacity .15s" },
+        ".cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
+        ".cm-activeLine": { background: "rgba(var(--fg-rgb), .035)" },
+        ".cm-activeLineGutter": { background: "transparent", color: "var(--c-med)" },
+        ".cm-cursor": { borderLeft: "1.5px solid var(--c-high)" },
+        "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { background: `${sel} !important` },
+        ".cm-selectionMatch": { background: "rgba(var(--fg-rgb), .09)" },
+        ".cm-matchingBracket": { background: "rgba(var(--fg-rgb), .1)", outline: "1px solid rgba(var(--fg-rgb), .22)", borderRadius: "2px" },
+        ".cm-searchMatch": { background: "rgba(255, 200, 80, .22)", borderRadius: "2px" },
+        ".cm-searchMatch-selected": { background: "rgba(255, 200, 80, .45)" },
+        ".cm-panels": { background: "var(--card)", color: "var(--c-high)", border: "none" },
+        ".cm-panels-top": { borderBottom: "1px solid var(--c-brd)" },
+        ".cm-foldPlaceholder": { background: "rgba(var(--fg-rgb), .08)", border: "none", color: "var(--c-dim)", padding: "0 6px", borderRadius: "4px" },
+        ".fx-flash": { background: isDark ? "rgba(255, 214, 102, .14)" : "rgba(255, 196, 0, .18)", transition: "background 1s" },
+      }, { dark: isDark });
+      const wrapC = new Compartment();
+      const tabC = new Compartment();
+      const s = useFilesSettings.getState();
+      const state = EditorState.create({
+        doc: file.content ?? "",
+        extensions: [
+          lineNumbers(), foldGutter({ openText: "⌄", closedText: "›" }), highlightActiveLineGutter(), highlightActiveLine(), highlightSpecialChars(),
+          drawSelection(), dropCursor(), rectangularSelection(), crosshairCursor(), history(), indentOnInput(), bracketMatching(),
+          highlightSelectionMatches(), search({ top: true }),
+          keymap.of([
+            { key: "Mod-s", preventDefault: true, run: () => { void saveRef.current(); return true; } },
+            ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab,
+          ]),
+          wrapC.of(s.wrap ? EditorView.lineWrapping : []),
+          tabC.of([EditorState.tabSize.of(s.tab), indentUnit.of(" ".repeat(s.tab))]),
+          chrome, syntaxHighlighting(style),
+          EditorView.updateListener.of(u => {
+            if (!u.docChanged || remote.current) return;
+            setDirty(true);
+            if (autosaveRef.current) {
+              if (saveTimer.current) window.clearTimeout(saveTimer.current);
+              saveTimer.current = window.setTimeout(() => { void saveRef.current(); }, 700);
+            }
+          }),
+          ...(lang ? [lang as import("@codemirror/state").Extension] : []),
+        ],
+      });
+      try { view.current?.destroy(); } catch { /* gone */ }
+      host.current.innerHTML = "";
+      const v = new EditorView({ state, parent: host.current });
+      view.current = v;
+      comps.current = { wrap: wrapC, tab: tabC, EditorView, EditorState, indentUnit };
+      v.scrollDOM.addEventListener("scroll", () => setHover(null), { passive: true });
+      setLoading(false);
+    })().catch(e => { if (!gone) { setErr(String(e)); setLoading(false); } });
+    return () => {
+      gone = true;
+      // an edit waiting on auto save is written before the file goes
+      if (saveTimer.current && view.current && dirty.current) {
+        window.clearTimeout(saveTimer.current);
+        void apiSave(path, view.current.state.doc.toString());
+      }
+      saveTimer.current = null;
+      try { view.current?.destroy(); } catch { /* gone */ }
+      view.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, isDark]);
+
+  // Settings change live.
+  useEffect(() => {
+    const v = view.current, c = comps.current;
+    if (!v || !c) return;
+    v.dispatch({ effects: [
+      c.wrap.reconfigure(wrap ? c.EditorView.lineWrapping : []),
+      c.tab.reconfigure([c.EditorState.tabSize.of(tab), c.indentUnit.of(" ".repeat(tab))]),
+    ] });
+  }, [wrap, tab, loading]);
+
+  // Turning auto save on writes what is waiting.
+  useEffect(() => { if (autosave && dirty.current) void saveRef.current(); }, [autosave]);
+
+  // Follow the file on disk while nothing here is unsaved.
+  useEffect(() => {
+    const id = window.setInterval(async () => {
+      const v = view.current;
+      if (!v || dirty.current) return;
+      const r = await apiFile(path);
+      const now = view.current;
+      if (!now || now !== v || dirty.current || r.error || typeof r.content !== "string") return;
+      const cur = now.state.doc.toString();
+      if (r.content === cur) return;
+      remote.current = true;
+      const head = Math.min(now.state.selection.main.head, r.content.length);
+      now.dispatch({ changes: { from: 0, to: cur.length, insert: r.content }, selection: { anchor: head } });
+      remote.current = false;
+    }, 2500);
+    return () => window.clearInterval(id);
+  }, [path]);
+
+  // Jump to a line.
+  useEffect(() => {
+    if (!jump || loading) return;
+    const v = view.current, c = comps.current;
+    if (!v || !c) return;
+    const n = Math.max(1, Math.min(jump.line, v.state.doc.lines));
+    const line = v.state.doc.line(n);
+    v.dispatch({ selection: { anchor: line.from }, effects: c.EditorView.scrollIntoView(line.from, { y: "center" }) });
+    v.focus();
+    requestAnimationFrame(() => {
+      const dom = v.domAtPos(line.from).node;
+      const el = (dom instanceof HTMLElement ? dom : dom.parentElement)?.closest(".cm-line");
+      if (el) { el.classList.add("fx-flash"); window.setTimeout(() => el.classList.remove("fx-flash"), 1200); }
+    });
+  }, [jump, loading]);
+
+  const onMove = (e: React.MouseEvent) => {
+    const v = view.current, box = wrapRef.current;
+    if (!v || !box) return;
+    const gutter = v.dom.querySelector(".cm-gutters")?.getBoundingClientRect();
+    if (!gutter || e.clientX > gutter.right + 40) { if (hover) setHover(null); return; }
+    const block = v.lineBlockAtHeight(e.clientY - v.documentTop);
+    const top = block.top + v.documentTop - box.getBoundingClientRect().top;
+    const line = v.state.doc.lineAt(block.from).number;
+    if (!hover || hover.line !== line || hover.top !== top) setHover({ line, top, h: Math.min(block.height, 22) });
+  };
+
+  const addRef = () => {
+    const v = view.current;
+    if (!v || !hover) return;
+    const r = v.state.selection.main;
+    let a = hover.line, b = hover.line;
+    if (!r.empty) {
+      const s = v.state.doc.lineAt(r.from).number, t = v.state.doc.lineAt(r.to).number;
+      if (hover.line >= s && hover.line <= t) { a = s; b = t; }
+    }
+    const base = root?.replace(/[\\/]+$/, "");
+    const rel = base && path.startsWith(base + "/") ? path.slice(base.length + 1) : path;
+    const text = `\`${rel}:${a === b ? a : `${a}-${b}`}\` `;
+    window.dispatchEvent(new CustomEvent("fleet:focus-input", { detail: { text, sessionId: sid ?? null } }));
+  };
+
+  if (err) {
+    return (
+      <div className="fx-empty">
+        <div className="fx-empty__title">Can’t show this file</div>
+        <div className="fx-empty__text">{/binary|utf|invalid/i.test(err) ? "It isn’t a text file." : err}</div>
+      </div>
+    );
+  }
+  return (
+    <div ref={wrapRef} className="fx-code" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+      {loading && <div className="fx-code__loading" />}
+      <div ref={host} className="fx-code__host" />
+      {hover && !loading && (
+        <button type="button" className="fx-addref" style={{ top: hover.top + (hover.h - 18) / 2 }}
+          title="Add to chat" aria-label={`Add line ${hover.line} to chat`} onMouseDown={e => e.preventDefault()} onClick={addRef}>
+          <Plus size={12} strokeWidth={2.5} />
+        </button>
+      )}
+    </div>
+  );
+});

@@ -52,6 +52,7 @@ export const KEYBOARD_SHORTCUTS: ShortcutDoc[] = [
   { id: "panel-diff",         keys: ["Mod", "Shift", "D"], label: "Diff panel",          group: "Layout & panels", source: "hook" },
   { id: "panel-files",        keys: ["Mod", "Shift", "F"], label: "Files panel",         group: "Layout & panels", source: "hook" },
   { id: "panel-terminal",     keys: ["Ctrl", "`"],         label: "Terminal panel",      group: "Layout & panels", source: "hook" },
+  { id: "panel-side",         keys: ["Mod", ";"],          label: "Side chat",           group: "Layout & panels", source: "hook" },
   // Git & PRs
   { id: "commit-push", keys: ["Mod", "Shift", "Y"], label: "Commit & push",      group: "Git & PRs", source: "hook" },
   { id: "merge-pr",    keys: ["Mod", "Shift", "M"], label: "Merge PR (squash)",  group: "Git & PRs", source: "hook" },

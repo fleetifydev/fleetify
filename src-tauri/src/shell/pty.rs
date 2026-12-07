@@ -264,6 +264,24 @@ pub(crate) fn apply_child_env_defaults(cmd: &mut CommandBuilder) {
     }
 }
 
+/// Variables another terminal sets for the shells it starts, dropped from
+/// the environment the in-app terminal inherits.
+const INHERITED_TERMINAL_VARS: &[&str] = &[
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "TERM_SESSION_ID",
+    "SHELL_SESSION_ID",
+    "ITERM_SESSION_ID",
+    "ITERM_PROFILE",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "KITTY_WINDOW_ID",
+    "WEZTERM_PANE",
+    "WARP_IS_LOCAL_SHELL_SESSION",
+    "VSCODE_INJECTION",
+    "GHOSTTY_RESOURCES_DIR",
+];
+
 /// The window's extra environment for the terminal, without the variables
 /// that make the dynamic loader load a library into every program the shell
 /// starts (`LD_*`, `DYLD_*`).
@@ -362,6 +380,16 @@ pub fn spawn_argv(
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // The app may have been started from another terminal (always, in
+    // development). Its identity must not leak into ours: with Terminal.app's
+    // TERM_SESSION_ID the shell saved its history into that tab's session
+    // (~/.zsh_sessions), and TERM_PROGRAM made shell configs speak that
+    // terminal's escape codes. Name this terminal instead.
+    for k in INHERITED_TERMINAL_VARS {
+        cmd.env_remove(k);
+    }
+    cmd.env("TERM_PROGRAM", "Fleetify");
+    cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     if let Some(e) = env {
         for (k, v) in e {
             cmd.env(k, v);

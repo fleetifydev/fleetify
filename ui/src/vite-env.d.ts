@@ -196,6 +196,9 @@ interface Window {
      *  notification-area icon is there, on macOS always, on Linux never.
      *  Settings → General → Window. */
     windowCanKeepRunning?: () => Promise<boolean>;
+    /** The window's own light / dark look, following the app's theme, or the
+     *  system's ("system"). The macOS sidebar material follows it. */
+    setWindowAppearance?: (mode: "light" | "dark" | "system") => Promise<boolean>;
     setTrafficLightPosition: (x: number, y: number) => Promise<boolean>;
     minimizeWindow: () => Promise<boolean>;
     maximizeWindow: () => Promise<boolean>;
