@@ -3534,19 +3534,26 @@ html:not(.dark) .app-shell { --app-light-a: color-mix(in srgb, var(--backdrop-li
 .app-shell .chat-head.is-over ~ * [data-chat-scroll] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 16px), transparent 100%); }
 
 /* frosted glass: the panel lets the light through, blurred and a little richer,
-   running to the window's edges (app-shell.tsx) */
-:is(.app-shell, .side-page) .shell-sidebar {
-  background: color-mix(in srgb, var(--sidebar) 52%, transparent) !important;
+   running to the window's edges (app-shell.tsx). The glass is a layer under the
+   sidebar's content, not the sidebar's own box: a backdrop-filter makes its box
+   the containing block of everything position: fixed inside it, and the sidebar
+   clips, so its menus and dialogs were cut to its width. Its content is
+   positioned to paint over the layer, which makes no stacking context either. */
+:is(.app-shell, .side-page) .shell-sidebar { position: relative; background: transparent !important; }
+:is(.app-shell, .side-page) .shell-sidebar::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: color-mix(in srgb, var(--sidebar) 52%, transparent);
   -webkit-backdrop-filter: blur(28px) saturate(150%); backdrop-filter: blur(28px) saturate(150%);
 }
-html:not(.dark) :is(.app-shell, .side-page) .shell-sidebar { background: color-mix(in srgb, var(--sidebar) 62%, transparent) !important; }
+:is(.app-shell, .side-page) .shell-sidebar > nav { position: relative; }
+html:not(.dark) :is(.app-shell, .side-page) .shell-sidebar::before { background: color-mix(in srgb, var(--sidebar) 62%, transparent); }
 :is(.app-shell, .side-page) .shell-sidebar nav { background: transparent !important; }
 .app-shell .ci-box {
   background: color-mix(in srgb, var(--chat-input-bg) 62%, transparent) !important;
   -webkit-backdrop-filter: blur(24px) saturate(150%); backdrop-filter: blur(24px) saturate(150%);
 }
 @media (prefers-reduced-transparency: reduce) {
-  :is(.app-shell, .side-page) .shell-sidebar { background: var(--sidebar) !important; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :is(.app-shell, .side-page) .shell-sidebar::before { background: var(--sidebar); -webkit-backdrop-filter: none; backdrop-filter: none; }
   .app-shell .ci-box { background: var(--chat-input-bg) !important; -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 /* The entry's veil carries the same light, so it doesn't dip as the page builds. */
@@ -3709,14 +3716,14 @@ html[data-vibrancy] .app-shell {
     radial-gradient(circle 34vmax at 106% 110%, var(--app-light-a), transparent 70%),
     linear-gradient(to right, transparent 0 var(--sb-w), var(--card) var(--sb-w)) !important;
 }
-html[data-vibrancy] :is(.app-shell, .side-page) .shell-sidebar {
-  background: color-mix(in srgb, var(--sidebar) 38%, transparent) !important;
+html[data-vibrancy] :is(.app-shell, .side-page) .shell-sidebar::before {
+  background: color-mix(in srgb, var(--sidebar) 38%, transparent);
   -webkit-backdrop-filter: none; backdrop-filter: none;
 }
-html[data-vibrancy]:not(.dark) :is(.app-shell, .side-page) .shell-sidebar { background: color-mix(in srgb, var(--sidebar) 46%, transparent) !important; }
+html[data-vibrancy]:not(.dark) :is(.app-shell, .side-page) .shell-sidebar::before { background: color-mix(in srgb, var(--sidebar) 46%, transparent); }
 @media (prefers-reduced-transparency: reduce) {
   html[data-vibrancy] .app-shell { background: var(--card) !important; }
-  html[data-vibrancy] :is(.app-shell, .side-page) .shell-sidebar { background: var(--sidebar) !important; }
+  html[data-vibrancy] :is(.app-shell, .side-page) .shell-sidebar::before { background: var(--sidebar); }
 }
 
 /* ── The app's command palette (command-palette.tsx): the map's palette
