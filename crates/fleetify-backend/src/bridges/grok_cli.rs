@@ -131,8 +131,37 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         )
         .await;
     super::end_process_tree(&mut proc).await;
-    let (_current, models) = parse_session_models(&result?);
+    let result = result?;
+    if let Some(sid) = result.get("sessionId").and_then(|v| v.as_str()) {
+        forget_probe_session(&bin, sid).await;
+    }
+    let (_current, models) = parse_session_models(&result);
     Ok(models)
+}
+
+/// Delete the empty session a model probe's `session/new` saved. Grok keeps
+/// every session it opens under `~/.grok/sessions/<cwd>/`, so each probe
+/// (now one at every start, see `prewarm_agent_models`) would leave an
+/// untitled, message-less entry in the user's Grok history. Best effort.
+async fn forget_probe_session(bin: &str, session_id: &str) {
+    // An id Grok itself returned; checked so it can't pass as a flag.
+    if uuid::Uuid::parse_str(session_id).is_err() {
+        return;
+    }
+    let mut cmd = tokio_command(bin);
+    cmd.args(["sessions", "delete", session_id])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.status()).await {
+        Ok(Ok(status)) if status.success() => {}
+        Ok(Ok(status)) => {
+            tracing::debug!(%status, "grok: couldn't delete the model probe's session")
+        }
+        Ok(Err(e)) => tracing::debug!("grok: couldn't run `sessions delete`: {e}"),
+        Err(_) => tracing::debug!("grok: `sessions delete` timed out"),
+    }
 }
 
 /// Returns `true` when `mode` means "auto-allow all tool calls" for the Grok
