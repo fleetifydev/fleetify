@@ -197,6 +197,11 @@ pub async fn refresh_after_401(server: &str, cfg: &Value) -> bool {
 
 /// What to tell the user when the server still refuses its credential.
 pub fn sign_in_hint(server: &str, cfg: &Value) -> String {
+    if super::github::names(cfg) {
+        return format!(
+            "{server} needs connecting again: choose Connect on the GitHub plugin's page in Plugins"
+        );
+    }
     match provider(cfg) {
         Some(_) => format!(
             "{server} needs connecting again: choose Connect on its plugin's page in Plugins, or Authenticate in Settings → MCP"

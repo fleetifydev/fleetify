@@ -230,6 +230,8 @@ export function useGitHubIdentity(): UseGitHubIdentity {
   const setEnabled = useCallback((v: boolean) => {
     writeEnabled(v);
     setEnabledState(v);
+    // Paused, the GitHub plugin's server gets no token; resumed, it does.
+    githubConnected();
   }, []);
 
   // Apply a completed OAuth link to local state (identity + installs).

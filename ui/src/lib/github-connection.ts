@@ -10,10 +10,14 @@ import { listCatalog } from "./plugin-api";
 import { usePluginStore } from "@/stores/plugin-store";
 
 const KEY_METHOD = "fleet:github-auth-method";
-const KEY_ADDED = "fleet:github-plugin-added";
+const KEY_ENABLED = "fleet:settings:github-enabled";
+/** Kept across sign-outs (`PERSISTENT_KEYS`): plugins belong to the device. */
+export const KEY_GITHUB_PLUGIN_ADDED = "fleet:github-plugin-added";
 
+/** The GitHub sign-in in use: none while GitHub is paused (its switch). */
 function chosenMethod(): "oauth" | "cli" | null {
   try {
+    if (localStorage.getItem(KEY_ENABLED) === "0") return null;
     const m = localStorage.getItem(KEY_METHOD);
     return m === "oauth" || m === "cli" ? m : null;
   } catch {
@@ -21,13 +25,21 @@ function chosenMethod(): "oauth" | "cli" | null {
   }
 }
 
-/** Tell the backend which GitHub sign-in the user chose (none: not connected). */
-export async function syncGithubMethod(): Promise<void> {
-  await apiFetch("/api/mcp/github", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ method: chosenMethod() }),
-  });
+let syncing: Promise<void> = Promise.resolve();
+
+/** Tell the backend which GitHub sign-in the user chose (none: not
+ *  connected, or paused). One at a time, each reading the choice when it
+ *  goes out, so an older one can't land after a newer one. */
+export function syncGithubMethod(): Promise<void> {
+  const send = () =>
+    apiFetch("/api/mcp/github", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method: chosenMethod() }),
+    }).then(() => undefined);
+  const run = syncing.then(send, send);
+  syncing = run.catch(() => {});
+  return run;
 }
 
 let adding: Promise<void> | null = null;
@@ -44,12 +56,12 @@ export function ensureGithubPlugin(): Promise<void> {
 async function addOnce(): Promise<void> {
   if (!chosenMethod()) return;
   try {
-    if (localStorage.getItem(KEY_ADDED) === "1") return;
+    if (localStorage.getItem(KEY_GITHUB_PLUGIN_ADDED) === "1") return;
   } catch {
     return;
   }
   const markAdded = () => {
-    try { localStorage.setItem(KEY_ADDED, "1"); } catch { /* private mode */ }
+    try { localStorage.setItem(KEY_GITHUB_PLUGIN_ADDED, "1"); } catch { /* private mode */ }
   };
   const store = usePluginStore.getState();
   await store.refreshInstalls();

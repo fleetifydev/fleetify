@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::{json, Value};
@@ -35,19 +36,57 @@ static TOKENS: RwLock<Tokens> = RwLock::new(Tokens {
     cli: None,
 });
 
+/// Bumped when the signed-in identity changes ([`clear`]), so a token push
+/// that started before can't publish the previous identity's tokens.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
 /// Reads the tokens again and pushes them ([`set_tokens`]); `true` renews
 /// the OAuth link's token first.
 pub type Renewer = Arc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 static RENEWER: OnceLock<Renewer> = OnceLock::new();
 
-/// The OAuth link's token and the `gh` CLI's, as the shell has them now.
-pub fn set_tokens(link: Option<String>, cli: Option<String>) {
-    let keep = |t: Option<String>| t.filter(|t| !t.trim().is_empty());
+/// The identity a token push starts from ([`set_tokens_if`]).
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
+
+/// Forget both tokens (a sign-out, a new user). A push that started before
+/// publishes nothing afterwards.
+pub fn clear() {
     if let Ok(mut t) = TOKENS.write() {
-        t.link = keep(link);
-        t.cli = keep(cli);
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+        t.link = None;
+        t.cli = None;
     }
+    reprobe();
+}
+
+/// Publish the OAuth link's token and the `gh` CLI's, as a push read them,
+/// unless the identity changed since it started (`generation`). The check
+/// and the write happen under one lock, as [`clear`]'s do. Whether they
+/// were published.
+pub fn set_tokens_if(generation: u64, link: Option<String>, cli: Option<String>) -> bool {
+    let keep = |t: Option<String>| t.filter(|t| !t.trim().is_empty());
+    let (link, cli) = (keep(link), keep(cli));
+    let changed = {
+        let Ok(mut t) = TOKENS.write() else {
+            return false;
+        };
+        if GENERATION.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        let changed = t.link != link || t.cli != cli;
+        t.link = link;
+        t.cli = cli;
+        changed
+    };
+    // A server checked before the tokens arrived (or after they changed)
+    // is checked again.
+    if changed {
+        reprobe();
+    }
+    true
 }
 
 /// How to read the tokens again (set once, by the shell).
@@ -126,10 +165,13 @@ pub async fn renew(rotate: bool) {
 /// Check again every server that signs in through GitHub: the sign-in just
 /// changed.
 pub fn reprobe() {
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
     for (name, cfg) in registry::list_all() {
         if names(&cfg) {
             status::forget(&name);
-            tokio::spawn(async move {
+            rt.spawn(async move {
                 status::probe_and_cache(&name).await;
             });
         }

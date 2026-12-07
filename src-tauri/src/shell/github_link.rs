@@ -86,6 +86,10 @@ pub async fn get_link() -> Option<Value> {
 /// The backend's GitHub MCP provider gets both tokens, the link's and the
 /// `gh` CLI's, and sends whichever sign-in the user chose.
 pub async fn push_clone_token() {
+    use fleetify_backend::services::mcp::github;
+    // A sign-out or a new user while this reads the tokens leaves them
+    // unpublished: the push started for the previous identity.
+    let generation = github::generation();
     // Prefer the Fleetify OAuth link's token; fall back to the `gh` CLI's token
     // (`gh auth token`) when the user authed via gh instead of the OAuth link —
     // that's how `list_repos` already resolves repos (gh-first).
@@ -95,8 +99,9 @@ pub async fn push_clone_token() {
             .map(String::from)
     });
     let cli = crate::shell::git::gh_auth_token().await;
-    fleetify_backend::services::mcp::github::set_tokens(link.clone(), cli.clone());
-    fleetify_backend::services::clone::set_github_token(link.or(cli));
+    if github::set_tokens_if(generation, link.clone(), cli.clone()) {
+        fleetify_backend::services::clone::set_github_token(link.or(cli));
+    }
 }
 
 /// How the backend's GitHub MCP provider reads the tokens again: after

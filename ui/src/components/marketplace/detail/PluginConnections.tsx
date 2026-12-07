@@ -45,6 +45,9 @@ interface Connections {
   waiting: string | null;
   busy: string | null;
   error: string | null;
+  /** Why the plugin's servers couldn't be listed. */
+  loadError: string | null;
+  retry: () => void;
   connect: (name: string) => Promise<void>;
   disconnect: (name: string) => Promise<void>;
   cancel: () => void;
@@ -60,8 +63,20 @@ function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): C
   const [waiting, setWaiting] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Whether the component is still mounted: a sign-in started just before
+  // it goes opens no browser and starts no polling.
+  const aliveRef = useRef(true);
   const key = servers.join("\n");
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const stopPolling = useCallback(() => {
     if (pollRef.current) clearInterval(pollRef.current);
@@ -81,44 +96,66 @@ function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): C
     [],
   );
 
+  /** The plugin's remote servers with their current settings (a sign-in
+   *  can add an `oauth` block), or null when they couldn't be listed. */
+  const loadRows = useCallback((): Promise<MCPServerRow[] | null> => {
+    const names = key ? key.split("\n") : [];
+    return listServers().then(
+      (all) => {
+        const mine = all.filter((r) => names.includes(r.name) && r.config.type !== "stdio");
+        setRows(mine);
+        setLoadError(null);
+        return mine;
+      },
+      (e: unknown) => {
+        setLoadError(e instanceof Error ? e.message : String(e));
+        return null;
+      },
+    );
+  }, [key]);
+
   // State is set in the promise's resolvers, not the effect body
   // (react-hooks/set-state-in-effect).
   useEffect(() => {
     let live = true;
-    const names = key ? key.split("\n") : [];
-    listServers().then(
-      (all) => {
-        if (!live) return;
-        const mine = all.filter((r) => names.includes(r.name) && r.config.type !== "stdio");
-        setRows(mine);
-        setProbes(Object.fromEntries(mine.map((r) => [r.name, r.status])));
-        for (const r of mine) {
-          const unchecked = r.status.status === "unknown" || r.status.status === "checking";
-          if (probeOnMount === "all" || unchecked) void probe(r.name);
-        }
-      },
-      () => {},
-    );
+    void loadRows().then((mine) => {
+      if (!live || !mine) return;
+      setProbes(Object.fromEntries(mine.map((r) => [r.name, r.status])));
+      for (const r of mine) {
+        const unchecked = r.status.status === "unknown" || r.status.status === "checking";
+        if (probeOnMount === "all" || unchecked) void probe(r.name);
+      }
+    });
     return () => {
       live = false;
       stopPolling();
     };
-  }, [key, probeOnMount, probe, stopPolling]);
+  }, [loadRows, probeOnMount, probe, stopPolling, attempt]);
 
   const connect = async (name: string) => {
     setError(null);
     setBusy(name);
     try {
       const url = await startAuth(name);
+      if (!aliveRef.current) return;
       openExternalUrl(url);
       stopPolling();
       setWaiting(name);
       const startedAt = Date.now();
-      pollRef.current = setInterval(() => {
+      const handle = setInterval(() => {
         void probe(name).then((p) => {
-          if (p?.status === "connected" || Date.now() - startedAt > POLL_LIMIT_MS) stopPolling();
+          // A newer sign-in (or leaving the page) took the polling over.
+          if (pollRef.current !== handle) return;
+          if (p?.status === "connected") {
+            stopPolling();
+            // Its settings may have changed with the sign-in.
+            void loadRows();
+          } else if (Date.now() - startedAt > POLL_LIMIT_MS) {
+            stopPolling();
+          }
         });
       }, POLL_MS);
+      pollRef.current = handle;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -151,6 +188,8 @@ function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): C
     waiting,
     busy,
     error,
+    loadError,
+    retry: () => setAttempt((n) => n + 1),
     connect,
     disconnect,
     cancel: stopPolling,
@@ -165,6 +204,14 @@ export function PluginConnections({ servers }: { servers: string[] }) {
   const shown = c.rows.filter(
     ({ row, probe }) => probe.status === "auth_needed" || signsIn(row) || usesGithub(row),
   );
+  if (c.loadError) {
+    return (
+      <div style={line} title={c.loadError}>
+        <ConnectionStatusPill status="error" label="Couldn't check its connections" />
+        <button type="button" onClick={c.retry} style={ghostBtn}>Retry</button>
+      </div>
+    );
+  }
   if (shown.length === 0) return null;
   const many = shown.length > 1;
 
@@ -276,6 +323,21 @@ export function PluginConnectButton({ servers }: { servers: string[] }) {
     />
   );
   if (c.waiting) return <ConnectionStatusPill status="testing" label="Waiting…" busy />;
+  if (c.loadError) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          c.retry();
+        }}
+        title={`Couldn't check its connections: ${c.loadError}`}
+        style={rowBtn}
+      >
+        Retry
+      </button>
+    );
+  }
   const first = c.rows.find(({ probe }) => probe.status === "auth_needed");
   if (!first) return dialog || null;
   const name = first.row.name;

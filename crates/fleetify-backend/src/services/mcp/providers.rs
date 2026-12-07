@@ -305,7 +305,8 @@ pub async fn server_token(cfg: &Value) -> Option<String> {
 /// is one to try again.
 pub async fn renew_for(cfg: &Value) -> bool {
     if github::names(cfg) {
-        github::renew(true).await;
+        // Only the OAuth link's token can be renewed; the CLI's is re-read.
+        github::renew(github::method().as_deref() == Some("oauth")).await;
         return github::is_connected(cfg);
     }
     match of(cfg) {
@@ -325,6 +326,16 @@ struct Pending {
 fn pending() -> &'static Mutex<HashMap<String, Pending>> {
     static P: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Every change to a provider's stored sign-in (a Connect's tokens, a
+/// refresh's, a service dropped, the sign-in revoked) runs under this lock,
+/// so none works from a read another has made stale: two Connects don't
+/// drop each other's service, and a Connect finishing during a revoke isn't
+/// deleted with it.
+fn update_lock() -> &'static tokio::sync::Mutex<()> {
+    static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    L.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 /// One refresh at a time per process: requests that find a token expiring
@@ -426,7 +437,11 @@ async fn finish(code: &str, p: Pending) -> Result<&'static str> {
         ],
     )
     .await?;
+    let _guard = update_lock().lock().await;
     store(p.provider, &tokens, Some(p.service), None)?;
+    // A server deleted while the browser was open leaves its service
+    // unused: it goes again, as at the deletion.
+    release_unused_locked().await;
     reprobe(p.provider);
     Ok(p.service.id)
 }
@@ -631,6 +646,11 @@ async fn refresh_now(provider: &ProviderDef) -> Result<()> {
         ],
     )
     .await?;
+    let _guard = update_lock().lock().await;
+    // Disconnected while the refresh was out: keep it that way.
+    if secrets::get(&provider.secret_name()).is_none() {
+        bail!("{} was disconnected", provider.id);
+    }
     store(provider, &tokens, None, Some(refresh_token))
 }
 
@@ -657,6 +677,7 @@ pub async fn disconnect_for(cfg: &Value) {
     let Some((provider, service)) = service_of(cfg) else {
         return;
     };
+    let _guard = update_lock().lock().await;
     let mut services = connected_services(provider);
     services.retain(|id| id != service.id);
     keep_only(provider, services).await;
@@ -666,6 +687,12 @@ pub async fn disconnect_for(cfg: &Value) {
 /// uninstalled or their server deleted), and a provider's sign-in once none
 /// of its services is left.
 pub async fn release_unused() {
+    let _guard = update_lock().lock().await;
+    release_unused_locked().await;
+}
+
+/// [`release_unused`], with [`update_lock`] held.
+async fn release_unused_locked() {
     let entries = registry::list_all();
     for provider in all() {
         if secrets::get(&provider.secret_name()).is_none() {

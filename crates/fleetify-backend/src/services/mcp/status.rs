@@ -92,7 +92,14 @@ pub async fn status_for(name: &str) -> ProbeResult {
     // gateway sends its requests.
     if is_remote && on_provider {
         let cred = super::gateway::credential_cfg(name, &cfg).await;
-        return prober::probe(name, &cred).await;
+        let first = prober::probe(name, &cred).await;
+        // A refused token (an OAuth link's that expired) is renewed once,
+        // the way the gateway does, before the server reads as signed out.
+        if first.status == McpStatus::AuthNeeded && super::providers::renew_for(&cfg).await {
+            let cred = super::gateway::credential_cfg(name, &cfg).await;
+            return prober::probe(name, &cred).await;
+        }
+        return first;
     }
     auth::ensure_fresh(name).await;
     let spliced = spawn_config::splice_for_probe(name, &cfg);
