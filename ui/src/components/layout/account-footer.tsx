@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Sun, Moon, Monitor, ChevronsUpDown, ChevronRight, ChevronLeft, Check, LogOut, UserRound } from "lucide-react";
 import { useThemeStore, type ThemeMode } from "@/stores/theme-store";
+import { claimEscape } from "@/hooks/use-escape-to-stop";
 
 export interface AccountMenuItem {
   icon: ReactNode;
@@ -65,7 +66,8 @@ export function AccountFooter({ onClickAccount, menu }: AccountFooterProps = {})
       if (boxRef.current?.contains(t) || menuRef.current?.contains(t)) return;
       setOpen(false); setSub(false);
     };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); setSub(false); } };
+    // Claim it: closing the menu must not also stop a stream or deny a permission card.
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { claimEscape(e); setOpen(false); setSub(false); } };
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };

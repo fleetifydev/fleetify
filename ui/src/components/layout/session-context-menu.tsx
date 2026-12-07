@@ -17,6 +17,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { exportChat } from "@/lib/export-chat";
 import { apiFetch } from "@/lib/api";
+import { claimEscape } from "@/hooks/use-escape-to-stop";
 import type { Session } from "@/types/session";
 
 interface DetectedEditor { id: string; label: string }
@@ -65,19 +66,20 @@ export function SessionContextMenu({ x, y, menuRef, session, onClose, onOpen, on
   const isActive = ["running", "waiting", "starting"].includes(session.status);
   const run = (fn?: () => void) => () => { onClose(); fn?.(); };
 
-  // the letters, while the menu is open
+  // the letters, while the menu is open. On document, with the Escape that closes it claimed: that Escape
+  // must not also stop a stream or deny a permission card (those listen on window, which runs after).
   useEffect(() => {
     const keys: Record<string, (() => void) | undefined> = {
       p: onPin, r: doRename, f: onFork, a: onArchive, d: onDelete, s: isActive ? onStop : undefined, g: onOpenPR,
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "Escape") { e.preventDefault(); if (page !== "main") setPage("main"); else onClose(); return; }
+      if (e.key === "Escape") { claimEscape(e); if (page !== "main") setPage("main"); else onClose(); return; }
       const fn = page === "main" ? keys[e.key.toLowerCase()] : undefined;
       if (fn) { e.preventDefault(); onClose(); fn(); }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, onPin, onFork, onArchive, onDelete, onStop, isActive, onClose, onOpenPR, onRename]);
 

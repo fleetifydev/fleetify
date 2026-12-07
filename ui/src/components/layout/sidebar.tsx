@@ -38,6 +38,7 @@ export { SideRow } from "./sidebar-shell"; // keep existing import sites working
 import { AccountFooter } from "./account-footer";
 import { StateMark, type MarkKind } from "@/components/ui/state-mark";
 import { formatAgo } from "@/lib/format";
+import { claimEscape } from "@/hooks/use-escape-to-stop";
 
 type SessionStats = { message_count: number; total_cost_usd: number };
 
@@ -552,10 +553,12 @@ function ListMenu({ x, y, onClose, groupBy, setGroupBy, sortBy, setSortBy, anyFo
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const away = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { if (page !== "main") setPage("main"); else onClose(); } };
+    // On document, and claimed: the Escape that closes the menu must not also stop a stream or deny a card
+    // (those listen on window, which runs after).
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { claimEscape(e); if (page !== "main") setPage("main"); else onClose(); } };
     document.addEventListener("mousedown", away);
-    window.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", away); window.removeEventListener("keydown", esc); };
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
   }, [onClose, page]);
   const GROUPS = { project: "Project", status: "Status", none: "None" } as const;
   const SORTS = { recent: "Recent", status: "Status", name: "Name" } as const;
