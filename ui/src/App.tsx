@@ -20,6 +20,10 @@ import { loadServerFeatures } from "@/lib/features/server-features";
 import { loadPersonas } from "@/lib/features/personas";
 import { preloadModelLists } from "@/lib/startup-models";
 
+/** The longest the splash waits at start for the sign-in state before it
+ *  moves on to the sign-in screen anyway, ms. */
+const STARTUP_AUTH_CAP_MS = 10_000;
+
 // Heavy routes that are rarely the first surface a user sees — pulled
 // out of the initial bundle so cold-start ships fewer KB of JS and the
 // chat surface paints sooner. Each chunk is fetched only when the user
@@ -115,10 +119,12 @@ function prefersReducedMotion(): boolean {
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("splash");
-  // True while the start holds the splash for the model lists
-  // (preloadModelLists): the splash neither fades out nor moves on to the
-  // sign-in screen meanwhile, since the start goes on to the main shell itself.
-  const [splashHeld, setSplashHeld] = useState(false);
+  // True while the start holds the splash: from the first frame until the
+  // start knows whether the user is signed in (getState), and then for the
+  // model lists (preloadModelLists) if it goes on to the main shell. The
+  // splash neither fades out nor moves on to the sign-in screen meanwhile,
+  // so a signed-in user never sees it on a slow start.
+  const [splashHeld, setSplashHeld] = useState(() => Boolean(window.fleetify));
   // Bumped by every sign-out, so a start or a sign-in still loading the model
   // lists when one comes doesn't go on to the main shell afterwards.
   const authGeneration = useRef(0);
@@ -241,7 +247,16 @@ export function App() {
 
 // Verify token on startup before deciding which screen to show
   useEffect(() => {
-    if (!window.fleetify) { setScreen("splash"); return; }
+    // no shell bridge: nothing to wait for, and the splash was never held
+    if (!window.fleetify) return;
+
+    // The sign-in state can take a while (a token refresh and the user's
+    // details over the network); past STARTUP_AUTH_CAP_MS the splash lets go
+    // and moves on to the sign-in screen, and the start still goes on to the
+    // main shell from there if the answer says signed in.
+    let decided = false;
+    const authCap = setTimeout(() => { if (!decided) setSplashHeld(false); }, STARTUP_AUTH_CAP_MS);
+    const decide = () => { decided = true; clearTimeout(authCap); };
 
     // Product analytics: hand the wrapper the backend's device id and the
     // live opt-in. posthog-js starts only when that is on (off by default);
@@ -265,13 +280,10 @@ export function App() {
     // Onboarding loads the lists it shows itself.
     const enter = async (introComplete: boolean) => {
       const generation = authGeneration.current;
-      if (introComplete) {
-        setSplashHeld(true);
-        try {
-          await preloadModelLists();
-        } finally {
-          setSplashHeld(false);
-        }
+      try {
+        if (introComplete) await preloadModelLists();
+      } finally {
+        setSplashHeld(false);
       }
       // Signed out meanwhile: stay where the sign-out sent the app.
       if (generation !== authGeneration.current) return;
@@ -279,6 +291,7 @@ export function App() {
     };
 
     window.fleetify.getState().then(async (state) => {
+      decide();
       // FLEETIFY_NOAUTH=1: shell stubs a "John Doe" identity and tags
       // the payload with `noAuth: true`. Treat the welcome/sign-in
       // step as already complete so the user lands on onboarding-chat
@@ -287,7 +300,7 @@ export function App() {
         localStorage.setItem("fleet:onboarded", "1");
       }
       const onboarded = localStorage.getItem("fleet:onboarded") === "1";
-      if (!onboarded) { setScreen("splash"); return; }
+      if (!onboarded) { setSplashHeld(false); return; }
 
       if (state.signedIn && state.user) {
         const u = state.user;
@@ -315,19 +328,20 @@ export function App() {
           setAuthedUser(cached);
           await enter(await resolveIntroComplete());
         } else {
-          setScreen("splash");
+          setSplashHeld(false);
         }
       } else {
         clearToken();
         localStorage.removeItem("fleet:onboarded");
-        setScreen("splash");
+        setSplashHeld(false);
       }
     }).catch((err) => {
       // IPC channel down at cold-start (preload not yet wired, main
       // process slow to spawn). Don't strand the user on splash —
       // route to the auth screen so they can retry sign-in manually.
       console.error("[auth] getState() failed:", err);
-      setScreen("splash");
+      decide();
+      setSplashHeld(false);
     });
 
     const off = window.fleetify.onAuthEvent((event) =>
@@ -342,7 +356,7 @@ export function App() {
         },
       }),
     );
-    return off;
+    return () => { clearTimeout(authCap); off(); };
   }, []);
 
   // The welcome screen takes over the splash's lockup only when it comes straight after the splash; after
