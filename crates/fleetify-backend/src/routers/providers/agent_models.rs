@@ -510,28 +510,21 @@ pub async fn prewarm_remote_catalog() {
 /// `antigravity-manager/claude-sonnet-4-6`). The ids match what the ACP
 /// session reports, so they're usable verbatim; the label is derived from the
 /// segment after the last `/`.
+///
+/// OpenCode 2's commands talk to a background service, which they start when
+/// none runs and which keeps running after them; `--standalone` gives the
+/// command a private server that ends with it. Should OpenCode refuse the
+/// flag (OpenCode 1 has no such flag), the list is asked for again without it.
 async fn discover_opencode_models() -> ModelList {
     let bin =
         cli_auth::resolve_bin("opencode", "opencode").unwrap_or_else(|| "opencode".to_string());
-    // npm ships a `.cmd` shim on Windows. It too is spawned as itself: Rust
-    // runs a `.cmd` or `.bat` through cmd.exe with the escaping a batch file
-    // needs (`spawn::argv_for`).
-    let mut cmd = tokio_command(&bin);
-    cmd.arg("models");
-    let out = match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
-        Ok(Ok(o)) if o.status.success() => o,
-        Ok(Ok(o)) => {
-            tracing::info!(target: "agent_models", agent = "opencode", "`opencode models` exited with {}", o.status);
-            return Vec::new();
-        }
-        Ok(Err(e)) => {
-            tracing::debug!(target: "agent_models", agent = "opencode", "couldn't run `opencode models`: {e}");
-            return Vec::new();
-        }
-        Err(_) => {
-            tracing::info!(target: "agent_models", agent = "opencode", "`opencode models` didn't answer in 15s");
-            return Vec::new();
-        }
+    let out = match opencode_models(&bin, &["models", "--standalone"]).await {
+        Some(Ok(out)) => out,
+        Some(Err(())) => match opencode_models(&bin, &["models"]).await {
+            Some(Ok(out)) => out,
+            _ => return Vec::new(),
+        },
+        None => return Vec::new(),
     };
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -539,6 +532,32 @@ async fn discover_opencode_models() -> ModelList {
         .filter(|l| !l.is_empty() && l.contains('/'))
         .map(|id| (id.to_string(), prettify_model_label(id)))
         .collect()
+}
+
+/// Run `opencode <args>`: its output when it succeeds, `Err` when it exits
+/// with a failure, `None` when it can't start or takes longer than 15 s.
+async fn opencode_models(bin: &str, args: &[&str]) -> Option<Result<std::process::Output, ()>> {
+    // npm ships a `.cmd` shim on Windows. It too is spawned as itself: Rust
+    // runs a `.cmd` or `.bat` through cmd.exe with the escaping a batch file
+    // needs (`spawn::argv_for`).
+    let mut cmd = tokio_command(bin);
+    cmd.args(args).kill_on_drop(true);
+    let line = format!("opencode {}", args.join(" "));
+    match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => Some(Ok(o)),
+        Ok(Ok(o)) => {
+            tracing::info!(target: "agent_models", agent = "opencode", "`{line}` exited with {}", o.status);
+            Some(Err(()))
+        }
+        Ok(Err(e)) => {
+            tracing::debug!(target: "agent_models", agent = "opencode", "couldn't run `{line}`: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::info!(target: "agent_models", agent = "opencode", "`{line}` didn't answer in 15s");
+            None
+        }
+    }
 }
 
 /// Turn a slash/dash model id into a title-cased label for the picker
