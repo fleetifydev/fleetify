@@ -1,0 +1,100 @@
+# ADR-0006: Where GPUI comes from
+
+- **Status:** Proposed
+- **Date:** 2026-12-07
+- **Related:** [0001](0001-ui-per-platform.md), [0002](0002-crate-boundaries.md), [0013](0013-minimum-os.md)
+
+## Context
+
+The Windows and Linux app is built on GPUI, Zed's UI framework (Apache-2.0),
+with gpui-component for ready-made widgets ([ADR-0002](0002-crate-boundaries.md)).
+GPUI has no stable release line: Zed develops it inside its own repository.
+The choice of source has to satisfy:
+
+- **Rust 1.100.0**, the toolchain pinned in `rust-toolchain.toml` (rule: don't
+  move the toolchain for GPUI).
+- **`deny.toml`:** licences on the allow list, and **crates.io as the only
+  source** (`unknown-git = "deny"`, `allow-git = []`). A git source is a policy
+  change and needs this ADR to justify it.
+- **Accessibility** through AccessKit.
+- **CPU in continuous animation** (the Fleet scene, streaming text): idle must
+  cost nothing, animation must stay within budget.
+- **Mature Windows and Linux backends.**
+- **gpui-component compatibility.**
+
+## Options
+
+| | crates.io `gpui` 0.2.2 | Zed `main` at a pinned git rev | `gpui-pre` 0.3.x | `gpui-fast` 0.1.x |
+|---|---|---|---|---|
+| What | Zed's last crates.io release | Zed's repository, pinned | Weekly crates.io snapshots of Zed `main`, the whole GPUI family (`gpui-pre`, `-platform`, `-linux`, `-windows`, `-macos`, `-wgpu`, `-d3d11`…) | A fork of the snapshots with rendering and layout optimizations |
+| Age | 2025-10-22 | today | 0.3.16 = `zed@344bcda`, published 2026-12-07 | 0.1.22, published 2026-12-07 |
+| Published by | Zed | — | the gpui-component maintainer | the gpui-component maintainer |
+| Rust 1.100.0 | builds, with two local fixes (below) | Zed pins 1.100.0 today | **builds with no patches** (measured) | not measured |
+| Sources | crates.io | git: Zed **and** Zed's own git pin of `wgpu` (gfx-rs) | crates.io (`wgpu` 30 from crates.io) | crates.io |
+| `deny.toml` | not measured | needs two `allow-git` entries | **licences ok, sources ok, bans ok** with today's file (measured) | not measured |
+| AccessKit | no | yes (`accesskit`, `accesskit_unix`, `accesskit_windows`) | yes (`accesskit` 0.25, `accesskit_unix`, `accesskit_windows`) | as gpui-pre |
+| Linux renderer | blade (Vulkan only) | wgpu (Vulkan or GLES) | wgpu (Vulkan or GLES) | as gpui-pre |
+| Windows renderer | DirectX (HLSL shaders, DirectWrite) | Direct3D 11 | Direct3D 11 | as gpui-pre |
+| gpui-component | not compatible with current releases | no guarantee at an arbitrary rev | **gpui-component 0.13.0 pins `gpui-pre =0.3.16`** | optional backend of gpui-component |
+
+What was measured on 2026-12-07, on Linux (x86_64, Intel Meteor Lake, GNOME on
+Wayland):
+
+- A throwaway app on crates.io `gpui` 0.2.2 needed a `[patch.crates-io]` copy of
+  `xattr` 0.2.3 (it uses `libc::ENOATTR`, which libc 0.2.191 dropped on Linux)
+  and a link shim for `libxkbcommon-x11`. It also showed gaps the GPUI app will
+  have to fill: no text input element, no letter-spacing, no radial gradients,
+  shadows painted under the element, and `gap` ignored next to an auto margin.
+- A probe depending on `gpui-component` 0.13.0, `gpui-pre` and
+  `gpui-pre-platform` 0.3.16 built on Rust 1.100.0 with no patches (cold debug
+  build with dependencies optimized: about 7 minutes on a 14-thread laptop
+  CPU). The binary links
+  only libc, libm and libgcc_s: the windowing, input and graphics libraries are
+  loaded at run time, so the Linux build needs no `-dev` packages. It opened a
+  window on Wayland and under an X server without errors. `xattr` is no longer in
+  the tree. `gpui-pre` 0.3.16 has inset shadows; it still has no letter-spacing
+  and no radial gradients.
+- `cargo deny check` with today's `deny.toml` on that probe: licences, sources
+  and bans pass. Advisories fail on four crates marked unmaintained:
+  `instant` (RUSTSEC-2024-0384, via gpui-component), `paste`
+  (RUSTSEC-2024-0436, via gpui-component), `ttf-parser` (RUSTSEC-2026-0192, via
+  gpui-pre) and `rustls-pemfile` (RUSTSEC-2025-0134, on another target).
+- CPU: GPUI stops drawing when its window is hidden (0% CPU measured with the
+  0.2.2 app occluded while its backdrop animated). Continuous animation in a
+  visible window has not been measured yet: see Consequences.
+
+## Decision
+
+Use the **`gpui-pre` family with gpui-component**, from crates.io:
+
+- `gpui = { package = "gpui-pre", version = "=0.3.16" }`,
+  `gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16" }` and
+  `gpui-component = "=0.13.0"`, pinned with `=` and moved together, in a PR of
+  their own (`deps:`) that names the Zed commit the snapshot comes from.
+- No change to `deny.toml`'s sources. When `apps/gpui` joins the workspace (M6),
+  the four unmaintained advisories get triaged `ignore` entries with reasons,
+  like the existing ones, or are fixed upstream first.
+- **Fallback:** if the snapshots stop or fall far behind, switch to Zed `main` at
+  a pinned rev. That needs `allow-git` entries for `zed-industries/zed` and for
+  the `wgpu` rev Zed pins, and an amendment to this ADR. Vendoring is the last
+  resort.
+- `gpui-fast` stays an option if the M6 measurements show GPUI's own rendering
+  costs too much.
+
+## Consequences
+
+- No git sources and no new licence exceptions today; Zed's current Windows
+  (Direct3D 11) and Linux (wgpu) backends and AccessKit come with the snapshot.
+- **Supply chain:** the snapshots are republished by one maintainer outside Zed.
+  Exact pins, `Cargo.lock`, `cargo deny` advisories and a review of the Zed
+  commit range at every bump keep that visible; the fallback keeps it reversible.
+- Weekly pre-1.0 snapshots break APIs. We move deliberately (roughly monthly or
+  when a fix is needed), not every week. The probe already hit one change:
+  `open_window` now returns a task.
+- **M6 measures CPU** in a release build with a visible window: idle (must be
+  about 0%), a continuous animation like the Fleet scene's glow, and streaming
+  text, on Wayland, X11 and Windows. The results are added to this ADR; if they
+  are out of budget, `gpui-fast` is evaluated.
+- Design tokens that GPUI can't render yet (letter-spacing, radial gradients)
+  are recorded in [ADR-0009](0009-design-and-motion-tokens.md); the GPUI app
+  approximates them.
