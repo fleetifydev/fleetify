@@ -160,7 +160,8 @@ export function FilesView() {
   const [filter, setFilter] = useState("");
   const [dirty, setDirty] = useState(false);
   const [jump, setJump] = useState<{ path: string; line: number; n: number } | null>(null);
-  const [md, setMd] = useState<{ on: boolean; src: string }>({ on: false, src: "" });
+  // the markdown page: whether it shows, for which file, and its text (null until the editor has it)
+  const [md, setMd] = useState<{ path: string | null; on: boolean; src: string | null }>({ path: null, on: false, src: null });
   const [menuAt, setMenuAt] = useState<{ top: number; right: number } | null>(null);
   const [rowMenu, setRowMenu] = useState<{ at: { top: number; left: number }; entry: FsEntry } | null>(null);
   const [width, setWidth] = useState(0);
@@ -200,17 +201,10 @@ export function FilesView() {
     return () => window.clearTimeout(t);
   }, [path]);
 
-  // markdown opens as its page; the page reads what the editor holds, saved or not
-  useEffect(() => { setMd({ on: isMd, src: "" }); }, [path, isMd]);
-  useEffect(() => {
-    if (!md.on || !path) return;
-    let n = 0;
-    const id = window.setInterval(() => {
-      const t = editor.current?.text() ?? "";
-      if (t || ++n > 20) { window.clearInterval(id); setMd(m => (m.src === t ? m : { ...m, src: t })); }
-    }, 60);
-    return () => window.clearInterval(id);
-  }, [md.on, path]);
+  // markdown opens as its page, unless it opened at a search hit's line; the
+  // page reads what the editor holds, saved or not, each time it reads the disk
+  useEffect(() => { setMd(m => (m.path === path ? m : { path, on: isMd, src: null })); }, [path, isMd]);
+  const onEditorLoad = useCallback((t: string) => setMd(m => (m.src === t ? m : { ...m, src: t })), []);
 
   const toggle = useCallback((p: string) => setOpen(prev => {
     const next = new Set(prev);
@@ -219,7 +213,7 @@ export function FilesView() {
   }), []);
   const openFile = useCallback((p: string, line?: number) => {
     openFileStore(p);
-    if (line) { setMd(m => ({ ...m, on: false })); setJump({ path: p, line, n: Date.now() }); }
+    if (line) { setMd(m => ({ path: p, on: false, src: m.path === p ? m.src : null })); setJump({ path: p, line, n: Date.now() }); }
   }, [openFileStore]);
   // a line is shown once: the file opening again later doesn't jump to it
   const onJumped = useCallback((n: number) => setJump(j => (j?.n === n ? null : j)), []);
@@ -328,7 +322,7 @@ export function FilesView() {
         <div className="fx-bar__actions">
           {path && isMd && (
             <button type="button" className="pk-btn" title={md.on ? "Edit source" : "Show the page"} aria-label={md.on ? "Edit source" : "Show the page"}
-              onClick={() => setMd(m => ({ on: !m.on, src: editor.current?.text() ?? m.src }))}>
+              onClick={() => setMd(m => ({ ...m, on: !m.on, src: editor.current?.text() ?? m.src }))}>
               {md.on ? <Code2 size={15} strokeWidth={1.75} /> : <Eye size={15} strokeWidth={1.75} />}
             </button>
           )}
@@ -354,8 +348,8 @@ export function FilesView() {
           <div className="fx-editor">
             {path ? (
               <>
-                <FilesEditor key={path} ref={editor} path={path} root={root} jump={jump} onJumped={onJumped} onDirty={setDirty} />
-                {isMd && md.on && <div className="fx-md scroll-subtle"><MarkdownPreview source={md.src} /></div>}
+                <FilesEditor key={path} ref={editor} path={path} root={root} jump={jump} onJumped={onJumped} onDirty={setDirty} onLoad={onEditorLoad} />
+                {isMd && md.on && md.path === path && md.src !== null && <div className="fx-md scroll-subtle"><MarkdownPreview source={md.src} /></div>}
               </>
             ) : (
               <div className="fx-empty">

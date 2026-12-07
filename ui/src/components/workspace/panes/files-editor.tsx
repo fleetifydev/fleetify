@@ -124,7 +124,9 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   /** told once the line asked for is shown */
   onJumped?: (n: number) => void;
   onDirty: (dirty: boolean) => void;
-}>(function FilesEditor({ path, root, jump, onJumped, onDirty }, ref) {
+  /** the text it shows, each time it reads the file (on opening, and from disk later) */
+  onLoad?: (text: string) => void;
+}>(function FilesEditor({ path, root, jump, onJumped, onDirty, onLoad }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const view = useRef<View | null>(null);
@@ -152,6 +154,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const jumped = useRef(0);
   const onJumpedRef = useRef(onJumped);
   onJumpedRef.current = onJumped;
+  const onLoadRef = useRef(onLoad);
+  onLoadRef.current = onLoad;
   const sid = usePaneSessionId();
   const name = path.split(/[\\/]/).pop() ?? "";
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
@@ -198,6 +202,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     } finally {
       remote.current = false;
     }
+    onLoadRef.current?.(content);
   };
 
   /** "Reload": the file as it is on disk now, in place of the unsaved edits. */
@@ -338,6 +343,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       comps.current = { wrap: wrapC, tab: tabC, eol: eolC, look: lookC, EditorView, EditorState, indentUnit, eolOf, lookOf };
       v.scrollDOM.addEventListener("scroll", () => setHover(null), { passive: true });
       setLoading(false);
+      onLoadRef.current?.(content);
       if (kept) {
         // what was left unsaved here is back, still unsaved, and auto save tries it again
         setDirty(true);
