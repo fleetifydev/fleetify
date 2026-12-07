@@ -104,13 +104,10 @@ const RESUBSCRIBE_QUICK_END_MS = 60_000;
 
 /** `WSManager.subscriptionEnded`. */
 export function subscriptionEnded(mgr: WSManager, sid: string) {
-  // What showed as streaming ends. A turn cut off this way can't be
-  // continued from its last frame, so the next attach starts afresh and
-  // replays it if it still runs; otherwise the position is kept.
-  if (useChatStore.getState().sessions[sid]?.isStreaming) {
-    mgr.resetView(sid);
-    mgr.forgetPosition(sid);
-  }
+  // The view and its position stay together, a turn's partial output
+  // included: the subscribe below resumes from that position, and its
+  // attach, resumed, leaves the view as it is (`onAttach`). Only an attach
+  // that can't resume (`resumed: false`, or a `resync`) clears them.
   const last = mgr.resubscribes.get(sid);
   if (last) clearTimeout(last.timer);
   const now = Date.now();

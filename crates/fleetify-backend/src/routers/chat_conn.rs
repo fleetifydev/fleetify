@@ -185,8 +185,8 @@ const BACKEND_RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// Writes the backend session `sid`'s frames from after `resume` with
 /// `writer`, until they end or one can't be written. When they end, it
-/// writes a `subscription_ended` for `sid`: the window ends what it shows as
-/// streaming and subscribes again, from the last frame it has.
+/// writes a `subscription_ended` for `sid`: the window subscribes again,
+/// from the last frame it has, and keeps what it shows meanwhile.
 ///
 /// Refuses `sid` only when no installed backend has it ([`BackendError::NotFound`]).
 /// A backend that can't be reached, doesn't answer in time or fails

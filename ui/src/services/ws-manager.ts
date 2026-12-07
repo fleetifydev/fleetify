@@ -371,11 +371,12 @@ export class WSManager {
     return reattach(this, sid);
   }
 
-  /** The backend ended `sid`'s subscription (`subscription_ended`). What
-   *  showed as streaming ends, and the session is subscribed again after a
-   *  wait, from the position the window has; a turn that was streaming is
-   *  replayed by a fresh attach instead. A subscription that keeps ending
-   *  soon after it starts waits longer each time, up to 30 s. */
+  /** The backend ended `sid`'s subscription (`subscription_ended`). The
+   *  session is subscribed again after a wait, from the position the window
+   *  has, and what it shows stays, a streaming turn's partial output
+   *  included, unless the attach that follows can't resume. A subscription
+   *  that keeps ending soon after it starts waits longer each time, up to
+   *  30 s. */
   subscriptionEnded(sid: string) {
     return subscriptionEnded(this, sid);
   }
