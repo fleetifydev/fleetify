@@ -308,7 +308,8 @@ export function FilesView() {
             : <NameResults root={root} q={filter.trim()} marks={marks} active={active} onOpen={p => openFile(p)} />
           : (
             <TreeCtx.Provider value={{ root, open, toggle, marks, active, openFile: p => openFile(p), menu: (e, entry) => { e.preventDefault(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry }); } }}>
-              <Dir path={root} depth={0} />
+              {/* keyed: another root's rows go at once, not when its listing comes */}
+              <Dir key={root} path={root} depth={0} />
             </TreeCtx.Provider>
           )}
       </div>
