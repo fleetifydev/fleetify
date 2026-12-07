@@ -333,12 +333,27 @@ impl Conn {
                         .trim()
                         .to_owned();
                 // The marker says another agent wrote the message: the
-                // user's own text can't carry it, however many times typed.
-                let mut text = text;
-                while let Some(rest) = text.strip_prefix(crate::intelligence::AGENT_MESSAGE_MARKER)
+                // user's own text can't carry it, however many times typed,
+                // also behind the prefix of a re-send after a sign-in (which
+                // stays: it keeps the prompt from being stored twice). Taken
+                // off in place; the text is copied once, at the end.
+                let resume = crate::engine::RESUME_MARKER;
+                let (resumed, mut rest) = match text.strip_prefix(resume) {
+                    Some(after) => (true, after.trim_start_matches('\n')),
+                    None => (false, text.as_str()),
+                };
+                let mut stripped = false;
+                while let Some(after) = rest.strip_prefix(crate::intelligence::AGENT_MESSAGE_MARKER)
                 {
-                    text = rest.trim().to_owned();
+                    rest = after.trim();
+                    stripped = true;
                 }
+                let text = match (resumed, stripped) {
+                    (true, true) if rest.is_empty() => String::new(),
+                    (true, true) => format!("{resume}\n{rest}"),
+                    (true, false) => text,
+                    (false, _) => rest.to_owned(),
+                };
                 if text.is_empty() {
                     // Nothing an agent takes: a send's images don't reach
                     // it. Refused, so the window isn't left waiting.

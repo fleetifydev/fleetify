@@ -81,11 +81,6 @@ fn provider(cfg: &Value) -> Option<&str> {
     cfg.pointer("/auth/provider").and_then(Value::as_str)
 }
 
-/// The definition of `cfg`'s provider, when this build knows it.
-fn provider_def(cfg: &Value) -> Option<&'static providers::ProviderDef> {
-    provider(cfg).and_then(providers::get)
-}
-
 /// Whether the server `name` with config `cfg` goes through the gateway: a
 /// Streamable-HTTP server that isn't one of Fleetify's built-ins, whose
 /// config doesn't say `"gateway": false` (a provider's server always does),
@@ -151,15 +146,10 @@ pub fn upstream_config(name: &str) -> Option<Value> {
 /// hosts), or the server's own OAuth sign-in (only for the origin it was
 /// issued for).
 pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
-    match (provider(cfg), provider_def(cfg)) {
-        (Some(_), Some(def)) => {
-            providers::ensure_fresh(def).await;
+    match (provider(cfg), providers::knows(cfg)) {
+        (Some(_), true) => {
             let mut obj = cfg.as_object().cloned().unwrap_or_default();
-            if let Some(token) = cfg
-                .get("url")
-                .and_then(Value::as_str)
-                .and_then(|url| providers::token_for(def, url))
-            {
+            if let Some(token) = providers::server_token(cfg).await {
                 let mut headers = obj
                     .get("headers")
                     .and_then(Value::as_object)
@@ -174,7 +164,7 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
             Value::Object(obj)
         }
         // A provider this build doesn't know: no credential.
-        (Some(_), None) => cfg.clone(),
+        (Some(_), false) => cfg.clone(),
         (None, _) => {
             auth::ensure_fresh(server).await;
             let mut cred = spawn_config::splice_for_probe(server, cfg);
@@ -198,19 +188,24 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
 /// Renew the credential after the server refused it. Whether there is a new
 /// one to try.
 pub async fn refresh_after_401(server: &str, cfg: &Value) -> bool {
-    match (provider(cfg), provider_def(cfg)) {
-        (Some(_), Some(def)) => providers::refresh(def).await.is_ok(),
-        (Some(_), None) => false,
+    match (provider(cfg), providers::knows(cfg)) {
+        (Some(_), true) => providers::renew_for(cfg).await,
+        (Some(_), false) => false,
         (None, _) => matches!(auth::refresh(server).await, Ok(true)),
     }
 }
 
 /// What to tell the user when the server still refuses its credential.
 pub fn sign_in_hint(server: &str, cfg: &Value) -> String {
+    if super::github::names(cfg) {
+        return format!(
+            "{server} needs connecting again: choose Connect on the GitHub plugin's page in Plugins"
+        );
+    }
     match provider(cfg) {
-        Some(id) => {
-            format!("{server} needs its {id} connection made again: Settings → Integrations")
-        }
+        Some(_) => format!(
+            "{server} needs connecting again: choose Connect on its plugin's page in Plugins, or Authenticate in Settings → MCP"
+        ),
         None => format!("{server} needs you to sign in again: Settings → MCP"),
     }
 }

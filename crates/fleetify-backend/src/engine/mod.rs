@@ -89,7 +89,7 @@ const AUTO_INTRO_MARKER: &str = "[fleet:auto-intro]";
 const COMPACTION_MARKER: &str = "[fleet:compaction]";
 
 /// Prefix on a re-sent prompt after a sign-in (see `run_send_flow`).
-const RESUME_MARKER: &str = "[fleet:resume]";
+pub(crate) const RESUME_MARKER: &str = "[fleet:resume]";
 
 #[cfg(test)]
 mod tests;

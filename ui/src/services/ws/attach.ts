@@ -70,6 +70,9 @@ export function onAttach(mgr: WSManager, sid: string, at: WSAttachFields) {
     return;
   }
   const streaming = useChatStore.getState().sessions[sid]?.isStreaming ?? false;
+  // No turn runs: a mark of another agent's turn that ended while the socket
+  // was away is stale, and would send the next Enhance's frames to the chat.
+  if (!at.turn) mgr.foreignTurns.delete(sid);
   if (at.turn) {
     mgr.resetView(sid);
     const meta = at.turn.meta;
