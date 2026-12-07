@@ -44,6 +44,10 @@ pub struct RecordingState {
 /// now gives as the device id; the description name there is a human label
 /// several PCMs share. On WASAPI (the endpoint's friendly name) and CoreAudio
 /// (the device name) it is the description name.
+///
+/// ALSA's `null` PCM gets no key, as cpal 0.15 skipped it: it captures
+/// silence. It is then neither listed nor matched by a pin, so a pin on it
+/// falls back to the default like any device that is gone.
 fn device_key(device: &cpal::Device) -> Option<String> {
     #[cfg(any(
         target_os = "linux",
@@ -52,7 +56,11 @@ fn device_key(device: &cpal::Device) -> Option<String> {
         target_os = "netbsd"
     ))]
     {
-        device.id().ok().map(|id| id.id().to_string())
+        device
+            .id()
+            .ok()
+            .map(|id| id.id().to_string())
+            .filter(|pcm| pcm != "null")
     }
     #[cfg(not(any(
         target_os = "linux",
@@ -191,15 +199,24 @@ fn build_stream(
     channels: usize,
     samples: Arc<Mutex<Vec<f32>>>,
 ) -> Result<cpal::Stream, String> {
-    // cpal 0.18 ranks I32 and I24 above I16 when it picks a device's default
-    // config, so hardware that used to open as I16 can now open as either;
-    // F64 is new on WASAPI. All of them convert to f32 the same way.
+    // cpal 0.18 ranks every sample format when it picks a device's default
+    // config (wider integers above I16, signed or not), so hardware that used
+    // to open as I16 can now open as another PCM format. All of them convert
+    // to f32 the same way; only the DSD formats are left out.
+    use cpal::SampleFormat as F;
     match fmt {
-        cpal::SampleFormat::F32 => build_input::<f32>(device, config, channels, samples),
-        cpal::SampleFormat::F64 => build_input::<f64>(device, config, channels, samples),
-        cpal::SampleFormat::I16 => build_input::<i16>(device, config, channels, samples),
-        cpal::SampleFormat::I24 => build_input::<cpal::I24>(device, config, channels, samples),
-        cpal::SampleFormat::I32 => build_input::<i32>(device, config, channels, samples),
+        F::F32 => build_input::<f32>(device, config, channels, samples),
+        F::F64 => build_input::<f64>(device, config, channels, samples),
+        F::I8 => build_input::<i8>(device, config, channels, samples),
+        F::I16 => build_input::<i16>(device, config, channels, samples),
+        F::I24 => build_input::<cpal::I24>(device, config, channels, samples),
+        F::I32 => build_input::<i32>(device, config, channels, samples),
+        F::I64 => build_input::<i64>(device, config, channels, samples),
+        F::U8 => build_input::<u8>(device, config, channels, samples),
+        F::U16 => build_input::<u16>(device, config, channels, samples),
+        F::U24 => build_input::<cpal::U24>(device, config, channels, samples),
+        F::U32 => build_input::<u32>(device, config, channels, samples),
+        F::U64 => build_input::<u64>(device, config, channels, samples),
         other => Err(format!("Unsupported sample format: {other:?}")),
     }
 }
@@ -225,7 +242,7 @@ where
 }
 
 /// Downmix interleaved frames to mono f32. Integer samples scale to [-1, 1)
-/// (i16 divides by 32768, as before).
+/// (i16 divides by 32768, as before); unsigned ones are centred first.
 fn push_mono<T>(data: &[T], ch: usize, out: &Arc<Mutex<Vec<f32>>>)
 where
     T: cpal::Sample,
