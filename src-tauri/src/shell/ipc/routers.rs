@@ -111,13 +111,18 @@ pub async fn routers_list_routers(app: tauri::AppHandle) -> serde_json::Value {
         .iter()
         .map(|(id, name, caps, modes)| {
             let always_present = *id == "builtin" || *id == "none-proxy";
+            // The backend's registries, when it answered: a router saved as
+            // connected whose key didn't resolve isn't registered. The saved
+            // config only when it didn't.
             let connected = always_present
-                || live_registered(id)
-                || routing
-                    .connected_routers
-                    .get(*id)
-                    .map(|r| r.connected)
-                    .unwrap_or(false);
+                || match live {
+                    Some(_) => live_registered(id),
+                    None => routing
+                        .connected_routers
+                        .get(*id)
+                        .map(|r| r.connected)
+                        .unwrap_or(false),
+                };
             let metadata = routing
                 .connected_routers
                 .get(*id)

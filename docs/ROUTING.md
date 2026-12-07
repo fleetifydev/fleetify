@@ -101,13 +101,16 @@ active_proxy_gateway, resolved: {id → {api_key, base_url}} }` from
 while running. Reloading wipes the external registry entries and re-hydrates
 Not Diamond / Weave / LiteLLM **without an app restart**, so
 connect/disconnect/activate from Settings → Routers takes effect live.
+A router the build registered itself has no key in the setup, so a reload
+keeps it, and selecting it holds.
 
 **What is registered.** `GET /api/internal/routing/registered` (shell-only,
 like the reload) answers `{ enabled, decision_routers, proxy_gateways }`, each
 list a `{ id, display_name, active }` row per router the registries hold right
 now, sorted by id: the always-present defaults, and every connected router
 whose key resolved. Settings → Routers lists its tiles from it: a router shows
-as connected and active as the running backend has it, and a router the build
+as connected and active as the running backend has it (a router saved as
+connected whose key didn't resolve shows as not connected), and a router the build
 registered that the shell's catalog doesn't name gets a tile of its own, under
 the backend's name for it. When
 the backend hasn't bound yet or doesn't answer, the tiles come from the shell's
