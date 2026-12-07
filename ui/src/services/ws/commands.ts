@@ -147,11 +147,14 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
     case "error":
       // A command another backend's session couldn't carry out: settled
       // here, so it isn't written again, and a send's streaming view is let
-      // go. The error itself shows as any other (`onError`).
+      // go. An answer's prompt may still wait, its card closed here: a fresh
+      // attach shows it again, as for a rejected answer. The error itself
+      // shows as any other (`onError`).
       if (typeof data.command_id === "string") {
-        mgr.pending.settle(data.command_id);
+        const frame = mgr.pending.settle(data.command_id);
         mgr.confirmed(sid, data.command_id);
         if (mgr.awaitedSends.get(sid) === data.command_id) mgr.awaitedSends.delete(sid);
+        if (frame && ANSWER_TYPES.has(frame.type)) mgr.reattach(sid);
       }
       return false;
     default:
