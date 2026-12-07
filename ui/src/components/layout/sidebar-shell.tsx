@@ -49,8 +49,8 @@ interface SidebarShellProps {
   caption?: { icon: ReactNode; label: string };
   topBar?: ReactNode;
   /** The top bar fills the row from the traffic lights on (Fleet's back / forward
-   *  and Map / Chat switch) instead of sitting at the right edge. The row stays a
-   *  drag region: the caller marks its own controls no-drag. */
+   *  and Map / Chat switch) instead of sitting at the right edge. On macOS the row
+   *  stays a drag region: the caller marks its own controls no-drag. */
   topBarFill?: boolean;
   /** Fixed (non-scrolling) content rendered after the caption and before the
    *  scroll area. Fleet's search overlay lives here so it stays pinned while
@@ -71,8 +71,9 @@ interface SidebarShellProps {
   scroll?: boolean;
 }
 
-/** The shared left-sidebar chrome: optional outer card, 44px macOS top bar
- *  (with a right-aligned slot), optional rail caption, optional fixed
+/** The shared left-sidebar chrome: optional outer card, 44px top bar (beside
+ *  the window buttons on macOS; elsewhere only with a `topBar`, the title bar
+ *  above having those), optional rail caption, optional fixed
  *  above-scroll slot, scroll area, optional footer. `chrome={false}` returns
  *  just the <nav> (Fleet, whose card lives in app-shell); `chrome={true}`
  *  draws the card (Settings/Library). */
@@ -86,18 +87,21 @@ export function SidebarShell({
       height: "100%", display: "flex", flexDirection: "column",
       background: "var(--sidebar)", overflow: "hidden", userSelect: "none",
     }}>
-      {inApp && <div style={{ height: 12, flexShrink: 0 }} />}
-      {!inApp && (
-        <div className="drag-region" style={{
+      {inApp && !topBar && <div style={{ height: 12, flexShrink: 0 }} />}
+      {(!inApp || topBar) && (
+        <div className={inApp ? "side-toprow" : "drag-region side-toprow"} style={{
           height: 44, flexShrink: 0, display: "flex", alignItems: "center",
           // Fleet's sidebar runs to the window's edge: the lights sit 22pt in
           // from its top and left, so its row starts clear of them and stays on
           // their centre line. Settings / Library draw an inset card (8pt down).
-          padding: chrome ? "0 10px 0 78px" : "0 12px 0 80px",
+          // Off macOS the title bar above has the window's buttons and drags
+          // the window: the row starts at the sidebar's edge, and only when the
+          // page has something for it (Fleet's back / forward and Map / Chat).
+          padding: inApp ? "0 12px" : chrome ? "0 10px 0 78px" : "0 12px 0 80px",
         }}>
           {!topBarFill && <div style={{ flex: 1 }} />}
           {topBar && (
-            <div className={topBarFill ? undefined : "no-drag"} style={{ display: "flex", alignItems: "center", gap: 1, marginTop: chrome ? -16 : 0, flex: topBarFill ? 1 : undefined, minWidth: 0 }}>
+            <div className={topBarFill ? undefined : "no-drag"} style={{ display: "flex", alignItems: "center", gap: 1, marginTop: chrome && !inApp ? -16 : 0, flex: topBarFill ? 1 : undefined, minWidth: 0 }}>
               {topBar}
             </div>
           )}
