@@ -60,7 +60,9 @@ never half-applies a plugin.
   id for the suffixed ones (`providers::component_basename`): `.claude/` for
   `claude-code`, `.codex/` for `codex-cli`, `.kimi/` for `kimi-code`,
   `.hermes/` for `hermes-agent`, `.agy/` for `antigravity-cli`
-  and `.grok/` for `grok-build`; the others match their id.
+  and `.grok/` for `grok-build`; the others match their id. A plugin's
+  `.cursor/` folder (the retired Cursor CLI's) is still read as a fan-out
+  source for the other agents (§4); nothing is written to `~/.cursor`.
 - **`declares.providers`** is a **map** (`provider id → {skills, commands,
   hooks}`), not a fixed struct — new agents are additive.
 - **`provides`** (`["mcp","skills",…]`, the marketplace filter chips) is
@@ -68,9 +70,9 @@ never half-applies a plugin.
 - The ids are the app's **canonical** ones — Antigravity CLI is **`antigravity-cli`**. An
   id outside `KNOWN_PROVIDERS` is skipped: one Fleetify no longer supports
   (`cursor-cli`, which published plugins still list) or one a newer Fleetify
-  added. The listing doesn't show it and the install leaves it out. A manifest
-  that names none of `KNOWN_PROVIDERS` fails validation, and the plugin doesn't
-  install.
+  added. The listing doesn't show it and the install leaves it out. A plugin
+  that names none of `KNOWN_PROVIDERS` isn't listed and doesn't install; one
+  already installed stays in Installed, where it can be turned off or removed.
 
 ## 3. The provider registry — where each agent reads its components
 
