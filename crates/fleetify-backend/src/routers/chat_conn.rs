@@ -32,7 +32,7 @@ use tokio::task::JoinHandle;
 
 use crate::models::session::Session;
 use crate::routers::AppState;
-use crate::session_backends::{is_backend_session_id, SessionBackends};
+use crate::session_backends::{is_backend_session_id, BackendError, SessionBackends};
 
 /// How long one frame may take to write before the connection gives up on it.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -175,20 +175,41 @@ where
     }
 }
 
+/// How long a backend subscription that failed waits before it is asked
+/// again, the first time. Each later wait is twice the one before, up to
+/// [`BACKEND_RETRY_MAX`].
+const BACKEND_RETRY_FIRST: Duration = Duration::from_secs(1);
+
+/// The longest wait between two asks of a backend subscription that fails.
+const BACKEND_RETRY_MAX: Duration = Duration::from_secs(30);
+
 /// Writes the backend session `sid`'s frames from after `resume` with
-/// `writer`, until they end or one can't be written; refuses `sid` when no
-/// installed backend has it, or its backend can't follow it.
+/// `writer`, until they end or one can't be written.
+///
+/// Refuses `sid` only when no installed backend has it ([`BackendError::NotFound`]).
+/// A backend that can't be reached, doesn't answer in time or fails
+/// otherwise is asked again, after a wait that grows up to
+/// [`BACKEND_RETRY_MAX`], for as long as the session is followed: an
+/// unsubscribe, or the connection closing, aborts this task and the wait
+/// with it. Nothing is written meanwhile, so the window keeps the session.
 async fn forward_backend(
     backends: SessionBackends,
     sid: String,
     resume: Option<LogPos>,
     writer: Writer,
 ) {
-    let mut frames = match backends.subscribe(&sid, resume).await {
-        Ok(frames) => frames,
-        Err(_) => {
-            writer.send(refusal(&sid)).await;
-            return;
+    let mut wait = BACKEND_RETRY_FIRST;
+    let mut frames = loop {
+        match backends.subscribe(&sid, resume).await {
+            Ok(frames) => break frames,
+            Err(BackendError::NotFound) => {
+                writer.send(refusal(&sid)).await;
+                return;
+            }
+            Err(_) => {
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(BACKEND_RETRY_MAX);
+            }
         }
     };
     while let Some(frame) = frames.next().await {
