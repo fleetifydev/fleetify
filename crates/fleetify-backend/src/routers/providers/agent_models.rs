@@ -127,7 +127,7 @@ async fn agent_models(id: &str, cwd: &str, refresh: bool, cached: bool) -> Optio
             }
         }
     }
-    Some(probe_agent(id, cwd).await)
+    Some(probe_agent(id, cwd, refresh).await)
 }
 
 /// `id` as its entry in [`LIVE_PROBE_AGENTS`]: the agents with a probe in
@@ -172,18 +172,24 @@ async fn known_entry(id: &'static str) -> Option<CachedModels> {
 /// spawn the agent twice, and two `agy acp` probes would each save, then
 /// delete, a conversation. The probe runs in its own task, holding the
 /// agent's lock, so a request that goes away mid-probe can't cut it off
-/// before it cleans up after itself, and what it finds is still kept.
-async fn probe_agent(id: &'static str, cwd: &str) -> CachedModels {
+/// before it cleans up after itself, and what it finds is still kept. A
+/// `refresh` waits for a running probe, then probes again, so its answer
+/// comes from a probe that started after it asked.
+async fn probe_agent(id: &'static str, cwd: &str, refresh: bool) -> CachedModels {
     let lock = probe_lock(id);
     let probing = match lock.clone().try_lock_owned() {
         Ok(free) => free,
         Err(_) => {
             // A probe of it is running: what it finds answers this caller
-            // too, once it has kept it. Probe only if it kept nothing.
+            // too, once it has kept it. Probe only if it kept nothing. A
+            // refresh probes again all the same: the running probe may have
+            // started before a key or sign-in the caller wants tested.
             let done = lock.lock_owned().await;
-            if let Some(entry) = agent_models_cache().read().await.get(id) {
-                if entry.checked_at.is_some() {
-                    return entry.clone();
+            if !refresh {
+                if let Some(entry) = agent_models_cache().read().await.get(id) {
+                    if entry.checked_at.is_some() {
+                        return entry.clone();
+                    }
                 }
             }
             done
@@ -216,7 +222,7 @@ async fn probe_agent(id: &'static str, cwd: &str) -> CachedModels {
 fn refresh_in_background(id: &'static str, cwd: &str) {
     let cwd = cwd.to_string();
     tokio::spawn(async move {
-        probe_agent(id, &cwd).await;
+        probe_agent(id, &cwd, false).await;
     });
 }
 
@@ -432,7 +438,7 @@ pub async fn prewarm_agent_models() {
     let probed = futures_util::future::join_all(
         installed
             .iter()
-            .map(|&id| async move { (id, probe_agent(id, "").await) }),
+            .map(|&id| async move { (id, probe_agent(id, "", false).await) }),
     )
     .await;
     let (found, missed): (Vec<_>, Vec<_>) = probed
