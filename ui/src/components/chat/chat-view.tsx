@@ -57,7 +57,8 @@ import { fleetAnswerText, fleetAskOf, isFleetAsk } from "@/lib/fleet-ask";
 import { capture } from "@/lib/posthog";
 import { messageSentProps } from "@/lib/product-facts";
 import { useUsageStore } from "@/stores/usage-store";
-import { isDisplayOnlySession, useBackendSession } from "@/lib/session-backends";
+import { isDisplayOnlySession, isLiveState, stopBackendSession, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
+import { BackendComposer } from "./backend-composer";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
  *  was an inline IIFE inside ChatView, which re-renders on every
@@ -247,12 +248,12 @@ export function ChatView(props: ChatViewProps = {}) {
   const storeActiveSessionId = useAppStore((s) => s.activeSessionId);
   const composerOpen = useAppStore((s) => s.composer.open);
   const shown = props.paneSessionId !== undefined ? props.paneSessionId : storeActiveSessionId;
-  // A session of another backend opens read-only (`lib/session-backends.ts`):
-  // none of the local view's loads, marks and sends run for it. Keyed by
-  // session, so another one opens with a view of its own, following its
-  // newest message.
+  // A session of another backend opens in a view of its own
+  // (`lib/session-backends.ts`): none of the local view's loads, marks and
+  // sends run for it. Keyed by session, so another one opens with a view of
+  // its own, following its newest message.
   if (!composerOpen && shown && isDisplayOnlySession(shown)) {
-    return <ReadOnlyChatView key={shown} sessionId={shown} paneIdx={props.paneIdx} onClosePane={props.onClosePane} />;
+    return <BackendChatView key={shown} sessionId={shown} paneIdx={props.paneIdx} onClosePane={props.onClosePane} />;
   }
   return <LocalChatView {...props} />;
 }
@@ -3786,24 +3787,35 @@ export function PanelViewMenu({
 }
 
 
-/** How many messages one page of a read-only session's history holds. */
+/** How many messages one page of a backend session's history holds. */
 const READ_ONLY_PAGE = 50;
 
-/* ── A session of another backend, read-only ──
+/* ── A session of another backend ──
  *
  * What the chat view shows for a session another backend holds
  * (`lib/session-backends.ts`): its history from the messages route, and its
  * live frames over the same socket, with the same resume, as a local
- * session's (`wsManager.ensureConnected`). Everything its capabilities
- * exclude stays out: no composer (its place says "Read only"), no answer
- * buttons on a prompt (it shows as text), no panels. Nothing of it is kept:
- * its messages live in the chat store, in memory, like any session's. */
-function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
+ * session's (`wsManager.ensureConnected`). What its capabilities allow comes
+ * with it, and nothing else:
+ *
+ * - `compose`: a plain-text composer (`BackendComposer`), interrupting the
+ *   turn (its button, or Escape) and stopping the session; without it, the
+ *   composer's place says "Read only".
+ * - `answer`: a permission prompt is a card that allows, denies with an
+ *   optional reason, or allows for good when the prompt offers it; without
+ *   it, and for every other kind of prompt, the prompt shows as text.
+ * - no panels, files, memory or Fleet.
+ *
+ * Nothing of it is kept: its messages live in the
+ * chat store, in memory, like any session's, and its draft in the
+ * composer's state. */
+function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   sessionId: string;
   paneIdx?: number;
   onClosePane?: () => void;
 }) {
   const { session } = useBackendSession(sessionId);
+  const capabilities = useSessionCapabilities(sessionId);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const transcriptFontScale = useAppStore((s) => s.transcriptFontScale);
@@ -3910,12 +3922,35 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
     if (el && followRef.current) el.scrollTop = el.scrollHeight;
   }, [messages, streamingText, isStreaming]);
 
-  const prompt = readOnlyPromptText({ permissionRequest, cursorQuestion, cursorPlan, askQuestion });
+  // A permission prompt this view can answer is a card; any other prompt
+  // shows as text.
+  const answerable = capabilities.answer ? permissionRequest : null;
+  const prompt = readOnlyPromptText({
+    permissionRequest: answerable ? null : permissionRequest,
+    cursorQuestion, cursorPlan, askQuestion,
+  });
   const title = session?.title || "Untitled session";
+
+  // Escape interrupts the turn, as in a local session's view.
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const interrupt = useCallback(() => { void wsManager.abort(sessionId); }, [sessionId]);
+  usePaneEscapeToStop(surfaceRef, paneIdx, isStreaming && capabilities.compose, interrupt);
+
+  const live = isStreaming || (session ? isLiveState(session.state) : false);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const stop = () => {
+    if (stopping) return;
+    setStopping(true);
+    setStopError(null);
+    stopBackendSession(sessionId)
+      .catch((err: unknown) => setStopError(err instanceof Error ? err.message : "Couldn't stop the session. Try again."))
+      .finally(() => setStopping(false));
+  };
 
   return (
     <PaneSessionProvider sessionId={sessionId}>
-      <div data-chat-surface="" style={{
+      <div ref={surfaceRef} data-chat-surface="" style={{
         flex: 1, display: "flex", flexDirection: "column", background: "var(--card)", overflow: "hidden",
         minWidth: 0, position: "relative",
         ["--chat-font-scale" as string]: String(transcriptFontScale ?? 1),
@@ -3946,13 +3981,29 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
               </span>
             </span>
           </div>
-          {onClosePane && (
-            <div className="no-drag" style={{ display: "flex", alignItems: "center" }}>
+          <div className="no-drag" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {capabilities.compose && live && (
+              <button
+                type="button"
+                onClick={stop}
+                disabled={stopping}
+                style={{
+                  height: 24, padding: "0 9px", borderRadius: 6,
+                  border: "1px solid var(--c-brd)", background: "transparent",
+                  color: "var(--c-med)", fontSize: 11.5, fontWeight: 500,
+                  cursor: stopping ? "default" : "pointer", fontFamily: "inherit",
+                  opacity: stopping ? 0.6 : 1,
+                }}
+              >
+                {stopping ? "Stopping…" : "Stop session"}
+              </button>
+            )}
+            {onClosePane && (
               <IBtn onClick={onClosePane} style={{ width: 26, height: 26 }}>
                 <X size={14} />
               </IBtn>
-            </div>
-          )}
+            )}
+          </div>
         </div>
         <div
           ref={scrollRef}
@@ -3972,6 +4023,21 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
           </div>
         </div>
         <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "8px 32px 16px", flexShrink: 0 }}>
+          {stopError && (
+            <div role="status" style={{ marginBottom: 8, fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}>
+              {stopError}
+            </div>
+          )}
+          {answerable && (
+            <PermissionDialog
+              request={answerable}
+              paneIdx={paneIdx}
+              askDenyReason
+              onAllow={(id) => { void wsManager.sendPermissionResponse(sessionId, id, true, false); }}
+              onAllowAlways={(id) => { void wsManager.sendPermissionResponse(sessionId, id, true, true); }}
+              onDeny={(id, _tool, message) => { void wsManager.sendPermissionResponse(sessionId, id, false, false, message); }}
+            />
+          )}
           {prompt && (
             <div style={{
               marginBottom: 8, padding: "10px 12px", borderRadius: 10,
@@ -3988,19 +4054,24 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
               </div>
             </div>
           )}
-          <div style={{
-            padding: "12px 14px", borderRadius: 12, border: "1px solid var(--c-brd)",
-            fontSize: 13, color: "var(--c-dim)", background: "rgba(var(--fg-rgb),0.02)",
-          }}>
-            Read only
-          </div>
+          {capabilities.compose ? (
+            <BackendComposer sessionId={sessionId} streaming={isStreaming} locked={answerable !== null} />
+          ) : (
+            <div style={{
+              padding: "12px 14px", borderRadius: 12, border: "1px solid var(--c-brd)",
+              fontSize: 13, color: "var(--c-dim)", background: "rgba(var(--fg-rgb),0.02)",
+            }}>
+              Read only
+            </div>
+          )}
         </div>
       </div>
     </PaneSessionProvider>
   );
 }
 
-/** The prompt a read-only session waits on, as plain text, or null. */
+/** The prompt a backend session waits on and this view can't answer, as
+ *  plain text, or null. */
 function readOnlyPromptText({ permissionRequest, cursorQuestion, cursorPlan, askQuestion }: {
   permissionRequest: import("@/stores/chat-store").PermissionRequest | null;
   cursorQuestion: import("@/stores/chat-store").CursorQuestion | null;

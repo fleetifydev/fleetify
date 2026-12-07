@@ -141,6 +141,16 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
     case "subscription_ended":
       mgr.subscriptionEnded(sid);
       return true;
+    case "error":
+      // A command another backend's session couldn't carry out: settled
+      // here, so it isn't written again, and a send's streaming view is let
+      // go. The error itself shows as any other (`onError`).
+      if (typeof data.command_id === "string") {
+        mgr.pending.settle(data.command_id);
+        mgr.confirmed(sid, data.command_id);
+        if (mgr.awaitedSends.get(sid) === data.command_id) mgr.awaitedSends.delete(sid);
+      }
+      return false;
     default:
       return false;
   }

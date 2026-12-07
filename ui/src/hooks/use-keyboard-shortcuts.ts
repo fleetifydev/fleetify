@@ -239,6 +239,9 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
       }
       if (state.staffSessionId) ids.delete(state.staffSessionId);
       for (const id of ids) {
+        // Another backend's session is stopped only from its own view, by
+        // the person: this key stops what runs on this machine.
+        if (isDisplayOnlySession(id)) continue;
         wsManager.abort(id).catch(() => {});
         stopSession(id).catch(() => {});
       }

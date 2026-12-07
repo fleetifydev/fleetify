@@ -1,14 +1,17 @@
 /**
- * Session backends: other places whose sessions this app lists and shows,
- * read-only (`GET /api/session-backends`; the backend's side is
- * crates/fleetify-backend/src/session_backends.rs).
+ * Session backends: other places whose sessions this app lists and shows
+ * (`GET /api/session-backends`; the backend's side is
+ * crates/fleetify-backend/src/session_backends.rs), and, where a session's
+ * capabilities allow it, writes to, answers, interrupts and stops, and where
+ * a backend offers it, starts.
  *
  * A backend's session has one opaque ID, `<backend id>~<session id>`, in the
  * routes and here; a local session's ID is a UUID and never holds a `~`.
- * Its content may be shown and never kept or sent anywhere.
- * `isDisplayOnlySession` is the one place that decides which sessions that
- * covers, and every renderer sink asks it: web storage, product analytics,
- * Fleet.
+ * Its content may be shown and never kept or sent anywhere, and what the
+ * person writes for it (a message, a title, a reason for a denial) goes to
+ * its backend and nowhere else. `isDisplayOnlySession` is the one place that
+ * decides which sessions that covers, and every renderer sink asks it: web
+ * storage, product analytics, Fleet.
  *
  * The listing is fetched while the backend has session backends
  * (`useSessionBackendsFeature`) and the window is visible, every 15 seconds,
@@ -206,6 +209,56 @@ export function useSessionBackendsPolling(enabled: boolean): void {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [enabled]);
+}
+
+/** A runtime state in which a session waits on the person's answer. */
+export function isAwaitingAnswer(state: string): boolean {
+  return state === "waiting_approval" || state === "parked";
+}
+
+/** A runtime state in which a session works, or waits on an answer. */
+export function isLiveState(state: string): boolean {
+  return state === "running" || state === "preparing" || state === "queued" || isAwaitingAnswer(state);
+}
+
+/** How many times a write that got no answer is sent, in all. */
+const WRITE_TRIES = 3;
+
+/** `send` until the backend answers, at most `WRITE_TRIES` times, a second
+ *  apart and then two: a network failure gets no answer, and neither does a
+ *  gateway's 502, 503 or 504, after which the write may or may not have
+ *  landed. The caller sends the same ID each time, so the backend carries
+ *  the write out once. */
+async function untilAnswered(send: () => Promise<Response>): Promise<Response> {
+  for (let tries = 1; ; tries++) {
+    try {
+      const res = await send();
+      if (![502, 503, 504].includes(res.status) || tries >= WRITE_TRIES) return res;
+    } catch (err) {
+      if (tries >= WRITE_TRIES) throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000 * tries));
+  }
+}
+
+/** The plain text a failed write answered with, when the backend gave a
+ *  reason the person may read (422), else `fallback`. */
+async function reasonOf(res: Response, fallback: string): Promise<string> {
+  if (res.status !== 422) return fallback;
+  const text = (await res.text().catch(() => "")).trim();
+  return text && text.length <= 200 ? text : fallback;
+}
+
+/** Stops the backend session `id` through its backend. The stop's ID is made
+ *  here, once, and a retry sends the same. */
+export async function stopBackendSession(id: string): Promise<void> {
+  const commandId = crypto.randomUUID();
+  const res = await untilAnswered(() => apiFetch(
+    `/api/sessions/${id}/stop?command_id=${commandId}`,
+    { method: "POST" },
+  ));
+  if (!res.ok) throw new Error(await reasonOf(res, "Couldn't stop the session. Try again."));
+  void loadSessionBackends();
 }
 
 /** The listed session with this ID, if a backend lists it. */
