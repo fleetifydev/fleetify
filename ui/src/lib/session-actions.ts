@@ -4,14 +4,24 @@
  * itself, so a caller needs only the session.
  */
 import { useAppStore } from "@/stores/app-store";
+import { pushChatError } from "@/stores/chat-store";
 import { forkSession, stopSession, restartSession, resetSession, archiveSession, apiFetch } from "@/lib/api";
 import { isTerminalLinked } from "@/lib/cli-sessions";
 import type { Session } from "@/types/session";
 
-/** Archive: out of the list, kept on the server (the backend's archive). */
-export function archiveSessionNow(session: Session): void {
+/** Archive: out of the list, kept on the server (the backend's archive). The
+ *  row leaves once the backend has archived it: removing it first hid it from
+ *  every refresh even when the archive failed. A failed archive leaves the
+ *  session where it is, and its chat says so, as a failed delete does. */
+export async function archiveSessionNow(session: Session): Promise<void> {
+  try {
+    await archiveSession(session.id);
+  } catch {
+    pushChatError(session.id, `"${session.title}" wasn't archived: the request failed. It's still here; try again from its menu.`);
+    useAppStore.getState().setActiveSession(session.id);
+    return;
+  }
   useAppStore.getState().removeSession(session.id);
-  archiveSession(session.id).catch(() => {});
 }
 
 export async function togglePin(session: Session): Promise<void> {
