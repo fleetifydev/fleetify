@@ -204,7 +204,7 @@ pub(super) async fn run_send_flow(
     // (`services::project_peers`); it counts as heard once the agent has
     // the prompt.
     // A slash command (Codex's `/review`) must reach the agent as typed.
-    let mut peers_note = if hidden_work || text.trim_start().starts_with('/') {
+    let mut peers_note = if hidden_work || is_slash_command(&text) {
         None
     } else {
         crate::services::project_peers::turn_note(&st.auth.pool, &session).await
@@ -595,4 +595,18 @@ pub fn unwrap_hidden_markers(user_text: String) -> (String, bool) {
         }
     }
     (text, persist_user)
+}
+
+/// Whether a prompt is a slash command: its first word is `/` and a command
+/// name, as the composer reads it (`/review`, `/code-review high`,
+/// `/plugin:command`). A prompt that starts with a path (`/src/main.rs has
+/// a bug`) is not one: a name holds no `/` or `.`.
+fn is_slash_command(text: &str) -> bool {
+    let head = text.split_whitespace().next().unwrap_or("");
+    head.strip_prefix('/').is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
+    })
 }
