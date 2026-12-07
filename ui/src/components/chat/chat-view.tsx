@@ -248,9 +248,11 @@ export function ChatView(props: ChatViewProps = {}) {
   const composerOpen = useAppStore((s) => s.composer.open);
   const shown = props.paneSessionId !== undefined ? props.paneSessionId : storeActiveSessionId;
   // A session of another backend opens read-only (`lib/session-backends.ts`):
-  // none of the local view's loads, marks and sends run for it.
+  // none of the local view's loads, marks and sends run for it. Keyed by
+  // session, so another one opens with a view of its own, following its
+  // newest message.
   if (!composerOpen && shown && isDisplayOnlySession(shown)) {
-    return <ReadOnlyChatView sessionId={shown} paneIdx={props.paneIdx} onClosePane={props.onClosePane} />;
+    return <ReadOnlyChatView key={shown} sessionId={shown} paneIdx={props.paneIdx} onClosePane={props.onClosePane} />;
   }
   return <LocalChatView {...props} />;
 }
