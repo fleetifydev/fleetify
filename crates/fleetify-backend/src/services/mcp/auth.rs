@@ -53,9 +53,9 @@ fn callback_base() -> String {
 
 pub(crate) fn random_b64(bytes: usize) -> String {
     use base64::Engine;
-    use rand::RngCore;
+    use rand::Rng;
     let mut buf = vec![0u8; bytes];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&buf)
 }
 

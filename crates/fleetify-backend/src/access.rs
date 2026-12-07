@@ -32,7 +32,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use rand::RngCore;
+use rand::Rng;
 
 use crate::log_budget::{monotonic_ms, LogBudget};
 
@@ -56,7 +56,7 @@ impl ApiToken {
     /// 32 random bytes, as 64 lowercase hex characters.
     pub fn generate() -> Self {
         let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
+        rand::rng().fill_bytes(&mut bytes);
         let mut hex = String::with_capacity(64);
         for b in bytes {
             let _ = write!(hex, "{b:02x}");
