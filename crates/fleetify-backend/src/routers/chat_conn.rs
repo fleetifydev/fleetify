@@ -259,15 +259,22 @@ enum NotForBackend {
     /// for Fleet. Refused, as every command for such a session was before.
     Refused,
     /// Refused as the runtime refuses it for a local session, with this
-    /// reason: `empty`, `expired`, `digest_mismatch`.
+    /// reason: `empty`, `digest_mismatch`.
     Rejected(&'static str),
     /// An answer that names no prompt: ignored, as for a local session.
     Ignored,
 }
 
-/// The backend command a command frame for a backend session stands for, at
-/// `now_ms` (Unix ms). The frames are the renderer's own, as for a local
-/// session:
+/// A backend session's command as it waits in its queue
+/// ([`carry_out_backend_commands`]), with the frame's `expires_at` (Unix ms),
+/// which the command itself doesn't carry.
+struct QueuedCommand {
+    command: BackendCommand,
+    expires_at_ms: Option<i64>,
+}
+
+/// The backend command a command frame for a backend session stands for.
+/// The frames are the renderer's own, as for a local session:
 ///
 /// - `send` `{message}` is a [`CommandKind::Send`] of the message, trimmed;
 ///   an empty one is refused as `empty`, and one carrying `fleet_turn` isn't
@@ -280,9 +287,9 @@ enum NotForBackend {
 ///   person's `message` if any. Without a digest it is refused as
 ///   `digest_mismatch`, without an ID ignored.
 ///
-/// Each keeps the frame's `command_id`; a frame past its `expires_at` is
-/// refused as `expired`, as the runtime refuses it.
-fn backend_command_of(frame: &Value, now_ms: i64) -> Result<BackendCommand, NotForBackend> {
+/// Each keeps the frame's `command_id`, and its `expires_at`, which is
+/// checked when the command's turn in the queue comes.
+fn backend_command_of(frame: &Value) -> Result<QueuedCommand, NotForBackend> {
     let kind = match str_field(frame, "type") {
         "send" => {
             if frame.get("fleet_turn").is_some() {
@@ -325,16 +332,16 @@ fn backend_command_of(frame: &Value, now_ms: i64) -> Result<BackendCommand, NotF
         }
         _ => return Err(NotForBackend::Refused),
     };
-    let expires_at = frame
+    let expires_at_ms = frame
         .get("expires_at")
         .and_then(|at| at.as_i64().or_else(|| at.as_f64().map(|ms| ms as i64)));
-    if expires_at.is_some_and(|at| at < now_ms) {
-        return Err(NotForBackend::Rejected("expired"));
-    }
     let command_id = frame.get("command_id").and_then(Value::as_str);
-    Ok(BackendCommand {
-        command_id: command_id_or_new(command_id),
-        kind,
+    Ok(QueuedCommand {
+        command: BackendCommand {
+            command_id: command_id_or_new(command_id),
+            kind,
+        },
+        expires_at_ms,
     })
 }
 
@@ -343,20 +350,50 @@ fn backend_command_of(frame: &Value, now_ms: i64) -> Result<BackendCommand, NotF
 /// ([`report_backend`]). Ends once its sender is gone (the connection
 /// closed) and the commands queued before are done, or as soon as nothing
 /// can be written any more.
+///
+/// When a command's turn comes, it is checked as the runtime checks a local
+/// session's: one its backend took already ([`SessionBackends::took`]) is a
+/// duplicate, even past its expiry, so a retry learns that it landed; else
+/// one past its expiry is refused as `expired`, and its backend never sees
+/// it. Only then is the backend asked.
 async fn carry_out_backend_commands(
     backends: SessionBackends,
     sid: String,
     writer: Writer,
-    mut commands: mpsc::Receiver<BackendCommand>,
+    mut commands: mpsc::Receiver<QueuedCommand>,
 ) {
-    while let Some(command) = commands.recv().await {
+    while let Some(QueuedCommand {
+        command,
+        expires_at_ms,
+    }) = commands.recv().await
+    {
         if writer.is_dead() {
             return;
         }
         let command_id = command.command_id.clone();
-        let outcome = backends.command(&sid, command).await;
+        let outcome = if backends.took(&sid, &command_id) {
+            Ok(CommandAck::Duplicate)
+        } else if expires_at_ms.is_some_and(|at| at < now_ms()) {
+            writer
+                .send(command_rejected(&sid, &command_id, "expired"))
+                .await;
+            continue;
+        } else {
+            backends.command(&sid, command).await
+        };
         report_backend(&writer, &sid, &command_id, outcome).await;
     }
+}
+
+/// The frame that refuses `sid`'s command `command_id` for `reason`, as a
+/// local session's [`report`] writes it.
+fn command_rejected(sid: &str, command_id: &str, reason: &str) -> Value {
+    json!({
+        "type": "command_rejected",
+        "session_id": sid,
+        "command_id": command_id,
+        "reason": reason,
+    })
 }
 
 /// Tells the connection what came of a backend session's command, when its
@@ -435,7 +472,7 @@ struct Conn {
     /// Per backend session this connection commanded, the queue its commands
     /// wait in ([`carry_out_backend_commands`]): kept while the connection
     /// lasts, so a session's commands never run out of order.
-    backend_commands: HashMap<String, mpsc::Sender<BackendCommand>>,
+    backend_commands: HashMap<String, mpsc::Sender<QueuedCommand>>,
 }
 
 fn str_field<'a>(frame: &'a Value, key: &str) -> &'a str {
@@ -625,26 +662,21 @@ impl Conn {
     /// session's does, so what its backend streams back reaches the window;
     /// any other command is for a session it follows.
     async fn command_backend(&mut self, sid: &str, frame: &Value) {
-        let command = match backend_command_of(frame, now_ms()) {
-            Ok(command) => command,
+        let queued = match backend_command_of(frame) {
+            Ok(queued) => queued,
             Err(NotForBackend::Refused) => {
                 self.refuse(sid).await;
                 return;
             }
             Err(NotForBackend::Rejected(reason)) => {
-                let frame = json!({
-                    "type": "command_rejected",
-                    "session_id": sid,
-                    "command_id": Self::command_id_of(frame),
-                    "reason": reason,
-                });
-                self.writer.send(frame).await;
+                let id = Self::command_id_of(frame);
+                self.writer.send(command_rejected(sid, &id, reason)).await;
                 return;
             }
             Err(NotForBackend::Ignored) => return,
         };
         if !self.followed.contains_key(sid) {
-            if !matches!(command.kind, CommandKind::Send { .. }) {
+            if !matches!(queued.command.kind, CommandKind::Send { .. }) {
                 self.refuse(sid).await;
                 return;
             }
@@ -667,7 +699,7 @@ impl Conn {
             });
         // Fails only once the queue's task has ended, when nothing can be
         // written to the connection any more.
-        let _ = queue.send(command).await;
+        let _ = queue.send(queued).await;
     }
 
     /// Whether `sid` is a session of this connection's user.

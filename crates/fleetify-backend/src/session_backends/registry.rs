@@ -46,6 +46,15 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// it again.
 const CAPABILITIES_FRESH: Duration = Duration::from_secs(30);
 
+/// How long a command a backend took is remembered ([`SessionBackends::took`]):
+/// longer than the longest a command the renderer sends lives (600 s), plus
+/// the hour the session runtime keeps its own past their expiry. A retry
+/// within it is answered as a duplicate even after its expiry.
+const TAKEN_KEPT: Duration = Duration::from_secs(600 + 3600);
+
+/// The most commands remembered as taken at once; past it, the oldest goes.
+const MAX_TAKEN: usize = 4096;
+
 /// The longest repository, agent or mode ID a start names, in bytes.
 pub const MAX_CHOICE_ID_LEN: usize = 200;
 
@@ -152,6 +161,9 @@ pub struct SessionBackends {
     /// What each backend session may do, by its full ID, cut to what the app
     /// serves ([`served`]): as its backend listed it, or answered its start.
     known: Arc<Mutex<HashMap<String, Known>>>,
+    /// The commands a backend took, by the session's full ID and the
+    /// command's ID, and when ([`SessionBackends::took`]).
+    taken: Arc<Mutex<HashMap<(String, String), Instant>>>,
 }
 
 /// What a backend session may do, and when its backend said so.
@@ -184,6 +196,7 @@ impl SessionBackends {
         Self {
             all: all.into(),
             known: Arc::default(),
+            taken: Arc::default(),
         }
     }
 
@@ -299,7 +312,8 @@ impl SessionBackends {
     /// interrupt or a stop needs [`SessionCapabilities::compose`], an answer
     /// [`SessionCapabilities::answer`], as the backend last said within
     /// [`CAPABILITIES_FRESH`] (or says when listed again now), cut to what
-    /// the app serves.
+    /// the app serves. A command the backend answers is noted as taken
+    /// ([`took`](Self::took)).
     ///
     /// # Errors
     ///
@@ -319,8 +333,51 @@ impl SessionBackends {
             tracing::warn!(target: "session_backends", backend = backend.id(), "refused a command the session's capabilities don't allow");
             return Err(BackendError::Unsupported);
         }
+        let command_id = command.command_id.clone();
         let asked = tokio::time::timeout(WRITE_TIMEOUT, backend.command(session, command)).await;
-        settled(backend.id(), "command", asked)
+        let ack = settled(backend.id(), "command", asked)?;
+        self.note_taken(id, command_id);
+        Ok(ack)
+    }
+
+    /// Whether the backend of the session `id` took the command
+    /// `command_id` ([`command`](Self::command) answered it) within the
+    /// last [`TAKEN_KEPT`]. A command sent again, after its expiry too, is
+    /// then a duplicate, which the caller can answer without asking the
+    /// backend; one it never took is not.
+    ///
+    /// Kept in memory only: after the app starts again, only the backend
+    /// knows.
+    pub fn took(&self, id: &str, command_id: &str) -> bool {
+        let key = (id.to_owned(), command_id.to_owned());
+        self.taken()
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < TAKEN_KEPT)
+    }
+
+    /// Notes that the backend of the session `id` took the command
+    /// `command_id`. Entries older than [`TAKEN_KEPT`] go; at
+    /// [`MAX_TAKEN`], the oldest goes too.
+    fn note_taken(&self, id: &str, command_id: String) {
+        let now = Instant::now();
+        let mut taken = self.taken();
+        taken.retain(|_, at| now.duration_since(*at) < TAKEN_KEPT);
+        if taken.len() >= MAX_TAKEN {
+            let oldest = taken
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                taken.remove(&oldest);
+            }
+        }
+        taken.insert((id.to_owned(), command_id), now);
+    }
+
+    /// The table of the commands backends took. A panic elsewhere while it
+    /// was held leaves it as it was: each entry is whole.
+    fn taken(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Instant>> {
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What the backend session `id` of `backend` may do, cut to what the
