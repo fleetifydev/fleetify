@@ -43,22 +43,36 @@ pub fn is_retired(provider: &str) -> bool {
     RETIRED_PROVIDERS.contains(&provider)
 }
 
-/// The vendor folders of retired providers (`.cursor`). A plugin may still
+/// The vendor folders of retired providers (`.cursor`), each with the
+/// component provider it came after in the fan-out order. A plugin may still
 /// ship components only there; they are read as a source for the other
 /// agents ([`source_vendor_dirs`]).
-const RETIRED_VENDOR_DIRS: &[&str] = &["cursor"];
+const RETIRED_VENDOR_DIRS: &[(&str, &str)] = &[("cursor", "github-copilot")];
 
 /// The vendor folders (`.claude`, `.codex`, …) a plugin's components are
 /// read from, in fan-out order: every component provider's
-/// ([`component_basename`]), then the retired ones. For reading what a
-/// plugin ships only: what is written, and what may be removed, stays within
-/// [`COMPONENT_PROVIDERS`]' homes.
+/// ([`component_basename`]), with a retired one kept where it was, so a
+/// target without a folder of its own is fed from the same folder as before
+/// (and a legacy install's paths are worked out the same way). For reading
+/// what a plugin ships only: what is written, and what may be removed, stays
+/// within [`COMPONENT_PROVIDERS`]' homes.
 pub fn source_vendor_dirs() -> Vec<&'static str> {
-    let mut dirs: Vec<&'static str> = COMPONENT_PROVIDERS
-        .iter()
-        .map(|p| component_basename(p))
-        .collect();
-    dirs.extend_from_slice(RETIRED_VENDOR_DIRS);
+    let mut dirs: Vec<&'static str> = Vec::new();
+    for p in COMPONENT_PROVIDERS {
+        dirs.push(component_basename(p));
+        dirs.extend(
+            RETIRED_VENDOR_DIRS
+                .iter()
+                .filter(|(_, after)| after == p)
+                .map(|(dir, _)| *dir),
+        );
+    }
+    // One whose neighbour is gone is still read, last.
+    for (dir, _) in RETIRED_VENDOR_DIRS {
+        if !dirs.contains(dir) {
+            dirs.push(dir);
+        }
+    }
     dirs
 }
 
