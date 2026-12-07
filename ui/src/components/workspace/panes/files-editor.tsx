@@ -119,10 +119,12 @@ interface Cm {
 export const FilesEditor = forwardRef<FilesEditorApi, {
   path: string;
   root?: string;
-  /** a line to show, with a nonce so the same line can be asked for twice */
-  jump?: { line: number; n: number } | null;
+  /** a line to show in the file at `path`, with a nonce so the same line can be asked for twice */
+  jump?: { path: string; line: number; n: number } | null;
+  /** told once the line asked for is shown */
+  onJumped?: (n: number) => void;
   onDirty: (dirty: boolean) => void;
-}>(function FilesEditor({ path, root, jump, onDirty }, ref) {
+}>(function FilesEditor({ path, root, jump, onJumped, onDirty }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const view = useRef<View | null>(null);
@@ -146,6 +148,10 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const { wrap, tab, autosave } = useFilesSettings();
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;
+  /** the nonce of the jump shown last: a rebuild doesn't show it again */
+  const jumped = useRef(0);
+  const onJumpedRef = useRef(onJumped);
+  onJumpedRef.current = onJumped;
   const sid = usePaneSessionId();
   const name = path.split(/[\\/]/).pop() ?? "";
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
@@ -397,21 +403,23 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     return () => window.clearInterval(id);
   }, [path]);
 
-  // Jump to a line.
+  // Jump to a line: once, and only in the file it was asked for.
   useEffect(() => {
-    if (!jump || loading) return;
+    if (!jump || loading || jump.path !== path || jumped.current === jump.n) return;
     const v = view.current, c = comps.current;
     if (!v || !c) return;
+    jumped.current = jump.n;
     const n = Math.max(1, Math.min(jump.line, v.state.doc.lines));
     const line = v.state.doc.line(n);
     v.dispatch({ selection: { anchor: line.from }, effects: c.EditorView.scrollIntoView(line.from, { y: "center" }) });
     v.focus();
+    onJumpedRef.current?.(jump.n);
     requestAnimationFrame(() => {
       const dom = v.domAtPos(line.from).node;
       const el = (dom instanceof HTMLElement ? dom : dom.parentElement)?.closest(".cm-line");
       if (el) { el.classList.add("fx-flash"); window.setTimeout(() => el.classList.remove("fx-flash"), 1200); }
     });
-  }, [jump, loading]);
+  }, [jump, loading, path]);
 
   const onMove = (e: React.MouseEvent) => {
     const v = view.current, box = wrapRef.current;

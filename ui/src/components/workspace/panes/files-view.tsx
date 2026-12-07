@@ -159,7 +159,7 @@ export function FilesView() {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [filter, setFilter] = useState("");
   const [dirty, setDirty] = useState(false);
-  const [jump, setJump] = useState<{ line: number; n: number } | null>(null);
+  const [jump, setJump] = useState<{ path: string; line: number; n: number } | null>(null);
   const [md, setMd] = useState<{ on: boolean; src: string }>({ on: false, src: "" });
   const [menuAt, setMenuAt] = useState<{ top: number; right: number } | null>(null);
   const [rowMenu, setRowMenu] = useState<{ at: { top: number; left: number }; entry: FsEntry } | null>(null);
@@ -219,8 +219,10 @@ export function FilesView() {
   }), []);
   const openFile = useCallback((p: string, line?: number) => {
     openFileStore(p);
-    if (line) { setMd(m => ({ ...m, on: false })); setJump({ line, n: Date.now() }); }
+    if (line) { setMd(m => ({ ...m, on: false })); setJump({ path: p, line, n: Date.now() }); }
   }, [openFileStore]);
+  // a line is shown once: the file opening again later doesn't jump to it
+  const onJumped = useCallback((n: number) => setJump(j => (j?.n === n ? null : j)), []);
 
   const copy = (t: string) => { void navigator.clipboard?.writeText(t).catch(() => {}); };
   const reveal = (p: string) => { void window.electronAPI?.showItemInFolder?.(p).catch(() => {}); };
@@ -352,7 +354,7 @@ export function FilesView() {
           <div className="fx-editor">
             {path ? (
               <>
-                <FilesEditor key={path} ref={editor} path={path} root={root} jump={jump} onDirty={setDirty} />
+                <FilesEditor key={path} ref={editor} path={path} root={root} jump={jump} onJumped={onJumped} onDirty={setDirty} />
                 {isMd && md.on && <div className="fx-md scroll-subtle"><MarkdownPreview source={md.src} /></div>}
               </>
             ) : (
