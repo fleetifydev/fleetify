@@ -24,8 +24,12 @@ export async function send(mgr: WSManager, sessionId: string, text: string, atta
   store.ensureSession(sessionId);
   // Remember this prompt for the sign-in card's resume, and reset the
   // one-shot login guard — each fresh user message gets one auto-login try.
-  mgr.pendingLoginPrompt.set(sessionId, { text, attachments });
-  mgr.loginRetried.delete(sessionId);
+  // Not for a display-only session (another backend's): it has no sign-in
+  // card here, and its message is kept nowhere but its backend.
+  if (!isDisplayOnlySession(sessionId)) {
+    mgr.pendingLoginPrompt.set(sessionId, { text, attachments });
+    mgr.loginRetried.delete(sessionId);
+  }
 
   // PostHog signal — captures intent (not the message body). The
   // backend's `session_start` / `cost` events already cover the

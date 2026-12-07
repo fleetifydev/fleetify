@@ -31,6 +31,8 @@ export interface ShortcutDoc {
   keysByPlatform?: Partial<Record<Platform, string[]>>;
   /** One-line description. */
   label: string;
+  /** What the label leaves out, shown under it in /help: its scope, say. */
+  note?: string;
   group: ShortcutGroup;
   /** Where the binding is actually registered. */
   source: "hook" | "palette";
@@ -56,7 +58,7 @@ export const KEYBOARD_SHORTCUTS: ShortcutDoc[] = [
   { id: "pull-latest", keys: ["Mod", "Shift", "L"], label: "Pull latest",        group: "Git & PRs", source: "hook" },
   { id: "open-pr",     keys: ["Mod", "Shift", "G"], label: "Open PR in GitHub",  group: "Git & PRs", source: "hook" },
   // Agents
-  { id: "abort-all", keys: ["Mod", "Shift", "A"], label: "Abort all running agents", group: "Agents", source: "hook" },
+  { id: "abort-all", keys: ["Mod", "Shift", "A"], label: "Abort all running agents", note: "On this machine only: a session on another backend is stopped from its own view.", group: "Agents", source: "hook" },
 ];
 
 /**

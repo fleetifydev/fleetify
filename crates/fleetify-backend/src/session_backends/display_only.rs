@@ -29,7 +29,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value};
 
 use super::registry::names_backend_session;
-use super::{is_backend_session_id, BackendSessionId};
+use super::{is_backend_session_id, BackendChoices, BackendSessionId};
 use crate::models::message::Message;
 
 /// Content a session backend returned (a title, a history, a frame): it may
@@ -73,6 +73,20 @@ impl DisplayOnly<Vec<Message>> {
             })
             .collect();
         Value::Array(rows)
+    }
+}
+
+impl DisplayOnly<BackendChoices> {
+    /// The choices as `GET /api/session-backends/{backend}/choices` answers
+    /// them, with the mark.
+    pub(super) fn into_wire_choices(self) -> Value {
+        match serde_json::to_value(self.0) {
+            Ok(Value::Object(mut fields)) => {
+                fields.insert(MARK.to_owned(), Value::Bool(true));
+                Value::Object(fields)
+            }
+            _ => Value::Null,
+        }
     }
 }
 
