@@ -5,14 +5,15 @@
 //!
 //! The renderer keeps that choice and tells it here ([`set_method`]). The
 //! shell, which owns the keychain and finds `gh`, pushes both tokens
-//! ([`set_tokens`]) and registers how to read them again, renewing the
+//! ([`set_tokens_if`]) and registers how to read them again, renewing the
 //! link's first when GitHub refused it ([`set_renewer`]).
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -157,6 +158,19 @@ pub fn is_connected(cfg: &Value) -> bool {
 /// Have the shell read the tokens again; `rotate` renews the OAuth link's
 /// first (GitHub refused it).
 pub async fn renew(rotate: bool) {
+    // At most one rotation a minute: a GitHub that keeps refusing the new
+    // token too (a probe of its servers renews, and the new token checks
+    // them again) would otherwise rotate it in a loop. In between the
+    // tokens are only read again, which changes nothing.
+    static LAST_ROTATION: Mutex<Option<Instant>> = Mutex::new(None);
+    let rotate = rotate && {
+        let mut last = LAST_ROTATION.lock().unwrap_or_else(|p| p.into_inner());
+        let due = last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+        if due {
+            *last = Some(Instant::now());
+        }
+        due
+    };
     if let Some(renewer) = RENEWER.get() {
         renewer(rotate).await;
     }

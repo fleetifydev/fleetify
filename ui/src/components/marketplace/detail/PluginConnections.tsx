@@ -69,6 +69,8 @@ function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): C
   // Whether the component is still mounted: a sign-in started just before
   // it goes opens no browser and starts no polling.
   const aliveRef = useRef(true);
+  // The latest listing: an older one finishing later is ignored.
+  const listingRef = useRef(0);
   const key = servers.join("\n");
 
   useEffect(() => {
@@ -100,15 +102,19 @@ function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): C
    *  can add an `oauth` block), or null when they couldn't be listed. */
   const loadRows = useCallback((): Promise<MCPServerRow[] | null> => {
     const names = key ? key.split("\n") : [];
+    const listing = ++listingRef.current;
     return listServers().then(
       (all) => {
+        if (listing !== listingRef.current) return null;
         const mine = all.filter((r) => names.includes(r.name) && r.config.type !== "stdio");
         setRows(mine);
         setLoadError(null);
         return mine;
       },
       (e: unknown) => {
-        setLoadError(e instanceof Error ? e.message : String(e));
+        if (listing === listingRef.current) {
+          setLoadError(e instanceof Error ? e.message : String(e));
+        }
         return null;
       },
     );

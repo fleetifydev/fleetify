@@ -546,10 +546,15 @@ async fn device_call(
     Ok(answer)
 }
 
-/// Keep a token response, adding `added` to the connected services (the
-/// vendor's new grant covers every scope granted before as well). A
-/// response without a refresh token keeps `keep_refresh`; one without
-/// `expires_in` never expires (no refresh).
+/// Keep a token response, adding `added` to the connected services. A
+/// provider keeps one sign-in, so one account: a Connect's grant replaces
+/// the stored one, and only the services its granted scopes cover stay
+/// connected. Within one account the grant covers the earlier ones too
+/// (Google's `include_granted_scopes`); a Connect with another account
+/// covers only its own service, so the others drop out and show Connect
+/// again instead of getting that account's token. A response without a
+/// refresh token keeps `keep_refresh`; one without `expires_in` never
+/// expires (no refresh).
 fn store(
     provider: &ProviderDef,
     tokens: &Value,
@@ -578,6 +583,24 @@ fn store(
     if let Some(s) = added {
         if !services.iter().any(|id| id == s.id) {
             services.push(s.id.to_string());
+        }
+        match tokens.get("scope").and_then(Value::as_str) {
+            Some(granted) => {
+                let granted: Vec<&str> = granted.split([' ', ',']).collect();
+                // The service just connected stays even if the user left
+                // some of its scopes unticked; the others need theirs all.
+                services.retain(|id| {
+                    id == s.id
+                        || provider
+                            .services
+                            .iter()
+                            .find(|d| d.id == id.as_str())
+                            .is_some_and(|d| d.scopes.iter().all(|sc| granted.contains(sc)))
+                });
+            }
+            // No scopes to compare (Asana's grants carry none): only the
+            // service this grant was for is known to be covered.
+            None => services.retain(|id| id == s.id),
         }
     }
     extra.insert("services".into(), json!(services));
