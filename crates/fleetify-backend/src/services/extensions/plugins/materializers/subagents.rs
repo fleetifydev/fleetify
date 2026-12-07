@@ -77,7 +77,12 @@ pub fn ensure_opencode_subagent(path: &Path) -> std::io::Result<bool> {
     if content.ends_with('\n') {
         s.push('\n');
     }
-    std::fs::write(path, s)?;
+    // Replaced whole: a failed write leaves the file as it was.
+    crate::services::fs::atomic_file::write(
+        path,
+        s.as_bytes(),
+        crate::services::fs::atomic_file::Access::Inherit,
+    )?;
     Ok(true)
 }
 
