@@ -137,8 +137,27 @@ pub fn helper_overrides(codex_home: &std::path::Path) -> Result<Vec<String>, Str
     }
     Ok(pairs
         .into_iter()
-        .flat_map(|(key, value)| ["-c".to_string(), format!("{key}={value}")])
+        .flat_map(|(key, value)| {
+            [
+                "-c".to_string(),
+                format!("{key}={}", override_value(&value)),
+            ]
+        })
         .collect())
+}
+
+/// `value` as TOML for a `-c` override, a string always as one basic
+/// (double-quoted, escaped) string: `toml`'s own `Display` picks a literal
+/// or multi-line string for some text.
+fn override_value(value: &toml::Value) -> String {
+    let toml::Value::String(text) = value else {
+        return value.to_string();
+    };
+    use toml_writer::TomlWrite as _;
+    let mut out = String::new();
+    out.value(toml_writer::TomlStringBuilder::new(text).as_basic())
+        .expect("writing to a String doesn't fail");
+    out
 }
 
 /// `table`'s entries, by name.
