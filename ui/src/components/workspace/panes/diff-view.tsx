@@ -155,7 +155,7 @@ export function DiffView() {
     const id = s.activeSessionId;
     const sess = id ? s.sessions.find(x => x.id === id) : undefined;
     const p = sess?.project_path || activeCwd || "";
-    return p.replace(/\/+$/, "").split("/").pop() || "";
+    return p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
   });
 
   const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null } | null>(null);

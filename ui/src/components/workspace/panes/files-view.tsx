@@ -83,7 +83,12 @@ function useGitMarks(root: string | undefined): GitMarks {
   return marks;
 }
 
-const relOf = (root: string | undefined, p: string) => (root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p);
+/** A path with "/" between its parts, to compare by: on Windows the backend's come with "\". */
+const slash = (p: string) => p.replace(/\\/g, "/");
+const relOf = (root: string | undefined, p: string) => {
+  const r = root && slash(root), q = slash(p);
+  return r && q.startsWith(r + "/") ? q.slice(r.length + 1) : p;
+};
 const CODE = /^(m?[jt]sx?|cjs|mts|rs|py|go|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|sh|zsh|bash|toml|ya?ml|json5?|jsonc|xml|html?|css|scss|sass|less|vue|svelte|sql|graphql|gql|lua|dart|ex|exs|zig|nix|gradle)$/;
 function FileGlyph({ name }: { name: string }) {
   const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
@@ -96,6 +101,7 @@ function FileGlyph({ name }: { name: string }) {
 /* ── the tree's shared state ── */
 interface TreeCtxT {
   root: string;
+  /** open folders, and the open file, by their slash() path */
   open: Set<string>;
   toggle: (p: string) => void;
   marks: GitMarks;
@@ -168,7 +174,8 @@ export function FilesView() {
   const pane = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const editor = useRef<FilesEditorApi>(null);
-  const inRoot = !!(path && root && path.startsWith(root + "/"));
+  const inRoot = !!(path && root && slash(path).startsWith(slash(root) + "/"));
+  const active = path ? slash(path) : null;
   const ext = path ? (path.split(".").pop() ?? "").toLowerCase() : "";
   const isMd = ext === "md" || ext === "mdx" || ext === "markdown";
 
@@ -182,12 +189,14 @@ export function FilesView() {
 
   // A file opened from anywhere (the chat, Changes) shows in the tree: its folders open.
   useEffect(() => {
-    if (!path || !root || !path.startsWith(root + "/")) return;
-    const parts = path.slice(root.length + 1).split("/").slice(0, -1);
+    if (!path || !root) return;
+    const r = slash(root), f = slash(path);
+    if (!f.startsWith(r + "/")) return;
+    const parts = f.slice(r.length + 1).split("/").slice(0, -1);
     if (!parts.length) return;
     setOpen(prev => {
       const next = new Set(prev);
-      let cur = root, changed = false;
+      let cur = r, changed = false;
       for (const p of parts) { cur = `${cur}/${p}`; if (!next.has(cur)) { next.add(cur); changed = true; } }
       return changed ? next : prev;
     });
@@ -196,7 +205,7 @@ export function FilesView() {
   useEffect(() => {
     if (!path) return;
     const t = window.setTimeout(() => {
-      pane.current?.querySelector<HTMLElement>(`.fx-row[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" });
+      pane.current?.querySelector<HTMLElement>(`.fx-row[data-path="${CSS.escape(slash(path))}"]`)?.scrollIntoView({ block: "nearest" });
     }, 160);
     return () => window.clearTimeout(t);
   }, [path]);
@@ -206,9 +215,11 @@ export function FilesView() {
   useEffect(() => { setMd(m => (m.path === path ? m : { path, on: isMd, src: null })); }, [path, isMd]);
   const onEditorLoad = useCallback((t: string) => setMd(m => (m.src === t ? m : { ...m, src: t })), []);
 
+  // folders by their slash() path
   const toggle = useCallback((p: string) => setOpen(prev => {
     const next = new Set(prev);
-    if (next.has(p)) next.delete(p); else next.add(p);
+    const k = slash(p);
+    if (next.has(k)) next.delete(k); else next.add(k);
     return next;
   }), []);
   const openFile = useCallback((p: string, line?: number) => {
@@ -248,7 +259,7 @@ export function FilesView() {
     window.addEventListener("pointerup", up);
   };
 
-  const crumbs = path ? relOf(root, path).split("/") : [];
+  const crumbs = path ? relOf(root, path).split(/[\\/]/) : [];
   const posLabel: Record<TreePos, string> = { auto: "Automatic", left: "Left", right: "Right" };
   const menuItems: MenuItem[] = [
     { label: "Go to file or search", keys: formatShortcut(["Mod", "P"]), run: focusFilter },
@@ -290,9 +301,9 @@ export function FilesView() {
         {filter.trim()
           ? filter.trimStart().startsWith("?")
             ? <GrepResults root={root} q={filter.trimStart().slice(1).trim()} onOpen={openFile} />
-            : <NameResults root={root} q={filter.trim()} marks={marks} active={path} onOpen={p => openFile(p)} />
+            : <NameResults root={root} q={filter.trim()} marks={marks} active={active} onOpen={p => openFile(p)} />
           : (
-            <TreeCtx.Provider value={{ root, open, toggle, marks, active: path, openFile: p => openFile(p), menu: (e, entry) => { e.preventDefault(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry }); } }}>
+            <TreeCtx.Provider value={{ root, open, toggle, marks, active, openFile: p => openFile(p), menu: (e, entry) => { e.preventDefault(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry }); } }}>
               <Dir path={root} depth={0} />
             </TreeCtx.Provider>
           )}
@@ -306,7 +317,7 @@ export function FilesView() {
         <div className="fx-crumbs" title={path ?? undefined}>
           {crumbs.map((c, i) => {
             const last = i === crumbs.length - 1;
-            const dirPath = root ? `${root}/${crumbs.slice(0, i + 1).join("/")}` : "";
+            const dirPath = root ? `${slash(root)}/${crumbs.slice(0, i + 1).join("/")}` : "";
             return (
               <span key={i} className={`fx-crumbs__seg${last ? " is-last" : ""}`}>
                 {last
@@ -369,7 +380,7 @@ export function FilesView() {
         <FloatMenu at={rowMenu.at} width={220} onClose={() => setRowMenu(null)} items={[
           rowMenu.entry.type === "file"
             ? { label: "Open", run: () => openFile(rowMenu.entry.path) }
-            : { label: open.has(rowMenu.entry.path) ? "Collapse" : "Expand", run: () => toggle(rowMenu.entry.path) },
+            : { label: open.has(slash(rowMenu.entry.path)) ? "Collapse" : "Expand", run: () => toggle(rowMenu.entry.path) },
           "sep",
           { label: "Copy path", run: () => copy(rowMenu.entry.path) },
           { label: "Copy relative path", run: () => copy(relOf(root, rowMenu.entry.path)) },
@@ -436,15 +447,15 @@ function Row({ entry, depth }: { entry: FsEntry; depth: number }) {
   const ctx = useContext(TreeCtx)!;
   const rel = relOf(ctx.root, entry.path);
   const folder = entry.type === "folder";
-  const isOpen = folder && ctx.open.has(entry.path);
+  const isOpen = folder && ctx.open.has(slash(entry.path));
   const underUntracked = ctx.marks.untrackedDirs.some(d => rel === d || rel.startsWith(d + "/"));
   const mark: Mark | undefined = folder
     ? (ctx.marks.dirs.get(rel) ?? (underUntracked ? "U" : undefined))
     : (ctx.marks.files.get(rel) ?? (underUntracked ? "U" : undefined));
-  const active = !folder && ctx.active === entry.path;
+  const active = !folder && ctx.active === slash(entry.path);
   return (
     <>
-      <button type="button" role="treeitem" data-path={entry.path} data-depth={depth}
+      <button type="button" role="treeitem" data-path={slash(entry.path)} data-depth={depth}
         className={`fx-row${active ? " is-active" : ""}${mark ? ` is-${mark === "U" ? "new" : "mod"}` : ""}`}
         aria-expanded={folder ? isOpen : undefined} aria-selected={active || undefined}
         title={rel}
@@ -482,8 +493,8 @@ function NameResults({ root, q, marks, active, onOpen }: { root: string; q: stri
         const dir = h.relative.includes("/") ? h.relative.slice(0, h.relative.lastIndexOf("/")) : "";
         const m = marks.files.get(h.relative);
         return (
-          <button key={h.path} type="button" data-path={h.path} data-depth={0} title={h.relative}
-            className={`fx-row fx-row--hit${active === h.path ? " is-active" : ""}${m ? ` is-${m === "U" ? "new" : "mod"}` : ""}`}
+          <button key={h.path} type="button" data-path={slash(h.path)} data-depth={0} title={h.relative}
+            className={`fx-row fx-row--hit${active === slash(h.path) ? " is-active" : ""}${m ? ` is-${m === "U" ? "new" : "mod"}` : ""}`}
             style={{ paddingLeft: 10 }} onClick={() => onOpen(h.path)}>
             <span className="fx-row__lead"><FileGlyph name={h.name} /></span>
             <span className="fx-row__name"><Hl text={h.name} q={q} /></span>

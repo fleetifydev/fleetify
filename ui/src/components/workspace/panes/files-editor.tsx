@@ -468,8 +468,9 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const s = v.state.doc.lineAt(r.from).number, t = v.state.doc.lineAt(r.to).number;
       if (hover.line >= s && hover.line <= t) { a = s; b = t; }
     }
-    const base = root?.replace(/[\\/]+$/, "");
-    const rel = base && path.startsWith(base + "/") ? path.slice(base.length + 1) : path;
+    // compared with "/" between the parts: on Windows the paths come with "\"
+    const top = root?.replace(/\\/g, "/").replace(/\/+$/, ""), p = path.replace(/\\/g, "/");
+    const rel = top && p.startsWith(top + "/") ? p.slice(top.length + 1) : path;
     const text = `\`${rel}:${a === b ? a : `${a}-${b}`}\` `;
     window.dispatchEvent(new CustomEvent("fleet:focus-input", { detail: { text, sessionId: sid ?? null } }));
   };
