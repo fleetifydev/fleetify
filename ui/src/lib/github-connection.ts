@@ -103,6 +103,12 @@ async function addOnce(): Promise<void> {
     expected_version: entry.manifest.version,
     expected_declares: entry.manifest.declares,
   });
+  // The install refreshes the list, but a failed refresh keeps the old one:
+  // fail so the page offers Retry (which finds the install) instead of
+  // waiting on a list that won't change.
+  if (!official.some((c) => installFor(usePluginStore.getState().installs, c))) {
+    throw new Error("GitHub was set up, but the plugin list couldn't be refreshed. Retry.");
+  }
 }
 
 /** At launch and after the GitHub sign-in changes: tell the backend, and
