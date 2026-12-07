@@ -170,8 +170,8 @@ export function BrowseTab({ onOpenDetail, onQuickInstall }: Props) {
   if (sources.length === 0 && !loadingSources) {
     return (
       <CenteredHint
-        text="No marketplace sources yet."
-        detail="Open Sources to add one — point it at any GitHub repo with a marketplace.json."
+        text="No plugin sources yet."
+        detail="Open Sources to add one — point it at any GitHub repo with a plugins.json."
       />
     );
   }

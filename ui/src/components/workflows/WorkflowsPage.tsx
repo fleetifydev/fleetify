@@ -1516,7 +1516,7 @@ function TemplatesPanel({ onPick, onAgentPreset }: { onPick: (t: Template) => vo
       }}>
         <span>
           Looking for more? Community-built routines and integrations
-          live in the marketplace.
+          live in Plugins.
         </span>
         <button
           onClick={() => setMainView("marketplace")}
@@ -1526,7 +1526,7 @@ function TemplatesPanel({ onPick, onAgentPreset }: { onPick: (t: Template) => vo
             background: "var(--c-srf2)",
           }}
         >
-          Browse marketplace <ArrowRight size={10} style={{ marginLeft: 4 }} />
+          Browse plugins <ArrowRight size={10} style={{ marginLeft: 4 }} />
         </button>
       </div>
     </>

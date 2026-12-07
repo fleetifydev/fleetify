@@ -523,7 +523,7 @@ function BackBar({ onClick }: { onClick: () => void }) {
         (e.currentTarget as HTMLElement).style.color = "var(--c-med)";
       }}
     >
-      <ArrowLeft size={13} /> Back to Marketplace
+      <ArrowLeft size={13} /> Back to Plugins
     </button>
   );
 }

@@ -183,22 +183,30 @@ fn is_fresh(source_id: &str) -> bool {
 /// fallback) and fill in any missing per-entry manifests by fetching
 /// `<path>/.fleetify-plugin/plugin.json`.
 pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
-    // 1. The catalog at the repo root: `marketplace.v2.json` first (every
-    //    plugin, including those that need this version's server keys), then
-    //    `marketplace.json` (what older versions can install too).
-    let mut found = None;
-    for name in ["marketplace.v2.json", "marketplace.json"] {
+    // 1. The catalog at the repo root: `plugins.json` first (every plugin,
+    //    including those that need this version's server keys), then
+    //    `marketplace.json` (the older name, which older versions read and
+    //    other catalogs use). A `plugins.json` that isn't a catalog (some
+    //    repos have one for other reasons) falls through to the next.
+    let mut unreadable = None;
+    for name in ["plugins.json", "marketplace.json"] {
         let url = gh_raw_url(repo_url, name)?;
-        if let Some(raw) = http_get_json(&url).await? {
-            found = Some(raw);
-            break;
+        let Some(raw) = http_get_json(&url).await? else {
+            continue;
+        };
+        match serde_json::from_value::<MarketplaceManifest>(raw) {
+            // Every field has a default, so any JSON object parses: a
+            // `plugins.json` without plugins isn't taken for a catalog.
+            Ok(mm) if mm.plugins.is_empty() && name == "plugins.json" => {}
+            Ok(mut mm) => {
+                fill_inline_manifests(repo_url, &mut mm).await;
+                return Ok(mm);
+            }
+            Err(e) => unreadable = Some(anyhow!("{name} parse failed: {e}")),
         }
     }
-    if let Some(raw) = found {
-        let mut mm: MarketplaceManifest = serde_json::from_value(raw)
-            .map_err(|e| anyhow!("marketplace.json parse failed: {e}"))?;
-        fill_inline_manifests(repo_url, &mut mm).await;
-        return Ok(mm);
+    if let Some(e) = unreadable {
+        return Err(e);
     }
     // 2. A Claude Code catalog: its plugins kept in the same repo.
     let claude_url = gh_raw_url(repo_url, ".claude-plugin/marketplace.json")?;
@@ -216,7 +224,7 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
             let claude_pm = gh_raw_url(repo_url, ".claude-plugin/plugin.json")?;
             let raw = http_get_json(&claude_pm).await?.ok_or_else(|| {
                 anyhow!(
-                    "{repo_url} is not a Fleet marketplace or plugin (no marketplace.json, .fleetify-plugin/plugin.json or Claude plugin)"
+                    "{repo_url} is not a Fleet plugin catalog or plugin (no plugins.json, marketplace.json, .fleetify-plugin/plugin.json or Claude plugin)"
                 )
             })?;
             super::claude_format::listing_manifest(&raw)

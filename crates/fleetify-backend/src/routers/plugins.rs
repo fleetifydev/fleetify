@@ -358,7 +358,7 @@ fn update_source_for(id: &str) -> Result<(String, String), ApiError> {
     let ps = crate::services::extensions::plugins::state::get(id);
     let source_id = ps.source_id.ok_or_else(|| {
         ApiError::BadRequest(format!(
-            "{id}: no marketplace source recorded — reinstall to enable updates"
+            "{id}: no plugin source recorded — reinstall to enable updates"
         ))
     })?;
     Ok((source_id, ps.plugin_path.unwrap_or_default()))
