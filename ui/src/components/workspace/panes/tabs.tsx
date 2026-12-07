@@ -94,7 +94,8 @@ export function WorkspaceTabs({ views: given }: { views: WorkspaceView[] }) {
               return (
                 <div key={v} role="tab" aria-selected={on} tabIndex={0} className={`ws-tab${on ? " is-on" : ""}`}
                   onClick={() => setActive(key, v)}
-                  onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActive(key, v); } }}
+                  // the tab's own keys only: Enter or Space on its ✕ is that button's, and closes the tab
+                  onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setActive(key, v); } }}
                   onAuxClick={e => { if (e.button === 1) closeTab(v); }}>
                   {(v === "browser" || v === "preview") && pageIcon && pageIcon !== badIcon
                     ? <img src={pageIcon} alt="" className="ws-tab__favicon" onError={() => setBadIcon(pageIcon)} />
