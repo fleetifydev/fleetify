@@ -22,7 +22,6 @@ import { usesInAppTitleBar, folderName } from "@/lib/utils";
 import { neutralizeDirectives } from "@/lib/directives";
 import { introNameFrom, renameSession } from "@/lib/session-titles";
 import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
-import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
 import { useMarkViewed } from "@/hooks/use-mark-viewed";
@@ -36,18 +35,22 @@ import { FleetDecisionCard } from "./fleet-decision-card";
 import { PlanPreviewCard } from "@/components/dashboard/fleet-panel/plan-preview-card";
 import { BatchProgressCard } from "@/components/dashboard/fleet-panel/batch-progress-card";
 import { useFleetStore, AUTO_CHAIN_CAP } from "@/stores/fleet-store";
-import { OpenInMenu } from "@/components/layout/open-in-menu";
+import { usePanelRows, PanelRow } from "@/components/workspace/panel-views";
+import { SessionBreadcrumb, HeaderSessionTitle, SessionDetailsPanel, TranscriptOutline, ShareMenu, DetailsToggle, useDetailsOpen } from "./session-details";
 import { isLandingLayout } from "./landing-layout";
+import { EmptyFleetMap, LandingStarts } from "./landing-extras";
+import { LogoMark } from "@/components/brand/logo-mark";
 import { FleetRoots } from "@/components/fleet/fleet-roots";
+import { TerminalSessionsAsk } from "@/components/fleet/terminal-sessions-ask";
 import { FleetCockpit, FleetConversation } from "@/components/fleet/cockpit";
 import { useFleetDive } from "@/components/fleet/dive-store";
-import { PanelLeft, PanelRight, Trash2, X, Check, GitCompareArrows, ListTodo, Terminal as TerminalIcon, Play, FolderOpen, Layers, Copy, GitBranch, Sparkles, HelpCircle, Globe, Scissors, Loader2 } from "lucide-react";
+import { ChevronDown, PanelLeft, PanelRight, X, FolderOpen, Copy, Sparkles, HelpCircle, Globe, Scissors, Loader2 } from "lucide-react";
 import type { ContentBlock, ChatMessage } from "@/types/chat";
 import type { Session } from "@/types/session";
 import type { WorkspaceView } from "@/stores/app-store";
-import { isViewSelectable } from "@/components/workspace/view-gate";
 import { openExternalUrl } from "@/lib/links";
 import { useFleetDemo } from "@/components/fleet/demo-fleet";
+import { useFleetView } from "@/lib/fleet-nav";
 import { FleetUnavailable } from "@/components/fleet/fleet-unavailable";
 import { FleetEarlyAccessNotice, FleetPlanBadge } from "@/components/fleet/fleet-plan";
 import { useServerFeature } from "@/lib/features/server-features";
@@ -186,6 +189,8 @@ const MessageList = memo(function MessageList({
         // remembers each real size once measured), keeping the scrollbar stable.
         <div
           key={m.id}
+          data-msg-id={m.id}
+          data-msg-role={m.role}
           style={{
             contentVisibility: "auto",
             containIntrinsicSize: "auto 140px",
@@ -2247,11 +2252,38 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   // Fleet's home: with agents to show, the empty Fleet chat opens on the orbit
   // map instead of the centred headline; the composer docks below it.
   // Fleet's map stays while the user talks to Fleet itself: its replies show on the map, under the hub.
-  // The header's Map / Chat switch shows the full Fleet conversation instead.
-  const [fleetView, setFleetViewState] = useState<"map" | "chat">(() => { try { return localStorage.getItem("fleet:view") === "chat" ? "chat" : "map"; } catch { return "map"; } });
-  const setFleetView = (v: "map" | "chat") => { setFleetViewState(v); try { localStorage.setItem("fleet:view", v); } catch { /* the choice just isn't remembered */ } };
+  // The sidebar's Map / Chat switch shows the full Fleet conversation instead.
+  // Map / Chat: the switch at the top of the sidebar (lib/fleet-nav.ts).
+  const fleetView = useFleetView(v => v.view);
   const hasFleetMap = isControlCenter && !isComposing && agentSessions.length > 0;
   const orbit = hasFleetMap && fleetView === "map";
+  // First launch, no agents yet: the empty hub is a map too (landing-extras.tsx
+  // EmptyFleetMap), with the composer docked under it as on the map.
+  const emptyMap = landing && isControlCenter && !isComposing && !orbit && agentSessions.length === 0 && fleetView === "map";
+  const openProject = () => {
+    window.dispatchEvent(new Event("fleet:new-agent"));
+    requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("fleet:open-source-tab", { detail: { tab: "local" } })));
+  };
+  // the session the header's share and details buttons act on: a real session's own chat, not Fleet's
+  const detailsSession = !isControlCenter && !isComposing && !bare && activeSessionId && realActiveSession ? realActiveSession : null;
+  const detailsShown = useDetailsOpen(s => s.open) && !!detailsSession && !orbit;
+  // with the workspace panel open beside the chat, the details float as a card under the header (Claude's
+  // layout); with it closed they dock as a column at the chat's right
+  const detailsFloat = detailsShown && (paneSessionId !== undefined ? false : rightPanelOpen);
+  // a transcript on screen (not the map, not a centred landing): it runs up under a frosted header
+  const headOver = !bare && !landing && !orbit && !emptyMap;
+  // the details panel's "Compact now" sends /compact as this chat's own composer would (one chat answers:
+  // the one that shows the session with its header, not a copy in a pane or on the map)
+  useEffect(() => {
+    if (!detailsSession) return;
+    const id = detailsSession.id;
+    const onSend = (e: Event) => {
+      const d = (e as CustomEvent<{ sessionId?: string; text?: string }>).detail;
+      if (d?.sessionId === id && d.text) void handleAgentSend(d.text);
+    };
+    window.addEventListener("fleet:send", onSend);
+    return () => window.removeEventListener("fleet:send", onSend);
+  }, [detailsSession, handleAgentSend]);
   // Fleet puts its own toolbars into this header, in line with the title, the way a chat's header holds its controls
   const [fleetHeadLeft, setFleetHeadLeft] = useState<HTMLDivElement | null>(null);
   const [fleetHeadRight, setFleetHeadRight] = useState<HTMLDivElement | null>(null);
@@ -2351,12 +2383,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         {/* Top bar — solid header. Below it sits a small gradient
             strip (rendered after this div) that softens the transition
             into the messages below. No blur, no mask, no overlay. */}
-        <div className="drag-region" style={{
-          height: 44, flexShrink: 0, position: "relative", zIndex: 2,
-          display: bare ? "none" : "flex", alignItems: "center", justifyContent: "space-between",
-          padding: "0 16px",
-          background: "var(--card)",
-        }}>
+        {/* Over a transcript the header is frosted glass the messages scroll under (globals.css .chat-head.is-over):
+            they show faintly through it instead of vanishing at its edge. Its glass stops short of a docked
+            details column, which has its own. */}
+        <div className={`drag-region chat-head${headOver ? " is-over" : ""}`} style={{
+          display: bare ? "none" : "flex",
+          ["--head-gap" as string]: detailsShown && !detailsFloat ? "var(--sd-w)" : "0px",
+        }} data-chat-header="">
           {/* Fleet's island sits in the middle of the header, over the map */}
           {orbit && !fleetDived && <div ref={setFleetHeadMid} className="fr-head-mid" />}
           {/* ── Symmetric layout when sidebar is collapsed ──
@@ -2425,6 +2458,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 />
                 <FleetPlanBadge />
               </>
+            ) : realActiveSession && activeSessionId && !isComposing ? (
+              <HeaderSessionTitle
+                session={realActiveSession}
+                canClear={!landing && messages.length > 0 && !terminalLinked}
+                onClear={handleClearChat}
+                onRename={(next) => { void renameSession(activeSessionId, realActiveSession.title, next); }}
+              />
             ) : activeSession && (
               <>
                 <SessionBreadcrumb
@@ -2459,12 +2499,8 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 {/* SessionRoutingChip removed — too noisy above chat */}
               </>
             )}
-            {hasFleetMap && !fleetDived && (
-              <div className="fr-viewswitch" role="tablist" aria-label="Fleet view">
-                <button type="button" role="tab" aria-selected={fleetView === "map"} className={fleetView === "map" ? "is-on" : undefined} onClick={() => setFleetView("map")}>Map</button>
-                <button type="button" role="tab" aria-selected={fleetView === "chat"} className={fleetView === "chat" ? "is-on" : undefined} onClick={() => setFleetView("chat")}>Chat</button>
-              </div>
-            )}
+            {/* The page's name, as the approved draft has it: "Fleet" beside the Map / Chat control */}
+            {orbit && !fleetDived && <span className="fr-pagetitle">Fleet</span>}
             {orbit && <div ref={setFleetHeadLeft} className="fr-head-slot" />}
             {/* Fleet hub: header reads as empty wordmark space — the
                 "Fleet" label + running/idle stat strip were removed
@@ -2478,19 +2514,10 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 visibly larger than the PanelLeft toggle on the left
                 edge of the same row. */}
             {orbit && <div ref={setFleetHeadRight} className="fr-head-slot" />}
-            <OpenInMenu projectPath={
-              isControlCenter ? null
-              : isComposing ? (composer.projectPath || null)
-              : (activeSession?.project_path || null)
-            } />
-            {/* Nothing on screen to clear while the surface is centered — the
-                compose welcome line is hidden there, and showing a Clear chat
-                button for it was the other half of the inconsistent open. */}
-            {!landing && messages.length > 0 && !terminalLinked && (
-              <IBtn onClick={handleClearChat} title="Clear chat" style={{ width: 22, height: 22, borderRadius: 5 }}>
-                <Trash2 size={14} />
-              </IBtn>
-            )}
+            {/* As Claude's: share, the session's details, the workspace panel. Open in, Clear chat and the
+                rest are in the title's menu. */}
+            {detailsSession && <ShareMenu session={detailsSession} />}
+            {detailsSession && <DetailsToggle />}
             {/* Agent run-state controls (Stop / Restart) removed
                 from the header — the chat-input's own send button
                 already flips into a Stop affordance while
@@ -2508,6 +2535,8 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
             {fleetDived && fleetPanel !== "fleet" ? (() => {
               // dived into an agent on Fleet's map: the same picker its own chat has, for that agent's workspace in the right panel
               const sid = fleetPanel as string;
+              // with the panel open its own top row holds the toggle (workspace/panes/tabs.tsx): one toggle, not two
+              if (rightPanelOpen) return null;
               return (
                 <PanelViewMenu
                   sessionId={sid}
@@ -2524,13 +2553,12 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 />
               );
             })() : isControlCenter ? (
-              <IBtn
+              <button type="button" className={`chat-head-btn${rightPanelOpen ? " is-on" : ""}`}
                 onClick={toggleRightPanel}
                 title={rightPanelOpen ? "Hide Fleet panel" : "Show Fleet panel"}
-                style={{ width: 22, height: 22, borderRadius: 5 }}
               >
-                <PanelRight size={14} />
-              </IBtn>
+                <PanelRight size={16} strokeWidth={1.75} />
+              </button>
             ) : (() => {
               // Pane mode → use the pane-scoped state; single-view
               // → fall through to the global wiring (legacy path).
@@ -2541,6 +2569,8 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               const activeViews: WorkspaceView[] = inPane && sid != null
                 ? paneViews
                 : openWorkspaceViews;
+              // with the panel open its own top row holds the toggle (workspace/panes/tabs.tsx): one toggle, not two
+              if (inPane ? paneOpen : rightPanelOpen) return null;
               return (
                 <PanelViewMenu
                   open={inPane ? paneOpen : rightPanelOpen}
@@ -2608,11 +2638,16 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
             header itself. Messages scroll BEHIND it (z-index 1 vs
             messages 0). Pointer-events: none so it doesn't intercept
             scroll/clicks meant for the messages. */}
-        <div aria-hidden style={{
+        {detailsShown && detailsSession && (detailsFloat
+          ? <div className="sd-float"><SessionDetailsPanel session={detailsSession} /></div>
+          // docked: the column's title stays put in the header's row, and only what is under it scrolls
+          : <div className="sd-dock"><div className="sd-dock__head">Environment</div><SessionDetailsPanel session={detailsSession} /></div>)}
+        {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} />}
+        {(bare || orbit || emptyMap) && <div aria-hidden data-chat-fade="" style={{
           position: "absolute", left: 0, right: 0, top: bare ? 0 : 44,
           height: 16, zIndex: 1, pointerEvents: "none",
           background: "linear-gradient(to bottom, var(--card) 0%, color-mix(in srgb, var(--card) 60%, transparent) 50%, transparent 100%)",
-        }} />
+        }} />}
 
         {/* Messages scroll surface.
          *
@@ -2641,12 +2676,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
             All four flex-grows + the headline transition over 0.3s. None of
             these elements unmount on the switch, so React keeps every node
             (including ChatInput) stable. */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: orbit ? "relative" : undefined }}>
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: orbit || emptyMap ? "relative" : undefined, paddingRight: detailsShown && !detailsFloat ? "var(--sd-w)" : 0, transition: "padding-right .28s cubic-bezier(.2, .8, .2, 1)" }}>
           {/* Top spacer — pushes the centered block down in landing,
               collapses to nothing in normal mode. Always present. */}
-          <div style={{ flexGrow: landing && !orbit ? 1 : 0, flexShrink: 0, flexBasis: "0%", transition: "flex-grow 0.3s ease" }} aria-hidden />
+          <div style={{ flexGrow: landing && !orbit && !emptyMap ? 1 : 0, flexShrink: 0, flexBasis: "0%", transition: "flex-grow 0.3s ease" }} aria-hidden />
           {/* Fleet's canvas fills the column (absolute, see .fr-map); this spacer holds the composer at the bottom */}
-          {orbit && <div style={{ flex: 1 }} aria-hidden />}
+          {(orbit || emptyMap) && <div style={{ flex: 1 }} aria-hidden />}
+          {emptyMap && <EmptyFleetMap onOpenProject={openProject} />}
           {orbit && fleetPanel === "fleet" && effectiveSessionId && (
             <FleetConversation onClose={() => setFleetPanel(null)} busy={isStreaming} head={{ left: fleetHeadLeft, right: fleetHeadRight }}
               chat={<PaneSessionProvider sessionId={effectiveSessionId}><ChatView key="fleet-conversation" paneSessionId={effectiveSessionId} bare /></PaneSessionProvider>} />
@@ -2657,19 +2693,20 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
           )}
           {orbit && <FleetRoots sessions={demoSessions.length ? [...agentSessions, ...demoSessions] : agentSessions} onOpen={setFleetPanel} onLeave={(id) => useAppStore.getState().setActiveSession(id)} panelId={fleetPanel} head={{ left: fleetHeadLeft, right: fleetHeadRight, mid: fleetHeadMid }} dock={fleetDock}
             onTarget={onFleetTarget} fleetSessionId={isControlCenter ? effectiveSessionId : null} />}
+          {orbit && !fleetPanel && <TerminalSessionsAsk />}
           {/* Headline — fades + collapses out of the flow when leaving
               landing. maxHeight gives the height collapse something to
               animate; overflow hidden clips it as it shrinks. */}
           <div
-            aria-hidden={!landing || orbit}
+            aria-hidden={!landing || orbit || emptyMap}
             style={{
               flexShrink: 0,
               overflow: "hidden",
-              opacity: landing && !orbit ? 1 : 0,
-              maxHeight: landing && !orbit ? 80 : 0,
+              opacity: landing && !orbit && !emptyMap ? 1 : 0,
+              maxHeight: landing && !orbit && !emptyMap ? (isComposing ? 80 : 180) : 0,
               transform: landing ? "none" : "translateY(-6px)",
               transition: "opacity 0.25s ease, max-height 0.3s ease, transform 0.3s ease",
-              pointerEvents: landing ? "auto" : "none",
+              pointerEvents: landing && !emptyMap ? "auto" : "none",
             }}
           >
             <LandingHeadline composing={isComposing} />
@@ -2694,7 +2731,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               }}
             >
             <div ref={contentRef}>
-              <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "24px 32px 8px" }}>
+              <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: headOver ? "68px 32px 8px" : "24px 32px 8px" }}>
                 {/* Landing collapses this surface to zero height, so anything
                     handed to it would only sit clipped behind the centered
                     composer — hand it nothing. (Compose mode gets here with
@@ -2726,7 +2763,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               of message content (z-index 1 vs messages 0). Suppressed on
               the centered landing — there are no messages to fade. */}
           {!landing && (
-            <div aria-hidden style={{
+            <div aria-hidden data-chat-fade="" style={{
               height: 16, marginTop: -16,
               flexShrink: 0, zIndex: 1, position: "relative",
               pointerEvents: "none",
@@ -2743,7 +2780,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               max-width transition has two animatable endpoints — the chat
               column is narrower than 2000px in practice, so it reads as
               full-width while still easing. */}
-          <div data-fleet-composer={orbit ? "1" : undefined} style={{
+          <div className="chat-composer-slot" data-fleet-composer={orbit ? "1" : undefined} data-hub-composer={isControlCenter && paneSessionId === undefined ? "" : undefined} style={{
             // Fleet's own conversation is read here and written in Fleet's composer
             ...(bare === true ? { display: "none" } : {}),
             width: "100%",
@@ -2753,7 +2790,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
             paddingInline: landing || orbit ? 24 : 0,
             ...(orbit ? {} : { transition: "max-width 0.3s ease, padding 0.3s ease" }),
             // on Fleet the canvas runs under the composer, which floats above it
-            ...(orbit ? { position: "relative" as const, zIndex: fleetPanel ? 9 : 2 } : {}),
+            ...(orbit ? { position: "relative" as const, zIndex: fleetPanel ? 9 : 2 } : emptyMap ? { position: "relative" as const, zIndex: 2, paddingBottom: 14 } : {}),
             // dived into an agent, the agent's own composer takes over: Fleet's fades out of the way and comes back on the way out
             ...(orbit && fleetPanel && fleetPanel !== "fleet" ? { position: "absolute" as const, left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: "none" as const, visibility: "hidden" as const, transition: "opacity .18s ease, visibility 0s .18s" } : orbit ? { opacity: 1, visibility: "visible" as const, transition: "opacity .25s ease .15s, max-width 0.3s ease, padding 0.3s ease" } : {}),
           }}>
@@ -3186,12 +3223,26 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
             />
           </div>
 
+          {/* Ways to start and the agents on this Mac, under the empty hub's
+              composer; they fade out with the headline once Fleet has work. */}
+          {isControlCenter && !isComposing && !emptyMap && (
+            <div aria-hidden={!landing || orbit} style={{
+              flexShrink: 0, overflow: "hidden",
+              opacity: landing && !orbit ? 1 : 0,
+              maxHeight: landing && !orbit ? 160 : 0,
+              transition: "opacity 0.25s ease, max-height 0.3s ease",
+              pointerEvents: landing && !orbit ? "auto" : "none",
+            }}>
+              <LandingStarts onOpenProject={openProject} />
+            </div>
+          )}
+
           {/* Balancing spacer — centers the landing block vertically by
               pushing equal flex space above (the top spacer) and below the
               composer. Always present (mirrors the top spacer) so it can
               animate flex-grow 1→0 in lockstep; collapses to nothing in
               normal mode. */}
-          <div style={{ flexGrow: landing && !orbit ? 1 : 0, flexShrink: 0, flexBasis: "0%", transition: "flex-grow 0.3s ease" }} aria-hidden />
+          <div style={{ flexGrow: landing && !orbit && !emptyMap ? 1 : 0, flexShrink: 0, flexBasis: "0%", transition: "flex-grow 0.3s ease" }} aria-hidden />
         </div>
       </div>
       {chatCtxMenu && (
@@ -3319,231 +3370,7 @@ export function ChatContextMenu({ x, y, text, sessionId, onClose }: {
    FLEET — control-center surface (dashboard or empty welcome)
 ══════════════════════════════════════ */
 
-/* ── SessionBreadcrumb ────────────────────────────────────────────
-   Top-left of the chat header:
-     📁 <folder path> / <session title>  [✎ on hover]
-   Hover over the cluster surfaces a pencil glyph next to the title;
-   clicking it swaps the title <span> for an inline <input> at the
-   same position. Enter commits, Esc cancels, blur saves (same as
-   Enter) so the user can't accidentally lose a typed name. No
-   separate dropdown / popover — feels more like an in-place rename
-   than a modal action.
-
-   The folder side is the FULL project_path (not just the basename) —
-   the previous breadcrumb showed `folderName / sessionTitle` which
-   read as `lalala / lalala` once the session title was derived from
-   the same basename. Showing the full path makes the two halves
-   carry distinct information again. Long paths middle-truncate to
-   keep the header from blowing out. Exported for tests. */
-export function SessionBreadcrumb({
-  projectPath,
-  worktreePath,
-  title,
-  branch,
-  onRename,
-  readonly = false,
-}: {
-  projectPath: string | null;
-  worktreePath?: string | null;
-  title: string;
-  branch?: string | null;
-  onRename: (next: string) => void;
-  readonly?: boolean;
-}) {
-  const [hover, setHover] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(title);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
-  // Refocus + select-all when we enter edit mode so the user can
-  // type immediately. Re-sync the draft from the prop too — covers
-  // the case where the title changed under us (commitComposer
-  // resolved title via folder basename, etc.) since the last edit.
-  useEffect(() => {
-    if (editing) {
-      setDraft(title);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
-    }
-  }, [editing, title]);
-
-  const commit = () => {
-    const next = draft.trim();
-    if (next && next !== title) onRename(next);
-    setEditing(false);
-  };
-
-  useEffect(() => {
-    if (!dropdownOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setDropdownOpen(false);
-        setHover(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [dropdownOpen]);
-
-  if (readonly) return (
-    <span style={{ fontSize: 13, fontWeight: 600, color: "var(--c-high)", padding: "4px 6px", fontFamily: "var(--font-sans)", letterSpacing: "-0.02em" }}>
-      Fleet
-    </span>
-  );
-
-  const folderBasename = projectPath ? folderName(projectPath) : null;
-  const branchShort = branch ? branch.replace(/^[^/]+\//, "") : null;
-  const leftLabel = branchShort || folderBasename;
-
-  return (
-    <div
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        display: "inline-flex", alignItems: "center", gap: 6,
-        padding: "4px 6px", borderRadius: 6, flexShrink: 1, minWidth: 0,
-        color: "var(--c-high)",
-        transition: "background 0.12s",
-        background: hover ? "var(--c-srf)" : "none",
-      }}
-    >
-      {leftLabel && (
-        <div ref={dropdownRef} style={{ position: "relative", flexShrink: 0 }}>
-          <button
-            onClick={() => setDropdownOpen(v => !v)}
-            style={{
-              display: "inline-flex", alignItems: "center",
-              fontSize: 13, fontWeight: 500, color: "var(--c-high)",
-              fontFamily: "var(--font-sans)", letterSpacing: "-0.015em",
-              background: "none", border: "none", padding: 0, margin: 0,
-              cursor: "pointer", outline: "none",
-            }}
-          >
-            {leftLabel}
-          </button>
-          {dropdownOpen && (
-            <div style={{
-              position: "absolute", top: "calc(100% + 4px)", left: 0,
-              zIndex: 9999, minWidth: 180,
-              borderRadius: 10, padding: "4px",
-              background: "var(--popover)",
-              border: "1px solid var(--c-brd2)",
-              boxShadow: "0 8px 24px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.10), 0 0 0 0.5px rgba(0,0,0,0.06)",
-            }}>
-              {([
-                {
-                  icon: FolderOpen,
-                  label: "Show in Finder",
-                  action: () => {
-                    const target = worktreePath || projectPath!;
-                    (window as unknown as { electronAPI?: { showItemInFolder?: (p: string) => void } }).electronAPI?.showItemInFolder?.(target);
-                    setDropdownOpen(false);
-                    setHover(false);
-                  },
-                },
-                {
-                  icon: Copy,
-                  label: "Copy path",
-                  action: () => {
-                    void navigator.clipboard.writeText(projectPath!);
-                    setDropdownOpen(false);
-                    setHover(false);
-                  },
-                },
-                ...(branch ? [{
-                  icon: GitBranch,
-                  label: "Copy branch name",
-                  action: () => {
-                    void navigator.clipboard.writeText(branch);
-                    setDropdownOpen(false);
-                    setHover(false);
-                  },
-                }] : []),
-              ] as { icon: React.ElementType; label: string; action: () => void }[]).map(({ icon: Icon, label, action }) => (
-                <button
-                  key={label}
-                  onClick={action}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 8,
-                    width: "100%", textAlign: "left",
-                    padding: "5px 8px", borderRadius: 6,
-                    fontSize: 12, color: "var(--c-med)",
-                    background: "none", border: "none", cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                  onMouseEnter={e => {
-                    e.currentTarget.style.background = "var(--c-srf)";
-                    e.currentTarget.style.color = "var(--c-high)";
-                  }}
-                  onMouseLeave={e => {
-                    e.currentTarget.style.background = "none";
-                    e.currentTarget.style.color = "var(--c-med)";
-                  }}
-                >
-                  <Icon size={11} style={{ color: "var(--c-ghost)", flexShrink: 0 }} />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      {leftLabel && (
-        <span style={{ color: "var(--c-ghost)", fontSize: 12, flexShrink: 0, fontFamily: "var(--font-sans)" }}>/</span>
-      )}
-      {editing ? (
-        <input
-          ref={inputRef}
-          value={draft}
-          onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === "Enter") { e.preventDefault(); commit(); }
-            // Claim it: cancelling the rename must not also deny a pending
-            // permission card.
-            else if (e.key === "Escape") { claimEscape(e.nativeEvent); setEditing(false); }
-          }}
-          onBlur={commit}
-          spellCheck={false}
-          style={{
-            fontSize: 13, fontWeight: 400,
-            color: "var(--c-high)",
-            fontFamily: "var(--font-sans)", letterSpacing: "-0.01em",
-            background: "rgba(255,255,255,0.05)",
-            border: "1px solid rgba(255,255,255,0.14)",
-            borderRadius: 4,
-            padding: "1px 6px",
-            outline: "none",
-            minWidth: 120,
-            maxWidth: 320,
-          }}
-        />
-      ) : (
-        <span
-          onClick={readonly ? undefined : () => setEditing(true)}
-          title={readonly ? undefined : "Rename session"}
-          style={{
-            fontSize: 13, fontWeight: 400, color: "var(--c-med)",
-            fontFamily: "var(--font-sans)", letterSpacing: "-0.01em",
-            whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-            minWidth: 0,
-            cursor: readonly ? "default" : "text",
-            borderRadius: 4,
-            padding: "1px 4px",
-            margin: "0 -4px",
-            background: hover && !readonly ? "rgba(var(--fg-rgb), 0.06)" : "transparent",
-            transition: "background 0.1s",
-          }}
-        >
-          {title}
-        </span>
-      )}
-    </div>
-  );
-}
+export { SessionBreadcrumb };
 
 /** Centered landing headline shown above the composer on the empty Fleet
  *  hub and the empty compose screen. On the hub you talk to Fleetify, which
@@ -3551,14 +3378,20 @@ export function SessionBreadcrumb({
  *  one task, so it asks for the task. The placeholder inside the composer
  *  carries the context-specific prompt. */
 export function LandingHeadline({ composing = false }: { composing?: boolean }) {
-  return (
-    <h1 style={{
-      margin: "0 0 18px",
-      fontSize: 26, fontWeight: 600, letterSpacing: "-0.025em",
-      color: "var(--foreground)", textAlign: "center", lineHeight: 1.2,
-    }}>
+  const title = (
+    <h1 className="landing-title" style={{ margin: composing ? "0 0 18px" : 0 }}>
       {composing ? "What are we working on?" : "Talk to Fleetify"}
     </h1>
+  );
+  if (composing) return title;
+  // The hub: Fleetify's mark, as on the sign-in and onboarding pages, over
+  // the title, then one line on what Fleet does.
+  return (
+    <div className="landing-head">
+      <LogoMark size={34} ariaLabel="Fleetify" />
+      {title}
+      <p className="landing-lead">Say what you want built. Fleet starts the agents, keeps them moving and asks you when it needs you.</p>
+    </div>
   );
 }
 
@@ -3575,30 +3408,9 @@ export function LandingHeadline({ composing = false }: { composing?: boolean }) 
  * Tasks, Plan. The four with shortcuts use the modifier hints that
  * Claude Code Desktop ships (⇧⌘P / ⇧⌘D / ⌃` / ⇧⌘F on macOS; the
  * Ctrl+Shift+… equivalents on Windows / Linux). */
-const PANEL_VIEWS: {
-  id: WorkspaceView;
-  label: string;
-  Icon: React.ComponentType<{ size: number; strokeWidth?: number }>;
-  /** Keyboard shortcut as platform-neutral tokens — rendered per-OS via
-   *  formatShortcut(). Order is modifier-then-key. */
-  shortcut?: string[];
-}[] = [
-  { id: "preview",  label: "Preview",  Icon: Play,             shortcut: ["Shift", "Mod", "P"] },
-  { id: "browser",  label: "Browser",  Icon: Globe,            shortcut: ["Shift", "Mod", "B"] },
-  { id: "diff",     label: "Diff",     Icon: GitCompareArrows, shortcut: ["Shift", "Mod", "D"] },
-  { id: "terminal", label: "Terminal", Icon: TerminalIcon,     shortcut: ["Ctrl", "`"] },
-  { id: "files",    label: "Files",    Icon: FolderOpen,       shortcut: ["Shift", "Mod", "F"] },
-  { id: "tasks",    label: "Tasks",    Icon: ListTodo },
-  { id: "memories", label: "Memories", Icon: Layers },
-  // Agent panel intentionally NOT listed — it's auto-spawned by
-  // sub-agent dispatch lifecycle events (subagent_start in ws-manager),
-  // not something the user opens manually. Adding a menu entry made
-  // it look like an idle workspace pane, which it isn't.
-];
-
 /** Exported for tests. */
 export function PanelViewMenu({
-  open, activeViews, onSelectView, onRemoveView, sessionId, withAgent,
+  open, activeViews, onSelectView, onRemoveView, sessionId, withAgent, onToggle,
 }: {
   open: boolean;
   /** the session whose workspace this picks for, when it is not the active one (an agent dived into on Fleet's map) */
@@ -3623,8 +3435,7 @@ export function PanelViewMenu({
   // the pane/global branch at the call site — the menu is the only consumer.
   const storeActiveId = useAppStore((s) => s.activeSessionId);
   const activeSessionId = sessionId ?? storeActiveId;
-  const staffSessionId  = useAppStore((s) => s.staffSessionId);
-  const views: typeof PANEL_VIEWS = withAgent ? [...PANEL_VIEWS, { id: "process", label: "Agent", Icon: Sparkles }] : PANEL_VIEWS;
+  const rows = usePanelRows(activeSessionId, withAgent);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -3652,117 +3463,46 @@ export function PanelViewMenu({
     setMenuOpen(false);
   }, [activeViews, onSelectView, onRemoveView]);
 
+  // the panel button opens and closes the panel itself (an empty panel lists its views, panel-views.tsx);
+  // the chevron beside it, or a right-click, picks a view from the menu
+  const openMenu = (el: HTMLElement) => {
+    const r = (wrapRef.current ?? el).getBoundingClientRect();
+    setAt({ top: r.bottom + 6, right: window.innerWidth - r.right });
+    setMenuOpen(v => !v);
+  };
+  const togglePanel = () => {
+    onToggle?.();
+  };
   return (
-    <div ref={wrapRef} style={{ position: "relative", display: "flex" }}>
+    <div ref={wrapRef} className="chat-head-split">
       <button
-        onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAt({ top: r.bottom + 5, right: window.innerWidth - r.right }); setMenuOpen(v => !v); }}
-        onContextMenu={(e) => { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setAt({ top: r.bottom + 5, right: window.innerWidth - r.right }); setMenuOpen(v => !v); }}
+        type="button"
+        onClick={togglePanel}
+        onContextMenu={(e) => { e.preventDefault(); openMenu(e.currentTarget); }}
+        title={open ? "Hide panel" : "Show panel"}
+        aria-pressed={open}
+        className={`chat-head-btn${open ? " is-on" : ""}`}
+      >
+        <PanelRight size={16} strokeWidth={1.75} />
+      </button>
+      <button
+        type="button"
+        onClick={(e) => openMenu(e.currentTarget)}
         title="Open panel section"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        style={{
-          width: 22, height: 22, borderRadius: 5,
-          display: "flex", alignItems: "center", justifyContent: "center",
-          background: menuOpen ? "var(--c-brd)" : "none",
-          border: "none", outline: "none",
-          color: menuOpen ? "var(--c-med)" : "var(--c-dim)", cursor: "pointer",
-          transition: "background 0.1s, color 0.1s",
-        }}
-        onMouseEnter={(e) => { e.currentTarget.style.background = "var(--c-brd)"; e.currentTarget.style.color = "var(--c-med)"; }}
-        onMouseLeave={(e) => {
-          if (!menuOpen) { e.currentTarget.style.background = "none"; e.currentTarget.style.color = "var(--c-dim)"; }
-        }}
+        className={`chat-head-btn chat-head-btn--chev${menuOpen ? " is-on" : ""}`}
       >
-        <PanelRight size={14} />
+        <ChevronDown size={13} strokeWidth={2} />
       </button>
 
       {menuOpen && at && createPortal(
-        <div
-          ref={menuRef}
-          role="menu"
-          style={{
-            position: "fixed", top: at.top, right: at.right,
-            minWidth: 198, zIndex: 1000,
-            background: "var(--popover)",
-            border: "1px solid var(--c-brd2)",
-            borderRadius: 10,
-            padding: 4,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.10), 0 0 0 0.5px rgba(0,0,0,0.06)",
-            fontFamily: "inherit",
-            animation: "fleetMenuIn 0.12s cubic-bezier(0.4, 0, 0.2, 1)",
-          }}
-        >
-          {views.filter(v => isViewSelectable(v.id, activeSessionId, staffSessionId))
-            .map(({ id, label, Icon, shortcut }) => {
-            const active = open && activeViews.includes(id);
-            return (
-              <button
-                key={id}
-                role="menuitemcheckbox"
-                aria-checked={active}
-                onClick={() => toggle(id)}
-                onMouseDown={(e) => e.preventDefault()}
-                style={{
-                  display: "flex", alignItems: "center", gap: 8,
-                  width: "100%", padding: "5px 8px",
-                  background: "transparent",
-                  border: "none", outline: "none", borderRadius: 6,
-                  color: "var(--c-med)",
-                  cursor: "pointer", textAlign: "left",
-                  fontSize: 12, fontWeight: 500, letterSpacing: "-0.005em",
-                  fontFamily: "inherit", lineHeight: 1.3,
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.background = "var(--c-srf)";
-                  (e.currentTarget as HTMLElement).style.color = "var(--c-high)";
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.background = "transparent";
-                  (e.currentTarget as HTMLElement).style.color = "var(--c-med)";
-                }}
-              >
-                <span style={{
-                  width: 13, height: 13,
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  color: active ? "var(--c-high)" : "var(--c-ghost)",
-                  flexShrink: 0,
-                }}>
-                  <Icon size={12} strokeWidth={1.7} />
-                </span>
-                <span style={{ flex: 1, minWidth: 0 }}>{label}</span>
-                <span style={{
-                  width: 10, marginRight: shortcut ? 6 : 0,
-                  display: "inline-flex", alignItems: "center", justifyContent: "center",
-                  color: active ? "var(--c-med)" : "transparent",
-                  flexShrink: 0,
-                }}>
-                  <Check size={10} strokeWidth={2.5} />
-                </span>
-                {shortcut && (
-                  <span style={{
-                    display: "inline-flex", alignItems: "center", gap: 0,
-                    color: "var(--c-ghost)",
-                    fontSize: 11,
-                    fontFamily: "inherit",
-                    flexShrink: 0,
-                    fontVariantNumeric: "tabular-nums",
-                  }}>
-                    {formatShortcut(shortcut)}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <div ref={menuRef} role="menu" className="ctx-menu chat-panel-menu" style={{ top: at.top, right: at.right }}>
+          {rows.map(r => <PanelRow key={r.id} view={r} note={r.note} active={open && activeViews.includes(r.id)} onPick={() => toggle(r.id)} />)}
         </div>,
         document.body,
       )}
 
-      <style>{`
-        @keyframes fleetMenuIn {
-          from { opacity: 0; transform: translateY(-4px) scale(0.98); }
-          to   { opacity: 1; transform: translateY(0) scale(1); }
-        }
-      `}</style>
     </div>
   );
 }

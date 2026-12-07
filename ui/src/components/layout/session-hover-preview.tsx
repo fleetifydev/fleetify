@@ -10,12 +10,14 @@ interface Props {
   open: boolean;
   popupProps: { onMouseEnter: () => void; onMouseLeave: () => void };
   onClose: () => void;
+  /** what the session has cost, formatted, when known */
+  cost?: string | null;
 }
 
 /** Floating hover preview anchored to the right of a session row.
  *  Timing is owned by useHoverIntent (the `open`/`popupProps`/`onClose` props);
  *  base-ui PreviewCard parts give focus-safe hover-card positioning. */
-export function SessionHoverPreview({ session, anchor, open, popupProps, onClose }: Props) {
+export function SessionHoverPreview({ session, anchor, open, popupProps, onClose, cost }: Props) {
   const gitContext = useSessionGitContext(session.worktree_path ?? session.project_path, open);
 
   return (
@@ -25,7 +27,7 @@ export function SessionHoverPreview({ session, anchor, open, popupProps, onClose
           anchor={anchor}
           side="right"
           align="start"
-          sideOffset={8}
+          sideOffset={10}
           collisionAvoidance={{ side: "flip", align: "shift" }}
           style={{ zIndex: 60 }}
         >
@@ -34,7 +36,7 @@ export function SessionHoverPreview({ session, anchor, open, popupProps, onClose
             onMouseLeave={popupProps.onMouseLeave}
             style={{ outline: "none" }}
           >
-            <SessionPreviewCard session={session} gitContext={gitContext} />
+            <SessionPreviewCard session={session} gitContext={gitContext} cost={cost} />
           </PreviewCard.Popup>
         </PreviewCard.Positioner>
       </PreviewCard.Portal>

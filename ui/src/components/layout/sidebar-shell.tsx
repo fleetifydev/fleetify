@@ -8,29 +8,35 @@ export const SIDEBAR_DEFAULT_WIDTH = 224;
 /** Shared nav row — icon + label, optional active/badge/count. Moved here
  *  from sidebar.tsx so Fleet, Settings, and Library share one definition. */
 export function SideRow({
-  icon, label, onClick, badge, active, count, tourKey,
+  icon, label, onClick, badge, active, count, tourKey, hint,
 }: {
   icon?: ReactNode; label: string; onClick?: () => void;
   badge?: string; active?: boolean; count?: number; tourKey?: string;
+  /** A shortcut shown quietly at the row's end (Search: ⌘K). */
+  hint?: string;
 }) {
-  const baseBg = active ? "var(--c-srf2)" : "transparent";
+  // The sign-in pages' look: a neutral grey wash for the chosen row (never a colour), 32px rows.
+  const baseBg = active ? "rgba(var(--fg-rgb),0.085)" : "transparent";
   const baseColor = active ? "var(--c-high)" : "var(--c-med)";
   const iconColor = active ? "var(--c-high)" : "var(--c-dim)";
   return (
     <button onClick={onClick} data-tour={tourKey} style={{
-      display: "flex", alignItems: "center", gap: 10, width: "100%",
-      padding: "6px 10px", border: "none", cursor: "pointer",
-      textAlign: "left", fontSize: 13, fontWeight: active ? 600 : 400,
-      borderRadius: 7, background: baseBg,
+      display: "flex", alignItems: "center", gap: 11, width: "100%",
+      height: 32, padding: "0 10px", border: "none", cursor: "pointer",
+      textAlign: "left", fontSize: 13.5, fontWeight: active ? 500 : 400, letterSpacing: "-0.006em",
+      borderRadius: 8, background: baseBg,
       color: baseColor, transition: "none",
     }}
-      onMouseEnter={e => { if (!active) { e.currentTarget.style.background = "var(--c-srf)"; e.currentTarget.style.color = "var(--c-high)"; } }}
+      onMouseEnter={e => { if (!active) { e.currentTarget.style.background = "rgba(var(--fg-rgb),0.05)"; e.currentTarget.style.color = "var(--c-high)"; } }}
       onMouseLeave={e => { if (!active) { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--c-med)"; } }}
     >
       {icon != null && <span style={{ flexShrink: 0, display: "flex", color: iconColor, transition: "none" }}>{icon}</span>}
       <span style={{ flex: 1 }}>{label}</span>
       {count != null && count > 0 && (
-        <span style={{ fontSize: 10.5, color: active ? "var(--c-low)" : "var(--c-ghost)", fontVariantNumeric: "tabular-nums", lineHeight: 1, flexShrink: 0 }}>{count}</span>
+        <span style={{ fontSize: 11, color: active ? "var(--c-dim)" : "var(--c-ghost)", fontVariantNumeric: "tabular-nums", lineHeight: 1, flexShrink: 0 }}>{count}</span>
+      )}
+      {hint && (
+        <span style={{ fontSize: 11.5, color: "var(--c-ghost)", letterSpacing: "0.02em", flexShrink: 0 }}>{hint}</span>
       )}
       {badge && (
         <span style={{ fontSize: 9.5, color: "var(--c-low)", background: "var(--c-srf2)", padding: "1px 6px", borderRadius: 3, fontWeight: 500, letterSpacing: 0.2 }}>{badge}</span>
@@ -42,6 +48,10 @@ export function SideRow({
 interface SidebarShellProps {
   caption?: { icon: ReactNode; label: string };
   topBar?: ReactNode;
+  /** The top bar fills the row from the traffic lights on (Fleet's back / forward
+   *  and Map / Chat switch) instead of sitting at the right edge. The row stays a
+   *  drag region: the caller marks its own controls no-drag. */
+  topBarFill?: boolean;
   /** Fixed (non-scrolling) content rendered after the caption and before the
    *  scroll area. Fleet's search overlay lives here so it stays pinned while
    *  the session list scrolls. */
@@ -67,7 +77,7 @@ interface SidebarShellProps {
  *  just the <nav> (Fleet, whose card lives in app-shell); `chrome={true}`
  *  draws the card (Settings/Library). */
 export function SidebarShell({
-  caption, topBar, aboveScroll, children, footer,
+  caption, topBar, topBarFill = false, aboveScroll, children, footer,
   width = SIDEBAR_DEFAULT_WIDTH, chrome = true, navTour, scroll = true,
 }: SidebarShellProps) {
   const inApp = usesInAppTitleBar();
@@ -80,25 +90,20 @@ export function SidebarShell({
       {!inApp && (
         <div className="drag-region" style={{
           height: 44, flexShrink: 0, display: "flex", alignItems: "center",
-          padding: "0 10px 0 78px",
+          // Fleet's sidebar runs to the window's edge: the lights sit 22pt in
+          // from its top and left, so its row starts clear of them and stays on
+          // their centre line. Settings / Library draw an inset card (8pt down).
+          padding: chrome ? "0 10px 0 78px" : "0 12px 0 80px",
         }}>
-          <div style={{ flex: 1 }} />
+          {!topBarFill && <div style={{ flex: 1 }} />}
           {topBar && (
-            <div className="no-drag" style={{ display: "flex", gap: 1, marginTop: -8 }}>
+            <div className={topBarFill ? undefined : "no-drag"} style={{ display: "flex", alignItems: "center", gap: 1, marginTop: chrome ? -16 : 0, flex: topBarFill ? 1 : undefined, minWidth: 0 }}>
               {topBar}
             </div>
           )}
         </div>
       )}
-      {caption && (
-        <div style={{
-          display: "flex", alignItems: "center", gap: 8, padding: "0 12px 12px",
-          color: "var(--c-dim)", fontSize: 11.5, fontWeight: 600,
-          letterSpacing: "0.08em", textTransform: "uppercase",
-        }}>
-          {caption.icon}<span>{caption.label}</span>
-        </div>
-      )}
+      {caption && <div className="side-title">{caption.label}</div>}
       {aboveScroll && <div style={{ flexShrink: 0 }}>{aboveScroll}</div>}
       {scroll ? (
         <div className="scroll-subtle" style={{ flex: 1, overflowY: "auto", minHeight: 0, padding: "0 6px" }}>

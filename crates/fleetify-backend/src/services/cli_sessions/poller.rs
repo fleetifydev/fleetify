@@ -56,14 +56,86 @@ const MIN_POLL_MS: u64 = 2000;
 /// How often the import loop looks at the transcripts.
 const IMPORT_INTERVAL_MS: u64 = 1000;
 
-/// What `app_flags` holds for the switch. With nothing stored it is on, and
-/// only a stored `0` turns it off.
-async fn read_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
-    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM app_flags WHERE key = ?")
+/// What `app_flags` holds for the switch while the user has not been asked
+/// yet: a new install, until they answer the question on the Fleet page.
+/// The switch counts as off, so nothing from the terminals shows up first.
+pub const ASK: &str = "ask";
+
+/// What `app_flags` holds for the switch, as stored.
+async fn read_stored(pool: &SqlitePool) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT value FROM app_flags WHERE key = ?")
         .bind(FLAG_KEY)
         .fetch_optional(pool)
-        .await?;
-    Ok(stored.as_deref() != Some("0"))
+        .await
+}
+
+/// What `app_flags` holds for the switch. With nothing stored it is on; a
+/// stored `0` turns it off, and so does [`ASK`] until the user answers.
+async fn read_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
+    let stored = read_stored(pool).await?;
+    Ok(!matches!(stored.as_deref(), Some("0") | Some(ASK)))
+}
+
+/// Whether the user is still to be asked if Fleet should show the sessions
+/// open in their terminals ([`ASK`]). False when it can't be read: nothing
+/// is asked then.
+pub async fn asking(pool: &SqlitePool) -> bool {
+    matches!(read_stored(pool).await, Ok(Some(v)) if v == ASK)
+}
+
+/// On a new install, store [`ASK`], so that the sessions a new user already
+/// has open in their terminals don't fill Fleet before they said they want
+/// them there. A new install is one with nothing stored for the switch and
+/// no session at all. An install that has sessions keeps the switch as it
+/// was: on, unless the user turned it off.
+async fn ask_on_new_install(pool: &SqlitePool) {
+    let seeded = sqlx::query(
+        "INSERT INTO app_flags (key, value) SELECT ?, ? \
+         WHERE NOT EXISTS (SELECT 1 FROM app_flags WHERE key = ?) \
+         AND NOT EXISTS (SELECT 1 FROM sessions)",
+    )
+    .bind(FLAG_KEY)
+    .bind(ASK)
+    .bind(FLAG_KEY)
+    .execute(pool)
+    .await;
+    match seeded {
+        Ok(done) if done.rows_affected() > 0 => {
+            tracing::info!("new install: terminal sessions wait until the user is asked");
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!("could not mark a new install for the terminal sessions question: {e}")
+        }
+    }
+}
+
+/// How many sessions are open in the user's terminals that Fleetify has no
+/// row for, for the question on the Fleet page. `None` when no listing
+/// could be read. Starts a `claude` process per account.
+pub async fn open_outside(pool: &SqlitePool) -> Option<usize> {
+    let listings = claude::list_live(pool).await;
+    let mut seen = false;
+    let mut open = 0;
+    for listing in &listings {
+        let Ok(sessions) = &listing.sessions else {
+            continue;
+        };
+        seen = true;
+        for live in sessions {
+            let known: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM sessions WHERE claude_session_id = ? LIMIT 1")
+                    .bind(&live.upstream_id)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten();
+            if known.is_none() {
+                open += 1;
+            }
+        }
+    }
+    seen.then_some(open)
 }
 
 /// Whether "Show sessions from terminals" is on. It is until the user turns
@@ -121,6 +193,7 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
     let listing_pool = pool.clone();
     tokio::spawn(async move {
         let pool = listing_pool;
+        ask_on_new_install(&pool).await;
         let health = ListingHealth::default();
         let failures = reconcile::Failures::default();
         listing_loop(

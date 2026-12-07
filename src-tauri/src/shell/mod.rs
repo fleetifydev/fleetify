@@ -28,6 +28,7 @@ pub mod routers_link;
 pub mod routing_setup;
 pub mod startup_window;
 pub mod telemetry;
+pub mod traffic_lights;
 pub mod tray;
 pub mod ui_files;
 pub mod updater;
