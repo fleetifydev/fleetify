@@ -83,7 +83,7 @@ flowchart TB
   gpui --> host & vm & tokens
   host --> backend & desktop & client & vm
   vm --> client & content & tokens
-  desktop --> fcore
+  desktop --> backend & fcore
   backend --> runtime & agents & fcore
   legacy --> backend
   legacy -. "M1" .-> desktop
@@ -173,8 +173,8 @@ for approval: M1 is the first change that touches the legacy app.
 | # | Branch · PR prefix | What | Touches | Accepted when |
 |---|---|---|---|---|
 | M0 | `docs/native-architecture` · `docs:` | 13 ADRs, the inventory, the crate graph | `docs/native/**` only | The documents are in the PR; no code changes |
-| M1 | `refactor/desktop-crate` · `refactor:` | Move the Tauri-independent shell modules into `crates/fleetify-desktop`; `src-tauri` uses the crate and its commands become thin wrappers | root `Cargo.toml` (member), `crates/fleetify-desktop/**`, `src-tauri/Cargo.toml`, `src-tauri/src/shell/**` (moved modules become re-exports or wrappers) | `cargo fmt`, clippy and `cargo check` clean; existing tests pass unchanged; all 143 commands still registered; `npm run dev:tauri:wt` behaves the same |
-| M2 | `refactor/host-client` · `refactor:` | `crates/fleetify-host` boots the backend without a UI (`ServeOptions`, routing setup, `api_token`); `crates/fleetify-client` types the protocol over a `Transport` trait | the two new crates; optionally `src-tauri/src/lib.rs` (moving `setup()`'s backend start onto the host; behaviour unchanged) | `crates/fleetify-host/examples/headless.rs` boots the core, lists sessions and prints a session's live events |
+| M1 | `refactor/desktop-crate` · `refactor:` | Move the Tauri-independent shell modules into `crates/fleetify-desktop`, including the logic ten command files hold today (about 3.3k lines in `shell/ipc/`); `src-tauri` uses the crate and its commands become thin wrappers. First cut the seams the inventory lists (an event sink for Tauri events, a paths value for `app_data_dir`, host-owned state, the host's runtime) | root `Cargo.toml` (member), `crates/fleetify-desktop/**`, `src-tauri/Cargo.toml`, `src-tauri/src/shell/**` (moved modules become re-exports or wrappers) | `cargo fmt`, clippy and `cargo check` clean; existing tests pass unchanged; all 143 commands still registered; `npm run dev:tauri:wt` behaves the same |
+| M2 | `refactor/host-client` · `refactor:` | `crates/fleetify-host` boots the backend without a UI (`ServeOptions`, routing setup, `api_token`); `crates/fleetify-client` types the protocol over a `Transport` trait, starting with the session lifecycle calls (list, messages, subscribe with resume, send, interrupt and stop) | the two new crates; optionally `src-tauri/src/lib.rs` (moving `setup()`'s backend start onto the host; behaviour unchanged) | `crates/fleetify-host/examples/headless.rs` boots the core, lists sessions and prints a session's live events |
 | M3 | `refactor/viewmodel-content` · `refactor:` | The observable model pattern (State, Snapshot, Change, Command) and the first view models: `SessionListVm`, `ChatTranscriptVm` (today's `ui/src/services/ws/` and `chat-store` accumulation), `FleetMapVm` (`roots-layout.ts`, `camera-policy.ts`, `camera-flight.ts`); `fleet-text.ts`; markdown → AST | `crates/fleetify-viewmodel/**`, `crates/fleetify-content/**`, parity fixtures | Parity tests against the TypeScript for every ported pure module |
 | M4 | `build/design-tokens` · `build:` | Token sources, Rust and Swift generators, a CI check that the outputs are current | `crates/fleetify-tokens/**`, the generated Swift file under `apps/macos/`, CI | The check fails on a stale output and passes on a fresh one |
 | M5 | `build/macos-skeleton` · `build:` | UniFFI bindings, the Swift package, `apps/macos` with XcodeGen; a placeholder window with live session titles from `SessionListVm`; sidecars inside the `.app` | `crates/fleetify-ffi/**`, the entry crate, `scripts/native/**`, `apps/macos/**` | The app boots the core and lists live sessions; the sidecars are in the bundle |
@@ -208,19 +208,53 @@ the next step.
 7. **Wire types twice** (backend and client) until a shared protocol crate
    exists; the phase's test rule doesn't allow new contract tests, so drift is
    caught by the headless example and the parity tests only.
-8. **Tests that walk `src-tauri/src`.** Two tests in `src-tauri/src/shell/mod.rs`
-   (`no_local_token_server`, `no_lookup_needs_a_window_with_a_single_webview`)
-   scan the shell's source tree. Code moved to `fleetify-desktop` leaves their
-   scope, and the rules forbid changing them; M1 reports the gap and asks.
-9. **Parity tests need the TypeScript to run.** M3 needs a way to produce
-   fixtures from the TypeScript modules (a script that runs them under Node)
-   that the Rust tests read.
-10. **Builds that compose these crates elsewhere** must repeat the root's
+8. **Tests pinned to today's layout.** Some tests read source files by path
+   or walk `src-tauri/src`: the ten tests in `src-tauri/src/lib.rs` (they read
+   its source, `Cargo.lock` or `tauri.conf.json`), two in
+   `shell/backend_ready.rs`, the `pty.rs` test that includes `ipc/github.rs`,
+   the two walks in `shell/mod.rs` (`no_local_token_server`,
+   `no_lookup_needs_a_window_with_a_single_webview`), walks in
+   `shell/lifecycle.rs`, and the config and lockfile tests in
+   `shell/updater.rs`. Moving code breaks or narrows them, and the rules forbid
+   changing tests without approval: M1 and M2 list each affected test and stop
+   for a decision before touching it.
+9. **Test baseline.** CI's test step is advisory (`continue-on-error`), and at
+   least one test can't pass at this commit as written
+   (`updater::tests::the_updater_asks_fleetify_dev_then_github` expects two
+   endpoints, and `tauri.conf.json` lists none). M1 records the full test
+   baseline before it moves anything, so "the existing tests pass unchanged"
+   is measured against it.
+10. **One runtime.** Everything in `setup()` spawns on Tauri's runtime today. If
+    the legacy app moves onto `fleetify-host`, the two must share one tokio
+    runtime (M2).
+11. **Parity tests need the TypeScript to run, and the core of the chat has no
+    tests today.** M3 needs a way to produce fixtures from the TypeScript
+    modules (a script that runs them under Node) that the Rust tests read. The
+    WebSocket client's sequence tracking, attach decisions, reconnect, command
+    expiry and the chat store's accumulation core have no direct tests, so
+    their parity comes from recorded frame scripts run through both
+    implementations, which needs an injectable clock and id source on both
+    sides. Parity also has to pin details that differ between JavaScript and
+    Rust: ICU collation behind `localeCompare`, JavaScript regex semantics,
+    `Map` insertion order, and floating-point tolerances
+    ([INVENTORY.md](INVENTORY.md#3-renderer-logic-uisrc)).
+12. **Protocol rough edges.** The client will meet them first: the status
+    stream's named SSE events are never read by the renderer (statuses come
+    from a 5-second poll), `send.images` is dropped by the backend, two
+    WebSocket commands have no caller and one does nothing, markers travel
+    inside `send.message`, most non-session routes return untyped JSON, and
+    message paging by timestamp may skip rows that share a boundary timestamp
+    (inferred from the SQL, not reproduced). M2 models what exists, flags the
+    rest, and changes no API meaning ([INVENTORY.md](INVENTORY.md#4-the-protocol-the-renderer-uses)).
+13. **Builds that compose these crates elsewhere** must repeat the root's
     `[patch.crates-io]`, profiles and lockfile changes; every milestone that
     touches them says so in its PR.
-11. **Counts in the planning brief.** The brief speaks of 145 Tauri commands;
-    `src-tauri/src/app_commands.rs` lists 143 at the commit this phase started
-    from. The inventory uses the real list.
+14. **Counts in the planning brief.** The brief speaks of 145 Tauri commands.
+    There are 143 (`src-tauri/src/app_commands.rs` and `generate_handler!`
+    agree, and no commit ever had 145); 145 is the number of preload API members
+    (14 on `window.fleetify`, 131 on `window.electronAPI`). 134 commands are
+    reachable through preload and 9 only from the Browser panel's view; 6 of the
+    143 have no caller in the renderer. The inventory uses the real lists.
 
 ## Open questions
 
@@ -229,6 +263,26 @@ the next step.
 - How the Linux Browser panel embeds ([ADR-0008](adr/0008-webview-strategy.md)).
 - Whether client/backend contract tests may be added later (risk 7).
 - Whether `src-tauri` moves onto `fleetify-host` in M2 or later.
+- Whether the host keeps pushing keys to the backend over loopback HTTP
+  (`/api/internal/*`, as the shell does today) or calls it directly.
+- Where the app version comes from once the code leaves `src-tauri` (four
+  call sites read `CARGO_PKG_VERSION` today).
+- Whether a macOS app signed differently from the Tauri build reads the
+  existing keychain items without a prompt ([ADR-0011](adr/0011-identity-and-secrets.md)).
+- Whether file I/O is allowed in `fleetify-viewmodel` (the window size and the
+  close policy would need it), or stays in desktop services.
+- Where the UI state the renderer keeps in `localStorage` (about 15 modules:
+  routines, Fleet modes, theme and look, sidebar order, voice preferences…)
+  lives natively, and whether existing values migrate.
+- Whether routines keep a scheduler in the UI layer (the renderer runs one
+  today) or move to the backend first.
+- Whether the backend's pure helpers that the renderer mirrors in TypeScript
+  (URL policy, directive neutralising, terminal-session rules, branch names)
+  move into a shared crate the view models can link, instead of being ported.
+- The parity standard for sorting (ICU or byte order) and for highlighting
+  (tokens and colours rather than HTML).
+- Whether the native apps need the Fleet "looks", the demo fleet and Studio
+  (flagged off today).
 - When the legacy app stops getting features, and when it is retired.
 
 ## Out of scope
