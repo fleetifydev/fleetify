@@ -174,14 +174,21 @@ async fn known_entry(id: &'static str) -> Option<CachedModels> {
 /// agent's lock, so a request that goes away mid-probe can't cut it off
 /// before it cleans up after itself, and what it finds is still kept.
 async fn probe_agent(id: &'static str, cwd: &str) -> CachedModels {
-    let asked_at = Instant::now();
-    let probing = probe_lock(id).lock_owned().await;
-    // A probe that finished while this one waited for the lock answers it.
-    if let Some(entry) = agent_models_cache().read().await.get(id) {
-        if entry.checked_at.is_some_and(|at| at >= asked_at) {
-            return entry.clone();
+    let lock = probe_lock(id);
+    let probing = match lock.clone().try_lock_owned() {
+        Ok(free) => free,
+        Err(_) => {
+            // A probe of it is running: what it finds answers this caller
+            // too, once it has kept it. Probe only if it kept nothing.
+            let done = lock.lock_owned().await;
+            if let Some(entry) = agent_models_cache().read().await.get(id) {
+                if entry.checked_at.is_some() {
+                    return entry.clone();
+                }
+            }
+            done
         }
-    }
+    };
     let cwd = cwd.to_string();
     let probe = tokio::spawn(async move {
         let _probing = probing;
