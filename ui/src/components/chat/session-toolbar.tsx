@@ -29,8 +29,9 @@ import { claimEscape } from "@/hooks/use-escape-to-stop";
 import {
   FolderOpen, Monitor, History, Plus, Check, ChevronDown,
   GitBranch, Search as SearchIcon,
-  Github, Server, Box,
+  Server, Box,
 } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 import { updateSession as apiUpdateSession, cloneRepository, fetchClaudeSessions, fetchClaudeHistory, listRemoteBranches, dockerContainers, type ClaudeSession } from "@/lib/api";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { extractOwnerRepo } from "@/lib/git-url";

@@ -29,10 +29,10 @@ import {
   KeyRound,
   Loader2,
   X,
-  Github,
   ExternalLink,
   Terminal,
 } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { apiScanProviders, checkPythonRuntime, type CliScanBucket, type ProviderScan, type AuthUser } from "@/lib/api";
