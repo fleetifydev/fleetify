@@ -153,11 +153,12 @@ const CLI_MODELS: Record<string, PickerModel[]> = {
   // the picker usable. The ids are the EXACT modelIds the ACP session reports
   // (OpenCode's `opencode/*` zen free models) so a pick made before cold
   // start still matches + applies via set_config_option.
+  // OpenCode 2.4's free models, as `opencode models` lists them signed out.
   opencode: [
-    { id: "opencode/big-pickle",             label: "Big Pickle",        effort: EFFORT_NONE, supports_effort: false },
-    { id: "opencode/deepseek-v4-flash-free", label: "DeepSeek V4 Flash", effort: EFFORT_NONE, supports_effort: false },
-    { id: "opencode/mimo-v2.5-free",         label: "MiMo V2.5",         effort: EFFORT_NONE, supports_effort: false },
-    { id: "opencode/nemotron-3-super-free",  label: "Nemotron 3 Super",  effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/big-pickle",                 label: "Big Pickle",            effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/deepseek-v4.1-flash-free",   label: "DeepSeek V4.1 Flash",   effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/mimo-v2.6-flash-free",       label: "MiMo V2.6 Flash",       effort: EFFORT_NONE, supports_effort: false },
+    { id: "opencode/nemotron-3.5-super-vl-free", label: "Nemotron 3.5 Super VL", effort: EFFORT_NONE, supports_effort: false },
   ],
   // Grok Build — xAI's ACP agent. Reuses the curated GROK_MODELS lineup the
   // backend ships (shared with the Grok HTTP provider) so the rail isn't empty

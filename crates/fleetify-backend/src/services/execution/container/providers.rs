@@ -195,8 +195,13 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // `plugins::providers::provider_home` returns. The config home
             // carries settings but no credentials, which fails in the
             // confusing "logged out despite the copy" way.
+            // OpenCode 2 imports that file into the container's fresh
+            // database on its first run. A sign-in made on the host with
+            // OpenCode 2 lives in the host's database instead, beside every
+            // session's history, so it stays on the host: provider keys reach
+            // the container through `auth_env`.
             credential_files: OPENCODE_FILES,
-            install_sh: Some("npm install -g opencode-ai"),
+            install_sh: Some("npm install -g @opencode/cli"),
             support: ContainerSupport::Supported,
         },
         "github-copilot" => &ProviderContainerSpec {

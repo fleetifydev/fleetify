@@ -153,12 +153,21 @@ pub(super) fn modified_after(path: &Path, t: SystemTime) -> bool {
         .is_ok_and(|modified| modified > t)
 }
 
-/// The files a sign-in writes: those the indicators read.
+/// The files a sign-in writes: those the indicators read, plus the database
+/// OpenCode 2 keeps its credentials in, which a sign-in writes through its
+/// write-ahead log first.
 pub(super) fn sign_in_files(ctx: &AuthCtx, spec: &ProviderSpec) -> Vec<PathBuf> {
-    spec.auth_indicators
+    let mut files: Vec<PathBuf> = spec
+        .auth_indicators
         .iter()
         .filter_map(|ind| indicator_file(ctx, ind))
-        .collect()
+        .collect();
+    if spec.id == "opencode" {
+        let data = ctx.config_dir("XDG_DATA_HOME", "opencode", ".local/share/opencode");
+        files.push(data.join("opencode.db"));
+        files.push(data.join("opencode.db-wal"));
+    }
+    files
 }
 
 /// The file an indicator reads, if it reads one.

@@ -154,7 +154,7 @@ format is per-provider:
 |---|---|
 | `claude-code` | `~/.claude/agents/<slug>.md` |
 | `codex-cli` | `~/.codex/agents/<slug>.toml` — converted to TOML (`name` / `description` / `developer_instructions`) |
-| `opencode` | `~/.config/opencode/agents/<slug>.md` |
+| `opencode` | `~/.config/opencode/agents/<slug>.md`, with `mode: subagent` added when the file names no mode (OpenCode 2 makes an agent without one a primary agent) |
 | `github-copilot` | `~/.copilot/agents/<slug>.agent.md` (Copilot's compound extension) |
 | `antigravity-cli` (Antigravity) | `~/.gemini/antigravity-cli/agents/<slug>.md` |
 

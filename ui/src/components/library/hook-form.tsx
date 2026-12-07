@@ -5,7 +5,7 @@
  *   • Command — trigger + matcher + command (+ optional handler file), written
  *     as the provider's native hook config. The trigger list is that provider's
  *     own native event set (no cross-provider intersection).
- *   • Plugin  — OpenCode: attach a .ts plugin, copied to
+ *   • Plugin  — OpenCode: attach an OpenCode 2 plugin (.ts), copied to
  *     ~/.config/opencode/plugin/<slug>.ts.
  *   • Gateway — Hermes: attach handler.py + pick events →
  *     ~/.hermes/hooks/<slug>/{HOOK.yaml,handler.py}.
@@ -302,7 +302,7 @@ export function HookForm({ editing, onClose }: { editing?: LibraryItem; onClose:
         )}
 
         {mode === "plugin" && (
-          <Field label="Plugin file" hint="required · the .ts plugin copied to ~/.config/opencode/plugin/">
+          <Field label="Plugin file" hint="required · an OpenCode 2 plugin (.ts), copied to ~/.config/opencode/plugin/">
             <HandlerPicker handler={handler} onPick={() => fileRef.current?.click()} onClear={() => setHandler(null)} />
           </Field>
         )}

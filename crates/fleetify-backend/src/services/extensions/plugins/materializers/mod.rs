@@ -112,7 +112,17 @@ fn materialize_with(
     // ── Sub-agents ── (markdown agent file per agent)
     if let Some((dst, ext)) = providers::agents_dir(provider) {
         if let Some(src) = component_source(install_path, provider, "agents") {
+            let first = r.paths.len();
             materialize_flat(plugin_name, &src, &dst, ext, write, &mut r)?;
+            // Agents written for another agent are sub-agents, which OpenCode
+            // 2 takes for primary agents unless they say otherwise. An
+            // OpenCode plugin's own agents say what they are.
+            let own = plain_dir(install_path, &[".opencode", "agents"]);
+            if provider == "opencode" && write == Write::Files && own.as_deref() != Some(&*src) {
+                for p in &r.paths[first..] {
+                    let _ = ensure_opencode_subagent(Path::new(p));
+                }
+            }
         }
     }
 

@@ -63,7 +63,7 @@ for the next start:
 
 | id | How |
 |---|---|
-| `opencode` | runs `opencode models` (one id per line) |
+| `opencode` | runs `opencode models --standalone` (one id per line), so OpenCode 2 lists them from a private server instead of starting its background service; `opencode models` again if OpenCode refuses the flag (OpenCode 1) |
 | `grok-build` | a short ACP probe (`bridges::grok_cli::list_models`) |
 | `github-copilot` | `bridges::github_copilot::list_models` |
 | `hermes-agent` | `bridges::hermes::list_provider_models` (every authenticated provider, ids `provider:model`) → falls back to a `session/new` probe (current provider only) |

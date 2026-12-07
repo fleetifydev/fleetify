@@ -160,7 +160,7 @@ inline.
 | Codex CLI | `codex` | `OPENAI_API_KEY` | Forced to the `danger-full-access` sandbox tier — see below |
 | Kimi Code | `kimi` | `MOONSHOT_API_KEY` | |
 | Grok Build | `grok` | `XAI_API_KEY` | `GROK_API_KEY` is a non-standard name and is never emitted |
-| OpenCode | `opencode` | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Credentials live in `~/.local/share/opencode/auth.json` — the XDG **data** dir, not the config home |
+| OpenCode | `opencode` | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Credentials live in `~/.local/share/opencode/auth.json` — the XDG **data** dir, not the config home. That is OpenCode 1's file, which OpenCode 2 imports on its first run in the container; a sign-in made on the host with OpenCode 2 is kept in its database, beside every session's history, and stays on the host |
 | GitHub Copilot | `copilot` | `COPILOT_GITHUB_TOKEN`, else `GH_TOKEN` / `GITHUB_TOKEN` | Must be a user-scoped fine-grained PAT with the "Copilot Requests" permission. An Actions installation token (`ghs_…`) is refused with an explanation rather than forwarded |
 | Hermes | `hermes` | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Official image `nousresearch/hermes-agent`, state dir at `/opt/data` |
 | Antigravity CLI | — | — | **Not supported yet** |
