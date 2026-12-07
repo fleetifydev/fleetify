@@ -12,6 +12,9 @@ export function renderToolDetail(
   output?: string,
   isError?: boolean,
   done?: boolean,
+  /** The session whose chat shows the call: a path opens only for one that
+   *  has files. */
+  sessionId?: string | null,
 ) {
   // isError is surfaced via the row's "failed" badge; the body stays neutral,
   // except that a failed read gets no preview of the file.
@@ -81,7 +84,7 @@ export function renderToolDetail(
     const fullPath = String(input.file_path);
     const pathHead = padBox(
       <span
-        onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fullPath); }}
+        onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fullPath, sessionId); }}
         style={{ fontSize: 12, fontFamily: "var(--font-mono)", cursor: "pointer" }}
         title={`Open ${fullPath} in the editor`}
         onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "underline"; }}

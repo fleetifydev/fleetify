@@ -11,6 +11,7 @@ import type { Components } from "react-markdown";
 import { Copy, Check } from "lucide-react";
 import { useState, useCallback, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
+import { usePaneSessionId } from "../pane-session-context";
 import { MarkdownLink } from "@/components/markdown-link";
 import { AskImage, markdownUrlTransform } from "@/components/marketplace/detail/markdown-image";
 import { stripShikiWrapper, useShikiHTML } from "./shiki-hooks";
@@ -328,6 +329,9 @@ function parseFileHref(href: string): { path: string; line?: number; col?: numbe
 
 function MarkdownBodyInner({ text }: { text: string }) {
   const openFile = useAppStore(s => s.openFile);
+  // The session whose chat shows the text: a file link opens only for one
+  // that has files.
+  const paneSid = usePaneSessionId();
   const activeSession = useAppStore(s => {
     const sid = s.activeSessionId;
     return sid ? s.sessions.find(x => x.id === sid) ?? null : null;
@@ -351,7 +355,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              openFile(resolved);
+              openFile(resolved, paneSid);
             }}
             title={tip}
             style={{
@@ -380,7 +384,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
         </MarkdownLink>
       );
     },
-  }), [openFile, projectRoot]);
+  }), [openFile, projectRoot, paneSid]);
 
   return (
     <div style={{ color: "var(--foreground)" }}>

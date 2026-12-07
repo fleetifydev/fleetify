@@ -71,6 +71,9 @@ export function DiffView({ fpath, oldText, newText }: {
   oldText: string;
   newText: string;
 }) {
+  // The session whose chat shows the diff: its path opens only for one
+  // that has files.
+  const paneSid = usePaneSessionId();
   const filename = fpath.split("/").pop() || fpath;
   const oldLines = oldText ? oldText.split("\n") : [];
   const newLines = newText ? newText.split("\n") : [];
@@ -102,7 +105,7 @@ export function DiffView({ fpath, oldText, newText }: {
         gap: 8,
       }}>
         <span
-          onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fpath); }}
+          onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fpath, paneSid); }}
           style={{
             overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
             flex: 1, minWidth: 0, cursor: "pointer",
