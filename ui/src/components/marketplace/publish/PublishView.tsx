@@ -470,7 +470,7 @@ git push -u origin main</pre>
               href="#"
               onClick={e => {
                 e.preventDefault();
-                openExternalUrl("https://github.com/fleetifydev/marketplace");
+                openExternalUrl("https://github.com/fleetifydev/plugins");
               }}
               style={{
                 color: "var(--c-high)",
@@ -479,7 +479,7 @@ git push -u origin main</pre>
                 borderBottom: "1px dotted var(--c-dim)",
               }}
             >
-              fleetifydev/marketplace <ExternalLink size={10} />
+              fleetifydev/plugins <ExternalLink size={10} />
             </a>.
           </li>
         </ol>

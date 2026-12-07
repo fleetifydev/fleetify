@@ -1,9 +1,9 @@
 /**
- * GitHub among the plugins. The app's GitHub sign-in (the Fleetify OAuth
- * link or the gh CLI; the choice is kept in localStorage) is also what the
- * GitHub plugin's server uses, so the backend is told which one the user
- * chose. Once GitHub is connected, in onboarding or later, the GitHub plugin
- * is added, once: a user who removes it afterwards keeps it removed.
+ * GitHub, the built-in plugin. Fleetify keeps the GitHub plugin installed
+ * (it is added at launch whenever it's missing), and its server uses the
+ * app's GitHub sign-in (the Fleetify OAuth link or the gh CLI; the choice is
+ * kept in localStorage), so the backend is told which one the user chose.
+ * Until GitHub is connected no agent session gets its server.
  */
 import { apiFetch } from "./api";
 import { listCatalog } from "./plugin-api";
@@ -11,8 +11,6 @@ import { usePluginStore } from "@/stores/plugin-store";
 
 const KEY_METHOD = "fleet:github-auth-method";
 const KEY_ENABLED = "fleet:settings:github-enabled";
-/** Kept across sign-outs (`PERSISTENT_KEYS`): plugins belong to the device. */
-export const KEY_GITHUB_PLUGIN_ADDED = "fleet:github-plugin-added";
 
 /** The GitHub sign-in in use: none while GitHub is paused (its switch). */
 function chosenMethod(): "oauth" | "cli" | null {
@@ -44,8 +42,8 @@ export function syncGithubMethod(): Promise<void> {
 
 let adding: Promise<void> | null = null;
 
-/** Add the GitHub plugin from the official marketplace the first time
- *  GitHub is connected. Retried on the next launch until it is added. */
+/** Install the GitHub plugin from the official catalog when it's missing.
+ *  Rejects when it can't (offline, not in the catalog yet). */
 export function ensureGithubPlugin(): Promise<void> {
   adding ??= addOnce().finally(() => {
     adding = null;
@@ -54,21 +52,9 @@ export function ensureGithubPlugin(): Promise<void> {
 }
 
 async function addOnce(): Promise<void> {
-  if (!chosenMethod()) return;
-  try {
-    if (localStorage.getItem(KEY_GITHUB_PLUGIN_ADDED) === "1") return;
-  } catch {
-    return;
-  }
-  const markAdded = () => {
-    try { localStorage.setItem(KEY_GITHUB_PLUGIN_ADDED, "1"); } catch { /* private mode */ }
-  };
   const store = usePluginStore.getState();
   await store.refreshInstalls();
-  if (usePluginStore.getState().installs.some((i) => i.plugin_name === "github")) {
-    markAdded();
-    return;
-  }
+  if (usePluginStore.getState().installs.some((i) => i.plugin_name === "github")) return;
   const catalog = await listCatalog({ q: "github" });
   // Only the version that signs in with the app's GitHub sign-in: an older
   // catalog's GitHub plugin asks for a token the user would have to paste.
@@ -78,7 +64,7 @@ async function addOnce(): Promise<void> {
       c.manifest.name === "github" &&
       (c.manifest.requires_secrets ?? []).length === 0,
   );
-  if (!entry) return;
+  if (!entry) throw new Error("GitHub isn't in the official plugin catalog yet.");
   await store.install({
     source_id: entry.source_id,
     plugin_path: entry.path,
@@ -86,11 +72,10 @@ async function addOnce(): Promise<void> {
     expected_version: entry.manifest.version,
     expected_declares: entry.manifest.declares,
   });
-  markAdded();
 }
 
-/** After the GitHub sign-in changes (or at launch): tell the backend, then
- *  add the GitHub plugin if it's the first connection. Best-effort. */
+/** At launch and after the GitHub sign-in changes: tell the backend, and
+ *  install the GitHub plugin if it's missing. Best-effort. */
 export function githubConnected(): void {
   void syncGithubMethod()
     .catch(() => {})

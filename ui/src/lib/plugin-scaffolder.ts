@@ -275,7 +275,7 @@ ${secretLines}
 ## Submit to Fleet Official
 
 Want this plugin in the curated Fleet Official catalog? Open a pull request
-against [\`fleetifydev/marketplace\`](https://github.com/fleetifydev/marketplace)
+against [\`fleetifydev/plugins\`](https://github.com/fleetifydev/plugins)
 with this folder added under the top-level path.
 
 ---

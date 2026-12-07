@@ -230,6 +230,7 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
             path: String::new(),
             manifest: Some(manifest),
             featured: false,
+            connector: false,
             source: None,
             homepage: None,
             description: None,

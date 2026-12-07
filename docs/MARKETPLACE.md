@@ -199,7 +199,7 @@ install, no add or remove scope controls and no per-scope uninstall.
 A marketplace is a repo with a root `marketplace.json` indexing plugin subdirs
 (each with its own `.fleetify-plugin/plugin.json`). `marketplace.json` inlines
 each plugin's manifest for fast listing. The official repo is
-`fleetifydev/marketplace`. Provider-id conventions:
+`fleetifydev/plugins`. Provider-id conventions:
 
 - **MCP plugins** (github, slack, postgres, …) → `providers` = the agents that
   mount MCP servers ([`MCP_INTEGRATION.md`](MCP_INTEGRATION.md) §4 lists how each

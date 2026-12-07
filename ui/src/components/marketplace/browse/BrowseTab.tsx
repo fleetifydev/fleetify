@@ -15,7 +15,7 @@ import { usePluginStore } from "@/stores/plugin-store";
 import type { CatalogPlugin, Provides } from "@/types/plugin";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import {
-  PROVIDES_ORDER, PROVIDES_LABEL_EN, manifestProvides,
+  PROVIDES_ORDER, PROVIDES_LABEL_EN, manifestProvides, isBuiltInPlugin,
 } from "@/types/plugin";
 import { HeroCard } from "./HeroCard";
 import { NarrowCard } from "./NarrowCard";
@@ -107,14 +107,29 @@ export function BrowseTab({ onOpenDetail, onQuickInstall }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Built-in integrations (GitHub) and connectors (Gmail, Notion, …) get
+  // their own sections first; the curated ones below leave them out.
+  const builtIns = useMemo(
+    () => catalog.filter(p => isBuiltInPlugin(p.manifest.name, p.source_is_official)),
+    [catalog],
+  );
+  const connectors = useMemo(
+    () => catalog.filter(p => p.connector && !builtIns.includes(p)),
+    [catalog, builtIns],
+  );
+  const rest = useMemo(
+    () => catalog.filter(p => !builtIns.includes(p) && !connectors.includes(p)),
+    [catalog, builtIns, connectors],
+  );
+
   const hero = useMemo(() => {
-    const featured = catalog.filter(p => p.featured);
-    return featured[0] ?? catalog[0] ?? null;
-  }, [catalog]);
+    const featured = rest.filter(p => p.featured);
+    return featured[0] ?? rest[0] ?? null;
+  }, [rest]);
 
   const editorsPicks = useMemo(() => {
-    return catalog.filter(p => p.featured && p !== hero).slice(0, 8);
-  }, [catalog, hero]);
+    return rest.filter(p => p.featured && p !== hero).slice(0, 8);
+  }, [rest, hero]);
 
   // Build with code: tag-driven thematic shelf. Excludes anything
   // already rendered above so the user doesn't see the same plugin
@@ -122,16 +137,16 @@ export function BrowseTab({ onOpenDetail, onQuickInstall }: Props) {
   const buildWithCode = useMemo(() => {
     const above = new Set<CatalogPlugin>([...editorsPicks, ...(hero ? [hero] : [])]);
     const codeTags = new Set(["productivity", "infrastructure", "dev", "data"]);
-    return catalog
+    return rest
       .filter(p => !above.has(p))
       .filter(p => p.manifest.tags?.some(t => codeTags.has(t)))
       .slice(0, 6);
-  }, [catalog, hero, editorsPicks]);
+  }, [rest, hero, editorsPicks]);
 
   const exploreMore = useMemo(() => {
     const above = new Set<CatalogPlugin>([...editorsPicks, ...buildWithCode, ...(hero ? [hero] : [])]);
-    return catalog.filter(p => !above.has(p));
-  }, [catalog, hero, editorsPicks, buildWithCode]);
+    return rest.filter(p => !above.has(p));
+  }, [rest, hero, editorsPicks, buildWithCode]);
 
   // Any active filter (search OR category) collapses the curated
   // hero/picks/explore layout into a single flat result grid. Same
@@ -282,6 +297,31 @@ export function BrowseTab({ onOpenDetail, onQuickInstall }: Props) {
       )}
 
       {/* Discover mode */}
+      {!searching && builtIns.length > 0 && (
+        <Section title="Built-in" subtitle="Part of Fleetify: connect your account, nothing to add.">
+          <Grid2Col>
+            {builtIns.map(p => (
+              <ListCard key={k(p)} plugin={p} onClick={() => onOpenDetail(p.source_id, p.path)} />
+            ))}
+          </Grid2Col>
+        </Section>
+      )}
+
+      {!searching && connectors.length > 0 && (
+        <Section title="Connectors" subtitle="Services your agents use with your own account: add one, then connect.">
+          <Grid2Col>
+            {connectors.map(p => (
+              <ListCard
+                key={k(p)}
+                plugin={p}
+                onClick={() => onOpenDetail(p.source_id, p.path)}
+                onInstall={() => onQuickInstall(p)}
+              />
+            ))}
+          </Grid2Col>
+        </Section>
+      )}
+
       {!searching && hero && (
         <div style={{ marginBottom: 28 }}>
           <HeroCard

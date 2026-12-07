@@ -1043,7 +1043,7 @@ export function Sidebar() {
             />
             <SideRow
               icon={<Store size={16} />}
-              label="Marketplace"
+              label="Plugins"
               active={mainView === "marketplace"}
               onClick={() => { setMainView("marketplace"); setActiveSession(null); }}
             />

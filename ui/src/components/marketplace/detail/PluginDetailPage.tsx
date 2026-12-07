@@ -20,11 +20,12 @@ import { BackupNotices, UpdateReviewDialog } from "../install/InventoryReview";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { SecretsEditor } from "./SecretsEditor";
 import { PluginConnections } from "./PluginConnections";
+import { ensureGithubPlugin } from "@/lib/github-connection";
 import { ChangelogBody } from "./ChangelogBody";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import { computeUpdateInfo } from "@/lib/plugin-update";
 import type { CatalogPlugin, PluginDetail, PluginInstall } from "@/types/plugin";
-import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, isBuiltInPlugin, pluginLabel } from "@/types/plugin";
 import { safeExternalUrl, usesInAppTitleBar } from "@/lib/utils";
 import { followLink } from "@/components/markdown-link";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
@@ -150,6 +151,8 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   // the same name is a different plugin.
   const installed = installFor(installs, catalogFromDetail);
   const update = installed ? computeUpdateInfo(installed, catalogFromDetail) : null;
+  // Built in (GitHub): Fleetify keeps it installed, so no Get or Uninstall.
+  const builtIn = isBuiltInPlugin(m.name, detail.source_is_official);
 
   // Uninstall now opens a scope picker — choose to remove everything,
   // just the user-scope, or one specific project. Replaces the old
@@ -259,14 +262,18 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
               >
                 Add scope
               </button>}
-              <button
-                onClick={onUninstall}
-                style={ghostBtn}
-              >
-                <Trash2 size={11} />
-                Uninstall
-              </button>
+              {!builtIn && (
+                <button
+                  onClick={onUninstall}
+                  style={ghostBtn}
+                >
+                  <Trash2 size={11} />
+                  Uninstall
+                </button>
+              )}
             </>
+          ) : builtIn ? (
+            <BuiltInSetup />
           ) : (
             <button
               onClick={() => setInstallOpen(true)}
@@ -358,6 +365,36 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
         />
       )}
     </Wrapper>
+  );
+}
+
+/** A built-in plugin Fleetify hasn't set up yet (it normally is, at launch):
+ *  set it up now; once installed, its Connect takes this place. */
+function BuiltInSetup() {
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    ensureGithubPlugin().then(
+      () => {},
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  }, [attempt]);
+  if (error) {
+    return (
+      <>
+        <button onClick={() => { setError(null); setAttempt(n => n + 1); }} style={primaryBtn}>
+          Retry
+        </button>
+        <div role="alert" style={{ maxWidth: 260, fontSize: 11.5, color: "#f87171", textAlign: "right" }}>
+          {error}
+        </div>
+      </>
+    );
+  }
+  return (
+    <button disabled style={{ ...primaryBtn, opacity: 0.5 }}>
+      Setting up…
+    </button>
   );
 }
 
