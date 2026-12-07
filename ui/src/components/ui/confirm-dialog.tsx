@@ -52,11 +52,13 @@ export function ConfirmDialog({
   }, []);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      // A key that an input method is using (an Enter that commits its
+      // candidate, an Escape that dismisses it) is neither a confirm nor a
+      // cancel.
+      if (e.isComposing || e.keyCode === 229) return;
       // Claim it: cancelling must not also stop a stream or deny a card.
       if (e.key === "Escape") { claimEscape(e); onCancel(); }
       if (e.key === "Enter") {
-        // An Enter that commits an input method's candidate isn't a confirm.
-        if (e.isComposing || e.keyCode === 229) return;
         // A control inside the dialog other than its primary action handles
         // its own Enter: Cancel cancels, a choice's button picks it. A
         // one-line text field doesn't, so Enter there confirms.
