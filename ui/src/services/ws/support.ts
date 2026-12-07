@@ -150,6 +150,8 @@ export const SEND_EXPIRED = "Not sent: the connection was down for too long. Sen
 export const SEND_REFUSED = "Not sent: Fleetify wasn't ready. Send it again.";
 export const SEND_CANCELLED = "Not sent: the session was stopped first.";
 export const SEND_EMPTY = "Not sent: the agent can't take images yet. Send it as text.";
+/** A send whose socket never opened. */
+export const SEND_NOT_CONNECTED = "Not sent: Fleetify couldn't connect. Send it again.";
 /** Another backend's session that doesn't take messages from here (now). */
 export const SEND_UNSUPPORTED = "Not sent: the session doesn't take messages right now.";
 

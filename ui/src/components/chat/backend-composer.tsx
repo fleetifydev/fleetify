@@ -15,6 +15,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, Square } from "lucide-react";
 
 import { wsManager } from "@/services/ws-manager";
+import { addNotice, SEND_NOT_CONNECTED } from "@/services/ws/support";
 
 /** The tallest the field grows before it scrolls, in pixels. */
 const MAX_FIELD_HEIGHT = 200;
@@ -43,9 +44,13 @@ export function BackendComposer({ sessionId, streaming, locked }: {
   const send = () => {
     if (!canSend) return;
     setDraft("");
-    // A send that never reached the socket leaves its bubble and a notice
-    // in the chat, as a local session's does.
-    wsManager.send(sessionId, text).catch(() => {});
+    // A send whose socket never opened leaves its bubble: the chat says it
+    // wasn't sent, and the message goes back in the field, unless something
+    // else was typed there meanwhile.
+    wsManager.send(sessionId, text).catch(() => {
+      addNotice(sessionId, SEND_NOT_CONNECTED);
+      setDraft((now) => (now === "" ? text : now));
+    });
   };
 
   return (
