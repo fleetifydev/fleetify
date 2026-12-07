@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "browser-mcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "fleetify-core",
@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "dispatch-mcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "fleetify-core",
@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-wipe"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dbus-secret-service",
  "keyring",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "fleetify-agents"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "fleetify-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1746,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "fleetify-backend"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "fleetify-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "reqwest 0.12.28",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "fleetify-session-runtime"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -3233,7 +3233,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mcp-stdio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "memory-mcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "fleetify-core",
@@ -4681,7 +4681,7 @@ dependencies = [
 
 [[package]]
 name = "reveng-mcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
