@@ -25,10 +25,12 @@ import {
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
+import { usePaneSessionId, useIsInPane } from "@/components/chat/pane-session-context";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { langFromPath, highlightLines } from "@/lib/shiki";
 import { apiFile, apiGit, apiGitDiff, type DiffScope } from "./fs-api";
 import { PaneEmpty } from "./pane-kit";
+import { showWorkspaceTab } from "./active-tab";
 import { Collapse } from "@/components/ui/collapse";
 
 /* ─── Parsing ─── */
@@ -151,6 +153,8 @@ const VIEWED_KEY = "fleet:changes-viewed";
 export function DiffView() {
   const activeCwd = useActiveCwd();
   const openFile = useAppStore(s => s.openFile);
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
   const projectName = useAppStore(s => {
     const id = s.activeSessionId;
     const sess = id ? s.sessions.find(x => x.id === id) : undefined;
@@ -227,7 +231,13 @@ export function DiffView() {
     for (let n = prefix.split("/").filter(Boolean).length; n > 0; n--) t = t.replace(/[\\/][^\\/]*$/, "");
     return t;
   }, [activeCwd, prefixOf]);
-  const openInPane = (f: string) => { if (activeCwd) openFile(`${top}/${f}`); };
+  // the file opens in this panel's Files: a split pane's own, else the main panel's
+  const openInPane = (f: string) => {
+    if (!activeCwd) return;
+    if (inPane && paneSid) useAppStore.getState().paneOpenFile(paneSid, `${top}/${f}`);
+    else openFile(`${top}/${f}`);
+    showWorkspaceTab(inPane && paneSid ? paneSid : "main", "files");
+  };
   const jumpTo = (f: string) => {
     setActiveFile(f);
     setCollapsed(prev => { const n = new Set(prev); n.delete(f); return n; });
