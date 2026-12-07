@@ -225,7 +225,7 @@ pub async fn providers_delete_account_key(
 
 /// Agent `id`'s login spec and resolved binary (the bridge's own resolver,
 /// so login, detection and spawn agree, off-PATH installs of agy, grok,
-/// cursor, hermes and copilot included). Errors are IPC replies.
+/// hermes and copilot included). Errors are IPC replies.
 fn agent_login_target(
     id: &str,
 ) -> Result<(fleetify_backend::providers::cli_auth::LoginSpec, String), serde_json::Value> {
@@ -272,7 +272,7 @@ fn account_login_env(
 /// When a System-account login Fleetify runs exits cleanly, forget the
 /// agent's earlier "sign in first" (`cli_auth::note_signed_in`), so the check
 /// that follows trusts the new login even where it only rewrote a keychain
-/// item (Cursor on macOS, the Antigravity CLI). The PTY's exit watch polls
+/// item (the Antigravity CLI). The PTY's exit watch polls
 /// after a delay, so listening right after the spawn can't miss the exit.
 fn forget_refusal_on_clean_exit(app: &tauri::AppHandle, provider: &str, pty_id: &str) {
     use tauri::Listener;
