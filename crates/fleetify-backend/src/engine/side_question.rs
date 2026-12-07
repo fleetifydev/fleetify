@@ -9,7 +9,8 @@
 //!
 //! Tools: off wherever the agent allows it (Claude Code `--tools ""`, the API models, which
 //! get no tools); elsewhere the agent runs read-only (`plan`) and every permission it asks
-//! for is denied. The prompt tells every agent to answer from the transcript alone.
+//! for is denied (Codex, whose read-only mode asks for nothing, mounts no MCP server and asks
+//! for everything instead). The prompt tells every agent to answer from the transcript alone.
 
 use super::*;
 
@@ -117,6 +118,8 @@ pub(crate) fn side_question_bridge(
         "codex-cli" => {
             let mut b = codex_bridge_for(&row, cwd, false);
             b.system_prompt = system;
+            // no MCP server, and every escalation asked for, so `deny` sees it
+            b.side_question = true;
             AnyBridge::Codex(Arc::new(b.with_permission_handler(deny)))
         }
         "opencode" => {

@@ -218,6 +218,13 @@ pub struct CodexBridge {
     /// Puts Codex's own questions (`item/tool/requestUserInput`) to the user
     /// on the app's card. Unset, they go unanswered.
     pub question_asker: Option<super::questions::Asker>,
+    /// A side question (`engine::side_question`): one throwaway answer that
+    /// mounts no MCP server and runs under the `untrusted` approval policy,
+    /// so every escalation it asks for reaches `permission_handler`, which
+    /// denies it. Its read-only mode alone (`plan`: `never`) asks nothing,
+    /// and would leave the user's servers (with their OAuth tokens) and
+    /// `fleet_browser` callable. Off by default.
+    pub side_question: bool,
     aborted: Arc<AtomicBool>,
     /// Advertise codex's method-wired slash commands only once per bridge
     /// (codex's app-server, unlike the ACP agents, never pushes one itself).
@@ -392,6 +399,7 @@ impl CodexBridge {
             system_prompt: None,
             permission_handler: None,
             question_asker: None,
+            side_question: false,
             aborted: Arc::new(AtomicBool::new(false)),
             slash_advertised: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(None)),
@@ -422,6 +430,13 @@ impl CodexBridge {
         }
 
         let (approval, derived_sandbox) = permission_mode_to_codex(&self.permission_mode);
+        // A side question asks before everything but Codex's few known-safe
+        // commands, so each escalation reaches its handler and is denied.
+        let approval = if self.side_question {
+            "untrusted"
+        } else {
+            approval
+        };
         // Apply the user-selected sandbox override when it's one of the three
         // known Codex sandbox values. Unknown strings fall back to the derived
         // value so we never pass garbage to the codex CLI.
@@ -477,12 +492,16 @@ impl CodexBridge {
         }
         // The merged MCP map (user registry + fleet builtins). Logged so a
         // missing fleet_dispatch on a non-staff session is visible without
-        // strace-ing the spawn.
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
+        // strace-ing the spawn. A side question mounts none.
+        let mcp_map = if self.side_question {
+            std::collections::BTreeMap::new()
+        } else {
+            crate::services::mcp_dispatch::build_merged_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        };
         let launch = codex_launch(&self.effort, &mcp_map, in_container, &preflight.args);
         tracing::info!(
             target: "codex",
@@ -1149,6 +1168,7 @@ impl CodexBridge {
         let state = self.state.clone();
         let permission_handler = self.permission_handler.clone();
         let question_asker = self.question_asker.clone();
+        let side_question = self.side_question;
         Box::pin(async move {
             let bridge = CodexBridge {
                 session_id,
@@ -1165,6 +1185,7 @@ impl CodexBridge {
                 state,
                 permission_handler,
                 question_asker,
+                side_question,
             };
             bridge
                 .cold_start(base_url_override, account_env, mount_credentials)
