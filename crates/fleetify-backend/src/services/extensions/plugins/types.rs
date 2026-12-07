@@ -180,7 +180,7 @@ pub struct MarketplaceEntry {
     /// `manifest.name` when `path` is empty.
     #[serde(default, alias = "name")]
     pub path: String,
-    /// Inline plugin manifest. The fleetifydev/marketplace shape embeds
+    /// Inline plugin manifest. The fleetifydev/plugins shape embeds
     /// the full manifest under this key for every entry; my earlier
     /// shape only carried a thin pointer. Optional so both shapes
     /// round-trip.
@@ -188,6 +188,10 @@ pub struct MarketplaceEntry {
     pub manifest: Option<PluginManifest>,
     #[serde(default)]
     pub featured: bool,
+    /// A connector: the plugin's server is a vendor's remote one that the
+    /// user signs in to with Connect (the catalog's build works it out).
+    #[serde(default)]
+    pub connector: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

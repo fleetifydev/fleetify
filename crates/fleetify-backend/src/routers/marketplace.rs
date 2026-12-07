@@ -36,7 +36,10 @@ fn deferred(name: &str) -> Value {
     })
 }
 
-const OFFICIAL_SOURCE_REPO: &str = "https://github.com/fleetifydev/marketplace";
+const OFFICIAL_SOURCE_REPO: &str = "https://github.com/fleetifydev/plugins";
+/// The official catalog's repository before it was renamed `plugins`.
+/// GitHub redirects it, but a user's row with it moves to the new name.
+const LEGACY_OFFICIAL_SOURCE_REPO: &str = "https://github.com/fleetifydev/marketplace";
 const OFFICIAL_SOURCE_NAME: &str = "Fleetify Official";
 const OFFICIAL_SOURCE_DESC: &str = "Curated plugins by the Fleetify team.";
 
@@ -44,6 +47,21 @@ const OFFICIAL_SOURCE_DESC: &str = "Curated plugins by the Fleetify team.";
 /// present. Adopts a stale row pre-marked is_official=false. Faithful
 /// with the Python `ensure_official_source`.
 async fn ensure_official_source(pool: &sqlx::SqlitePool, user_id: &str) -> Result<(), sqlx::Error> {
+    // The row under the repository's old name takes the new one, keeping
+    // its id, which installs name as their source. Skipped (UNIQUE) when
+    // the user also added the new name themselves.
+    sqlx::query(
+        "UPDATE marketplace_sources SET repo_url = ? \
+         WHERE user_id = ? AND repo_url = ? \
+         AND NOT EXISTS (SELECT 1 FROM marketplace_sources WHERE user_id = ? AND repo_url = ?)",
+    )
+    .bind(OFFICIAL_SOURCE_REPO)
+    .bind(user_id)
+    .bind(LEGACY_OFFICIAL_SOURCE_REPO)
+    .bind(user_id)
+    .bind(OFFICIAL_SOURCE_REPO)
+    .execute(pool)
+    .await?;
     let existing: Option<(String, i64)> = sqlx::query_as(
         "SELECT id, is_official FROM marketplace_sources \
          WHERE user_id = ? AND repo_url = ?",
@@ -329,6 +347,7 @@ async fn catalog_plugins(
                 "source_is_official": is_official != 0,
                 "path": entry.path,
                 "featured": entry.featured,
+                "connector": entry.connector,
                 "manifest": manifest_value,
                 // Convenience flattened fields the renderer's card grid reads
                 // directly to avoid deep manifest.* paths everywhere.

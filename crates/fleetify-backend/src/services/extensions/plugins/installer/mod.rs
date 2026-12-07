@@ -72,7 +72,7 @@ pub enum InstallError {
     #[error("the plugin state can't be read ({0}); fix or remove it, then try again")]
     StateUnreadable(String),
     #[error(
-        "the plugin's repository holds version {found}, not the {expected} the marketplace listed; refresh the marketplace and try again"
+        "the plugin's repository holds version {found}, not the {expected} the catalog listed; refresh Plugins and try again"
     )]
     VersionMismatch { expected: String, found: String },
     #[error("the plugin ships more than its listing shows: {}", describe_excess(&.0.excess))]

@@ -70,6 +70,8 @@ pub(crate) async fn run_send_exchange(
             }))
             .await;
     }
+    // A message from another agent shows in the chat once its turn is let
+    // in (`run_send_flow`).
     let end = loop {
         let (end, history) = run_send_flow(
             st.clone(),

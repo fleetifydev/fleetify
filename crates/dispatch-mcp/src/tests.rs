@@ -33,7 +33,15 @@ async fn tools_list_lists_dispatch_to_agent_and_spawn_agent() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["dispatch_to_agent", "spawn_agent"]);
+    assert_eq!(
+        names,
+        [
+            "dispatch_to_agent",
+            "spawn_agent",
+            "list_agents",
+            "send_message"
+        ]
+    );
     assert_eq!(
         tools[0]["inputSchema"]["required"],
         json!(["agent", "task"])

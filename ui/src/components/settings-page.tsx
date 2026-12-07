@@ -634,14 +634,14 @@ function PluginsSection({ onClose }: { onClose: () => void }) {
   };
   return (
     <>
-      <SectionHeader>Marketplace</SectionHeader>
+      <SectionHeader>Plugins</SectionHeader>
       <Card>
         <Row title="Browse plugins" desc="Discover agents, tools, and rule packs published by the community.">
           <GhostButton onClick={goMarketplace}>
             Open <ArrowUpRight size={11} />
           </GhostButton>
         </Row>
-        <Row title="Installed plugins" desc="Manage what you've installed. Switch to the Installed tab inside Marketplace." last>
+        <Row title="Installed plugins" desc="Manage what you've installed. Switch to the Installed tab inside Plugins." last>
           <GhostButton onClick={goMarketplace}>
             Manage <ArrowUpRight size={11} />
           </GhostButton>

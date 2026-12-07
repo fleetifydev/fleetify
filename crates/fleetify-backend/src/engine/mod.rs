@@ -22,7 +22,9 @@ use crate::bridges::claude::ClaudeBridge;
 use crate::bridges::codex::CodexBridge;
 use crate::bridges::permission::PromptSource;
 use crate::bridges::{AnyBridge, BridgeEvent};
-use crate::intelligence::{FollowUp, AGENT_HISTORY_MARKER, AGENT_RESULTS_MARKER};
+use crate::intelligence::{
+    FollowUp, AGENT_HISTORY_MARKER, AGENT_MESSAGE_MARKER, AGENT_RESULTS_MARKER,
+};
 use crate::models::session::Session;
 use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
@@ -91,7 +93,7 @@ const AUTO_INTRO_MARKER: &str = "[fleet:auto-intro]";
 const COMPACTION_MARKER: &str = "[fleet:compaction]";
 
 /// Prefix on a re-sent prompt after a sign-in (see `run_send_flow`).
-const RESUME_MARKER: &str = "[fleet:resume]";
+pub(crate) const RESUME_MARKER: &str = "[fleet:resume]";
 
 #[cfg(test)]
 mod tests;

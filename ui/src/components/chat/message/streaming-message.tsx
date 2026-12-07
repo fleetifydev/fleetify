@@ -42,6 +42,8 @@ function liveVerb(
   if (n === "webfetch") return "reading a page";
   if (n === "websearch") return "searching the web";
   if (n === "task" || n === "agent" || n === "dispatch_to_agent") return "delegating to an agent";
+  if (n.endsWith("send_message")) return "messaging an agent";
+  if (n.endsWith("list_agents")) return "looking up the agents";
   if (n === "todowrite" || n === "todoread") return "planning";
   if (n === "exitplanmode") return "finishing the plan";
   if (n.includes("remember") || n.includes("memory")) return "saving to memory";

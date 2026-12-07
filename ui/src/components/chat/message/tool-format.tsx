@@ -4,9 +4,10 @@
  * and verb.
  */
 import React from "react";
-import { ChevronRight, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2 } from "lucide-react";
+import { ChevronRight, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2, MessagesSquare, Users } from "lucide-react";
 import { formatTokens } from "@/lib/format";
 import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
+import { useAppStore } from "@/stores/app-store";
 
 /* ── Formatters ── */
 export function fmtTokens(n: number): string {
@@ -190,6 +191,15 @@ export function rowSummary(
     const firstLine = (arg.split("\n")[0] ?? "").slice(0, 80);
     return `${label} ${firstLine}`;
   }
+  // The fleet dispatch tools agents write to each other with: the agent a
+  // message went to, by its title when the id names a session here.
+  if (/(^|__)send_message$/.test(toolName)) {
+    const to = typeof input?.agent === "string" ? input.agent.trim() : "";
+    if (!to) return "Sent a message";
+    const session = useAppStore.getState().sessions.find(s => s.id === to);
+    return `Sent a message to ${session?.title?.trim() || to}`;
+  }
+  if (/(^|__)list_agents$/.test(toolName)) return "Listed the agents";
   // MCP tools (e.g. mcp__fleet_browser__read_page) get a friendly label —
   // "Browser read page" — plus a key arg, instead of the raw id. Handled
   // first so a browser-navigate's `url` doesn't fall into the "Fetched …" path.
@@ -269,6 +279,12 @@ export function getToolMeta(toolName: string, toolKind?: string): { icon: React.
     TodoRead:  { icon: <CheckSquare size={11} />,  color: "var(--c-ghost)",        verb: "Tasks"  },
   };
   if (claudeTools[toolName]) return claudeTools[toolName];
+
+  // The fleet dispatch tools that let agents write to each other, under
+  // whatever prefix the agent gives them (`mcp__fleet_dispatch__send_message`
+  // in Claude Code).
+  if (/(^|__)send_message$/.test(toolName)) return { icon: <MessagesSquare size={11} />, color: "var(--c-ghost)", verb: "Message" };
+  if (/(^|__)list_agents$/.test(toolName)) return { icon: <Users size={11} />, color: "var(--c-ghost)", verb: "Agents" };
 
   // Fleetify agentic catalog — snake_case tool names emitted by the
   // shared `crates/fleetify-backend/src/agentic/` executor when an
