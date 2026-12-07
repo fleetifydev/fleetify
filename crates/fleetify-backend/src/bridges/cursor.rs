@@ -283,7 +283,6 @@ impl CursorBridge {
         if guard.is_some() {
             return Ok(());
         }
-        let bin = resolve_cursor_bin().unwrap_or_else(|| "cursor-agent".to_string());
 
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")
@@ -296,48 +295,87 @@ impl CursorBridge {
             .to_string_lossy()
             .into_owned();
 
-        // Where this turn runs, and what must hold before a container turn
-        // is worth spawning (see `bridges::spawn`).
-        let super::spawn::SpawnPlan {
-            target,
-            in_container,
-            preflight,
-        } = super::spawn::prepare(&self.project_path, "cursor-cli", mount_credentials).await?;
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            "cursor-cli",
+            mount_credentials,
+        )
+        .await?;
 
-        // Multi-account isolation (no-op for the System account). Host-only:
-        // the HOME/XDG overrides name host paths.
-        let envs: Vec<(String, String)> = if in_container {
-            Vec::new()
-        } else {
-            account_env.clone()
+        let (mut cmd, in_container, told_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account.
+            super::spawn::Place::Server { run, program } => (
+                super::spawn::server_command(
+                    &self.session_id,
+                    run,
+                    program,
+                    &["acp".to_string()],
+                    &[],
+                )
+                .await?,
+                false,
+                run.workdir.clone(),
+            ),
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                let bin = resolve_cursor_bin().unwrap_or_else(|| "cursor-agent".to_string());
+                // Multi-account isolation (no-op for the System account).
+                // Host-only: the HOME/XDG overrides name host paths.
+                let mut envs: Vec<(String, String)> = if *in_container {
+                    Vec::new()
+                } else {
+                    account_env.clone()
+                };
+                // Credentials that crossed the boundary (Tier A). Empty on
+                // the host.
+                envs.extend(preflight.envs.iter().cloned());
+
+                // The Windows `.cmd` shim wrapping lives in the spawn
+                // helper's host branch now — it is a host-only concern, and
+                // building it here is how `cmd /C` used to leak into a Linux
+                // container's argv. Inside, the binary is plain `agent` on
+                // PATH (see the container provider table).
+                let mut args = vec!["acp".to_string()];
+                args.extend(preflight.args.iter().cloned());
+
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: "cursor-cli",
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        pipe_stdin: true,
+                    },
+                )?;
+                // The cwd cursor is TOLD about, which is not the one docker
+                // got. `-w` already put the process inside; session/new and
+                // session/load name the directory a second time over the
+                // protocol, and the host path does not exist on cursor's
+                // side of the boundary.
+                let told = crate::services::container::spawn::agent_workdir(target, &cwd);
+                (cmd, *in_container, told)
+            }
         };
-        // Credentials that crossed the boundary (Tier A). Empty on the host.
-        let mut envs = envs;
-        envs.extend(preflight.envs.iter().cloned());
 
-        // The Windows `.cmd` shim wrapping lives in the spawn helper's host
-        // branch now — it is a host-only concern, and building it here is how
-        // `cmd /C` used to leak into a Linux container's argv. Inside, the
-        // binary is plain `agent` on PATH (see the container provider table).
-        let mut args = vec!["acp".to_string()];
-        args.extend(preflight.args.iter().cloned());
-
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "cursor-cli",
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                pipe_stdin: true,
-            },
-        )?;
-
+        let on_server = place.server().is_some();
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!(
-                "Cursor CLI not found ({e}). Install: curl https://cursor.com/install -fsS | bash"
-            )
+            if on_server {
+                anyhow!("Couldn't start Cursor CLI on the server ({e}).")
+            } else {
+                anyhow!(
+                    "Cursor CLI not found ({e}). Install: curl https://cursor.com/install -fsS | bash"
+                )
+            }
         })?;
 
         let stdin = proc
@@ -414,8 +452,9 @@ impl CursorBridge {
             }))
             .await;
 
-        // fs read/write scoped to the project dir.
-        let project = self.project_path.clone();
+        // fs read/write scoped to the project dir; none on a server, whose
+        // files aren't here (the agent uses its own tools there).
+        let project = place.fs_root(&self.project_path).to_string();
         let project_read = project.clone();
         client
             .on_fs_read(Arc::new(move |params: Value| {
@@ -475,6 +514,10 @@ impl CursorBridge {
         // Handshake. Cursor needs NO `authenticate` — `session/new` works with
         // creds cached by `cursor-agent login` / CURSOR_API_KEY (verified).
         let client_caps = super::acp::fs_capabilities(&project);
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            client.deny_writes().await;
+        }
         let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
@@ -488,19 +531,31 @@ impl CursorBridge {
         // ACP. OpenCode supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field OpenCode requires on stdio entries.
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-            &self.servers,
-        );
         // The attached servers' entries go only to an agent that advertises
-        // http MCP in `initialize`; the turn runs without them otherwise.
-        let mcp_servers = crate::services::mcp_dispatch::acp_server_entries_for(
-            &crate::services::mcp_dispatch::acp_mcp_caps(&init),
-            ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
-        );
-        let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
+        // http MCP in `initialize`; with servers attached and none, the turn
+        // fails saying so. On a server: only the attached servers, through
+        // the tunnel.
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
+        super::mcp::require_http_mcp("Cursor CLI", !self.servers.is_empty(), &mcp_caps)?;
+        let mcp_servers = match place.server() {
+            Some(run) => crate::services::mcp_dispatch::acp_server_entries_for(
+                &mcp_caps,
+                super::mcp::server_acp_servers(&self.servers, run),
+            ),
+            None => {
+                let mcp_map = crate::services::mcp_dispatch::build_session_map(
+                    &self.session_id,
+                    self.is_staff,
+                    self.agent_template.as_deref(),
+                    &self.servers,
+                );
+                let servers = crate::services::mcp_dispatch::acp_server_entries_for(
+                    &mcp_caps,
+                    ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
+                );
+                super::mcp::host_only(&self.session_id, in_container, servers)
+            }
+        };
 
         // Resume a prior OpenCode session via `session/load` when we have its
         // id, falling back to `session/new` if the load fails (e.g. the
@@ -508,11 +563,7 @@ impl CursorBridge {
         // `session/update` notifications, which we intentionally drop here:
         // cold start runs before the per-turn update handler is wired and the
         // Fleet DB already holds the transcript.
-        // The cwd cursor is TOLD about, which is not the one docker got.
-        // `-w` already put the process inside; session/new and session/load
-        // name the directory a second time over the protocol, and the host
-        // path does not exist on cursor's side of the boundary.
-        let cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
+        let cwd = told_cwd;
 
         let resume = self.resume_session_id.clone().filter(|s| !s.is_empty());
         let new_session = |servers: Value| {

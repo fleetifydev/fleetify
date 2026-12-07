@@ -106,13 +106,21 @@ const ANTIGRAVITY_NO_SERVERS: &str =
 const NO_TOOLS_NO_SERVERS: &str = "This model runs without tools, so it can't use servers.";
 
 /// How provider `spec`'s agent can use attached servers. The CLI agents
-/// that take per-session MCP get them over MCP once Attach is verified
-/// with them; until then they say so.
+/// that take per-session MCP get them over MCP: Claude Code and Codex
+/// mount each server's endpoint, and an ACP agent (its own bridge, or a
+/// generic profile that takes MCP servers) is handed them in `session/new`.
+/// One whose `initialize` doesn't take http MCP fails a turn that has
+/// servers attached, saying so, rather than running without them
+/// (`bridges::mcp::require_http_mcp`). Any other CLI isn't verified with
+/// Attach and says so.
 pub fn server_tools(spec: &ProviderSpec) -> ServerTools {
     let none = |reason: String| ServerTools::None { reason };
     match spec.id {
-        "claude-code" | "codex-cli" | "grok-build" => ServerTools::Mcp,
+        // First: agy's generic profile takes MCP servers, but only into the
+        // one list every session shares.
         "antigravity-cli" | "antigravity-sdk" => none(ANTIGRAVITY_NO_SERVERS.into()),
+        "claude-code" | "codex-cli" | "grok-build" | "opencode" | "cursor-cli"
+        | "github-copilot" | "kimi-code" | "hermes-agent" => ServerTools::Mcp,
         // The plain chat bridges: Ollama's models can't be trusted with
         // tool calls, and Perplexity answers searches.
         "ollama" | "ollama-cloud" | "perplexity" => none(NO_TOOLS_NO_SERVERS.into()),
@@ -124,6 +132,10 @@ pub fn server_tools(spec: &ProviderSpec) -> ServerTools {
                 "{} takes no MCP servers, so it can't use servers.",
                 spec.display_name
             ))
+        }
+        // A generic ACP agent that takes per-session MCP servers.
+        id if crate::bridges::acp_agent::profile(id).is_some_and(|p| p.mcp_servers) => {
+            ServerTools::Mcp
         }
         _ if spec.kind == ProviderKind::Cli => none(format!(
             "Attach isn't verified for {} yet.",

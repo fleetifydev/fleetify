@@ -579,6 +579,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             );
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(session.tool_overrides.as_deref());
+            b.servers = server_entries.clone();
             AnyBridge::GitHubCopilot(Arc::new(b))
         }
         // Every agent the generic ACP bridge drives (Kilo, Cline, Qwen Code,

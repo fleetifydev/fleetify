@@ -51,39 +51,6 @@ pub(crate) fn host_only(session_id: &str, in_container: bool, servers: Value) ->
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn servers() -> Value {
-        json!([
-            { "name": "fleet_memory", "command": "/x/fleet-memory-mcp", "args": [] },
-            { "name": "with_env", "command": "y", "args": [], "env": [{ "name": "K", "value": "v" }] },
-            { "type": "http", "name": "remote", "url": "https://h/mcp", "headers": [] },
-        ])
-    }
-
-    #[test]
-    fn stdio_entries_get_an_env_and_the_rest_pass_through() {
-        assert_eq!(
-            ensure_stdio_env(servers()),
-            json!([
-                { "name": "fleet_memory", "command": "/x/fleet-memory-mcp", "args": [], "env": [] },
-                { "name": "with_env", "command": "y", "args": [], "env": [{ "name": "K", "value": "v" }] },
-                { "type": "http", "name": "remote", "url": "https://h/mcp", "headers": [] },
-            ])
-        );
-        assert_eq!(ensure_stdio_env(json!({})), json!({}));
-    }
-
-    #[test]
-    fn a_container_turn_gets_no_servers_and_a_host_turn_gets_them_all() {
-        assert_eq!(host_only("s1", false, servers()), servers());
-        assert_eq!(host_only("s1", true, servers()), json!([]));
-    }
-}
-
 /// The ACP `mcpServers` of an agent that runs on the server of `run`: the
 /// servers attached to the session (`servers`), reached through the tunnel
 /// when it is open. Nothing of this machine's: the user's registry and the
@@ -116,4 +83,37 @@ pub(crate) fn require_http_mcp(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn servers() -> Value {
+        json!([
+            { "name": "fleet_memory", "command": "/x/fleet-memory-mcp", "args": [] },
+            { "name": "with_env", "command": "y", "args": [], "env": [{ "name": "K", "value": "v" }] },
+            { "type": "http", "name": "remote", "url": "https://h/mcp", "headers": [] },
+        ])
+    }
+
+    #[test]
+    fn stdio_entries_get_an_env_and_the_rest_pass_through() {
+        assert_eq!(
+            ensure_stdio_env(servers()),
+            json!([
+                { "name": "fleet_memory", "command": "/x/fleet-memory-mcp", "args": [], "env": [] },
+                { "name": "with_env", "command": "y", "args": [], "env": [{ "name": "K", "value": "v" }] },
+                { "type": "http", "name": "remote", "url": "https://h/mcp", "headers": [] },
+            ])
+        );
+        assert_eq!(ensure_stdio_env(json!({})), json!({}));
+    }
+
+    #[test]
+    fn a_container_turn_gets_no_servers_and_a_host_turn_gets_them_all() {
+        assert_eq!(host_only("s1", false, servers()), servers());
+        assert_eq!(host_only("s1", true, servers()), json!([]));
+    }
 }

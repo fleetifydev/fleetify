@@ -274,6 +274,7 @@ pub(in crate::engine) fn dispatched_turn_bridge(
             );
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(target.tool_overrides.as_deref());
+            b.servers = server_entries.clone();
             AnyBridge::GitHubCopilot(std::sync::Arc::new(b))
         }
         "antigravity-sdk" => {

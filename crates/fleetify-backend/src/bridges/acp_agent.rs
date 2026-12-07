@@ -865,16 +865,17 @@ impl AcpAgentBridge {
             return Ok(());
         }
         let profile = self.profile;
-        // Where this turn runs, and what must hold before a container turn
-        // is worth spawning (see `bridges::spawn`).
-        let super::spawn::SpawnPlan {
-            target,
-            in_container,
-            preflight,
-        } = super::spawn::prepare(&self.project_path, profile.id, mount_credentials).await?;
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            profile.id,
+            mount_credentials,
+        )
+        .await?;
 
-        let bin = crate::providers::cli_auth::resolve_bin(profile.id, profile.bin)
-            .unwrap_or_else(|| profile.bin.to_string());
         let cwd_raw = if self.project_path.is_empty() {
             fleetify_core::user_home().to_string_lossy().into_owned()
         } else {
@@ -884,6 +885,9 @@ impl AcpAgentBridge {
             .to_string_lossy()
             .into_owned();
 
+        // The agent's own env (its manners as a subprocess, Kilo's server
+        // password, the setting that makes it ask): the agent's, not this
+        // machine's, so a server run gets it too.
         let mut envs: Vec<(String, String)> = profile
             .env
             .iter()
@@ -896,37 +900,70 @@ impl AcpAgentBridge {
         if let Some((name, value)) = ask_env {
             envs.push((name.to_string(), value.to_string()));
         }
-        // The account's HOME/XDG override is a host path; inside a container
-        // the agent has its own home.
-        if !in_container {
-            envs.extend(account_env);
-        }
-        envs.extend(preflight.envs.iter().cloned());
-        let mut args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
-        args.extend(preflight.args.iter().cloned());
-        // agy works only in a folder it trusts, and a new session worktree
-        // isn't one yet: trust it in the account's own agy settings.
-        if profile.id == "antigravity-cli" && !in_container {
-            let home = home_override.unwrap_or_else(fleetify_core::user_home);
-            super::antigravity::trust_workspace(&home, &cwd);
-        }
 
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: profile.id,
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                pipe_stdin: true,
-            },
-        )?;
+        let (mut cmd, in_container, agent_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account. agy's folder
+            // trust below is this machine's settings, so it stays here (and
+            // Antigravity doesn't run on a server anyway).
+            super::spawn::Place::Server { run, program } => {
+                let args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
+                (
+                    super::spawn::server_command(&self.session_id, run, program, &args, &envs)
+                        .await?,
+                    false,
+                    run.workdir.clone(),
+                )
+            }
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                let bin = crate::providers::cli_auth::resolve_bin(profile.id, profile.bin)
+                    .unwrap_or_else(|| profile.bin.to_string());
+                let mut envs = envs.clone();
+                // The account's HOME/XDG override is a host path; inside a
+                // container the agent has its own home.
+                if !*in_container {
+                    envs.extend(account_env);
+                }
+                envs.extend(preflight.envs.iter().cloned());
+                let mut args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
+                args.extend(preflight.args.iter().cloned());
+                // agy works only in a folder it trusts, and a new session
+                // worktree isn't one yet: trust it in the account's own agy
+                // settings.
+                if profile.id == "antigravity-cli" && !*in_container {
+                    let home = home_override.unwrap_or_else(fleetify_core::user_home);
+                    super::antigravity::trust_workspace(&home, &cwd);
+                }
+
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: profile.id,
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        pipe_stdin: true,
+                    },
+                )?;
+                let told = crate::services::container::spawn::agent_workdir(target, &cwd);
+                (cmd, *in_container, told)
+            }
+        };
+        let label = crate::services::remote::profiles::agent_label(profile.id);
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!(
-                "{} couldn't start ({e}). Install it from Settings → Providers.",
-                profile.name
-            )
+            if place.server().is_some() {
+                anyhow!("Couldn't start {label} on the server ({e}).")
+            } else {
+                anyhow!(
+                    "{} couldn't start ({e}). Install it from Settings → Providers.",
+                    profile.name
+                )
+            }
         })?;
         let stdin = proc
             .stdin
@@ -945,9 +982,20 @@ impl AcpAgentBridge {
 
         let client = Arc::new(AcpClient::new());
         client.attach(stdout, stdin).await?;
-        self.wire_handlers(&client).await;
+        self.wire_handlers(&client, place.fs_root(&self.project_path))
+            .await;
 
-        let client_caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
+        // The client file system: the project's here; none on a server,
+        // whose files aren't here (the agent uses its own tools there).
+        let client_caps = if place.server().is_some() {
+            super::acp::fs_capabilities("")
+        } else {
+            json!({ "fs": { "readTextFile": true, "writeTextFile": true } })
+        };
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            client.deny_writes().await;
+        }
         let init = match tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
@@ -965,24 +1013,36 @@ impl AcpAgentBridge {
             .unwrap_or(false);
         let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
 
+        // An agent that takes servers, with some attached, has to take them
+        // over http, or the turn fails saying so rather than running
+        // without them.
+        if profile.mcp_servers {
+            super::mcp::require_http_mcp(&label, !self.servers.is_empty(), &mcp_caps)?;
+        }
         // Fleet's MCP servers (user registry + built-ins). In a container
-        // the built-ins point at host paths that don't exist inside.
-        let mcp_servers = if in_container {
-            json!([])
-        } else {
-            let map = crate::services::mcp_dispatch::build_session_map(
-                &self.session_id,
-                self.is_staff,
-                self.agent_template.as_deref(),
-                &self.servers,
-            );
-            crate::services::mcp_dispatch::acp_servers_for(
+        // the built-ins point at host paths that don't exist inside. On a
+        // server: only the attached servers, through the tunnel.
+        let mcp_servers = match place.server() {
+            Some(run) => crate::services::mcp_dispatch::acp_servers_for(
                 profile.mcp_servers,
                 &mcp_caps,
-                crate::services::mcp_dispatch::to_acp_servers(&map),
-            )
+                super::mcp::server_acp_servers(&self.servers, run),
+            ),
+            None if in_container => json!([]),
+            None => {
+                let map = crate::services::mcp_dispatch::build_session_map(
+                    &self.session_id,
+                    self.is_staff,
+                    self.agent_template.as_deref(),
+                    &self.servers,
+                );
+                crate::services::mcp_dispatch::acp_servers_for(
+                    profile.mcp_servers,
+                    &mcp_caps,
+                    crate::services::mcp_dispatch::to_acp_servers(&map),
+                )
+            }
         };
-        let agent_cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
 
         // Resume the agent's own session when it can, else start one. A
         // failed load (pruned session, another machine) starts fresh; the
@@ -1113,9 +1173,10 @@ impl AcpAgentBridge {
         Ok(())
     }
 
-    /// Permission requests and the file-system callbacks, scoped to the
-    /// session's project.
-    async fn wire_handlers(&self, client: &Arc<AcpClient>) {
+    /// Permission requests and the file-system callbacks, scoped to
+    /// `fs_root`: the session's project, or none on a server, whose files
+    /// aren't on this machine (`spawn::Place::fs_root`).
+    async fn wire_handlers(&self, client: &Arc<AcpClient>, fs_root: &str) {
         let mode = self.permission_mode.clone();
         let handler = self.permission_handler.clone();
         let overrides = self.tool_overrides.clone();
@@ -1156,7 +1217,7 @@ impl AcpAgentBridge {
             }))
             .await;
 
-        let project = self.project_path.clone();
+        let project = fs_root.to_string();
         let read_root = project.clone();
         client
             .on_fs_read(Arc::new(move |params: Value| {

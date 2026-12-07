@@ -60,6 +60,12 @@ export default function (pi) {
 }
 "#;
 
+/// The name the permission extension is staged under next to a run on a
+/// server (`<run_id>.pi-permission.js`, `agent_run::staged_path`): a `.js`
+/// like its copy here, so Pi loads it as the JavaScript it is, and a plain,
+/// `_`-free word, which staging on a Windows server needs.
+const PERMISSION_EXTENSION_FILE: &str = "pi-permission.js";
+
 /// Pi's read-only tools: Fleet's `plan` mode runs Pi with only these.
 const READ_ONLY_TOOLS: &str = "read,grep,find,ls";
 
@@ -664,50 +670,102 @@ impl PiBridge {
         if guard.is_some() {
             return Ok(());
         }
-        if let crate::services::exec_target::ExecTarget::Container { .. } =
-            crate::services::exec_target::parse(&self.project_path)
-        {
-            anyhow::bail!(
-                "Pi has no container profile yet, so Fleetify can't run it inside a container. \
-                 Switch this session to a local folder."
-            );
-        }
-        let bin = crate::providers::cli_auth::resolve_bin(ID, "pi")
-            .ok_or_else(|| anyhow!("Pi isn't installed. Install it from Settings → Providers."))?;
-        let cwd = if self.project_path.is_empty() {
-            fleetify_core::user_home().to_string_lossy().into_owned()
-        } else {
-            fleetify_core::strip_verbatim_prefix(std::path::Path::new(&self.project_path))
-                .to_string_lossy()
-                .into_owned()
+        let target = crate::services::exec_target::parse(&self.project_path);
+        // On a server: the context the turn's check registered (see
+        // `bridges::spawn`).
+        let server = super::spawn::server_context(&self.session_id, &target, ID)?;
+        let on_server = server.is_some();
+        let mut cmd = match server {
+            // The binary the turn's check found, in the run's folder, with
+            // nothing of this machine's account. The permission extension is
+            // a file Pi loads from its own disk, so it is staged next to the
+            // run and named by its path there; `plan` still runs Pi with its
+            // read-only tools alone.
+            Some((run, program)) => {
+                let run_id = crate::services::remote::agent_run::new_run_id();
+                let (extension, files) = if is_bypass(&self.permission_mode) {
+                    (None, Vec::new())
+                } else {
+                    (
+                        Some(crate::services::remote::agent_run::staged_path(
+                            &run.home,
+                            &run_id,
+                            PERMISSION_EXTENSION_FILE,
+                        )),
+                        vec![(
+                            PERMISSION_EXTENSION_FILE,
+                            PERMISSION_EXTENSION.as_bytes().to_vec(),
+                        )],
+                    )
+                };
+                let args = spawn_args(
+                    self.resume_session_id.as_deref(),
+                    self.model_name.as_deref(),
+                    &self.permission_mode,
+                    extension.as_deref(),
+                );
+                super::spawn::server_command_with(
+                    &self.session_id,
+                    &run,
+                    &run_id,
+                    &program,
+                    &args,
+                    &[],
+                    files,
+                )
+                .await?
+            }
+            None => {
+                if let crate::services::exec_target::ExecTarget::Container { .. } = target {
+                    anyhow::bail!(
+                        "Pi has no container profile yet, so Fleetify can't run it inside a container. \
+                         Switch this session to a local folder."
+                    );
+                }
+                let bin = crate::providers::cli_auth::resolve_bin(ID, "pi").ok_or_else(|| {
+                    anyhow!("Pi isn't installed. Install it from Settings → Providers.")
+                })?;
+                let cwd = if self.project_path.is_empty() {
+                    fleetify_core::user_home().to_string_lossy().into_owned()
+                } else {
+                    fleetify_core::strip_verbatim_prefix(std::path::Path::new(&self.project_path))
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let extension = if is_bypass(&self.permission_mode) {
+                    None
+                } else {
+                    Some(
+                        permission_extension_path()
+                            .map_err(|e| anyhow!("couldn't write Pi's permission extension: {e}"))?
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                };
+                let mut cmd = fleetify_core::process::tokio_command(&bin);
+                cmd.args(spawn_args(
+                    self.resume_session_id.as_deref(),
+                    self.model_name.as_deref(),
+                    &self.permission_mode,
+                    extension.as_deref(),
+                ))
+                .current_dir(&cwd)
+                .envs(account_env)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+                super::apply_clean_path(&mut cmd);
+                cmd
+            }
         };
-        let extension = if is_bypass(&self.permission_mode) {
-            None
-        } else {
-            Some(
-                permission_extension_path()
-                    .map_err(|e| anyhow!("couldn't write Pi's permission extension: {e}"))?
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        };
-        let mut cmd = fleetify_core::process::tokio_command(&bin);
-        cmd.args(spawn_args(
-            self.resume_session_id.as_deref(),
-            self.model_name.as_deref(),
-            &self.permission_mode,
-            extension.as_deref(),
-        ))
-        .current_dir(&cwd)
-        .envs(account_env)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-        super::apply_clean_path(&mut cmd);
-        let mut proc = cmd
-            .spawn()
-            .map_err(|e| anyhow!("Pi couldn't start ({e})."))?;
+        let mut proc = cmd.spawn().map_err(|e| {
+            if on_server {
+                anyhow!("Couldn't start Pi on the server ({e}).")
+            } else {
+                anyhow!("Pi couldn't start ({e}).")
+            }
+        })?;
         let stdin = proc
             .stdin
             .take()
