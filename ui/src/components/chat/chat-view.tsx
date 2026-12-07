@@ -2417,7 +2417,8 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                 same context the user sees in the sidebar. The previous
                 version showed nothing but the title — high-traffic
                 surface, zero information density. */}
-            {fleetDived ? null : isControlCenter ? (
+            {/* on the map (dived or not) the page's own title below names it: one "Fleet", not two */}
+            {orbit ? null : isControlCenter ? (
               // Fleet hub: fixed "Fleet" label, no pencil affordance,
               // no rename. The Fleet hub is the command center — its
               // identity isn't a per-session title the user owns, so
