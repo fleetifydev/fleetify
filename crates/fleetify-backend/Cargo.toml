@@ -24,7 +24,7 @@ thiserror.workspace = true
 sqlx.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 toml = "0.8"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "10.4", features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2.workspace = true
 # The MCP gateway's per-session tokens (HMAC-SHA256).
