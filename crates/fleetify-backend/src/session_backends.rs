@@ -50,8 +50,9 @@ mod registry;
 
 pub use display_only::{refuse_display_only_requests, refuses, DisplayOnly, Sink, Taken};
 pub use registry::{
-    is_backend_session_id, local_session_routes_only, BackendSessionId, SessionBackends,
-    MAX_BACKEND_ID_LEN, MAX_SESSION_ID_LEN, SEPARATOR,
+    is_backend_session_id, is_start_session_id, local_session_routes_only, BackendSessionId,
+    SessionBackends, MAX_BACKEND_ID_LEN, MAX_CHOICE_ID_LEN, MAX_SESSION_ID_LEN, MAX_TITLE_CHARS,
+    SEPARATOR,
 };
 
 /// Another place sessions live, which the app shows, and writes to where the

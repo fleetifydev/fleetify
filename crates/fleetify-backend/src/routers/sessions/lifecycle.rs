@@ -1,5 +1,7 @@
 //! Start, stop, restart, reset, archive, clear and fork.
 
+use axum::response::{IntoResponse, Response};
+
 use super::*;
 
 pub(super) async fn start_session(
@@ -12,14 +14,28 @@ pub(super) async fn start_session(
     Ok(Json(json!({"ok": true, "status": "idle"})))
 }
 
+/// `?command_id=` on a stop: the ID the renderer gave a backend session's
+/// stop, which a retry sends again. A local session's stop has none.
+#[derive(Deserialize)]
+pub(super) struct StopQ {
+    #[serde(default)]
+    command_id: Option<String>,
+}
+
 pub(super) async fn stop_session(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+    Query(q): Query<StopQ>,
+) -> Result<Response, ApiError> {
+    // A session of another backend is stopped by that backend: no row of
+    // this app's is read or written for it.
+    if crate::session_backends::is_backend_session_id(&id) {
+        return Ok(crate::routers::session_backends::stop(&st, &id, q.command_id.as_deref()).await);
+    }
     owned(&st, &id, &user.id).await?;
     crate::services::session_runtime::stop_session(&st, &id).await?;
-    Ok(Json(json!({"ok": true, "status": "stopped"})))
+    Ok(Json(json!({"ok": true, "status": "stopped"})).into_response())
 }
 
 pub(super) async fn restart_session(
