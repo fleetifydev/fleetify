@@ -2,7 +2,8 @@
  * The Files pane's editor: the open file in CodeMirror, editable as in an
  * IDE, with word wrap, tab size and auto save from the pane's settings. It
  * follows the file on disk while there are no unsaved edits (an agent writing
- * it shows at once), jumps to a line on request, and a "+" by the hovered
+ * it shows at once), never saves over a change made there since it read the
+ * file (it asks first), jumps to a line on request, and a "+" by the hovered
  * line puts a reference to it (or to the selected lines) in the composer.
  */
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from "react";
@@ -56,6 +57,27 @@ function lineBreakOf(text: string): "\r\n" | "\n" {
   return crlf > lf ? "\r\n" : "\n";
 }
 
+type SaveResult = "saved" | "failed" | "changed" | "deleted";
+
+/** Writes `text` to the file only if the file still holds `base`, the text
+ *  it was edited from: a save must not undo what an agent wrote meanwhile,
+ *  nor bring back a file it removed. */
+async function saveOver(path: string, base: string, text: string): Promise<SaveResult> {
+  const now = await apiFile(path);
+  if (typeof now.content !== "string") return /no such file|cannot find/i.test(now.error ?? "") ? "deleted" : "changed";
+  if (now.content === text) return "saved";
+  if (now.content !== base) return "changed";
+  return (await apiSave(path, text)) ? "saved" : "failed";
+}
+
+/* The bar that asks what to do when the file changed on disk under unsaved edits. */
+const CONFLICT_BAR: React.CSSProperties = {
+  position: "absolute", top: 8, left: 12, right: 12, zIndex: 4,
+  display: "flex", alignItems: "center", gap: 6, padding: "6px 6px 6px 12px",
+  borderRadius: 9, border: "1px solid var(--c-brd)", background: "var(--card)",
+  boxShadow: "0 6px 20px rgba(0, 0, 0, .18)", color: "var(--c-high)", fontSize: 12.5,
+};
+
 /* Calm IDE colours, one set per appearance: keywords violet, control flow
    blue, strings green, numbers amber, comments grey. */
 const DARK = { kw: "#c4a1ff", ctl: "#7fb4ff", str: "#b5d98a", num: "#f2b97a", fn: "#82b8ff", type: "#79d4c8", prop: "#e6e6e6", com: "#6b6f76", punc: "#9aa0a8", tag: "#ff9b8f" };
@@ -92,6 +114,11 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [hover, setHover] = useState<{ line: number; top: number; h: number } | null>(null);
+  /** the file changed on disk under unsaved edits: nothing is saved until the user picks a side */
+  const [conflict, setConflict] = useState<"changed" | "deleted" | null>(null);
+  const conflictRef = useRef(conflict);
+  /** saves run one after another: each compares the disk with what the last one wrote */
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
   const isDark = useThemeStore(s => s.theme) === "dark";
   const { wrap, tab, autosave } = useFilesSettings();
   const autosaveRef = useRef(autosave);
@@ -100,18 +127,30 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const ext = (path.split(/[\\/]/).pop() ?? "").split(".").pop()?.toLowerCase() ?? "";
 
   const setDirty = (d: boolean) => { if (dirty.current !== d) { dirty.current = d; onDirty(d); } };
+  const showConflict = (c: typeof conflict) => { conflictRef.current = c; setConflict(c); };
 
-  const save = async () => {
-    const v = view.current;
-    if (!v) return;
+  /** Saves the buffer (auto save, Mod-s), unless the file changed on disk since
+   *  it was read or saved; `overwrite` writes it all the same. */
+  const save = (overwrite = false) => {
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
-    // the text with the file's own line breaks (`doc.toString()` joins with "\n")
-    const text = v.state.sliceDoc();
-    if (await apiSave(path, text)) {
-      disk.current = text;
-      // edits typed while the save was on its way stay unsaved
-      if (view.current?.state.sliceDoc() === text) setDirty(false);
-    }
+    const run = queue.current.then(async () => {
+      const v = view.current;
+      if (!v || (conflictRef.current && !overwrite)) return;
+      // the text with the file's own line breaks (`doc.toString()` joins with "\n")
+      const text = v.state.sliceDoc();
+      const r: SaveResult = overwrite
+        ? ((await apiSave(path, text)) ? "saved" : "failed")
+        : await saveOver(path, disk.current, text);
+      if (r === "saved") disk.current = text;
+      if (view.current !== v) return;
+      if (r === "saved") {
+        showConflict(null);
+        // edits typed while the save was on its way stay unsaved
+        if (v.state.sliceDoc() === text) setDirty(false);
+      } else if (r !== "failed") showConflict(r);
+    });
+    queue.current = run.catch(() => {});
+    return run;
   };
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -129,6 +168,19 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     } finally {
       remote.current = false;
     }
+  };
+
+  /** "Reload": the file as it is on disk now, in place of the unsaved edits. */
+  const reload = async () => {
+    const v = view.current, c = comps.current;
+    if (!v || !c) return;
+    const r = await apiFile(path);
+    if (view.current !== v) return;
+    if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+    showConflict(null);
+    setDirty(false);
+    if (typeof r.content === "string") fromDisk(v, c, r.content);
+    else setErr(r.error ?? "Failed");
   };
 
   useImperativeHandle(ref, () => ({
@@ -251,10 +303,12 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     })().catch(e => { if (!gone) { setErr(String(e)); setLoading(false); } });
     return () => {
       gone = true;
-      // an edit waiting on auto save is written before the file goes
+      // an edit waiting on auto save is written before the file goes, over
+      // the text it was made from only
       if (saveTimer.current && view.current && dirty.current) {
         window.clearTimeout(saveTimer.current);
-        void apiSave(path, view.current.state.sliceDoc());
+        const text = view.current.state.sliceDoc();
+        if (!conflictRef.current) void queue.current.then(() => saveOver(path, disk.current, text));
       }
       saveTimer.current = null;
       try { view.current?.destroy(); } catch { /* gone */ }
@@ -344,6 +398,15 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   return (
     <div ref={wrapRef} className="fx-code" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
       {loading && <div className="fx-code__loading" />}
+      {conflict && (
+        <div role="alert" style={CONFLICT_BAR}>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            {conflict === "deleted" ? "The file was deleted on disk." : "The file changed on disk."} Your edits aren’t saved.
+          </span>
+          <button type="button" className="sd-btn" title="Show the file as it is on disk, without your edits" onClick={() => void reload()}>Reload</button>
+          <button type="button" className="sd-btn" title="Save your version over it" onClick={() => void save(true)}>Overwrite</button>
+        </div>
+      )}
       <div ref={host} className="fx-code__host" />
       {hover && !loading && (
         <button type="button" className="fx-addref" style={{ top: hover.top + (hover.h - 18) / 2 }}
