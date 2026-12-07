@@ -7,7 +7,7 @@ import { onInit, onAvailableModelsUpdate, onSlashCommandsUpdate, onMessageDelta,
 import { onSubagentStart, onSubagentProgress, onSubagentEnd, onToolStart, onToolUpdate, onToolEnd } from "./ws/events/tools";
 import { onEnv, onTurnStats, onLive, onRouted, onContext, onUsage, onCost } from "./ws/events/usage";
 import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from "./ws/events/fleet-dispatch";
-import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
+import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onAgentMessageInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
 import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
@@ -509,6 +509,22 @@ export class WSManager {
 
     if (this.handleRuntimeFrame(sessionId, data)) return;
 
+    // A turn another agent's message started (`agent_message_injected`) can
+    // run while an enhance waits behind it. It is not the enhance's turn: its
+    // frames stay on the chat path, and its end doesn't resolve the enhance.
+    const foreign = this.foreignTurns.has(sessionId);
+    if (foreign && (
+      data.type === "error"
+      || data.type === "external_open"
+      || (data.type === "status" && "status" in data && data.status === "done"
+        && !(data as { continues?: boolean }).continues)
+    )) {
+      this.foreignTurns.delete(sessionId);
+    }
+    if (!foreign && this.isEnhancing(sessionId) && data.type === "agent_message_injected") {
+      this.foreignTurns.add(sessionId);
+    }
+
     // While an enhance request is in flight for this session, the
     // user's CLI is rewriting their draft on our behalf. We DON'T
     // want any of those streaming events to surface in the chat
@@ -516,7 +532,7 @@ export class WSManager {
     // tool_start / tool_end / thinking get swallowed; status:done
     // resolves the promise. The frontend then drops the rewrite
     // straight into the chat-input box.
-    if (this.isEnhancing(sessionId)) {
+    if (!foreign && !this.foreignTurns.has(sessionId) && this.isEnhancing(sessionId)) {
       switch (data.type) {
         case "message_delta": {
           const text = data.delta?.text ?? "";
@@ -661,6 +677,9 @@ export class WSManager {
         break;
       case "agent_results_injected":
         onAgentResultsInjected(this, sessionId, data, store);
+        break;
+      case "agent_message_injected":
+        onAgentMessageInjected(this, sessionId, data, store);
         break;
       case "dispatch_result":
         onDispatchResult(this, sessionId, data, store);
@@ -808,6 +827,10 @@ export class WSManager {
     /** The ID of its send, once written: a refusal of that send fails it. */
     commandId?: string;
   }>();
+
+  /** Sessions running a turn another agent's message started while an
+   *  enhance waits: that turn's frames go to the chat, not the enhance. */
+  foreignTurns = new Set<string>();
 
   /** True iff there's an enhance request in flight for this session.
    *  ws-manager's onMessage handler calls this to decide whether

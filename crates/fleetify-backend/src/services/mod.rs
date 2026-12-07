@@ -2,6 +2,7 @@
 
 pub mod activity_logger;
 pub mod admission;
+pub mod agent_messages;
 pub mod agents;
 pub mod brackets;
 pub mod browser;
