@@ -11,8 +11,6 @@ import { CompactionPill } from "./compaction-pill";
 import { ContainerSetupPill } from "./container-setup-pill";
 import { PermissionDialog } from "./permission-dialog";
 import { PaneSessionProvider, paneOwnsInput } from "./pane-session-context";
-import { CursorQuestionCard } from "./cursor-question-card";
-import { CursorPlanCard } from "./cursor-plan-card";
 import { SessionToolbar } from "./session-toolbar";
 import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
@@ -315,7 +313,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
   // migrated to the new session.
   const chatStoreKey = composerOpen ? COMPOSER_CHAT_KEY : effectiveSessionId;
   const sessionState = useChatStore(selectSession(chatStoreKey));
-  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, cursorQuestion, cursorPlan, askQuestion, compactionPill } = sessionState;
+  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, askQuestion, compactionPill } = sessionState;
   // The Fleet card the user skipped (`lib/fleet-ask.ts`): it stays closed.
   const [skippedFleetAsk, setSkippedFleetAsk] = useState<string | null>(null);
   // True while the inline compaction status owns the feedback surface.
@@ -2765,7 +2763,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
               onStop={handleStop}
           disabled={isStreaming}
           streaming={isStreaming}
-          locked={!!permissionRequest || !!cursorQuestion || !!cursorPlan}
+          locked={!!permissionRequest}
           askQuestion={shownAsk}
           onAnswerQuestion={effectiveSessionId ? (id, answers) => {
             // Fleet's own card: the answer is the user's reply to Fleet,
@@ -2788,11 +2786,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
           placeholder={
             shownAsk
               ? "Type a custom answer…  or pick an option above"
-              : cursorQuestion
-              ? "Answer above to continue…"
-              : cursorPlan
-                ? "Review the plan above to continue…"
-                : permissionRequest
+              : permissionRequest
               ? permissionRequest.tool_name === "AskUserQuestion"
                 ? "Respond above to continue…"
                 : permissionRequest.tool_name === "ExitPlanMode" || permissionRequest.tool_name === "EnterPlanMode"
@@ -2989,23 +2983,9 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                   onDeny={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false)}
                 />
               ) : null}
-              {cursorQuestion && effectiveSessionId ? (
-                <CursorQuestionCard
-                  question={cursorQuestion}
-                  onAnswer={(id, outcome) => wsManager.sendQuestionResponse(effectiveSessionId, id, outcome)}
-                  onSkip={(id) => wsManager.sendQuestionResponse(effectiveSessionId, id, { outcome: "skipped" })}
-                />
-              ) : null}
               {/* AskUserQuestion now renders INLINE inside the composer
                   (it grows to host the options). See ChatInput's askQuestion
                   prop — no separate card above the box. */}
-              {cursorPlan && effectiveSessionId ? (
-                <CursorPlanCard
-                  plan={cursorPlan}
-                  onAccept={(id) => wsManager.sendPlanResponse(effectiveSessionId, id, { outcome: "accepted" })}
-                  onReject={(id) => wsManager.sendPlanResponse(effectiveSessionId, id, { outcome: "rejected" })}
-                />
-              ) : null}
               {/* Fleet decision card — surfaces what the co-pilot
                   thinks should happen after the last agent turn.
                   Self-gated: returns null when the session is in

@@ -9,7 +9,6 @@ export type Provider =
   | "kimi-code"
   | "opencode"
   | "github-copilot"
-  | "cursor-cli"
   | "hermes-agent"
   | "antigravity-cli"
   | "grok-build"

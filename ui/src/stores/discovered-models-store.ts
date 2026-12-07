@@ -40,7 +40,7 @@ export const REMOTE_CATALOG_AGENTS = ["claude-code", "codex-cli", "kimi-code"] a
  *  running sessions also push `available_models_update`, which heals the
  *  per-session list independently of this store. */
 export const LIVE_PROBE_AGENTS = [
-  "opencode", "cursor-cli", "grok-build", "github-copilot", "hermes-agent",
+  "opencode", "grok-build", "github-copilot", "hermes-agent",
   "kilo-cli", "cline-cli", "qwen-code", "goose", "kiro-cli", "oh-my-pi", "pi-agent", "openclaw",
   "antigravity-cli",
 ] as const;

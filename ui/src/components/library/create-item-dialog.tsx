@@ -66,7 +66,11 @@ export function CreateItemDialog({
   const [slug, setSlug] = useState(editing?.slug ?? "");
   const [slugEdited, setSlugEdited] = useState(!!editing);
   const [description, setDescription] = useState(editing?.description ?? "");
-  const [providers, setProviders] = useState<string[]>(editing?.providers ?? []);
+  // Only the providers this kind offers: one Fleetify no longer supports
+  // (the Cursor CLI) drops off when the item is edited.
+  const [providers, setProviders] = useState<string[]>(
+    (editing?.providers ?? []).filter((p) => (allowedProviders as readonly string[]).includes(p)),
+  );
   const [body, setBody] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);

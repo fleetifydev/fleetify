@@ -176,13 +176,11 @@ const PROVIDERS: ProviderDef[] = [
   // (`iex (irm https://antigravity.google/cli/install.ps1)` on Windows,
   // `curl … | bash` elsewhere). Same explicit-click contract as above.
   { id: "antigravity-cli",            label: "Antigravity CLI",   logo: "antigravity-cli",    kind: "cli", scanKey: "antigravity_cli",                       hint: "Google's terminal agent (OAuth)" },
-  // OpenCode / Cursor / GitHub Copilot — detected via the scan probe like the
-  // CLIs above. A not-installed row shows an Install button that runs the
-  // OS-appropriate installer in the background (npm for OpenCode/Copilot, the
-  // curl|bash / irm script for Cursor) and waits for the binary to land before
-  // flipping to Sign-in / Ready.
+  // OpenCode / GitHub Copilot — detected via the scan probe like the CLIs
+  // above. A not-installed row shows an Install button that runs the
+  // OS-appropriate installer in the background (npm for OpenCode/Copilot)
+  // and waits for the binary to land before flipping to Sign-in / Ready.
   { id: "opencode",       label: "OpenCode",          logo: "opencode", kind: "cli", scanKey: "opencode",                 hint: "CLI agent" },
-  { id: "cursor-cli",         label: "Cursor CLI",        logo: "cursor-cli", kind: "cli", scanKey: "cursor_cli",                     hint: "CLI agent" },
   // Grok Build — xAI's ACP agent (`grok`). Auth is out-of-band (the bridge
   // injects XAI_API_KEY); detected via the scan probe like the CLIs above.
   // Reuses the existing `grok` brand mark.
@@ -800,7 +798,7 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
       }
       await pushAssistant(`Welcome aboard, ${firstName}.`);
       await pushAssistant(
-        "Fleet is a single cockpit for every AI coding agent — Claude Code, Codex, Gemini, Cursor, Kimi, OpenCode, GitHub Copilot, Antigravity, Ollama — plus 10+ API providers (OpenAI, Anthropic, Gemini, DeepSeek, Grok, and more). Shared memory, real cost control, one sidebar.",
+        "Fleet is a single cockpit for every AI coding agent — Claude Code, Codex, Gemini, Grok Build, Kimi, OpenCode, GitHub Copilot, Antigravity, Ollama — plus 10+ API providers (OpenAI, Anthropic, Gemini, DeepSeek, Grok, and more). Shared memory, real cost control, one sidebar.",
       );
       await pushAssistant(
         "Let's set you up — start with your **workspace** agents and API providers. Pick one or more and I'll verify each is installed and signed in. You can edit any of this later from **Settings**.",
@@ -1633,7 +1631,7 @@ function ScanWidget({
         let result = resolveProvider(p, scan);
 
         // The scan reads credential files, which can outlive a sign-in (an
-        // expired Grok or Cursor session stays on disk). Where the agent can
+        // expired Grok session stays on disk). Where the agent can
         // be asked, ask it before calling the row ready.
         if (result.status === "ok" && scan) {
           const checked = await scanAfterLiveSignInCheck(p.id, scan);

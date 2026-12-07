@@ -90,9 +90,9 @@ export async function revalidateCatalog(): Promise<CatalogRevalidation> {
   }
 }
 
-/** Discovered model catalog for a live-model CLI agent (`opencode` / `cursor` /
+/** Discovered model catalog for a live-model CLI agent (`opencode` / `grok-build` /
  *  `github-copilot` / `hermes`), sourced at runtime by the backend (OpenCode via
- *  `opencode models`, Cursor via a short ACP `session/new` probe, Hermes via its
+ *  `opencode models`, Grok via a short ACP `session/new` probe, Hermes via its
  *  inventory). Returns the full real list with ids that match what the bridge
  *  applies, plus `current` — the agent's configured/active model id (Hermes
  *  only; `null` otherwise), used to resolve & self-heal the `"default"`
