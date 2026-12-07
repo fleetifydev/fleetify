@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 import { useFleetDive } from "@/components/fleet/dive-store";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { wsManager } from "@/services/ws-manager";
@@ -8,11 +9,14 @@ import { git } from "@/lib/git-api";
 import { getPlatform, type Platform } from "@/lib/utils";
 import { isOnScreen, modalOpen } from "@/hooks/use-escape-to-stop";
 
-/** A panel shortcut opens its view in the agent dived into on Fleet's map, when there is one; otherwise in the active session's panel. */
-function openView(state: ReturnType<typeof useAppStore.getState>, view: Parameters<ReturnType<typeof useAppStore.getState>["openWorkspaceView"]>[0]) {
+/** A panel shortcut opens its view in the agent dived into on Fleet's map, when there is one; otherwise in the active session's panel.
+ *  As a tab beside the open ones, brought to the front, as the panel menu's rows do: replacing them would unmount the others,
+ *  and a terminal's shells (a dev server in one) with it. */
+function openView(state: ReturnType<typeof useAppStore.getState>, view: Parameters<ReturnType<typeof useAppStore.getState>["addWorkspaceView"]>[0]) {
   const dive = useFleetDive.getState().id;
-  if (!dive) { state.openWorkspaceView(view); return; }
-  state.paneSetWorkspaceView(dive, view);
+  if (!dive) { state.addWorkspaceView(view); showWorkspaceTab("main", view); return; }
+  state.paneAddWorkspaceView(dive, view);
+  showWorkspaceTab(dive, view);
   if (!state.rightPanelOpen) state.toggleRightPanel();
 }
 
