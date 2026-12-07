@@ -2,6 +2,7 @@
 //! remote catalog.
 
 use super::*;
+use crate::services::model_catalog::{read_live_cache, write_live_cache};
 
 // ── Dynamic HTTP-provider model discovery ──────────────────────────────
 // OpenRouter exposes hundreds of models behind one OpenAI-compatible
@@ -28,6 +29,51 @@ fn provider_models_cache() -> &'static RwLock<HashMap<String, (Instant, Provider
     PROVIDER_MODELS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+/// The providers with a live `/models` call ([`discover_provider_models`]).
+/// Their last live list is kept on disk (`models-cache/providers/<id>.json`)
+/// for the next start; every other provider's lineup is the remote catalog,
+/// which keeps its own copy.
+const LIVE_LIST_PROVIDERS: &[&str] = &[
+    "openrouter",
+    "cloudflare-workers-ai",
+    "grok",
+    "ollama-cloud",
+];
+
+/// The folder under `models-cache/` those lists are kept in.
+const PROVIDER_LIST_DIR: &str = "providers";
+
+/// The `/providers/{id}/models` route: [`list_provider_models`], answered
+/// first from a list already known when the request asks `?cached=1` (the
+/// renderer's startup preload).
+pub(super) async fn provider_models_route(
+    path: Path<String>,
+    query: Query<ModelsQuery>,
+    Query(cached): Query<CachedQuery>,
+) -> Json<Value> {
+    if cached.on() && query.refresh.unwrap_or(0) != 1 && path.0 != "ollama" {
+        if let Some(models) = known_provider_models(&path.0).await {
+            return Json(provider_models_json(&path.0, &models));
+        }
+    }
+    list_provider_models(path, query).await
+}
+
+/// A list already known for `id`: the cached one, past its TTL or not, else
+/// the live list an earlier start kept on disk. One past its TTL, or kept on
+/// disk, is refreshed behind the answer.
+async fn known_provider_models(id: &str) -> Option<ProviderModelList> {
+    if let Some((at, models)) = provider_models_cache().read().await.get(id).cloned() {
+        if at.elapsed() >= PROVIDER_MODELS_TTL {
+            refresh_provider_models(id.to_string());
+        }
+        return Some(models);
+    }
+    let models = last_live_list(id).await?;
+    refresh_provider_models(id.to_string());
+    Some(models)
+}
+
 /// `GET /providers/{id}/models` — live model catalog for HTTP providers that
 /// expose a discovery endpoint (currently `openrouter`). Always 200 with
 /// `{ id, models: [{id,label,ctx?}] }`; an empty list means discovery failed
@@ -50,14 +96,47 @@ pub(super) async fn list_provider_models(
             }
         }
     }
-    let models = discover_provider_models(&id).await;
+    Json(provider_models_json(&id, &fetch_provider_models(&id).await))
+}
+
+/// Discover `id`'s models now and cache a non-empty result.
+async fn fetch_provider_models(id: &str) -> ProviderModelList {
+    let models = discover_provider_models(id).await;
     if !models.is_empty() {
         provider_models_cache()
             .write()
             .await
-            .insert(id.clone(), (Instant::now(), models.clone()));
+            .insert(id.to_string(), (Instant::now(), models.clone()));
     }
-    Json(provider_models_json(&id, &models))
+    models
+}
+
+/// Discover `id`'s models behind an answer already given.
+fn refresh_provider_models(id: String) {
+    tokio::spawn(async move {
+        fetch_provider_models(&id).await;
+    });
+}
+
+/// The live list an earlier start kept for `id`, for the providers in
+/// [`LIVE_LIST_PROVIDERS`].
+async fn last_live_list(id: &str) -> Option<ProviderModelList> {
+    let id = LIVE_LIST_PROVIDERS.iter().copied().find(|p| *p == id)?;
+    tokio::task::spawn_blocking(move || read_live_cache::<ProviderModelList>(PROVIDER_LIST_DIR, id))
+        .await
+        .ok()
+        .flatten()
+        .filter(|models| !models.is_empty())
+}
+
+/// Keep `models`, the live list `id` just gave, for the next start.
+async fn keep_live_list(id: &str, models: &ProviderModelList) {
+    let Some(id) = LIVE_LIST_PROVIDERS.iter().copied().find(|p| *p == id) else {
+        return;
+    };
+    let models = models.clone();
+    let _ =
+        tokio::task::spawn_blocking(move || write_live_cache(PROVIDER_LIST_DIR, id, &models)).await;
 }
 
 pub(super) async fn list_ollama_suggestions() -> Json<Value> {
@@ -134,6 +213,7 @@ async fn discover_provider_models(id: &str) -> ProviderModelList {
         _ => Vec::new(),
     };
     if !live.is_empty() {
+        keep_live_list(id, &live).await;
         return live;
     }
     // 2. Key-less remote catalog (fleetify.dev/api → jsDelivr origin). Covers
