@@ -165,6 +165,9 @@ export async function openSharedSocket(mgr: WSManager): Promise<WebSocket> {
 
     ws.onclose = () => {
       if (mgr.socket === ws) mgr.socket = null;
+      // A socket already replaced by a newer one: the sessions' streams go
+      // on over that one, and are not lost.
+      const replaced = mgr.socket !== null;
       mgr.connectPromise = null;
       // Flush the buffered deltas into the store, and leave the
       // streaming views as they are. Subscriptions themselves are KEPT
@@ -175,9 +178,9 @@ export async function openSharedSocket(mgr: WSManager): Promise<WebSocket> {
         try { mgr.flushDelta(sid); } catch { /* defensive */ }
         try { mgr.flushThinkingBuffer(sid); } catch { /* defensive */ }
         try { mgr.flushAuxPrefix(`${sid}::`); } catch { /* defensive */ }
-        // Another backend's session that runs says so until its frames
-        // are back.
-        noteLinkLost(sid, useChatStore.getState().sessions[sid]?.isStreaming ?? false);
+        // Another backend's session says so, while it runs, until its log
+        // is back.
+        if (!replaced) noteLinkLost(sid);
       }
       // A window that stays without a socket for too long stops showing
       // the turns as live (see `endStreamingViews`).

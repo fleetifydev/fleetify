@@ -3806,8 +3806,8 @@ const READ_ONLY_PAGE = 50;
  *   it, and for every other kind of prompt, the prompt shows as text.
  * - no panels, files, memory or Fleet.
  *
- * When its stream ends or drops while it runs, a quiet line says so until
- * its frames flow again. Nothing of it is kept: its messages live in the
+ * While its stream is down (it ended or dropped, and its log hasn't flowed
+ * again since) and it runs, a quiet line says so. Nothing of it is kept: its messages live in the
  * chat store, in memory, like any session's, and its draft in the
  * composer's state. */
 function BackendChatView({ sessionId, paneIdx, onClosePane }: {
@@ -4025,7 +4025,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
           </div>
         </div>
         <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "8px 32px 16px", flexShrink: 0 }}>
-          {linkLost && (
+          {linkLost && live && (
             <div role="status" style={{ marginBottom: 8, fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}>
               Connection lost. The session keeps running; reconnecting…
             </div>
