@@ -3786,6 +3786,9 @@ export function PanelViewMenu({
 }
 
 
+/** How many messages one page of a read-only session's history holds. */
+const READ_ONLY_PAGE = 50;
+
 /* ── A session of another backend, read-only ──
  *
  * What the chat view shows for a session another backend holds
@@ -3813,6 +3816,10 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
   const scrollRef = useRef<HTMLDivElement>(null);
   // Follows the newest message unless the reader scrolled up.
   const followRef = useRef(true);
+  // Whether older history may be left to fetch, and whether a page of
+  // history is on its way: one at a time, so pages land in order.
+  const hasOlderRef = useRef(true);
+  const loadingRef = useRef(false);
 
   // The latest page of its history. A turn streaming meanwhile owns the
   // view: its frames build it, and the page would overwrite them. A message
@@ -3823,16 +3830,19 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
     if (atStart?.isStreaming) return;
     const before = new Set((atStart?.messages ?? []).map((m) => m.id));
     let cancelled = false;
-    fetchMessages(sessionId, { limit: 50 })
+    loadingRef.current = true;
+    fetchMessages(sessionId, { limit: READ_ONLY_PAGE })
       .then((rows: unknown) => {
         if (cancelled || !Array.isArray(rows)) return;
+        hasOlderRef.current = rows.length >= READ_ONLY_PAGE;
         const page = rows.map(parseStoredMessage);
         const onPage = new Set(page.map((m) => m.id));
         const shown = useChatStore.getState().sessions[sessionId]?.messages ?? [];
         const since = shown.filter((m) => !before.has(m.id) && !onPage.has(m.id));
         setMessages(sessionId, [...page, ...since]);
       })
-      .catch(() => { /* the frames still come; the page comes with the next open */ });
+      .catch(() => { /* the frames still come; the page comes with the next open */ })
+      .finally(() => { loadingRef.current = false; });
     return () => { cancelled = true; };
   }, [sessionId, ensureSession, setMessages]);
 
@@ -3840,6 +3850,33 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
   useEffect(() => {
     wsManager.ensureConnected(sessionId).catch(() => {});
   }, [sessionId]);
+
+  // The page of history before the oldest message shown, once the reader
+  // scrolls near the top: put above it, with the reader's place kept.
+  const loadOlder = useCallback((el: HTMLDivElement) => {
+    if (!hasOlderRef.current || loadingRef.current) return;
+    const oldest = useChatStore.getState().sessions[sessionId]?.messages[0];
+    if (!oldest?.timestamp) return;
+    loadingRef.current = true;
+    const prevHeight = el.scrollHeight;
+    const prevTop = el.scrollTop;
+    fetchMessages(sessionId, { limit: READ_ONLY_PAGE, before: oldest.timestamp })
+      .then((rows: unknown) => {
+        if (!Array.isArray(rows)) return;
+        if (rows.length < READ_ONLY_PAGE) hasOlderRef.current = false;
+        const shown = useChatStore.getState().sessions[sessionId]?.messages ?? [];
+        const have = new Set(shown.map((m) => m.id));
+        const older = rows.map(parseStoredMessage).filter((m) => !have.has(m.id));
+        if (older.length === 0) return;
+        setMessages(sessionId, [...older, ...shown]);
+        requestAnimationFrame(() => {
+          const now = scrollRef.current;
+          if (now) now.scrollTop = prevTop + (now.scrollHeight - prevHeight);
+        });
+      })
+      .catch(() => { /* the next scroll up tries again */ })
+      .finally(() => { loadingRef.current = false; });
+  }, [sessionId, setMessages]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -3896,6 +3933,7 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
           onScroll={(e) => {
             const el = e.currentTarget;
             followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            if (el.scrollTop < 200) loadOlder(el);
           }}
           style={{ flex: 1, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
         >
