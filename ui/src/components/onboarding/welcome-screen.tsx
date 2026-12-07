@@ -121,9 +121,16 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
 
   // Leaving, once signed in: every part goes a touch smaller, soft and gone
   // together, the reverse of how it came in, so the next screen can come into
-  // focus in the same place. Nothing slides.
+  // focus in the same place. Nothing slides. Called off before it has gone
+  // (signed out again), the parts come back as they were, and so does the
+  // button, for the next sign-in.
   const onLeftRef = useRef(onLeft);
   useEffect(() => { onLeftRef.current = onLeft; }, [onLeft]);
+  const [wasLeaving, setWasLeaving] = useState(leaving);
+  if (leaving !== wasLeaving) {
+    setWasLeaving(leaving);
+    if (!leaving) setLoading(false);
+  }
   useEffect(() => {
     if (!leaving) return;
     const parts = [lockupRef.current, titleRef.current, lineRef.current, ctaRef.current, footRef.current].filter(
@@ -137,7 +144,8 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
     let done = false;
     const finish = () => { if (!done) { done = true; onLeftRef.current?.(); } };
     void anims[0]!.finished.then(finish, finish);
-    return () => { done = true; };
+    // the exit holds the parts gone (`fill: "forwards"`) until it is cancelled
+    return () => { done = true; for (const a of anims) a.cancel(); };
   }, [leaving]);
 
   const handleSignIn = async () => {

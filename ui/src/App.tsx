@@ -221,6 +221,16 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
+  // Signing in moves on from the welcome screen by letting it go out of
+  // focus where it stands first (WelcomeScreen `leaving`), then the next
+  // screen comes into focus: one continuous change, no cut. A sign-out
+  // calls it off (the listeners below).
+  const [leavingTo, setLeavingTo] = useState<Screen | null>(null);
+  const leaveWelcome = useCallback((next: Screen) => {
+    if (prefersReducedMotion()) setScreen(next);
+    else setLeavingTo(next);
+  }, []);
+
 // Verify token on startup before deciding which screen to show
   useEffect(() => {
     if (!window.fleetify) { setScreen("splash"); return; }
@@ -300,6 +310,8 @@ export function App() {
         onSignedOut: () => {
           clearToken();
           setAuthedUser(null);
+          // a sign-in the welcome screen was still leaving for has ended too
+          setLeavingTo(null);
           setScreen("welcome");
         },
       }),
@@ -310,14 +322,6 @@ export function App() {
   // The welcome screen takes over the splash's lockup only when it comes straight after the splash; after
   // a sign-out it fades in as one.
   const [welcomeIntro, setWelcomeIntro] = useState(false);
-  // Signing in moves on from the welcome screen by letting it go out of
-  // focus where it stands first (WelcomeScreen `leaving`), then the next
-  // screen comes into focus: one continuous change, no cut.
-  const [leavingTo, setLeavingTo] = useState<Screen | null>(null);
-  const leaveWelcome = useCallback((next: Screen) => {
-    if (prefersReducedMotion()) setScreen(next);
-    else setLeavingTo(next);
-  }, []);
   // The chat's code, fetched while the welcome screen shows, so the chat is
   // drawn the moment sign-in finishes: straight, not through Suspense, which
   // holds back what it reveals by a few hundred ms and would leave a gap
@@ -446,6 +450,7 @@ export function App() {
       try { await window.fleetify?.signOut(); } catch { /* best-effort */ }
       clearToken();
       setAuthedUser(null);
+      setLeavingTo(null);
       setSettingsOpen(false);
       setScreen("welcome");
     };
