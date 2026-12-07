@@ -592,50 +592,101 @@ fn search_should_skip_top_level(name: &str) -> bool {
     should_skip(name) || SEARCH_SKIP_DIRS.contains(&name)
 }
 
+/// The most of `git grep`'s output read for one search: lines can be
+/// megabytes long (a minified bundle in the repository).
+const GREP_OUTPUT_CAP: u64 = 8 * 1024 * 1024;
+
 /// Text search for the Files pane's "? query" filter: `git grep`, so it
 /// honours .gitignore and skips binaries. Outside a repository, or with
 /// no query, it answers an empty list.
+///
+/// git's output is read as it comes, and git is stopped once `limit` hits
+/// are in: a one-letter query in a big repository prints far more than is
+/// kept, all of which `.output()` held in memory, and past the timeout
+/// nothing was answered. What was found by the timeout is answered now.
 async fn grep_files(Query(q): Query<SearchQ>) -> Json<Value> {
+    use tokio::io::AsyncReadExt;
+
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let query = q.q.as_deref().unwrap_or("").trim().to_string();
     if query.is_empty() || !std::path::Path::new(&q.root).is_dir() {
         return Json(json!([]));
     }
-    let (out, rc) = run_git(
-        &[
-            "grep",
-            "-n",
-            "-I",
-            "-i",
-            "-F",
-            "--no-color",
-            "-e",
-            &query,
-            "--",
-            ".",
-        ],
-        &q.root,
-    )
-    .await;
-    if rc != 0 {
-        return Json(json!([]));
-    }
-    Json(Value::Array(parse_grep(&out, limit)))
+    // With `-z` a path is printed as it is, not C-quoted, and ends at a NUL
+    // rather than at the first ':', which a path can hold.
+    let args = [
+        "-c",
+        "core.quotePath=false",
+        "grep",
+        "-n",
+        "-z",
+        "-I",
+        "-i",
+        "-F",
+        "--no-color",
+        "-e",
+        &query,
+        "--",
+        ".",
+    ];
+    let mut hits = Vec::new();
+    let search = async {
+        let mut child = fleetify_core::git::tokio_command(Some(Path::new(&q.root)), &args)
+            .await?
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Some(out) = child.stdout.take() {
+            let out = tokio::io::BufReader::new(out.take(GREP_OUTPUT_CAP));
+            read_grep(out, limit, &mut hits).await;
+        }
+        // Enough is read: git stops rather than search on.
+        let _ = child.start_kill();
+        child.wait().await.map(|_| ())
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), search).await;
+    Json(Value::Array(hits))
 }
 
-/// Parse `git grep -n` lines (`path:line:text`) into `{ path, line, text }`,
-/// keeping at most `limit` and cutting long lines.
-fn parse_grep(out: &str, limit: usize) -> Vec<Value> {
-    out.lines()
-        .filter_map(|l| {
-            let (path, rest) = l.split_once(':')?;
-            let (line, text) = rest.split_once(':')?;
-            let line: u64 = line.parse().ok()?;
-            let text: String = text.trim().chars().take(240).collect();
-            Some(json!({ "path": path, "line": line, "text": text }))
-        })
-        .take(limit)
-        .collect()
+/// Read `git grep -n -z` records (`path\0line\0text\n`) into `{ path, line,
+/// text }` until there are `limit`, cutting long lines.
+async fn read_grep(
+    mut out: impl tokio::io::AsyncBufRead + Unpin,
+    limit: usize,
+    hits: &mut Vec<Value>,
+) {
+    use tokio::io::AsyncBufReadExt;
+
+    let (mut path, mut line, mut text) = (Vec::new(), Vec::new(), Vec::new());
+    while hits.len() < limit {
+        path.clear();
+        line.clear();
+        text.clear();
+        let whole = matches!(out.read_until(0, &mut path).await, Ok(n) if n > 0)
+            && matches!(out.read_until(0, &mut line).await, Ok(n) if n > 0)
+            && matches!(out.read_until(b'\n', &mut text).await, Ok(n) if n > 0);
+        if !whole {
+            break;
+        }
+        if let Some(hit) = grep_hit(&path, &line, &text) {
+            hits.push(hit);
+        }
+    }
+}
+
+/// One `git grep -n -z` record from its fields, each with its end: the
+/// path, the line number and the line.
+fn grep_hit(path: &[u8], line: &[u8], text: &[u8]) -> Option<Value> {
+    let path = String::from_utf8_lossy(path.strip_suffix(b"\0")?);
+    let line: u64 = std::str::from_utf8(line.strip_suffix(b"\0")?)
+        .ok()?
+        .parse()
+        .ok()?;
+    let text = String::from_utf8_lossy(text.strip_suffix(b"\n").unwrap_or(text));
+    let text: String = text.trim().chars().take(240).collect();
+    Some(json!({ "path": path, "line": line, "text": text }))
 }
 
 async fn search_files(Query(q): Query<SearchQ>) -> Json<Value> {
