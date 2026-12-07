@@ -332,7 +332,7 @@ pub static CATALOG: &[ProviderSpec] = &[
         extras: ProviderExtras::DEFAULT,
         bin: "opencode",
         auth_indicators: OPENCODE_CLI_INDICATORS,
-        install_hint: "npm install -g opencode-ai",
+        install_hint: "npm install -g @opencode/cli",
         install_hints: None,
         login_hint: "opencode auth login",
     },

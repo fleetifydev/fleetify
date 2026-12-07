@@ -25,7 +25,7 @@ export interface ProviderScan {
    *  rolls them into the same `installed`/`authenticated` pair the other
    *  CLI agents report so the Settings → Agents card renders identically. */
   antigravity_sdk: CliScanBucket;
-  // CLI agents installed via npm (`opencode-ai`, `@github/copilot`) or a shell
+  // CLI agents installed via npm (`@opencode/cli`, `@github/copilot`) or a shell
   // script (Grok Build, Hermes). Detected so onboarding shows Installed / Not
   // installed + an Install button instead of "Set up in Settings". Grok /
   // Copilot / Hermes resolve off-PATH via their backend bridge helpers.

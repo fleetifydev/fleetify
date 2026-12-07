@@ -196,7 +196,7 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             // carries settings but no credentials, which fails in the
             // confusing "logged out despite the copy" way.
             credential_files: OPENCODE_FILES,
-            install_sh: Some("npm install -g opencode-ai"),
+            install_sh: Some("npm install -g @opencode/cli"),
             support: ContainerSupport::Supported,
         },
         "github-copilot" => &ProviderContainerSpec {

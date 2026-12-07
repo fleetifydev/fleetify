@@ -13,8 +13,10 @@ const NPM_PROVIDER_PKG: &[(&str, &str)] = &[
     ("codex-cli", "@openai/codex"),
     ("kimi-code", "@moonshot-ai/kimi-code"),
     // OpenCode and GitHub Copilot both ship cross-platform npm packages —
-    // `npm install -g` is the documented all-OS install for each.
-    ("opencode", "opencode-ai"),
+    // `npm install -g` is the documented all-OS install for each. OpenCode's
+    // (OpenCode 2; `opencode-ai` is OpenCode 1) picks its native binary in a
+    // postinstall script, so it stays out of NPM_IGNORE_SCRIPTS.
+    ("opencode", "@opencode/cli"),
     ("github-copilot", "@github/copilot"),
     ("kilo-cli", "@kilocode/cli"),
     ("cline-cli", "cline"),

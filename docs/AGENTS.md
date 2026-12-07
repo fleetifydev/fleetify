@@ -15,7 +15,7 @@ Settings → Agents as cards driven by `/api/agents/scan`.
 | Claude Code | `claude-code` | `claude` | subprocess `--output-format stream-json` | `npm i -g @anthropic-ai/claude-code` · `claude login` |
 | Codex CLI | `codex-cli` | `codex` | `codex app-server` (JSON-RPC/stdio) | `npm i -g @openai/codex` · `codex login` |
 | Kimi Code CLI | `kimi-code` | `kimi` | ACP (`kimi acp`) | `npm i -g @moonshot-ai/kimi-code` · `kimi login` |
-| OpenCode | `opencode` | `opencode` | ACP (`opencode acp`) | `npm i -g opencode-ai` · `opencode auth login` |
+| OpenCode | `opencode` | `opencode` | ACP (`opencode acp`) | `npm i -g @opencode/cli` · `opencode auth login` |
 | GitHub Copilot CLI | `github-copilot` | `copilot` | ACP (`copilot --acp`) | `npm i -g @github/copilot` · `copilot login` |
 | Grok Build | `grok-build` | `grok` | ACP (`grok agent stdio`) | shell installer · `grok login` |
 | Hermes Agent | `hermes-agent` | `hermes` | ACP (`hermes acp`), multi-provider | `pip install "hermes-agent[acp]"` · `hermes model` |
