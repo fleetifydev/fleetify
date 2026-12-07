@@ -3871,13 +3871,11 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
 
   // The page of history before the oldest message shown, once the reader
   // scrolls near the top: put above it, with the reader's place kept.
-  const loadOlder = useCallback((el: HTMLDivElement) => {
+  const loadOlder = useCallback(() => {
     if (!hasOlderRef.current || loadingRef.current) return;
     const oldest = useChatStore.getState().sessions[sessionId]?.messages[0];
     if (!oldest?.timestamp) return;
     loadingRef.current = true;
-    const prevHeight = el.scrollHeight;
-    const prevTop = el.scrollTop;
     fetchMessages(sessionId, { limit: READ_ONLY_PAGE, before: oldest.timestamp })
       .then((rows: unknown) => {
         if (!Array.isArray(rows)) return;
@@ -3886,10 +3884,16 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
         const have = new Set(shown.map((m) => m.id));
         const older = rows.map(parseStoredMessage).filter((m) => !have.has(m.id));
         if (older.length === 0) return;
+        // Measured now, right before the page goes in, not when it was
+        // asked for: a message that came in live meanwhile is already in
+        // the height, so only the page counts as growth above the reader.
+        const el = scrollRef.current;
+        const prevHeight = el?.scrollHeight ?? 0;
+        const prevTop = el?.scrollTop ?? 0;
         setMessages(sessionId, [...older, ...shown]);
         requestAnimationFrame(() => {
           const now = scrollRef.current;
-          if (now) now.scrollTop = prevTop + (now.scrollHeight - prevHeight);
+          if (el && now) now.scrollTop = prevTop + (now.scrollHeight - prevHeight);
         });
       })
       .catch(() => { /* the next scroll up tries again */ })
@@ -3951,7 +3955,7 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
           onScroll={(e) => {
             const el = e.currentTarget;
             followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-            if (el.scrollTop < 200) loadOlder(el);
+            if (el.scrollTop < 200) loadOlder();
           }}
           style={{ flex: 1, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
         >
