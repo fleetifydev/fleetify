@@ -111,10 +111,39 @@ async fn fetch_provider_models(id: &str) -> ProviderModelList {
     models
 }
 
-/// Discover `id`'s models behind an answer already given.
+/// The providers whose list is being refreshed behind an answer.
+static PROVIDER_REFRESHES: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    OnceLock::new();
+
+/// Marks `id` as refreshing while it lives, so its task ending (or
+/// panicking) clears the mark.
+struct Refreshing(String);
+
+impl Drop for Refreshing {
+    fn drop(&mut self) {
+        if let Some(refreshing) = PROVIDER_REFRESHES.get() {
+            refreshing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.0);
+        }
+    }
+}
+
+/// Discover `id`'s models behind an answer already given, unless a refresh of
+/// it is already running: one at a time per provider, as for the agents.
 fn refresh_provider_models(id: String) {
+    let started = PROVIDER_REFRESHES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id.clone());
+    if !started {
+        return;
+    }
+    let refreshing = Refreshing(id);
     tokio::spawn(async move {
-        fetch_provider_models(&id).await;
+        fetch_provider_models(&refreshing.0).await;
     });
 }
 
