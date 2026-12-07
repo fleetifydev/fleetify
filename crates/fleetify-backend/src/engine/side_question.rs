@@ -91,6 +91,10 @@ pub(crate) fn side_question_bridge(
             if pid == "ollama-cloud" {
                 b.base_url = ollama_cloud_base_url_from_cfg();
             }
+            // the daemon the user set up, not the catalog's `localhost`
+            if pid == "ollama" {
+                b.base_url = ollama_base_url_from_cfg();
+            }
             b.system_prompt = system;
             AnyBridge::OpenAICompat(Arc::new(b))
         }

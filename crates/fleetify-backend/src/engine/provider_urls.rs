@@ -1,4 +1,4 @@
-//! Base URLs for the Workers AI and Ollama Cloud providers a turn talks to.
+//! Base URLs for the Workers AI, Ollama Cloud and local Ollama providers a turn talks to.
 
 use super::*;
 
@@ -42,4 +42,27 @@ pub(crate) fn ollama_cloud_base_url_from_cfg() -> String {
                 .map(String::from)
         })
         .unwrap_or_else(|| "https://ollama.com".to_string())
+}
+
+/// Resolve the local Ollama daemon's base URL: fleet.config.json
+/// `providers.ollama_base_url`, read as a turn reads it, else `$OLLAMA_HOST`,
+/// else the IPv4 loopback default (`fleetify_core::resolve_ollama_base_url`,
+/// which says why not `localhost`, the catalog's).
+pub(super) fn ollama_base_url_from_cfg() -> String {
+    let configured = std::env::var("FLEETIFY_HOME")
+        .ok()
+        .and_then(|home| {
+            std::fs::read_to_string(std::path::PathBuf::from(home).join("fleet.config.json")).ok()
+        })
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|cfg| {
+            cfg.get("providers")
+                .and_then(|p| p.get("ollama_base_url"))
+                .and_then(|u| u.as_str())
+                .map(String::from)
+        });
+    fleetify_core::resolve_ollama_base_url(
+        configured.as_deref(),
+        std::env::var("OLLAMA_HOST").ok().as_deref(),
+    )
 }
