@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import Lenis from "lenis";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
-import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError } from "@/stores/chat-store";
+import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError, isRendererOnlyMessage } from "@/stores/chat-store";
 import { wsManager, compactionOptimisticId, type FleetTurn, type SendOrigin } from "@/services/ws-manager";
 import { ChatInput, type Attachment } from "./chat-input";
 import { MessageContent, StreamingMessage } from "./message-content";
@@ -3822,22 +3822,40 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
   const loadingRef = useRef(false);
 
   // The latest page of its history. A turn streaming meanwhile owns the
-  // view: its frames build it, and the page would overwrite them. A message
-  // a live frame added while the page was on its way stays, after it.
+  // view: its frames build it, and the page would overwrite them.
   useEffect(() => {
     ensureSession(sessionId);
     const atStart = useChatStore.getState().sessions[sessionId];
     if (atStart?.isStreaming) return;
     const before = new Set((atStart?.messages ?? []).map((m) => m.id));
+    const reloadsAtStart = wsManager.transcriptReloads.get(sessionId);
     let cancelled = false;
     loadingRef.current = true;
     fetchMessages(sessionId, { limit: READ_ONLY_PAGE })
       .then((rows: unknown) => {
         if (cancelled || !Array.isArray(rows)) return;
         hasOlderRef.current = rows.length >= READ_ONLY_PAGE;
+        // An attach reloaded the transcript meanwhile, leaving out the rows
+        // a running turn writes to: that page stands, and this one, which
+        // may hold them, isn't written.
+        if (wsManager.transcriptReloads.get(sessionId) !== reloadsAtStart) return;
+        const now = useChatStore.getState().sessions[sessionId];
+        const shown = now?.messages ?? [];
+        // A turn ran meanwhile. The page may hold the row it writes to, and
+        // what it showed live carries IDs of its own, which the page's rows
+        // don't match: the transcript is reloaded instead once the turn is
+        // over, which takes the stored rows in place of the live ones.
+        if (now?.isStreaming) {
+          wsManager.staleViews.add(sessionId);
+          return;
+        }
+        if (shown.some((m) => !before.has(m.id) && !isRendererOnlyMessage(m))) {
+          void wsManager.reloadTranscript(sessionId);
+          return;
+        }
+        // What only the renderer added meanwhile (a notice) stays, after it.
         const page = rows.map(parseStoredMessage);
         const onPage = new Set(page.map((m) => m.id));
-        const shown = useChatStore.getState().sessions[sessionId]?.messages ?? [];
         const since = shown.filter((m) => !before.has(m.id) && !onPage.has(m.id));
         setMessages(sessionId, [...page, ...since]);
       })
