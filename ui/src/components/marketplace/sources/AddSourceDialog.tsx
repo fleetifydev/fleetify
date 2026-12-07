@@ -71,7 +71,7 @@ export function AddSourceDialog({ onClose }: Props) {
             margin: 0, fontSize: 16, fontWeight: 600,
             color: "var(--c-high)", letterSpacing: "-0.01em",
           }}>
-            Add marketplace
+            Add a plugin source
           </h2>
           <button
             type="button"
@@ -97,7 +97,7 @@ export function AddSourceDialog({ onClose }: Props) {
           lineHeight: 1.55,
         }}>
           Paste a GitHub repository URL. Fleet auto-detects whether it's a
-          multi-plugin marketplace or a single-plugin repo and adds it to your sources.
+          multi-plugin catalog or a single-plugin repo and adds it to your sources.
         </p>
 
         <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -116,7 +116,7 @@ export function AddSourceDialog({ onClose }: Props) {
           <FieldLabel>Display name (optional)</FieldLabel>
           <Input
             type="text"
-            placeholder="Defaults to the marketplace's own name"
+            placeholder="Defaults to the catalog's own name"
             value={name}
             onChange={e => setName(e.target.value)}
           />

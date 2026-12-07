@@ -86,7 +86,14 @@ pub const FLEETIFY_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// `Some(min)` when `m` needs a newer Fleetify than this build (its
 /// `min_fleetify_version` is above [`FLEETIFY_VERSION`]). Versions compare by
 /// `X.Y.Z`; a prerelease or build suffix is ignored.
+///
+/// A development build never does: it runs the next version's code under
+/// the last release's number, so plugins made for that next version can be
+/// tried before it ships.
 pub fn needs_newer_fleetify(m: &PluginManifest) -> Option<String> {
+    if cfg!(debug_assertions) && !cfg!(test) {
+        return None;
+    }
     let min = m.min_fleetify_version.as_deref()?;
     let parts = |v: &str| -> Option<(u64, u64, u64)> {
         let core = v.split(['-', '+']).next()?;

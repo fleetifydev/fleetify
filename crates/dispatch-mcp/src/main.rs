@@ -14,8 +14,15 @@
 //!                                the user's JWT to a subprocess.
 //!   FLEETIFY_BACKEND_URL      — defaults to http://127.0.0.1:8765
 //!
-//! Tool exposed:
+//! Tools exposed:
 //!   dispatch_to_agent(agent: <uuid|name>, task: <string>)
+//!   spawn_agent(project_path, …)
+//!   list_agents(agent?: <uuid|name>)
+//!   send_message(agent: <uuid|name>, message: <string>)
+//!
+//! A dispatch hands over a task and its report comes back; a message is a
+//! note the other agent reads in a turn of its own, and answers with
+//! send_message if it needs to (`services::agent_messages` in the backend).
 //!
 //! Safety:
 //!   - Per-session rate limit: max 5 dispatches per 60 s.
@@ -63,6 +70,8 @@ async fn call(name: String, args: Value) -> Result<Value, String> {
     match name.as_str() {
         "dispatch_to_agent" => dispatch_to_agent(args).await,
         "spawn_agent" => spawn_agent(args).await,
+        "list_agents" => list_agents(args).await,
+        "send_message" => send_message(args).await,
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -97,6 +106,28 @@ fn tools_list() -> Value {
                     "use_worktree":    { "type": "boolean", "description": "Git worktree isolation. Default false (work directly in the folder); set true only when isolation is explicitly needed." }
                 },
                 "required": ["project_path"]
+            }
+        },
+        {
+            "name": "list_agents",
+            "description": "List the user's other agents (sessions) you can write to with send_message or give work to with dispatch_to_agent: each one's id, title, provider, model, project folder and status. A `running` agent reads a message once its current turn ends. `can_message` is false for an agent that runs with more permissions than you, which you can't write to. The agents working in your project come first, each with `in_your_project`: whether it works in your folder or in a worktree of its own (and its branch), what it was asked last, and the files it edited in the last day. With `agent`, you get that one agent's last requests, its recent activity (files edited, commands run, other tools) and, for an agent in its own worktree, what its branch changed and what it hasn't committed yet: check it before you edit files another agent works on.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent": { "type": "string", "description": "Optional: exact id or case-insensitive title of one agent to see what it has been doing. Omit to list them all." }
+                }
+            }
+        },
+        {
+            "name": "send_message",
+            "description": "Send a short message to another of the user's agents: to tell it something it should know (\"I changed the API in src/api.rs\"), or to ask it something. It isn't a task and nothing comes back by itself: the agent reads the message in a turn of its own (after its current turn, if it is busy) and answers with send_message only if the message needs an answer, so its answer arrives later as a new message to you. To hand over work and get a report, use dispatch_to_agent instead. Don't answer a message that needs no answer, such as a thank-you. Call list_agents to find the agents. Rate-limited to 6 messages per minute; after 6 messages in a row between agents without the user, sending is refused until the user writes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent":   { "type": "string", "description": "Exact id or case-insensitive title of the agent, as list_agents gives it." },
+                    "message": { "type": "string", "description": "The message. The agent sees only this and your name, not your context: say what it needs to know." }
+                },
+                "required": ["agent", "message"]
             }
         }
     ])
@@ -245,6 +276,97 @@ async fn spawn_agent(args: Value) -> Result<Value, String> {
     r.json::<Value>()
         .await
         .map_err(|e| format!("decode spawn response failed: {e}"))
+}
+
+/// The user's other agents, or with `agent` what that one has been doing,
+/// from the loopback `/api/internal/agents`.
+async fn list_agents(args: Value) -> Result<Value, String> {
+    let Backend {
+        url: backend,
+        secret,
+        session_id: caller,
+    } = Backend::from_env()?;
+    let agent_ref = args
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let url = format!("{backend}/api/internal/agents");
+    let r = backend_client()?
+        .get(&url)
+        .header(SECRET_HEADER, &secret)
+        .query(&[
+            ("caller_session_id", caller.as_str()),
+            ("agent", agent_ref.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("GET /api/internal/agents failed: {e}"))?;
+    let status = r.status();
+    if !status.is_success() {
+        let body = r.text().await.unwrap_or_default();
+        return Err(format!(
+            "/api/internal/agents returned {}: {}",
+            status.as_u16(),
+            body.trim()
+        ));
+    }
+    r.json::<Value>()
+        .await
+        .map_err(|e| format!("decode agents response failed: {e}"))
+}
+
+/// Send a message to another agent through the loopback
+/// `/api/internal/message`. The backend resolves the agent, applies the
+/// permission clamp and its own limits, and queues the message as a send of
+/// the target's.
+async fn send_message(args: Value) -> Result<Value, String> {
+    let Backend {
+        url: backend,
+        secret,
+        session_id: caller,
+    } = Backend::from_env()?;
+    let agent_ref = args
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let message = args
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if agent_ref.is_empty() || message.is_empty() {
+        return Err("agent and message are required".into());
+    }
+
+    let url = format!("{backend}/api/internal/message");
+    let r = backend_client()?
+        .post(&url)
+        .header(SECRET_HEADER, &secret)
+        .json(&json!({
+            "caller_session_id": caller,
+            "agent": agent_ref,
+            "message": message,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("POST /api/internal/message failed: {e}"))?;
+    let status = r.status();
+    if !status.is_success() {
+        let body = r.text().await.unwrap_or_default();
+        return Err(format!(
+            "/api/internal/message returned {}: {}",
+            status.as_u16(),
+            body.trim()
+        ));
+    }
+    r.json::<Value>()
+        .await
+        .map_err(|e| format!("decode message response failed: {e}"))
 }
 
 #[cfg(test)]

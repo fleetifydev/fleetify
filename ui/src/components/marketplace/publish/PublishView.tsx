@@ -463,14 +463,14 @@ git commit -m "init plugin"
 git remote add origin git@github.com:you/your-plugin.git
 git push -u origin main</pre>
           </li>
-          <li>In Fleet: <strong>Marketplace → Sources → Add source</strong>, paste the repo URL.</li>
+          <li>In Fleet: <strong>Plugins → Sources → Add source</strong>, paste the repo URL.</li>
           <li>
             Want it in Fleet Official? Open a PR against{" "}
             <a
               href="#"
               onClick={e => {
                 e.preventDefault();
-                openExternalUrl("https://github.com/fleetifydev/marketplace");
+                openExternalUrl("https://github.com/fleetifydev/plugins");
               }}
               style={{
                 color: "var(--c-high)",
@@ -479,7 +479,7 @@ git push -u origin main</pre>
                 borderBottom: "1px dotted var(--c-dim)",
               }}
             >
-              fleetifydev/marketplace <ExternalLink size={10} />
+              fleetifydev/plugins <ExternalLink size={10} />
             </a>.
           </li>
         </ol>
@@ -523,7 +523,7 @@ function BackBar({ onClick }: { onClick: () => void }) {
         (e.currentTarget as HTMLElement).style.color = "var(--c-med)";
       }}
     >
-      <ArrowLeft size={13} /> Back to Marketplace
+      <ArrowLeft size={13} /> Back to Plugins
     </button>
   );
 }

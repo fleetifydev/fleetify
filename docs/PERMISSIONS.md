@@ -138,9 +138,10 @@ any other (below).
 
 ## Spawn and dispatch clamp
 
-An agent can start another agent (`spawn_agent`, or a spawn by Fleet) or hand one
-a task (`dispatch_to_agent`, or a dispatch by Fleet). Neither may produce an agent
-that runs with more permissions than the one that asked. Each mode has a **rank**, set per
+An agent can start another agent (`spawn_agent`, or a spawn by Fleet), hand one
+a task (`dispatch_to_agent`, or a dispatch by Fleet) or send one a message
+(`send_message`, which starts the other agent's turn). None of them may make an agent
+that runs with more permissions than the one that asked act. Each mode has a **rank**, set per
 provider in `capabilities.rs` (`PermMode::rank`, `permission_rank`), by what that provider's
 bridge does with it:
 
@@ -170,7 +171,8 @@ bridge does with it:
   batch the user approves with "Dispatch all" isn't clamped. A batch Fleet fires unseen in auto
   mode runs as Fleet's and is clamped against it; a refused item fails in the hub. An agent's
   dispatch that waits for a slot is clamped again when it is admitted, with both sessions as they
-  are then.
+  are then. So is a message that waits behind the other agent's turn: it is clamped again when
+  its turn starts, and if it is refused there the turn doesn't run and nothing is stored or shown.
 - Text an agent controls, such as session titles and folders, is neutralised before Fleet
   reads it, and a title can't carry the characters Fleet's own messages use. Neutralising is
   best effort: an agent can still talk Fleet into asking for something. The boundary is the

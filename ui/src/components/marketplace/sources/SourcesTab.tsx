@@ -25,7 +25,7 @@ export function SourcesTab() {
   };
 
   const onDelete = async (id: string, name: string) => {
-    if (!confirm(`Delete marketplace "${name}"? Plugins from this source will remain installed but updates will stop.`)) return;
+    if (!confirm(`Remove the source "${name}"? Plugins from this source will remain installed but updates will stop.`)) return;
     await deleteSource(id);
   };
 
@@ -57,7 +57,7 @@ export function SourcesTab() {
           }}>
             No sources configured.
             <div style={{ marginTop: 4, fontSize: 11.5, color: "var(--c-ghost)" }}>
-              Click <strong>Add source</strong> to point Fleet at a GitHub repo containing a <code style={mono}>marketplace.json</code>.
+              Click <strong>Add source</strong> to point Fleet at a GitHub repo containing a <code style={mono}>plugins.json</code>.
             </div>
           </div>
         )}

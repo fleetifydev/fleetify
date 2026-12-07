@@ -231,6 +231,15 @@ async fn list_installed() -> Json<Value> {
                     // so the Installed tab can route to the plugin's detail.
                     "source_id": ps.source_id,
                     "plugin_path": ps.plugin_path,
+                    // The registry names of its MCP servers, so its page
+                    // can show their connections (Connect).
+                    "mcp_servers": ps.mcp_servers.unwrap_or_else(|| {
+                        crate::services::extensions::plugins::mcp_materialize::read_plugin_mcp(&path)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(name, _)| name)
+                            .collect()
+                    }),
                 }));
             }
             Err(e) => {
@@ -349,7 +358,7 @@ fn update_source_for(id: &str) -> Result<(String, String), ApiError> {
     let ps = crate::services::extensions::plugins::state::get(id);
     let source_id = ps.source_id.ok_or_else(|| {
         ApiError::BadRequest(format!(
-            "{id}: no marketplace source recorded — reinstall to enable updates"
+            "{id}: no plugin source recorded — reinstall to enable updates"
         ))
     })?;
     Ok((source_id, ps.plugin_path.unwrap_or_default()))

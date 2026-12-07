@@ -51,6 +51,12 @@ pub const AGENT_HISTORY_MARKER: &str = "[fleet:agent-history]";
 /// tasks it gave out. Stored and shown like [`AGENT_HISTORY_MARKER`]'s.
 pub const AGENT_RESULTS_MARKER: &str = "[fleet:agent-results]";
 
+/// The marker on the app's own turn that hands a session a message from
+/// another agent (`services::agent_messages`). Stored with it, for the
+/// renderer to show the message as one from that agent; the agent gets the
+/// text without it.
+pub const AGENT_MESSAGE_MARKER: &str = "[fleet:agent-message]";
+
 /// Everything the app asks of Fleet's logic, by concern. Each method's
 /// default is what the build without that logic does
 /// ([`BasicIntelligence`]), so the app never checks which build it runs in,

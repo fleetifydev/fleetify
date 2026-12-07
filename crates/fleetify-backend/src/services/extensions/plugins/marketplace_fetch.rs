@@ -183,18 +183,25 @@ fn is_fresh(source_id: &str) -> bool {
 /// fallback) and fill in any missing per-entry manifests by fetching
 /// `<path>/.fleetify-plugin/plugin.json`.
 pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
-    // 1. The catalog at the repo root: `marketplace.v2.json` first (every
-    //    plugin, including those that need this version's server keys), then
-    //    `marketplace.json` (what older versions can install too).
-    let mut found = None;
-    for name in ["marketplace.v2.json", "marketplace.json"] {
-        let url = gh_raw_url(repo_url, name)?;
-        if let Some(raw) = http_get_json(&url).await? {
-            found = Some(raw);
-            break;
+    // 1. The catalog at the repo root: `plugins.json` first (every plugin,
+    //    including those that need this version's server keys), then
+    //    `marketplace.json` (the older name, which older versions read and
+    //    other catalogs use). A `plugins.json` that isn't a catalog (some
+    //    repos have one for other reasons: not JSON, not a catalog, no
+    //    plugins) is passed over as if it weren't there.
+    let plugins_url = gh_raw_url(repo_url, "plugins.json")?;
+    if let Ok(Some(raw)) = http_get_json(&plugins_url).await {
+        if let Ok(mut mm) = serde_json::from_value::<MarketplaceManifest>(raw) {
+            // Every field has a default, so any JSON object parses: one
+            // without plugins isn't taken for a catalog.
+            if !mm.plugins.is_empty() {
+                fill_inline_manifests(repo_url, &mut mm).await;
+                return Ok(mm);
+            }
         }
     }
-    if let Some(raw) = found {
+    let url = gh_raw_url(repo_url, "marketplace.json")?;
+    if let Some(raw) = http_get_json(&url).await? {
         let mut mm: MarketplaceManifest = serde_json::from_value(raw)
             .map_err(|e| anyhow!("marketplace.json parse failed: {e}"))?;
         fill_inline_manifests(repo_url, &mut mm).await;
@@ -216,7 +223,7 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
             let claude_pm = gh_raw_url(repo_url, ".claude-plugin/plugin.json")?;
             let raw = http_get_json(&claude_pm).await?.ok_or_else(|| {
                 anyhow!(
-                    "{repo_url} is not a Fleet marketplace or plugin (no marketplace.json, .fleetify-plugin/plugin.json or Claude plugin)"
+                    "{repo_url} is not a Fleet plugin catalog or plugin (no plugins.json, marketplace.json, .fleetify-plugin/plugin.json or Claude plugin)"
                 )
             })?;
             super::claude_format::listing_manifest(&raw)
@@ -230,6 +237,7 @@ pub async fn fetch_source(repo_url: &str) -> Result<MarketplaceManifest> {
             path: String::new(),
             manifest: Some(manifest),
             featured: false,
+            connector: false,
             source: None,
             homepage: None,
             description: None,

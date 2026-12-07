@@ -483,6 +483,8 @@ impl ClaudeBridge {
         }
         if !self.is_staff {
             names.push("mcp__fleet_dispatch__dispatch_to_agent");
+            names.push("mcp__fleet_dispatch__list_agents");
+            names.push("mcp__fleet_dispatch__send_message");
             names.extend([
                 "mcp__fleet_browser__navigate",
                 "mcp__fleet_browser__read_page",

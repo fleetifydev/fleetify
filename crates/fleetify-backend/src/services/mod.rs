@@ -2,6 +2,7 @@
 
 pub mod activity_logger;
 pub mod admission;
+pub mod agent_messages;
 pub mod agents;
 pub mod brackets;
 pub mod browser;
@@ -27,6 +28,7 @@ pub mod metrics;
 pub mod model_catalog;
 pub mod permission_clamp;
 pub mod pricing;
+pub mod project_peers;
 pub mod prompts;
 pub mod provider_caches;
 pub mod provider_sessions;

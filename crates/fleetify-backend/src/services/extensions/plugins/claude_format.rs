@@ -334,6 +334,7 @@ pub fn claude_marketplace(raw: &Value) -> super::types::MarketplaceManifest {
                         author: manifest.author.clone(),
                         manifest: Some(manifest),
                         featured: false,
+                        connector: false,
                         source: None,
                         tags: Vec::new(),
                     })
