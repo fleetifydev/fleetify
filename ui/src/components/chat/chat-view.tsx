@@ -25,7 +25,7 @@ import { neutralizeDirectives } from "@/lib/directives";
 import { introNameFrom, renameSession } from "@/lib/session-titles";
 import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
-import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
+import { useEscapeToStop, claimEscape, isOnScreen } from "@/hooks/use-escape-to-stop";
 import { useMarkViewed } from "@/hooks/use-mark-viewed";
 import { isTerminalLinked, isRosterEligible } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
@@ -47,7 +47,7 @@ import { FleetRoots } from "@/components/fleet/fleet-roots";
 import { TerminalSessionsAsk } from "@/components/fleet/terminal-sessions-ask";
 import { FleetCockpit, FleetConversation } from "@/components/fleet/cockpit";
 import { useFleetDive } from "@/components/fleet/dive-store";
-import { ChevronDown, PanelLeft, PanelRight, X, FolderOpen, Copy, Sparkles, HelpCircle, Globe, Scissors, Loader2 } from "lucide-react";
+import { ChevronDown, PanelLeft, PanelRight, X, FolderOpen, Copy, Sparkles, HelpCircle, Globe, Scissors, Loader2, Trash2 } from "lucide-react";
 import type { ContentBlock, ChatMessage } from "@/types/chat";
 import type { Session } from "@/types/session";
 import type { WorkspaceView } from "@/stores/app-store";
@@ -2253,6 +2253,18 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
     window.addEventListener("fleet:send", onSend);
     return () => window.removeEventListener("fleet:send", onSend);
   }, [detailsSession, handleAgentSend]);
+  // Clear chat: any conversation in view with something to clear, Fleet's own too (which has no title menu),
+  // never one mirrored from a terminal (the backend refuses to clear those)
+  const canClear = !landing && messages.length > 0 && !terminalLinked;
+  // the palette's Clear chat (command-palette.tsx): one chat answers, the focused pane's or the single view's,
+  // with its own header (not a copy on the map), and only while it offers Clear chat itself
+  const ownsInput = useAppStore((s) => paneOwnsInput(paneIdx, s.focusedPaneIdx));
+  useEffect(() => {
+    if (bare || orbit || !ownsInput || !canClear) return;
+    const onClear = () => { if (isOnScreen(surfaceRef.current)) void handleClearChat(); };
+    window.addEventListener("fleet:clear-chat", onClear);
+    return () => window.removeEventListener("fleet:clear-chat", onClear);
+  }, [bare, orbit, ownsInput, canClear, handleClearChat]);
   // Fleet puts its own toolbars into this header, in line with the title, the way a chat's header holds its controls
   const [fleetHeadLeft, setFleetHeadLeft] = useState<HTMLDivElement | null>(null);
   const [fleetHeadRight, setFleetHeadRight] = useState<HTMLDivElement | null>(null);
@@ -2419,7 +2431,7 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
             ) : realActiveSession && activeSessionId && !isComposing ? (
               <HeaderSessionTitle
                 session={realActiveSession}
-                canClear={!landing && messages.length > 0 && !terminalLinked}
+                canClear={canClear}
                 onClear={handleClearChat}
                 onRename={(next) => { void renameSession(activeSessionId, realActiveSession.title, next); }}
               />
@@ -2472,10 +2484,16 @@ export function ChatView({ paneSessionId, paneIdx, onClosePane, bare }: {
                 visibly larger than the PanelLeft toggle on the left
                 edge of the same row. */}
             {orbit && <div ref={setFleetHeadRight} className="fr-head-slot" />}
-            {/* As Claude's: share, the session's details, the workspace panel. Open in, Clear chat and the
-                rest are in the title's menu. */}
+            {/* As Claude's: share, the session's details, the workspace panel. Open in and the rest are in
+                the title's menu. Clear chat is here as well, for Fleet's own conversation too, which has
+                no title menu (not on the map, which isn't the conversation). */}
             {detailsSession && <ShareMenu session={detailsSession} />}
             {detailsSession && <DetailsToggle />}
+            {canClear && !orbit && (
+              <button type="button" className="chat-head-btn" onClick={() => void handleClearChat()} title="Clear chat">
+                <Trash2 size={16} strokeWidth={1.75} />
+              </button>
+            )}
             {/* Agent run-state controls (Stop / Restart) removed
                 from the header — the chat-input's own send button
                 already flips into a Stop affordance while
