@@ -253,10 +253,14 @@ export const PROVIDER_NATIVE_CMDS: Record<string, { cmd: string; desc: string }[
     { cmd: "/usage",           desc: "Display session usage metrics" },
     { cmd: "/add-dir",         desc: "Add a directory to the file-access allowlist" },
   ],
+  // OpenCode 2's built-ins; a live session sends the rest (its commands and
+  // skills) in `available_commands_update`.
   "opencode": [
-    { cmd: "/init",    desc: "Create or update AGENTS.md" },
-    { cmd: "/review",  desc: "Review changes" },
-    { cmd: "/compact", desc: "Compact the current session" },
+    { cmd: "/init",       desc: "Create or update AGENTS.md" },
+    { cmd: "/review",     desc: "Review changes" },
+    { cmd: "/goal",       desc: "Keep working until an objective is met" },
+    { cmd: "/automation", desc: "Create or manage the project's automations" },
+    { cmd: "/compact",    desc: "Compact the current session" },
   ],
   "hermes-agent": [
     { cmd: "/model",   desc: "Switch the active model" },
