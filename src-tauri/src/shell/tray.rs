@@ -166,16 +166,30 @@ mod notification_area {
         menu: Menu<Wry>,
         item: MenuItem<Wry>,
         separator: PredefinedMenuItem<Wry>,
-        /// Whether the two are in the menu. Its lock also keeps two syncs
-        /// from adding or removing them at once.
+        /// Whether the two are in the menu. Only the main thread takes it
+        /// ([`RestartItem::sync`]).
         shown: Mutex<bool>,
     }
 
     impl RestartItem {
+        /// Brings the item up to date ([`RestartItem::apply`]) on the main
+        /// thread, from any thread. A menu change from another thread waits
+        /// for the main thread to make it, so a caller there holding `shown`
+        /// while a tray event on the main thread waits for `shown` would
+        /// freeze the app: on the main thread, `shown` is only ever held
+        /// while the change runs at once.
+        fn sync(self: &Arc<Self>, app: &AppHandle) {
+            let restart = Arc::clone(self);
+            let handle = app.clone();
+            if let Err(e) = app.run_on_main_thread(move || restart.apply(&handle)) {
+                tracing::warn!("updating Restart to update in the tray menu failed: {e}");
+            }
+        }
+
         /// Puts the item in the menu or takes it out, after the updater's
         /// status and the saved automatic-updates setting. The setting is
-        /// read only while an update is ready.
-        fn sync(&self, app: &AppHandle) {
+        /// read only while an update is ready. Runs on the main thread.
+        fn apply(&self, app: &AppHandle) {
             let ready = app
                 .try_state::<UpdaterState>()
                 .is_some_and(|state| matches!(state.status(), UpdateStatus::Ready { .. }));
