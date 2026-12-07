@@ -17,8 +17,10 @@
 -- user denied on Cursor stays denied on Grok, in `agent` sessions too.
 -- Messages, cost events, session_turns and the metrics stay as they are: they
 -- record what Cursor did, as they do when a user switches a session's agent.
--- Files Fleetify wrote into the user's home for Cursor (`~/.cursor/...`) are
--- left alone; the app skips records that name `cursor-cli`.
+-- Files Fleetify wrote for Cursor (`~/.cursor/...`, a project's `.cursor/`)
+-- stay where they are and nothing new is written there; the app skips records
+-- that name `cursor-cli`, except that deleting a Library item still takes the
+-- hook entries Fleetify merged out of a `.cursor/hooks.json`.
 
 -- Sessions pinned to Cursor: clear the pin (agent and model) so routing
 -- re-resolves. A session without a pin runs on its own tool and model.

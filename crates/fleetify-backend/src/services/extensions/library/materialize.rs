@@ -168,9 +168,11 @@ fn materialize_into(
 }
 
 /// Reverse a materialization: delete standalone artifacts, un-merge hooks, and
-/// strip merged rule blocks. What was written for a provider Fleetify no
-/// longer supports ([`providers::is_retired`]) stays where it is: the record
-/// is dropped with the item, the file is not touched.
+/// strip merged rule blocks. A file written for a provider Fleetify no longer
+/// supports ([`providers::is_retired`]) stays where it is: the record is
+/// dropped with the item, the file is not touched. A hook entry merged for
+/// one is still taken out of its `hooks.json`
+/// ([`hook_merge::unmaterialize_hook`]).
 pub fn unmaterialize_item(
     materialized: &[Materialized],
     hook_records: &[HookMergeRecord],

@@ -177,8 +177,10 @@ as a standalone file — so it co-exists with the user's existing hooks and
 - **agy** → `hooks.json`
 
 Each merge writes a `HookMergeRecord` onto the item (`meta.json::hook_merge`) that
-delete replays in reverse. Allowed providers for the hook kind are listed in
-`PROVIDERS_FOR_KIND.hook`.
+delete replays in reverse. Hooks are no longer merged for the retired Cursor CLI,
+but deleting an item made before still takes the entries Fleetify merged out of
+the `.cursor/hooks.json` it recorded (the rest of the file stays). Allowed
+providers for the hook kind are listed in `PROVIDERS_FOR_KIND.hook`.
 
 ## 8. Rules
 

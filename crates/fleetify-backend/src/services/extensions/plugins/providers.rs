@@ -33,9 +33,11 @@ pub const COMPONENT_PROVIDERS: &[&str] = &[
 
 /// Provider ids Fleetify supported once and no longer does (`cursor-cli`, the
 /// Cursor CLI, which became Grok Build). Plugin manifests and records saved
-/// before still name them. What Fleetify wrote for one in the user's home
-/// stays there: the vendor's own tools may still read it, so nothing is
-/// deleted on the strength of an old record.
+/// before still name them. Nothing is written for one any more, and the files
+/// Fleetify wrote for it stay where they are: the vendor's own tools may still
+/// read them, so none is deleted on the strength of an old record. The one
+/// thing still reverted is a hook entry Fleetify merged into its
+/// `hooks.json` (`hook_merge::unmaterialize_hook`).
 pub const RETIRED_PROVIDERS: &[&str] = &["cursor-cli"];
 
 /// Whether `provider` is one Fleetify no longer supports ([`RETIRED_PROVIDERS`]).
