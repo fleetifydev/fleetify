@@ -459,14 +459,15 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
       cancelled = true;
     };
   }, []);
-  const startupDefault = useMemo(() => {
-    const { tool, model } = resolveStartupDefault(providerTiles, persistedDefaultModel);
-    return { tool: tool as import("@/types/session").AgentTool, model };
-  }, [providerTiles, persistedDefaultModel]);
-  const isLocalOnlyActive = activeSession?.local_only === true;
   // Live lineups, so the chip can check its id against what the catalog
-  // actually serves right now (see resolveChipModel).
+  // actually serves right now (see resolveChipModel), and the startup default
+  // resolves against an agent's real list rather than its placeholder.
   const discoveredModels = useDiscoveredModelsStore((s) => s.models);
+  const startupDefault = useMemo(() => {
+    const { tool, model } = resolveStartupDefault(providerTiles, persistedDefaultModel, discoveredModels);
+    return { tool: tool as import("@/types/session").AgentTool, model };
+  }, [providerTiles, persistedDefaultModel, discoveredModels]);
+  const isLocalOnlyActive = activeSession?.local_only === true;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // Per-session scroll position memory — saved from actual DOM scrollTop.

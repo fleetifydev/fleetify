@@ -3,24 +3,34 @@ import { LogoMark } from "@/components/brand/logo-mark";
 
 interface SplashScreenProps {
   onDone: () => void;
+  /** While true the splash stays up, neither fading out nor calling
+   *  `onDone`: the start is still loading (the model lists) and moves on by
+   *  itself once it has. */
+  hold?: boolean;
 }
 
 /**
  * Splash — single element, dead-center on the solid app background.
  * The whole surface is a drag region; there are no controls to no-drag.
  */
-export function SplashScreen({ onDone }: SplashScreenProps) {
+export function SplashScreen({ onDone, hold = false }: SplashScreenProps) {
   const [show, setShow] = useState(false);
   const [exit, setExit] = useState(false);
+  const fading = exit && !hold;
 
   useEffect(() => {
     const t1 = setTimeout(() => setShow(true), 80);
+    return () => clearTimeout(t1);
+  }, []);
+
+  useEffect(() => {
+    if (hold) return;
     const t2 = setTimeout(() => setExit(true), 1500);
     const t3 = setTimeout(() => onDone(), 1900);
     return () => {
-      clearTimeout(t1); clearTimeout(t2); clearTimeout(t3);
+      clearTimeout(t2); clearTimeout(t3);
     };
-  }, [onDone]);
+  }, [onDone, hold]);
 
   return (
     <div
@@ -32,7 +42,7 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
         alignItems: "center",
         justifyContent: "center",
         background: "transparent",
-        opacity: exit ? 0 : 1,
+        opacity: fading ? 0 : 1,
         transition: "opacity 0.4s ease",
       }}
     >

@@ -6,7 +6,9 @@ import type { AuthUser } from "@/lib/api";
 import { openExternalUrl } from "@/lib/links";
 
 interface WelcomeScreenProps {
-  onAuth: (user: AuthUser, token: string, isNew: boolean) => void;
+  /** Awaited: the button stays busy until it settles (App loads the model
+   *  lists before the main shell). */
+  onAuth: (user: AuthUser, token: string, isNew: boolean) => void | Promise<void>;
 }
 
 const PROVIDERS = ["claude-code", "codex-cli", "cursor-cli", "ollama", "kimi-code"] as const;
@@ -69,7 +71,7 @@ export function WelcomeScreen({ onAuth }: WelcomeScreenProps) {
         name: u.name ?? u.email?.split("@")[0] ?? "",
         email: u.email ?? "",
       };
-      onAuth(user, "", false);
+      await onAuth(user, "", false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
