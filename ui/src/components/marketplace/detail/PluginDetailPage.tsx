@@ -150,15 +150,21 @@ export function PluginDetailPage({ source_id, plugin_path, onBack }: Props) {
   };
   // The install of this very source and path: another source's plugin of
   // the same name is a different plugin.
-  const installed = installFor(installs, catalogFromDetail);
-  const update = installed ? computeUpdateInfo(installed, catalogFromDetail) : null;
+  const exact = installFor(installs, catalogFromDetail);
   // Built in (GitHub): Fleetify keeps it installed, so no Get or Uninstall.
   // The local fallback (offline detail) doesn't know the source is the
   // official one; the recorded source does.
-  const officialSource =
-    detail.source_is_official ||
-    !!sources.find(s => s.id === (installed?.source_id ?? detail.source_id))?.is_official;
-  const builtIn = isBuiltInPlugin(m.name, officialSource);
+  const officialIds = new Set(sources.filter(s => s.is_official).map(s => s.id));
+  const builtIn = isBuiltInPlugin(
+    m.name,
+    detail.source_is_official || officialIds.has(exact?.source_id ?? detail.source_id),
+  );
+  // A built-in installed from the other official source row (the
+  // repository's old and new names, both present) is the same plugin.
+  const installed =
+    exact ??
+    (builtIn ? installs.find(i => i.plugin_name === m.name && officialIds.has(i.source_id)) : undefined);
+  const update = installed ? computeUpdateInfo(installed, catalogFromDetail) : null;
 
   // Uninstall now opens a scope picker — choose to remove everything,
   // just the user-scope, or one specific project. Replaces the old
