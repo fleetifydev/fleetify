@@ -435,24 +435,19 @@ impl GitHubCopilotBridge {
         &self,
         tx: mpsc::Sender<BridgeEvent>,
         account_env: Vec<(String, String)>,
+        mount_credentials: bool,
     ) -> Result<(Arc<AcpClient>, String)> {
-        // Where this turn runs: on a server, else here or in a container
-        // (see `bridges::spawn`). Copilot runs no container preflight, so
-        // this is `locate` rather than `spawn::place`, which would add one.
-        let target = crate::services::exec_target::parse(&self.project_path);
-        let place = match super::spawn::server_context(&self.session_id, &target, "github-copilot")?
-        {
-            Some((run, program)) => super::spawn::Place::Server { run, program },
-            None => {
-                let (target, in_container) =
-                    super::spawn::locate(&self.project_path, "github-copilot")?;
-                super::spawn::Place::Here(super::spawn::SpawnPlan {
-                    target,
-                    in_container,
-                    preflight: Default::default(),
-                })
-            }
-        };
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning: copilot installed
+        // inside, a credential that reaches it), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            "github-copilot",
+            mount_credentials,
+        )
+        .await?;
 
         let (mut cmd, in_container, agent_cwd) = match &place {
             // On a server: the binary the turn's check found, in the run's
@@ -473,24 +468,29 @@ impl GitHubCopilotBridge {
             super::spawn::Place::Here(super::spawn::SpawnPlan {
                 target,
                 in_container,
-                ..
+                preflight,
             }) => {
                 let cwd = self.host_cwd();
                 // `--add-dir` names a directory in copilot's OWN filesystem,
                 // so it follows the boundary rather than the host.
                 let agent_cwd = crate::services::container::spawn::agent_workdir(target, &cwd);
-                let args = self.build_args(&agent_cwd);
+                let mut args = self.build_args(&agent_cwd);
+                // The flags a container turn needs (empty on the host).
+                args.extend(preflight.args.iter().cloned());
                 let bin = resolve_copilot_bin().unwrap_or_else(|| "copilot".to_string());
 
                 // Multi-account isolation (no-op for the System account). On
                 // Windows Copilot reads %APPDATA%/%LOCALAPPDATA%, relocated by
                 // `account_env` — host paths, so they stop at the container
                 // boundary.
-                let envs: Vec<(String, String)> = if *in_container {
+                let mut envs: Vec<(String, String)> = if *in_container {
                     Vec::new()
                 } else {
                     account_env.clone()
                 };
+                // Credentials that crossed the container boundary. Empty on
+                // the host.
+                envs.extend(preflight.envs.iter().cloned());
 
                 let cmd = crate::services::container::spawn::command(
                     &crate::services::container::spawn::SpawnRequest {
@@ -700,6 +700,7 @@ impl GitHubCopilotBridge {
         // model_override already applied at construction time; we still need
         // the account HOME override for multi-account isolation.
         let account_env = ctx.account_env.clone();
+        let mount_credentials = ctx.container_mount_credentials;
         let (tx, rx) = mpsc::channel::<BridgeEvent>(256);
 
         let bridge_self = self.clone_handle();
@@ -711,26 +712,28 @@ impl GitHubCopilotBridge {
             if aborted.load(Ordering::SeqCst) {
                 return;
             }
-            let (acp, session_id) =
-                match bridge_self.cold_start(bridge_tx.clone(), account_env).await {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let err = e.to_string();
-                        let _ = bridge_tx
-                            .send(BridgeEvent::sign_in_or_error(
-                                "github-copilot",
-                                &err,
-                                err.clone(),
-                            ))
-                            .await;
-                        let _ = bridge_tx
-                            .send(BridgeEvent::Status {
-                                status: "done".into(),
-                            })
-                            .await;
-                        return;
-                    }
-                };
+            let (acp, session_id) = match bridge_self
+                .cold_start(bridge_tx.clone(), account_env, mount_credentials)
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let err = e.to_string();
+                    let _ = bridge_tx
+                        .send(BridgeEvent::sign_in_or_error(
+                            "github-copilot",
+                            &err,
+                            err.clone(),
+                        ))
+                        .await;
+                    let _ = bridge_tx
+                        .send(BridgeEvent::Status {
+                            status: "done".into(),
+                        })
+                        .await;
+                    return;
+                }
+            };
 
             let _ = bridge_tx
                 .send(BridgeEvent::Status {

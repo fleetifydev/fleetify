@@ -1,10 +1,8 @@
-//! `/api/fs/*` workspace endpoints — faithful subset of
-//! routers/workspace.py for the renderer's Files / Workspace panel:
-//! directory listing + file read/write + create/delete/rename. The git
-//! status/diff endpoints and the /ws/terminal WebSocket are Phase-3
-//! follow-ups (those use the backend's own PTY subsystem; the Tauri
-//! shell exposes its own native PTY via portable-pty in shell::pty,
-//! used by the renderer's xterm-shell directly).
+//! `/api/fs/*` workspace endpoints for the renderer's Files / Workspace
+//! panel: directory listing, file read/write, create/delete/rename, git
+//! status and diff, and `@` search. There is no terminal route here: the
+//! Tauri shell runs the terminal's PTY itself (portable-pty, `shell::pty`),
+//! and the renderer's xterm talks to it directly.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

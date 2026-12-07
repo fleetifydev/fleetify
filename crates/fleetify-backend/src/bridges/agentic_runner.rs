@@ -161,8 +161,8 @@ impl AgenticBridgeRunner {
         }
     }
 
-    /// Resolve a pending permission request. Called by the HTTP
-    /// `/api/chat/permission_response` endpoint when the user clicks
+    /// Resolve a pending permission request. Called when the
+    /// `permission_response` WebSocket command arrives, as the user clicks
     /// Approve / Deny in the renderer. Returns true if the call_id
     /// matched a pending request (signal delivered), false if no such
     /// request was waiting (stale click, timeout already fired, etc.).
