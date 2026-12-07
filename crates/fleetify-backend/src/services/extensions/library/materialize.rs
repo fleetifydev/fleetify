@@ -18,7 +18,7 @@ use crate::services::extensions::plugins::rule_merge::{self, RuleMergeRecord};
 use crate::services::extensions::plugins::{hook_triggers, materializers, providers};
 
 /// Everything a materialization produced: standalone file/dir artifacts
-/// (skills/commands/prompts) plus merge-hook reversal records (Claude/Cursor/
+/// (skills/commands/prompts) plus merge-hook reversal records (Claude/Codex/
 /// agy/Kimi). Both are persisted on the item; deletion reverses both.
 pub struct MaterializeOutcome {
     pub materialized: Vec<Materialized>,
@@ -83,8 +83,8 @@ fn materialize_into(
                 push_paths(materialized, provider, r.paths);
             }
             // Also write the shared ~/.agents/skills/ copy (the interoperable
-            // open-standard location read by Codex, Gemini, Copilot, Cursor and
-            // Kimi) so the skill is discoverable cross-tool.
+            // open-standard location read by Codex, Gemini, Copilot and Kimi)
+            // so the skill is discoverable cross-tool.
             let shared = materializers::materialize_skill_shared(payload, &item.slug, desc)?;
             push_paths(materialized, &shared.provider, shared.paths);
         }
@@ -130,24 +130,6 @@ fn materialize_into(
                         }
                     }
                 }
-                RuleFormat::Cursor => {
-                    // Standalone `.mdc` with rule-type frontmatter.
-                    if let Some(dir) = cursor_rules_dir_for(&spec) {
-                        if let Some(folder) = folder_path(&spec) {
-                            inside_folder(&folder, &dir.join(format!("{}.mdc", item.slug)))?;
-                        }
-                        let rule_type = spec.cursor_rule_type.unwrap_or_default();
-                        let r = materializers::materialize_rule_cursor(
-                            &dir,
-                            &item.slug,
-                            rule_type,
-                            desc,
-                            spec.globs.as_deref(),
-                            &body,
-                        )?;
-                        push_paths(materialized, &r.provider, r.paths);
-                    }
-                }
                 RuleFormat::Copilot => {
                     // With globs + a folder → a `.github/instructions/*` path file
                     // (applyTo + description frontmatter); otherwise a plain merge
@@ -186,13 +168,18 @@ fn materialize_into(
 }
 
 /// Reverse a materialization: delete standalone artifacts, un-merge hooks, and
-/// strip merged rule blocks.
+/// strip merged rule blocks. What was written for a provider Fleetify no
+/// longer supports ([`providers::is_retired`]) stays where it is: the record
+/// is dropped with the item, the file is not touched.
 pub fn unmaterialize_item(
     materialized: &[Materialized],
     hook_records: &[HookMergeRecord],
     rule_records: &[RuleMergeRecord],
 ) {
     for m in materialized {
+        if providers::is_retired(&m.provider) {
+            continue;
+        }
         let p = Path::new(&m.path);
         if p.is_dir() {
             let _ = std::fs::remove_dir_all(p);
@@ -409,7 +396,7 @@ fn push_paths(out: &mut Vec<Materialized>, provider: &str, paths: Vec<String>) {
 }
 
 /// Refuse `target`, a file a folder-scoped rule writes, unless it resolves
-/// inside `folder`: a rule file, `.cursor` or `.github` there that is a
+/// inside `folder`: a rule file or `.github` there that is a
 /// symlink to somewhere else (or a dangling one) is not written through.
 /// One that points elsewhere inside the folder is fine.
 fn inside_folder(folder: &Path, target: &Path) -> Result<()> {
@@ -457,15 +444,6 @@ fn merge_general_rule(
             None => Ok(None),
         },
         None => rule_merge::materialize_rule(provider, slug, body),
-    }
-}
-
-/// The `.cursor/rules/` directory for a rule's scope — the chosen folder's for
-/// folder scope, else the user-home `~/.cursor/rules/`.
-fn cursor_rules_dir_for(spec: &RuleSpec) -> Option<PathBuf> {
-    match folder_path(spec) {
-        Some(folder) => Some(folder.join(".cursor").join("rules")),
-        None => providers::cursor_rules_dir(),
     }
 }
 

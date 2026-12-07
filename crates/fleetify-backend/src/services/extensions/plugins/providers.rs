@@ -26,11 +26,22 @@ pub const COMPONENT_PROVIDERS: &[&str] = &[
     "kimi-code",
     "opencode",
     "github-copilot",
-    "cursor-cli",
     "hermes-agent",
     "antigravity-cli",
     "grok-build",
 ];
+
+/// Provider ids Fleetify supported once and no longer does (`cursor-cli`, the
+/// Cursor CLI, which became Grok Build). Plugin manifests and records saved
+/// before still name them. What Fleetify wrote for one in the user's home
+/// stays there: the vendor's own tools may still read it, so nothing is
+/// deleted on the strength of an old record.
+pub const RETIRED_PROVIDERS: &[&str] = &["cursor-cli"];
+
+/// Whether `provider` is one Fleetify no longer supports ([`RETIRED_PROVIDERS`]).
+pub fn is_retired(provider: &str) -> bool {
+    RETIRED_PROVIDERS.contains(&provider)
+}
 
 /// How a provider consumes lifecycle hooks. Drives the materializer's
 /// per-provider strategy: a standalone file/dir we can copy, or a shared
@@ -47,7 +58,7 @@ pub enum HookStrategy {
     /// holding `HOOK.yaml` + `handler.py`).
     CopyDir,
     /// Merge namespaced entries into a shared JSON file's top-level
-    /// `hooks` object (Claude `settings.json`, Cursor/agy `hooks.json`).
+    /// `hooks` object (Claude `settings.json`, agy `hooks.json`).
     MergeJson {
         file: &'static str,
         key: &'static str,
@@ -79,7 +90,6 @@ pub fn provider_home(provider: &str) -> Option<PathBuf> {
         // XDG-style, even on Windows under %USERPROFILE% (per OpenCode docs).
         "opencode" => h.join(".config").join("opencode"),
         "github-copilot" => h.join(".copilot"),
-        "cursor-cli" => h.join(".cursor"),
         "hermes-agent" => hermes_home(&h),
         // Antigravity CLI stages everything under the Gemini namespace.
         "antigravity-cli" => h.join(".gemini").join("antigravity-cli"),
@@ -105,7 +115,6 @@ pub fn component_basename(provider: &str) -> &str {
         "claude-code" => "claude",
         "codex-cli" => "codex",
         "kimi-code" => "kimi",
-        "cursor-cli" => "cursor",
         "hermes-agent" => "hermes",
         "antigravity-cli" => "agy",
         // Routing id `grok-build` → vendor dotdir `.grok` (xAI ships skills under
@@ -136,7 +145,7 @@ pub fn skills_dir(provider: &str) -> Option<PathBuf> {
 }
 
 /// The shared `~/.agents/skills/` location from the Agent-Skills open standard.
-/// Codex (USER scope), GitHub Copilot, Cursor and Kimi all read it, so
+/// Codex (USER scope), GitHub Copilot and Kimi all read it, so
 /// writing a skill here makes it discoverable cross-tool independent of each
 /// agent's own home dir. `None` only when no home dir resolves.
 pub fn agents_skills_dir() -> Option<PathBuf> {
@@ -168,18 +177,11 @@ pub fn commands_dir(provider: &str) -> Option<PathBuf> {
 /// per-agent file → `None`.
 pub fn agents_dir(provider: &str) -> Option<(PathBuf, &'static str)> {
     let (sub, ext) = match provider {
-        "claude-code" | "opencode" | "antigravity-cli" | "cursor-cli" => ("agents", "md"),
+        "claude-code" | "opencode" | "antigravity-cli" => ("agents", "md"),
         "github-copilot" => ("agents", "agent.md"),
         _ => return None,
     };
     Some((provider_home(provider)?.join(sub), ext))
-}
-
-/// Cursor's per-rule directory (`~/.cursor/rules/`). Cursor is the one rules
-/// provider that uses standalone `.mdc` files (with `description`/`alwaysApply`
-/// frontmatter) instead of merging into a single root rule file.
-pub fn cursor_rules_dir() -> Option<PathBuf> {
-    Some(provider_home("cursor-cli")?.join("rules"))
 }
 
 /// Where a provider's handler scripts are copied. `base = None` ⇒ the user
@@ -210,7 +212,7 @@ pub fn hooks_dir(provider: &str, base: Option<&std::path::Path>) -> Option<PathB
 pub fn hook_config_file(provider: &str, base: Option<&std::path::Path>) -> Option<PathBuf> {
     let (sub, file): (Option<&str>, &str) = match provider {
         "claude-code" => (None, "settings.json"),
-        "codex-cli" | "cursor-cli" => (None, "hooks.json"),
+        "codex-cli" => (None, "hooks.json"),
         "kimi-code" => (None, "config.toml"),
         "antigravity-cli" => (Some("config"), "hooks.json"),
         _ => return None,
@@ -257,7 +259,7 @@ pub fn hook_strategy(provider: &str) -> HookStrategy {
             file: "settings.json",
             key: "hooks",
         },
-        "cursor-cli" | "antigravity-cli" => HookStrategy::MergeJson {
+        "antigravity-cli" => HookStrategy::MergeJson {
             file: "hooks.json",
             key: "hooks",
         },
@@ -272,7 +274,7 @@ pub fn hook_strategy(provider: &str) -> HookStrategy {
 }
 
 /// Namespace a `<plugin>` + `<component>` into a single token that is a
-/// valid skill/agent id on EVERY provider. OpenCode and Cursor require the
+/// valid skill/agent id on EVERY provider. OpenCode requires the
 /// frontmatter `name` to equal the directory name AND match
 /// `^[a-z0-9]+(-[a-z0-9]+)*$` (no underscores) — so the legacy `plugin__name`
 /// double-underscore scheme is illegal there. We join with a single hyphen
@@ -311,7 +313,7 @@ mod tests {
         assert!(is_agentskills_valid(&id2));
     }
 
-    /// Mirror of OpenCode/Cursor's skill-name regex `^[a-z0-9]+(-[a-z0-9]+)*$`.
+    /// Mirror of OpenCode's skill-name regex `^[a-z0-9]+(-[a-z0-9]+)*$`.
     fn is_agentskills_valid(s: &str) -> bool {
         !s.is_empty()
             && !s.starts_with('-')

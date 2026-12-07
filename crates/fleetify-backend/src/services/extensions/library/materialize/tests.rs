@@ -1,6 +1,6 @@
 use super::super::store;
 use super::super::types::{
-    CursorRuleType, HookMode, HookSpec, LibraryItem, LibraryKind, RuleFormat, RuleScope, RuleSpec,
+    HookMode, HookSpec, LibraryItem, LibraryKind, RuleFormat, RuleScope, RuleSpec,
 };
 use super::*;
 use std::path::Path;
@@ -404,9 +404,9 @@ fn general_rule_folder_merges_project_file() {
     });
 }
 
-/// A folder-scoped rule is written only inside its folder: a rule file,
-/// `.cursor` or `.github` there that is a symlink to somewhere else is
-/// refused, and what it points at is left alone.
+/// A folder-scoped rule is written only inside its folder: a rule file or
+/// `.github` there that is a symlink to somewhere else is refused, and what
+/// it points at is left alone.
 #[cfg(unix)]
 #[test]
 fn a_folder_rule_is_never_written_outside_its_folder() {
@@ -432,18 +432,6 @@ fn a_folder_rule_is_never_written_outside_its_folder() {
             &["claude-code"],
             "Body.",
             folder_spec(&proj, RuleFormat::General, None),
-        );
-        assert!(materialize_item(&it, &payload).is_err());
-
-        // The project's `.cursor` points outside it.
-        let proj = tmp.path().join("p2");
-        std::fs::create_dir_all(&proj).unwrap();
-        std::os::unix::fs::symlink(&outside, proj.join(".cursor")).unwrap();
-        let (it, payload) = rule(
-            "r2",
-            &["cursor"],
-            "Body.",
-            folder_spec(&proj, RuleFormat::Cursor, None),
         );
         assert!(materialize_item(&it, &payload).is_err());
 
@@ -504,76 +492,6 @@ fn a_folder_rule_file_linked_inside_the_folder_is_still_written() {
     });
     let body = std::fs::read_to_string(proj.join("CLAUDE.md")).unwrap();
     assert!(body.contains("Prefer tabs."), "{body}");
-}
-
-#[test]
-fn cursor_rule_frontmatter_per_type() {
-    let tmp = tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let proj = tmp.path().join("proj");
-    std::fs::create_dir_all(&proj).unwrap();
-    let folder = proj.to_string_lossy().into_owned();
-    let cases = [
-        // Always now also carries a description (written for every type).
-        (
-            CursorRuleType::Always,
-            Some("Always-on coding standards"),
-            None,
-            "alwaysApply: true",
-        ),
-        (
-            CursorRuleType::Intelligent,
-            Some("Backend RPC conventions"),
-            None,
-            "description: Backend RPC conventions",
-        ),
-        (
-            CursorRuleType::Specific,
-            None,
-            Some("src/**/*.ts"),
-            "globs: src/**/*.ts",
-        ),
-        (CursorRuleType::Manual, None, None, "alwaysApply: false"),
-    ];
-    with_test_home(&home, || {
-        for (i, (rt, desc, globs, expect)) in cases.iter().enumerate() {
-            let slug = format!("cursor-rule-{i}");
-            let mut it = item(LibraryKind::Rule, &slug, &["cursor-cli"]);
-            it.description = desc.map(str::to_string);
-            it.rule_spec = Some(RuleSpec {
-                format: RuleFormat::Cursor,
-                scope: RuleScope::Folder,
-                folder: Some(folder.clone()),
-                cursor_rule_type: Some(*rt),
-                globs: globs.map(str::to_string),
-            });
-            let payload = store::item_dir(&it.id).join("rule.md");
-            std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
-            std::fs::write(&payload, b"The rule body.").unwrap();
-
-            let out = materialize_item(&it, &payload).unwrap();
-            let mdc = proj.join(".cursor/rules").join(format!("{slug}.mdc"));
-            let txt = std::fs::read_to_string(&mdc).unwrap();
-            assert!(
-                txt.contains(expect),
-                "{slug}: expected `{expect}` in\n{txt}"
-            );
-            assert!(txt.contains("The rule body."));
-            // Description is written for EVERY rule type when provided.
-            if let Some(d) = desc {
-                assert!(
-                    txt.contains(&format!("description: {d}")),
-                    "{slug}: description should be written for {rt:?}\n{txt}"
-                );
-            }
-            // Manual/Specific/Intelligent never emit alwaysApply: true.
-            if !matches!(rt, CursorRuleType::Always) {
-                assert!(!txt.contains("alwaysApply: true"));
-            }
-            unmaterialize_item(&out.materialized, &out.hook_merge, &out.rule_merge);
-            assert!(!mdc.exists());
-        }
-    });
 }
 
 #[test]

@@ -10,17 +10,18 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Every provider id a manifest's `providers` array may name. The first
-/// ten are CLI agents whose components materialize to an on-disk home
+/// Every provider id a manifest's `providers` array may name. All but the
+/// last are CLI agents whose components materialize to an on-disk home
 /// (see `plugins::providers`); `antigravity-sdk` is MCP-only (no home),
-/// valid in `providers` so MCP-only plugins can target it.
+/// valid in `providers` so MCP-only plugins can target it. A manifest may
+/// name others too (a retired provider, or one a newer Fleetify knows):
+/// `manifest::parse_plugin` skips those.
 pub const KNOWN_PROVIDERS: &[&str] = &[
     "claude-code",
     "codex-cli",
     "kimi-code",
     "opencode",
     "github-copilot",
-    "cursor-cli",
     "hermes-agent",
     "antigravity-cli",
     "grok-build",

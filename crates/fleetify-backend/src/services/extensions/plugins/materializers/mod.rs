@@ -9,11 +9,11 @@
 //!
 //! Two correctness rules this module enforces:
 //!  1. **Namespaced, regex-valid ids.** Artifacts are named `<plugin>-<name>`
-//!     (single hyphen, lowercase) — OpenCode/Cursor reject the legacy
-//!     `plugin__name` (underscores) AND require the SKILL.md frontmatter
+//!     (single hyphen, lowercase) — OpenCode rejects the legacy
+//!     `plugin__name` (underscores) AND requires the SKILL.md frontmatter
 //!     `name` to equal the directory name, so we rewrite the frontmatter.
 //!  2. **Fan-out from a canonical dir.** A plugin need not ship an identical
-//!     `.{provider}/skills/` for all nine agents; if a provider's own dir is
+//!     `.{provider}/skills/` for every agent; if a provider's own dir is
 //!     absent we materialize from the first dir the plugin DID ship (skills
 //!     are byte-identical across agents).
 
@@ -23,7 +23,6 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::providers::{self, COMPONENT_PROVIDERS};
-use crate::services::extensions::library::types::CursorRuleType;
 use crate::services::fs::copy_dir_recursive;
 
 mod commands;
@@ -121,7 +120,7 @@ fn materialize_with(
     // hook files under `.{provider}/hooks/`; we copy them into the agent's
     // standalone hook surface. Hooks are NOT fan-out (each agent's format
     // differs), so we read only the provider's own dir. Merge strategies
-    // (Claude settings.json, Kimi config.toml, Cursor/agy hooks.json) write
+    // (Claude settings.json, Kimi config.toml, agy hooks.json) write
     // into a user's live config and are the documented next step — see
     // `docs/MARKETPLACE.md`; no marketplace plugin ships hooks yet.
     let vendor = format!(".{}", providers::component_basename(provider));

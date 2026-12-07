@@ -308,6 +308,9 @@ pub async fn remote_for(
 ///
 /// Icons are inlined on the way out rather than into the catalog cache, so
 /// every path below (fresh, cached, stale) hands the renderer `data:` URIs.
+/// The providers this build doesn't support are dropped on the way out too
+/// ([`super::manifest::retain_supported_providers`]), so a listing never
+/// offers an agent the install would skip.
 pub async fn load_source(
     source_id: &str,
     repo_url: &str,
@@ -318,6 +321,9 @@ pub async fn load_source(
         .iter_mut()
         .filter_map(|e| e.manifest.as_mut())
         .collect();
+    for m in manifests.iter_mut() {
+        super::manifest::retain_supported_providers(m);
+    }
     super::icons::inline_all(&mut manifests).await;
     Ok(entries)
 }

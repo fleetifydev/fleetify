@@ -42,7 +42,7 @@ fn native_skills(tool: &str) -> bool {
 }
 
 /// Sanitize a namespace/command token to the shared slug shape `[a-z0-9-]`
-/// (underscores are illegal across OpenCode/Cursor; see `providers::namespaced_id`).
+/// (underscores are illegal in OpenCode's ids; see `providers::namespaced_id`).
 fn slugify(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_dash = false;
