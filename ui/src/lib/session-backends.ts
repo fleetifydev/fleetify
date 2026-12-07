@@ -333,27 +333,47 @@ async function reasonOf(res: Response, fallback: string): Promise<string> {
   return text && text.length <= 200 ? text : fallback;
 }
 
-/** Starts a session on `backendId` with the picked choices, and answers it
- *  as the listing carries it, already in the listing. Its ID is made here,
- *  once, and a retry sends the same, so it starts one session however often
- *  it is sent. The title goes to the backend and nowhere else. */
-export async function startBackendSession(backendId: string, picked: StartChoices): Promise<BackendSession> {
+const START_FAILED = "Couldn't start the session. Try again.";
+
+/** A start whose outcome isn't known: it got no answer, or one that doesn't
+ *  say it started nothing, so the session may have started. Sent again with
+ *  the same session ID and choices, it starts one session at most. */
+export class StartUncertain extends Error {}
+
+/** Starts a session on `backendId` with the picked choices, under
+ *  `sessionId`, and answers it as the listing carries it, already in the
+ *  listing. The ID is made once per start: the retries here send the same,
+ *  and so must a "Try again" after a `StartUncertain`, with the same
+ *  choices, so the session starts once however often it is sent. Only a
+ *  refusal (4xx) says nothing started; any other failure is a
+ *  `StartUncertain`. The title goes to the backend and nowhere else. */
+export async function startBackendSession(
+  backendId: string,
+  picked: StartChoices,
+  sessionId: string = crypto.randomUUID(),
+): Promise<BackendSession> {
   const body = JSON.stringify({
-    session_id: crypto.randomUUID(),
+    session_id: sessionId,
     repository: picked.repository,
     agent: picked.agent,
     mode: picked.mode,
     ...(picked.title?.trim() ? { title: picked.title.trim() } : {}),
   });
-  const res = await untilAnswered(() => apiFetch(
-    `/api/session-backends/${encodeURIComponent(backendId)}/sessions`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body },
-  ));
-  if (!res.ok) throw new Error(await reasonOf(res, "Couldn't start the session. Try again."));
-  const session = parseSession(await res.json());
-  if (!session || backendIdOf(session.id) !== backendId) {
-    throw new Error("Couldn't start the session. Try again.");
+  let res: Response;
+  try {
+    res = await untilAnswered(() => apiFetch(
+      `/api/session-backends/${encodeURIComponent(backendId)}/sessions`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body },
+    ));
+  } catch {
+    throw new StartUncertain(START_FAILED);
   }
+  if (!res.ok) {
+    const reason = await reasonOf(res, START_FAILED);
+    throw res.status >= 400 && res.status < 500 ? new Error(reason) : new StartUncertain(reason);
+  }
+  const session = parseSession(await res.json().catch(() => null));
+  if (!session || backendIdOf(session.id) !== backendId) throw new StartUncertain(START_FAILED);
   putListed(session);
   void loadSessionBackends();
   return session;

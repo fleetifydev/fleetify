@@ -4,9 +4,12 @@
  * the agent's mode are picked among the choices the backend offers
  * (`GET /api/session-backends/{backend}/choices`), never typed; the only
  * free text is an optional title, which goes to the backend and nowhere
- * else. On confirm the session starts (`startBackendSession`, which makes
- * its ID once and retries with it) and opens, where the person writes the
- * first message.
+ * else. On confirm the session starts (`startBackendSession`, which retries
+ * with the ID this dialog made for it) and opens, where the person writes
+ * the first message. A start whose outcome isn't known keeps its ID and
+ * choices: the picks stay fixed, and "Try again" sends that same start, so
+ * a session that did start isn't started twice. Only a new start (the
+ * dialog opened again, or a refusal answered) gets a new ID.
  *
  * Built on the app's `ConfirmDialog`. Nothing here is kept: the choices and
  * the picks live in this dialog's state and go with it.
@@ -18,9 +21,11 @@ import {
   fetchBackendChoices,
   MAX_TITLE_LENGTH,
   startBackendSession,
+  StartUncertain,
   type BackendChoices,
   type Choice,
   type SessionBackend,
+  type StartChoices,
 } from "@/lib/session-backends";
 import { useAppStore } from "@/stores/app-store";
 
@@ -50,11 +55,13 @@ const segmentOn: React.CSSProperties = {
 const quiet: React.CSSProperties = { fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" };
 
 /** One group of choices, as segments; the picked one is lit. */
-function Choices({ label, choices, picked, onPick }: {
+function Choices({ label, choices, picked, onPick, disabled = false }: {
   label: string;
   choices: Choice[];
   picked: string | null;
   onPick: (id: string) => void;
+  /** The pick can't change: a start with it waits to be tried again. */
+  disabled?: boolean;
 }) {
   return (
     <div role="radiogroup" aria-label={label}>
@@ -70,6 +77,7 @@ function Choices({ label, choices, picked, onPick }: {
               role="radio"
               aria-checked={c.id === picked}
               title={c.label}
+              disabled={disabled}
               onClick={() => onPick(c.id)}
               style={c.id === picked ? segmentOn : segment}
             >
@@ -99,6 +107,9 @@ export function NewBackendSessionDialog({ backend, onClose }: {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The start sent last, while its outcome isn't known: "Try again" sends
+  // it as it was, under the same session ID.
+  const [uncertain, setUncertain] = useState<{ sessionId: string; picked: StartChoices } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -116,30 +127,41 @@ export function NewBackendSessionDialog({ backend, onClose }: {
   }, [backend.id]);
 
   const agentChoice = choices?.agents.find((a) => a.id === agent) ?? null;
-  const ready = repository !== null && agent !== null && mode !== null && !busy;
+  const picks = repository !== null && agent !== null && mode !== null
+    ? { repository, agent, mode, title }
+    : null;
+  const ready = (uncertain !== null || picks !== null) && !busy;
 
   const start = async () => {
-    if (repository === null || agent === null || mode === null || busy) return;
+    if (busy) return;
+    const attempt = uncertain ?? (picks ? { sessionId: crypto.randomUUID(), picked: picks } : null);
+    if (!attempt) return;
     setBusy(true);
     setError(null);
     try {
-      const session = await startBackendSession(backend.id, { repository, agent, mode, title });
+      const session = await startBackendSession(backend.id, attempt.picked, attempt.sessionId);
       onClose();
       const app = useAppStore.getState();
       // Opens where the sidebar's rows open a session: on the Fleet screen.
       if (app.mainView !== "fleet") app.setMainView("fleet");
       app.setActiveSession(session.id);
     } catch (err) {
+      // A start that may have landed is tried again as it was; one the
+      // backend refused started nothing, so the next is a new start.
+      setUncertain(err instanceof StartUncertain ? attempt : null);
       setError(err instanceof Error ? err.message : "Couldn't start the session. Try again.");
       setBusy(false);
     }
   };
 
   const capacity = choices?.capacity;
+  // The picks can't change while a start is on its way or waits to be
+  // tried again.
+  const fixed = busy || uncertain !== null;
   return (
     <ConfirmDialog
       title={`New session on ${backend.label}`}
-      confirmLabel={busy ? "Starting…" : "Start"}
+      confirmLabel={busy ? "Starting…" : uncertain ? "Try again" : "Start"}
       confirmDisabled={!ready}
       onConfirm={() => { void start(); }}
       onCancel={onClose}
@@ -155,11 +177,12 @@ export function NewBackendSessionDialog({ backend, onClose }: {
               {capacity.running} of {capacity.slots} running{capacity.queued > 0 ? ` · ${capacity.queued} waiting` : ""}
             </div>
           )}
-          <Choices label="Repository" choices={choices.repositories} picked={repository} onPick={setRepository} />
+          <Choices label="Repository" choices={choices.repositories} picked={repository} onPick={setRepository} disabled={fixed} />
           <Choices
             label="Agent"
             choices={choices.agents}
             picked={agent}
+            disabled={fixed}
             onPick={(id) => {
               setAgent(id);
               const picked = choices.agents.find((a) => a.id === id);
@@ -167,12 +190,13 @@ export function NewBackendSessionDialog({ backend, onClose }: {
             }}
           />
           {agentChoice && (
-            <Choices label="Mode" choices={agentChoice.modes} picked={mode} onPick={setMode} />
+            <Choices label="Mode" choices={agentChoice.modes} picked={mode} onPick={setMode} disabled={fixed} />
           )}
           <div style={groupLabel}>Title</div>
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
+            disabled={fixed}
             maxLength={MAX_TITLE_LENGTH}
             placeholder="Optional"
             aria-label="Title"
@@ -181,6 +205,7 @@ export function NewBackendSessionDialog({ backend, onClose }: {
               borderRadius: 7, border: "1px solid var(--sidebar-border)", outline: "none",
               background: "var(--c-srf)", color: "var(--c-high)",
               fontSize: 12.5, fontFamily: "inherit",
+              opacity: fixed ? 0.6 : 1,
             }}
           />
           {error && <div style={{ ...quiet, marginTop: 10 }}>{error}</div>}
