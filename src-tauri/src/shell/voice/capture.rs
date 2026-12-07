@@ -38,13 +38,40 @@ pub struct RecordingState {
     sample_rate: u32,
 }
 
+/// The string a device is listed and pinned under: the one cpal 0.15's
+/// removed `Device::name()` returned, so a mic pinned before the upgrade stays
+/// pinned. On ALSA that was the PCM name (`default`, `hw:CARD=…`), which cpal
+/// now gives as the device id; the description name there is a human label
+/// several PCMs share. On WASAPI (the endpoint's friendly name) and CoreAudio
+/// (the device name) it is the description name.
+fn device_key(device: &cpal::Device) -> Option<String> {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    ))]
+    {
+        device.id().ok().map(|id| id.id().to_string())
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    )))]
+    {
+        device.description().ok().map(|d| d.name().to_string())
+    }
+}
+
 pub fn list_devices() -> Vec<VoiceDevice> {
     let host = cpal::default_host();
-    let default_name = host.default_input_device().and_then(|d| d.name().ok());
+    let default_name = host.default_input_device().and_then(|d| device_key(&d));
     host.input_devices()
         .map(|devs| {
             devs.filter_map(|d| {
-                d.name().ok().map(|n| VoiceDevice {
+                device_key(&d).map(|n| VoiceDevice {
                     is_default: default_name.as_deref() == Some(n.as_str()),
                     id: n.clone(),
                     name: n,
@@ -112,7 +139,7 @@ fn build_and_play(
             let found = host
                 .input_devices()
                 .map_err(|e| e.to_string())?
-                .find(|d| d.name().ok().as_deref() == Some(name));
+                .find(|d| device_key(d).as_deref() == Some(name));
             if found.is_none() {
                 tracing::warn!(target: "voice", device = name, "pinned input device not found, using the default");
             }
@@ -128,7 +155,7 @@ fn build_and_play(
     };
 
     let config = device.default_input_config().map_err(|e| e.to_string())?;
-    let sample_rate = config.sample_rate().0;
+    let sample_rate = config.sample_rate();
     let channels = config.channels() as usize;
     let fmt = config.sample_format();
     let stream_config: cpal::StreamConfig = config.into();
@@ -164,43 +191,50 @@ fn build_stream(
     channels: usize,
     samples: Arc<Mutex<Vec<f32>>>,
 ) -> Result<cpal::Stream, String> {
+    // cpal 0.18 ranks I32 and I24 above I16 when it picks a device's default
+    // config, so hardware that used to open as I16 can now open as either;
+    // F64 is new on WASAPI. All of them convert to f32 the same way.
     match fmt {
-        cpal::SampleFormat::F32 => {
-            let s = samples;
-            device.build_input_stream(
-                &config,
-                move |data: &[f32], _| push_mono_f32(data, channels, &s),
-                |e| tracing::error!("cpal: {e}"),
-                None,
-            )
-        }
-        cpal::SampleFormat::I16 => {
-            let s = samples;
-            device.build_input_stream(
-                &config,
-                move |data: &[i16], _| push_mono_i16(data, channels, &s),
-                |e| tracing::error!("cpal: {e}"),
-                None,
-            )
-        }
-        other => return Err(format!("Unsupported sample format: {other:?}")),
-    }
-    .map_err(|e| e.to_string())
-}
-
-fn push_mono_f32(data: &[f32], ch: usize, out: &Arc<Mutex<Vec<f32>>>) {
-    let ch = ch.max(1);
-    let mut locked = out.lock().unwrap();
-    for chunk in data.chunks(ch) {
-        locked.push(chunk.iter().sum::<f32>() / ch as f32);
+        cpal::SampleFormat::F32 => build_input::<f32>(device, config, channels, samples),
+        cpal::SampleFormat::F64 => build_input::<f64>(device, config, channels, samples),
+        cpal::SampleFormat::I16 => build_input::<i16>(device, config, channels, samples),
+        cpal::SampleFormat::I24 => build_input::<cpal::I24>(device, config, channels, samples),
+        cpal::SampleFormat::I32 => build_input::<i32>(device, config, channels, samples),
+        other => Err(format!("Unsupported sample format: {other:?}")),
     }
 }
 
-fn push_mono_i16(data: &[i16], ch: usize, out: &Arc<Mutex<Vec<f32>>>) {
+fn build_input<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    channels: usize,
+    samples: Arc<Mutex<Vec<f32>>>,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample,
+    f32: cpal::FromSample<T>,
+{
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| push_mono(data, channels, &samples),
+            |e| tracing::error!("cpal: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// Downmix interleaved frames to mono f32. Integer samples scale to [-1, 1)
+/// (i16 divides by 32768, as before).
+fn push_mono<T>(data: &[T], ch: usize, out: &Arc<Mutex<Vec<f32>>>)
+where
+    T: cpal::Sample,
+    f32: cpal::FromSample<T>,
+{
     let ch = ch.max(1);
     let mut locked = out.lock().unwrap();
     for chunk in data.chunks(ch) {
-        let mono = chunk.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32;
+        let mono = chunk.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() / ch as f32;
         locked.push(mono);
     }
 }
