@@ -10,7 +10,7 @@ import { MessageContent, StreamingMessage } from "./message-content";
 import { CompactionPill } from "./compaction-pill";
 import { ContainerSetupPill } from "./container-setup-pill";
 import { PermissionDialog } from "./permission-dialog";
-import { PaneSessionProvider, paneOwnsInput } from "./pane-session-context";
+import { PaneSessionProvider, paneOwnsInput, useIsInPane, usePaneSessionId } from "./pane-session-context";
 import { CursorQuestionCard } from "./cursor-question-card";
 import { CursorPlanCard } from "./cursor-plan-card";
 import { SessionToolbar } from "./session-toolbar";
@@ -38,6 +38,7 @@ import { PlanPreviewCard } from "@/components/dashboard/fleet-panel/plan-preview
 import { BatchProgressCard } from "@/components/dashboard/fleet-panel/batch-progress-card";
 import { useFleetStore, AUTO_CHAIN_CAP } from "@/stores/fleet-store";
 import { usePanelRows, PanelRow } from "@/components/workspace/panel-views";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 import { SessionBreadcrumb, HeaderSessionTitle, SessionDetailsPanel, TranscriptOutline, ShareMenu, DetailsToggle, useDetailsOpen } from "./session-details";
 import { isLandingLayout } from "./landing-layout";
 import { EmptyFleetMap, LandingStarts } from "./landing-extras";
@@ -3434,11 +3435,17 @@ export function PanelViewMenu({
     return () => { document.removeEventListener("mousedown", click); document.removeEventListener("keydown", esc); };
   }, [menuOpen]);
 
+  // The menu shows while the panel is closed (an open panel picks from its own tab row), so a pick opens the
+  // panel on that view and brings its tab to the front, a view the panel kept from before too: it never
+  // closes one then. The tab row is the main panel's, a split pane's, or the agent's dived into on the map.
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
+  const tabKey = sessionId ?? (inPane && paneSid ? paneSid : "main");
   const toggle = useCallback((v: WorkspaceView) => {
-    if (activeViews.includes(v)) onRemoveView(v);
-    else                          onSelectView(v);
+    if (open && activeViews.includes(v)) onRemoveView(v);
+    else { onSelectView(v); showWorkspaceTab(tabKey, v); }
     setMenuOpen(false);
-  }, [activeViews, onSelectView, onRemoveView]);
+  }, [open, activeViews, onSelectView, onRemoveView, tabKey]);
 
   // the panel button opens and closes the panel itself (an empty panel lists its views, panel-views.tsx);
   // the chevron beside it, or a right-click, picks a view from the menu
