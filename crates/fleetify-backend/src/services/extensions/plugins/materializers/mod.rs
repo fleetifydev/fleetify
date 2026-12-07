@@ -114,11 +114,10 @@ fn materialize_with(
         if let Some(src) = component_source(install_path, provider, "agents") {
             let first = r.paths.len();
             materialize_flat(plugin_name, &src, &dst, ext, write, &mut r)?;
-            // Agents written for another agent are sub-agents, which OpenCode
-            // 2 takes for primary agents unless they say otherwise. An
-            // OpenCode plugin's own agents say what they are.
-            let own = plain_dir(install_path, &[".opencode", "agents"]);
-            if provider == "opencode" && write == Write::Files && own.as_deref() != Some(&*src) {
+            if provider == "opencode"
+                && write == Write::Files
+                && makes_opencode_subagents(install_path, &src)
+            {
                 for p in &r.paths[first..] {
                     let _ = ensure_opencode_subagent(Path::new(p));
                 }
@@ -215,6 +214,33 @@ fn skip_occupied(target: &Path, r: &mut MaterializationResult) -> bool {
         r.skipped.push(target.to_string_lossy().into_owned());
     }
     taken
+}
+
+/// Whether the agents an install takes from `src` become OpenCode
+/// sub-agents. Agents written for another agent are sub-agents, which
+/// OpenCode 2 takes for primary agents unless they say otherwise. An OpenCode
+/// plugin's own agents say what they are.
+fn makes_opencode_subagents(install_path: &Path, src: &Path) -> bool {
+    plain_dir(install_path, &[".opencode", "agents"]).as_deref() != Some(src)
+}
+
+/// The OpenCode agent files this install writes as sub-agents
+/// ([`ensure_opencode_subagent`]), without writing any.
+pub fn opencode_subagent_paths(plugin_name: &str, install_path: &Path) -> Vec<PathBuf> {
+    let Some((dst, ext)) = providers::agents_dir("opencode") else {
+        return Vec::new();
+    };
+    let Some(src) = component_source(install_path, "opencode", "agents") else {
+        return Vec::new();
+    };
+    if !makes_opencode_subagents(install_path, &src) {
+        return Vec::new();
+    }
+    let mut r = MaterializationResult::default();
+    if materialize_flat(plugin_name, &src, &dst, ext, Write::Nothing, &mut r).is_err() {
+        return Vec::new();
+    }
+    r.paths.into_iter().map(PathBuf::from).collect()
 }
 
 // ── component resolution ──────────────────────────────────────────────────
