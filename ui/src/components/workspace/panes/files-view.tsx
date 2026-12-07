@@ -1,9 +1,11 @@
 /**
  * The Files pane: the active folder's tree with a filter; picking a file
- * opens it in the File pane.
+ * opens it in the File pane. Right-clicking an entry (or the tree's empty
+ * space) offers new files and folders, rename and delete
+ * (`file-tree-actions`), here or in a server session's folder.
  */
 import { useState, useEffect, useRef, useContext } from "react";
-import { ChevronRight, RefreshCw, X, Search, FileCode, Folder } from "lucide-react";
+import { ChevronRight, RefreshCw, X, Search, FileCode, Folder, FilePlus, FolderPlus } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
@@ -11,6 +13,7 @@ import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { MONO, SANS } from "@/components/workspace/typography";
 import { useRunServer } from "@/components/workspace/use-run-server";
 import { apiDir, entriesEqual, type FsEntry, sortEntries } from "./fs-api";
+import { FileTreeActionsContext, useFileTreeActions } from "./file-tree-actions";
 import { TermActionBtn } from "./terminal-view";
 
 /* ══════════════════════════════════════════════════════════
@@ -80,8 +83,13 @@ export function FilesView() {
   // forces a fresh apiDir call. Saves the user from a stuck "Loading…"
   // if a fetch races a drag-reorder or a network blip.
   const [refreshKey, setRefreshKey] = useState(0);
+  const actions = useFileTreeActions(activeCwd, session);
+  const rootTarget = activeCwd
+    ? { path: activeCwd, name: activeCwd, type: "folder" as const, root: true }
+    : null;
 
   return (
+    <FileTreeActionsContext.Provider value={actions.context}>
     <div style={{
       display: "flex", flexDirection: "column",
       height: "100%", minHeight: 0,
@@ -98,6 +106,16 @@ export function FilesView() {
           flex: 1, fontSize: 12.5, fontWeight: 600, color: "#e6e6e6",
           letterSpacing: 0.1, cursor: "grab",
         }}>Files</span>
+        {activeCwd && (
+          <>
+            <TermActionBtn title="New file" onClick={() => actions.newIn(activeCwd, false)}>
+              <FilePlus size={13} />
+            </TermActionBtn>
+            <TermActionBtn title="New folder" onClick={() => actions.newIn(activeCwd, true)}>
+              <FolderPlus size={13} />
+            </TermActionBtn>
+          </>
+        )}
         <TermActionBtn title="Refresh" onClick={() => setRefreshKey(k => k + 1)}>
           <RefreshCw size={13} />
         </TermActionBtn>
@@ -118,10 +136,14 @@ export function FilesView() {
       </div>
 
       {/* ── Tree body ── */}
-      <div className="scroll-subtle" style={{
-        flex: 1, minHeight: 0, overflowY: "auto",
-        padding: "0 4px 8px",
-      }}>
+      <div
+        className="scroll-subtle"
+        onContextMenu={rootTarget ? (e) => actions.context.openMenu(e, rootTarget) : undefined}
+        style={{
+          flex: 1, minHeight: 0, overflowY: "auto",
+          padding: "0 4px 8px",
+        }}
+      >
         {!activeCwd ? (
           <div style={{
             display: "flex", flexDirection: "column",
@@ -141,7 +163,9 @@ export function FilesView() {
           <FileTreeNode path={activeCwd} depth={0} filter={filter} refreshKey={refreshKey} session={session} />
         )}
       </div>
+      {actions.ui}
     </div>
+    </FileTreeActionsContext.Provider>
   );
 }
 
@@ -228,6 +252,8 @@ function FileTreeNode({
 }) {
   const [entries, setEntries] = useState<FsEntry[] | null>(null);
   const [loading, setLoading] = useState(true);
+  // Bumps after a file action, so every open folder lists again.
+  const actionVersion = useContext(FileTreeActionsContext)?.version ?? 0;
 
   // Fetch via a request-id ref so out-of-order responses can't
   // overwrite a newer one. Earlier we used a `cancelled` boolean +
@@ -248,7 +274,7 @@ function FileTreeNode({
       if (res !== null) setEntries(sortEntries(res));
       setLoading(false);
     });
-  }, [path, refreshKey, session]);
+  }, [path, refreshKey, session, actionVersion]);
 
   // ── Background poll ──
   // Only open folders are mounted (collapsed folders unmount their
@@ -306,10 +332,12 @@ function FolderRow({ entry, depth, filter, session }: {
   entry: FsEntry; depth: number; filter: string; session?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const actions = useContext(FileTreeActionsContext);
   return (
     <>
       <div
         onClick={() => setOpen(o => !o)}
+        onContextMenu={(e) => actions?.openMenu(e, { path: entry.path, name: entry.name, type: "folder" })}
         title={entry.path}
         style={{
           display: "flex", alignItems: "center", gap: 6,
@@ -354,6 +382,7 @@ function FileRow({ entry, depth, dim, session }: {
   const paneSid = usePaneSessionId();
   const openFilePath = useAppStore(s => s.openFilePath);
   const active = openFilePath === entry.path;
+  const actions = useContext(FileTreeActionsContext);
   // Each file gets a small `</>` code icon — the only visual icon
   // in the tree, picked to match the Cursor reference exactly.
   // Folder rows don't carry an icon (just a chevron) so files read
@@ -362,6 +391,7 @@ function FileRow({ entry, depth, dim, session }: {
     <div
       title={entry.path}
       onClick={() => openFile(entry.path, session ?? paneSid ?? undefined)}
+      onContextMenu={(e) => actions?.openMenu(e, { path: entry.path, name: entry.name, type: "file" })}
       style={{
         display: "flex", alignItems: "center", gap: 6,
         padding: "3px 8px",

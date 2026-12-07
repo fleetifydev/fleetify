@@ -395,6 +395,160 @@ impl ServerFiles {
     }
 }
 
+/// How long a file action (create, delete, rename) may take: a delete of
+/// a big tree (`node_modules`) takes a while.
+const ACTION_WAIT: Duration = Duration::from_secs(120);
+
+impl ServerFiles {
+    /// Whether `path` (inside the folder, normalized) is the session's
+    /// folder itself, which the Files pane's actions leave alone.
+    fn is_root(&self, path: &str) -> bool {
+        match self.shell {
+            Shell::Posix => path == self.workdir,
+            Shell::Windows(_) => path.eq_ignore_ascii_case(&self.workdir),
+        }
+    }
+
+    /// Creates an empty file at `path`, or the folder `path` (`is_dir`),
+    /// with the folders above it, inside the session's folder. Nothing
+    /// that is there already is overwritten.
+    pub async fn create(&self, path: &str, is_dir: bool) -> Result<(), String> {
+        let Some(target) = self.within(&self.workdir, path) else {
+            return Err(self.outside());
+        };
+        let body = match self.shell {
+            Shell::Posix => posix_create(&target, is_dir),
+            Shell::Windows(_) => {
+                win::files::create(&target, is_dir).ok_or_else(|| self.outside())?
+            }
+        };
+        self.act(&body).await
+    }
+
+    /// Deletes the file, or the folder with everything in it, at `path`
+    /// inside the session's folder; never the folder itself. A link goes
+    /// alone, never what it points at.
+    pub async fn delete(&self, path: &str) -> Result<(), String> {
+        let Some(target) = self.within(&self.workdir, path) else {
+            return Err(self.outside());
+        };
+        if self.is_root(&target) {
+            return Err("That's this session's folder, which can't be deleted here.".into());
+        }
+        let body = match self.shell {
+            Shell::Posix => posix_delete(&target),
+            Shell::Windows(_) => win::files::delete(&target).ok_or_else(|| self.outside())?,
+        };
+        self.act(&body).await
+    }
+
+    /// Renames `from` to `to`, both inside the session's folder (never the
+    /// folder itself), making the folders above `to`. A name that is taken
+    /// is refused, so nothing is overwritten.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), String> {
+        let (Some(source), Some(target)) = (
+            self.within(&self.workdir, from),
+            self.within(&self.workdir, to),
+        ) else {
+            return Err(self.outside());
+        };
+        if self.is_root(&source) || self.is_root(&target) {
+            return Err("That's this session's folder, which can't be renamed here.".into());
+        }
+        let body = match self.shell {
+            Shell::Posix => posix_rename(&source, &target),
+            Shell::Windows(_) => {
+                win::files::rename(&source, &target).ok_or_else(|| self.outside())?
+            }
+        };
+        self.act(&body).await
+    }
+
+    /// Runs a file action's `body`: the user's words for what went wrong
+    /// when it didn't work.
+    async fn act(&self, body: &str) -> Result<(), String> {
+        let limits = ExecLimits {
+            timeout: ACTION_WAIT,
+            max_stdout: ERRORS_CAP,
+            max_stderr: ERRORS_CAP,
+        };
+        let out = self.run(body, limits).await.map_err(|e| e.to_string())?;
+        if out.timed_out {
+            return Err(format!(
+                "That took too long on {}, so it was stopped.",
+                self.server
+            ));
+        }
+        match out.status {
+            Some(0) => Ok(()),
+            Some(win::files::MISSING) => Err("No such file or directory".into()),
+            Some(win::files::TAKEN) => Err("Something with that name is already there.".into()),
+            _ => {
+                let tail = stderr_tail(&String::from_utf8_lossy(&out.stderr));
+                Err(if tail.is_empty() {
+                    format!("That didn't work on {}.", self.server)
+                } else {
+                    tail
+                })
+            }
+        }
+    }
+}
+
+/// The folder holding the absolute POSIX path `path`.
+fn posix_parent(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some(("", _)) | None => "/",
+        Some((parent, _)) => parent,
+    }
+}
+
+/// The script that creates the folder `path` (with its parents), or an
+/// empty file there with the folders above it: exit 95 when anything is
+/// there already. `set -C` makes the file's `>` refuse one that appeared
+/// in between rather than empty it.
+fn posix_create(path: &str, is_dir: bool) -> String {
+    let p = sh_quote(path);
+    let taken = format!(
+        "if [ -e {p} ] || [ -L {p} ]; then exit {}; fi\n",
+        win::files::TAKEN
+    );
+    if is_dir {
+        format!("{taken}mkdir -p -- {p}\n")
+    } else {
+        format!(
+            "{taken}mkdir -p -- {} || exit 1\n(set -C; : > {p})\n",
+            sh_quote(posix_parent(path))
+        )
+    }
+}
+
+/// The script that deletes the file, link or folder (with everything in
+/// it) at `path`: exit 93 when nothing is there. `rm -rf` removes a link,
+/// never what it points at.
+fn posix_delete(path: &str) -> String {
+    let p = sh_quote(path);
+    format!(
+        "if [ ! -e {p} ] && [ ! -L {p} ]; then exit {}; fi\nrm -rf -- {p}\n",
+        win::files::MISSING
+    )
+}
+
+/// The script that renames `from` to `to`, making the folders above `to`:
+/// exit 93 when `from` isn't there, 95 when `to` is (so `mv` never moves
+/// into a folder of that name, or overwrites a file).
+fn posix_rename(from: &str, to: &str) -> String {
+    let (a, b) = (sh_quote(from), sh_quote(to));
+    format!(
+        "if [ ! -e {a} ] && [ ! -L {a} ]; then exit {}; fi\n\
+         if [ -e {b} ] || [ -L {b} ]; then exit {}; fi\n\
+         mkdir -p -- {} || exit 1\nmv -- {a} {b}\n",
+        win::files::MISSING,
+        win::files::TAKEN,
+        sh_quote(posix_parent(to))
+    )
+}
+
 /// The script that prints the regular file `file` (absolute) when it is at
 /// most [`MAX_EDIT_FILE_BYTES`]. `[ -f ]` comes before anything opens it.
 fn posix_read(file: &str) -> String {

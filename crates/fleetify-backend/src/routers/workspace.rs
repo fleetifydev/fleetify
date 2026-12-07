@@ -337,44 +337,93 @@ struct CreateBody {
     path: String,
     #[serde(default)]
     is_dir: bool,
+    /// A server session's id: the entry is made in its folder there.
+    #[serde(default)]
+    session: Option<String>,
 }
 
-async fn create_entry(Json(b): Json<CreateBody>) -> Json<Value> {
-    let res = if b.is_dir {
-        std::fs::create_dir_all(&b.path).map(|_| ())
-    } else {
-        if let Some(p) = std::path::Path::new(&b.path).parent() {
-            let _ = std::fs::create_dir_all(p);
+/// Creates an empty file at `path` (with the folders above it), or the
+/// folder `path` with its parents. Nothing that is there already is
+/// overwritten: a file the Files pane's "New file" names twice keeps its
+/// contents.
+async fn create_entry(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<CreateBody>,
+) -> Response {
+    match place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => {
+            let path = std::path::PathBuf::from(&b.path);
+            let res = tokio::task::spawn_blocking(move || create_here(&path, b.is_dir))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            action_reply(res.map_err(|e| e.to_string()))
         }
-        std::fs::write(&b.path, "").map(|_| ())
-    };
+        Ok(Place::Server(files)) => action_reply(files.create(&b.path, b.is_dir).await),
+    }
+}
+
+/// [`create_entry`] on this machine.
+fn create_here(path: &Path, is_dir: bool) -> std::io::Result<()> {
+    if path.exists() || path.symlink_metadata().is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Something with that name is already there.",
+        ));
+    }
+    if is_dir {
+        return std::fs::create_dir_all(path);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(|_| ())
+}
+
+/// A file action's reply: `{ ok: true }`, or `{ ok: false, error }`.
+fn action_reply(res: Result<(), String>) -> Response {
     match res {
-        Ok(_) => Json(json!({ "ok": true })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => Json(json!({ "ok": false, "error": error })).into_response(),
     }
 }
 
 #[derive(Deserialize)]
 struct DeleteBody {
     path: String,
+    /// A server session's id: the entry is deleted in its folder there.
+    #[serde(default)]
+    session: Option<String>,
 }
 
-async fn delete_entry(Json(b): Json<DeleteBody>) -> Json<Value> {
-    // Off the async runtime: deleting a big tree (node_modules) takes
-    // seconds.
-    let res = tokio::task::spawn_blocking(move || {
-        let p = Path::new(&b.path);
-        if p.is_dir() {
-            std::fs::remove_dir_all(p)
-        } else {
-            std::fs::remove_file(p)
+async fn delete_entry(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<DeleteBody>,
+) -> Response {
+    match place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => {
+            // Off the async runtime: deleting a big tree (node_modules)
+            // takes seconds. A link goes alone, never what it points at.
+            let res = tokio::task::spawn_blocking(move || {
+                let p = Path::new(&b.path);
+                match p.symlink_metadata() {
+                    Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(p),
+                    Ok(_) => std::fs::remove_file(p),
+                    Err(e) => Err(e),
+                }
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            action_reply(res.map_err(|e| e.to_string()))
         }
-    })
-    .await
-    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-    match res {
-        Ok(_) => Json(json!({ "ok": true })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+        Ok(Place::Server(files)) => action_reply(files.delete(&b.path).await),
     }
 }
 
@@ -382,16 +431,50 @@ async fn delete_entry(Json(b): Json<DeleteBody>) -> Json<Value> {
 struct RenameBody {
     from: String,
     to: String,
+    /// A server session's id: the entry is renamed in its folder there.
+    #[serde(default)]
+    session: Option<String>,
 }
 
-async fn rename_entry(Json(b): Json<RenameBody>) -> Json<Value> {
-    if let Some(p) = std::path::Path::new(&b.to).parent() {
-        let _ = std::fs::create_dir_all(p);
+/// Renames `from` to `to`, making the folders above `to`. A name that is
+/// taken is refused: `rename` would replace a file there on Linux and
+/// macOS.
+async fn rename_entry(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<RenameBody>,
+) -> Response {
+    match place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => {
+            let (from, to) = (
+                std::path::PathBuf::from(&b.from),
+                std::path::PathBuf::from(&b.to),
+            );
+            let res = tokio::task::spawn_blocking(move || rename_here(&from, &to))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            action_reply(res.map_err(|e| e.to_string()))
+        }
+        Ok(Place::Server(files)) => action_reply(files.rename(&b.from, &b.to).await),
     }
-    match std::fs::rename(&b.from, &b.to) {
-        Ok(_) => Json(json!({ "ok": true })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+}
+
+/// [`rename_entry`] on this machine. A rename that only changes the case
+/// of a name passes on a file system that ignores case, where `to`
+/// "exists" as `from` itself.
+fn rename_here(from: &Path, to: &Path) -> std::io::Result<()> {
+    let case_only = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+    if !case_only && (to.exists() || to.symlink_metadata().is_ok()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Something with that name is already there.",
+        ));
     }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(from, to)
 }
 
 // ── /api/fs/git — branch + porcelain status + recent commits ─────

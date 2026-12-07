@@ -118,6 +118,35 @@ async function fileAction(url: string, method: "POST" | "DELETE" | "PUT", body: 
   } catch { return false; }
 }
 
+/* The Files pane's actions: null when done, else what went wrong (the
+   backend's `error`, or a server session's 409 reason). */
+async function treeAction(url: string, method: "POST" | "DELETE", body: Record<string, unknown>, session?: string): Promise<string | null> {
+  try {
+    const r = await fsFetch(url, session, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(session ? { ...body, session } : body),
+    });
+    if (session && r.status === 409) return await refusal(r);
+    const reply = (await r.json()) as { ok?: unknown; error?: unknown } | null;
+    if (reply?.ok === true) return null;
+    return typeof reply?.error === "string" && reply.error ? reply.error : "That didn't work.";
+  } catch { return "That didn't work."; }
+}
+
+/** Creates an empty file, or a folder (`isDir`), at `path`. */
+export function apiCreate(path: string, isDir: boolean, session?: string): Promise<string | null> {
+  return treeAction("/api/fs/create", "POST", { path, is_dir: isDir }, session);
+}
+/** Deletes the file, or the folder with everything in it, at `path`. */
+export function apiDelete(path: string, session?: string): Promise<string | null> {
+  return treeAction("/api/fs/delete", "DELETE", { path }, session);
+}
+/** Renames `from` to `to`. */
+export function apiRename(from: string, to: string, session?: string): Promise<string | null> {
+  return treeAction("/api/fs/rename", "POST", { from, to }, session);
+}
+
 /* ─── Save API ─── */
 export async function apiSave(path: string, content: string, session?: string): Promise<boolean> {
   return fileAction("/api/fs/file", "PUT", session ? { path, content, session } : { path, content }, session);

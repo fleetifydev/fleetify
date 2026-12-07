@@ -13,6 +13,91 @@ use super::{cmdline_args, ps_str};
 
 /// The status a body exits with when its folder doesn't exist.
 pub const NO_FOLDER: i32 = 94;
+/// The status a file action exits with when its target doesn't exist.
+pub const MISSING: i32 = 93;
+/// The status a file action exits with when its new name is taken.
+pub const TAKEN: i32 = 95;
+
+/// Creates an empty file at `path`, with the folders above it, or the
+/// folder `path` (`is_dir`) with its parents: exit 95 when anything is
+/// there already, so nothing is overwritten. None for a NUL in the path.
+pub fn create(path: &str, is_dir: bool) -> Option<String> {
+    let path = ps_str(path)?;
+    let body = if is_dir { CREATE_FOLDER } else { CREATE_FILE };
+    Some(body.replace("{path}", &path))
+}
+
+/// [`create`]'s text for a folder: `{path}` is filled in.
+const CREATE_FOLDER: &str = r#"$fl_p={path}
+if([IO.File]::Exists($fl_p) -or [IO.Directory]::Exists($fl_p)){Fl-Done 95}
+try{[void][IO.Directory]::CreateDirectory($fl_p)}catch{$fl_err.WriteLine($_.Exception.Message);Fl-Done 1}
+Fl-Done 0
+"#;
+
+/// [`create`]'s text for a file: `CreateNew` fails rather than truncate a
+/// file that appeared in between.
+const CREATE_FILE: &str = r#"$fl_p={path}
+if([IO.File]::Exists($fl_p) -or [IO.Directory]::Exists($fl_p)){Fl-Done 95}
+try{
+	$fl_d=[IO.Path]::GetDirectoryName($fl_p)
+	if($fl_d){[void][IO.Directory]::CreateDirectory($fl_d)}
+	$fl_s=[IO.File]::Open($fl_p,[IO.FileMode]::CreateNew)
+	$fl_s.Close()
+}catch{$fl_err.WriteLine($_.Exception.Message);Fl-Done 1}
+Fl-Done 0
+"#;
+
+/// Deletes the file or the folder (with everything in it) at `path`: exit
+/// 93 when nothing is there. A link to a folder (a junction, a symlink)
+/// goes alone, never what it points at. None for a NUL in the path.
+pub fn delete(path: &str) -> Option<String> {
+    Some(DELETE.replace("{path}", &ps_str(path)?))
+}
+
+/// [`delete`]'s text: `{path}` is filled in.
+const DELETE: &str = r#"$fl_p={path}
+try{
+	if([IO.Directory]::Exists($fl_p)){
+		$fl_i=New-Object IO.DirectoryInfo($fl_p)
+		if($fl_i.Attributes -band [IO.FileAttributes]::ReparsePoint){$fl_i.Delete()}
+		else{[IO.Directory]::Delete($fl_p,$true)}
+	}elseif([IO.File]::Exists($fl_p)){[IO.File]::Delete($fl_p)}
+	else{Fl-Done 93}
+}catch{$fl_err.WriteLine($_.Exception.Message);Fl-Done 1}
+Fl-Done 0
+"#;
+
+/// Renames (or moves) `from` to `to`, making the folders above `to`: exit
+/// 93 when `from` doesn't exist, 95 when `to` does, so nothing is
+/// overwritten. A rename that only changes the case of a name passes:
+/// Windows sees both as the same path. None for a NUL in either path.
+pub fn rename(from: &str, to: &str) -> Option<String> {
+    Some(
+        RENAME
+            .replace("{from}", &ps_str(from)?)
+            .replace("{to}", &ps_str(to)?),
+    )
+}
+
+/// [`rename`]'s text: `{from}` and `{to}` are filled in.
+const RENAME: &str = r#"$fl_a={from}
+$fl_b={to}
+if(-not ([IO.File]::Exists($fl_a) -or [IO.Directory]::Exists($fl_a))){Fl-Done 93}
+$fl_same=[string]::Equals($fl_a,$fl_b,[StringComparison]::OrdinalIgnoreCase)
+if(-not $fl_same -and ([IO.File]::Exists($fl_b) -or [IO.Directory]::Exists($fl_b))){Fl-Done 95}
+try{
+	$fl_d=[IO.Path]::GetDirectoryName($fl_b)
+	if($fl_d){[void][IO.Directory]::CreateDirectory($fl_d)}
+	if([IO.Directory]::Exists($fl_a)){
+		if($fl_same){
+			# Directory.Move refuses a case-only change: go through a free name.
+			$fl_t=$fl_a+'.fl-'+[guid]::NewGuid().ToString('N')
+			[IO.Directory]::Move($fl_a,$fl_t);[IO.Directory]::Move($fl_t,$fl_b)
+		}else{[IO.Directory]::Move($fl_a,$fl_b)}
+	}else{[IO.File]::Move($fl_a,$fl_b)}
+}catch{$fl_err.WriteLine($_.Exception.Message);Fl-Done 1}
+Fl-Done 0
+"#;
 
 /// Lists the folder `dir`: the server tools' listing ([`super::tools::list_dir`]),
 /// exit 1 when it can't be opened. None for a NUL in the path.
