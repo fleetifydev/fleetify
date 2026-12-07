@@ -593,7 +593,12 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
               <div className="sd-ctx__foot">
                 <span>{trail.compactedAt ? `Compacted ${ago(trail.compactedAt)}` : "Not compacted yet"}</span>
                 <button type="button" className="sd-btn" disabled={streaming}
-                  onClick={() => window.dispatchEvent(new CustomEvent("fleet:send", { detail: { sessionId: session.id, text: "/compact" } }))}>Compact now</button>
+                  onClick={() => {
+                    // as the composer sends /compact (chat-input.tsx): under the marker it goes to the app's
+                    // compactor, not to the agent as a prompt, and doesn't name a new session; a stale result pill goes first
+                    useChatStore.getState().clearCompactionPill(session.id);
+                    window.dispatchEvent(new CustomEvent("fleet:send", { detail: { sessionId: session.id, text: "[fleet:compaction]/compact" } }));
+                  }}>Compact now</button>
               </div>
             </div>
           );
