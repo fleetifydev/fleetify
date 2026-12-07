@@ -18,6 +18,7 @@ import { isIntroComplete } from "@/lib/onboarding-gate";
 import { showsLogoGallery } from "@/lib/dev-gallery";
 import { loadServerFeatures } from "@/lib/features/server-features";
 import { loadPersonas } from "@/lib/features/personas";
+import { preloadModelLists } from "@/lib/startup-models";
 
 // Heavy routes that are rarely the first surface a user sees — pulled
 // out of the initial bundle so cold-start ships fewer KB of JS and the
@@ -112,6 +113,10 @@ function prefersReducedMotion(): boolean {
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("splash");
+  // Set while the start holds the splash for the model lists
+  // (preloadModelLists): the splash's timer mustn't move on to the sign-in
+  // screen meanwhile, since the start goes on to the main shell itself.
+  const holdSplash = useRef(false);
   // Entering the main shell, the onboarding backdrop fades out over it
   // instead of vanishing, and goes away when its fade ends. Under reduced
   // motion it goes at once: no fade would run to end it. Set while
@@ -233,6 +238,22 @@ export function App() {
     // Navigation events; like every capture, sent only once posthog-js runs.
     startProductEvents();
 
+    // Into the main shell once every provider's model list is loaded, so the
+    // model picker is right the first time it opens; the splash stays up
+    // meanwhile, for at most STARTUP_MODELS_TIMEOUT_MS (lib/startup-models.ts).
+    // Onboarding loads the lists it shows itself.
+    const enter = async (introComplete: boolean) => {
+      if (introComplete) {
+        holdSplash.current = true;
+        try {
+          await preloadModelLists();
+        } finally {
+          holdSplash.current = false;
+        }
+      }
+      setScreen(introComplete ? "main" : "onboarding-chat");
+    };
+
     window.fleetify.getState().then(async (state) => {
       // FLEETIFY_NOAUTH=1: shell stubs a "John Doe" identity and tags
       // the payload with `noAuth: true`. Treat the welcome/sign-in
@@ -260,8 +281,7 @@ export function App() {
         // Returning users who haven't completed the intro yet land in the
         // chat-style onboarding once; everyone who already finished it (on
         // any port / run mode) goes straight to main.
-        const introComplete = await resolveIntroComplete();
-        setScreen(introComplete ? "main" : "onboarding-chat");
+        await enter(await resolveIntroComplete());
       } else if (state.transient) {
         // The shell couldn't reach the sign-in server (offline at launch,
         // server down) and kept the saved sign-in. Carry on as the last
@@ -269,8 +289,7 @@ export function App() {
         const cached = readCachedUser(localStorage.getItem("fleet:user"));
         if (cached) {
           setAuthedUser(cached);
-          const introComplete = await resolveIntroComplete();
-          setScreen(introComplete ? "main" : "onboarding-chat");
+          await enter(await resolveIntroComplete());
         } else {
           setScreen("splash");
         }
@@ -299,7 +318,9 @@ export function App() {
     return off;
   }, []);
 
-  const handleSplashDone = useCallback(() => setScreen("welcome"), []);
+  const handleSplashDone = useCallback(() => {
+    if (!holdSplash.current) setScreen("welcome");
+  }, []);
 
   const [authedUser, setAuthedUser] = useState<AuthUser | null>(null);
 
@@ -349,6 +370,8 @@ export function App() {
     } catch {
       /* best-effort */
     }
+    // The model lists first, as at a signed-in start (see `enter` above).
+    if (complete) await preloadModelLists();
     setScreen(complete ? "main" : "onboarding-chat");
   }, []);
 

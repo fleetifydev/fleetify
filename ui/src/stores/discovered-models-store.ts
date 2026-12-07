@@ -8,13 +8,21 @@
  *  Hoisting the catalogs here gives every chip/picker the same long-lived
  *  label source.
  *
- *  Two entry points with deliberately different weights:
+ *  Three entry points with deliberately different weights:
+ *  - `preload`     - at startup, before the main UI renders (App.tsx awaits it
+ *                    through `lib/startup-models.ts`): everything, live-probe
+ *                    agents included, so the picker is right the first time it
+ *                    opens. Asks for the lists the backend already knows: the
+ *                    backend probed the agents at boot and keeps their last
+ *                    lists on disk, so only an agent with nothing known waits.
  *  - `hydrate`     - eager, once per app run: remote-catalog agents + connected
  *                    HTTP providers. Server-side these resolve from the (boot-
  *                    prewarmed, TTL-cached) remote catalog - no CLI spawns.
+ *                    A no-op after `preload`.
  *  - `discoverLive` - on picker open: everything `hydrate` covers PLUS the
  *                    live-probe agents (a local CLI/ACP probe each), exactly
- *                    the fan-out the pickers always ran on open.
+ *                    the fan-out the pickers always ran on open. Refreshes what
+ *                    `preload` loaded.
  *
  *  Empty results are never stored: an absent key keeps the caller on its
  *  static fallback (CLI_MODELS / curated catalog), mirroring the documented
@@ -25,6 +33,7 @@ import {
   fetchProviderModels,
   revalidateCatalog,
   type DiscoveredModel,
+  type DiscoveryOptions,
 } from "@/lib/api";
 import { effortForDiscoveredModel, type PickerModel } from "@/lib/picker-groups";
 import type { ProviderTile } from "@/lib/providers-api";
@@ -35,10 +44,12 @@ import { planModelHeal, type HealTarget } from "@/lib/model-heal";
  *  (fleetify.dev/api) - cheap to fetch eagerly at mount. */
 export const REMOTE_CATALOG_AGENTS = ["claude-code", "codex-cli", "kimi-code"] as const;
 
-/** CLI agents whose lineup comes from a live local CLI/ACP probe - fetched
- *  lazily (picker open) to avoid spawning processes at app mount. Their
- *  running sessions also push `available_models_update`, which heals the
- *  per-session list independently of this store. */
+/** CLI agents whose lineup comes from a live local CLI/ACP probe. The backend
+ *  probes them at boot and keeps their last lists; `preload` reads those at
+ *  startup and `discoverLive` refreshes them on picker open (never `hydrate`,
+ *  which runs on component mount). Their running sessions also push
+ *  `available_models_update`, which heals the per-session list independently
+ *  of this store. */
 export const LIVE_PROBE_AGENTS = [
   "opencode", "cursor-cli", "grok-build", "github-copilot", "hermes-agent",
   "kilo-cli", "cline-cli", "qwen-code", "goose", "kiro-cli", "oh-my-pi", "pi-agent", "openclaw",
@@ -133,6 +144,9 @@ interface DiscoveredModelsState {
    *  the healed state: the commit is recorded at probe time, before the heal
    *  has run, so keying off it would re-read the values we are about to fix. */
   healRevision: number;
+  /** Startup load of every lineup, live-probe agents included (see the
+   *  module doc). Marks the store hydrated. Never throws. */
+  preload: (tiles: ProviderTile[]) => Promise<void>;
   hydrate: (tiles: ProviderTile[]) => Promise<void>;
   discoverLive: (tiles: ProviderTile[], projectPath?: string) => Promise<void>;
   /** Cheap pointer probe. Records the identity and reports whether the
@@ -161,13 +175,18 @@ const RECONCILE_PAIRS: readonly [keyof FleetConfig, keyof FleetConfig][] = [
 ];
 
 export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get) => {
-  const storeAgent = async (agentId: string, cwd: string, tiles: ProviderTile[]) => {
-    const { models } = await fetchAgentModels(agentId, cwd);
+  const storeAgent = async (
+    agentId: string,
+    cwd: string,
+    tiles: ProviderTile[],
+    opts?: DiscoveryOptions,
+  ) => {
+    const { models } = await fetchAgentModels(agentId, cwd, opts);
     if (models.length === 0) return; // keep static fallback
     set((s) => ({ models: { ...s.models, [agentId]: toPickerModels(agentId, models, tiles) } }));
   };
-  const storeProvider = async (pid: string, tiles: ProviderTile[]) => {
-    const models = await fetchProviderModels(pid);
+  const storeProvider = async (pid: string, tiles: ProviderTile[], opts?: DiscoveryOptions) => {
+    const models = await fetchProviderModels(pid, opts);
     if (models.length === 0) return; // keep curated fallback
     set((s) => ({ models: { ...s.models, [pid]: toPickerModels(pid, models, tiles) } }));
   };
@@ -179,6 +198,21 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
     hydrated: false,
     catalogCommit: null,
     healRevision: 0,
+
+    async preload(tiles) {
+      if (tiles.length === 0) return;
+      set({ hydrated: true });
+      const cached: DiscoveryOptions = { cached: true };
+      // Cheap lists first: the webview runs a handful of requests to one
+      // origin at a time, so the catalog ones shouldn't queue behind an agent
+      // whose first probe is still running.
+      await Promise.all([
+        ...REMOTE_CATALOG_AGENTS.map((id) => storeAgent(id, "", tiles)),
+        ...connectedApiIds(tiles).map((pid) => storeProvider(pid, tiles, cached)),
+        ...LIVE_PROBE_AGENTS.map((id) => storeAgent(id, "", tiles, cached)),
+      ]);
+      await get().reconcileFleetDefault();
+    },
 
     async hydrate(tiles) {
       if (get().hydrated || tiles.length === 0) return;
