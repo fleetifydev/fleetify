@@ -49,9 +49,39 @@ pub fn note_sign_in_rejected(agent_id: &str) {
     let Some(spec) = crate::providers::find_agent(agent_id) else {
         return;
     };
+    record_refusal(agent_id, fleetify_keys_fingerprint(spec));
+}
+
+/// [`note_sign_in_rejected`] by a process given the Fleetify keys with the
+/// fingerprint `keys` ([`keys_fingerprint_given`]). Only a verdict on the
+/// current keys counts: one on keys since replaced (a probe started before
+/// the shell pushed them) neither replaces the slot, which may hold a
+/// refusal of the current keys, nor adds a refusal that is already stale.
+pub fn note_sign_in_rejected_with(agent_id: &str, keys: u64) {
+    if keys_current(agent_id, keys) {
+        record_refusal(agent_id, keys);
+    }
+}
+
+/// [`note_signed_in`] by a process given the Fleetify keys with the
+/// fingerprint `keys`: it clears a refusal only if those are the current
+/// keys, since working with replaced keys says nothing about the current ones.
+pub fn note_signed_in_with(agent_id: &str, keys: u64) {
+    if keys_current(agent_id, keys) {
+        note_signed_in(agent_id);
+    }
+}
+
+/// Whether `keys` is the fingerprint of `agent_id`'s Fleetify keys now.
+fn keys_current(agent_id: &str, keys: u64) -> bool {
+    crate::providers::find_agent(agent_id)
+        .is_some_and(|spec| fleetify_keys_fingerprint(spec) == keys)
+}
+
+fn record_refusal(agent_id: &str, keys: u64) {
     let refusal = Refusal {
         at: SystemTime::now(),
-        keys: fleetify_keys_fingerprint(spec),
+        keys,
     };
     with_refusals(|r| r.insert(agent_id.to_string(), refusal));
 }
@@ -60,6 +90,20 @@ pub fn note_sign_in_rejected(agent_id: &str) {
 /// forget an earlier refusal.
 pub fn note_signed_in(agent_id: &str) {
     with_refusals(|r| r.remove(agent_id));
+}
+
+/// The fingerprint of `agent_id`'s Fleetify keys (see
+/// [`fleetify_keys_fingerprint`]) with `provider`'s key taken as `key`, the
+/// value a process was given; `None` for an id that isn't an agent.
+pub fn keys_fingerprint_given(agent_id: &str, provider: &str, key: Option<&str>) -> Option<u64> {
+    let spec = crate::providers::find_agent(agent_id)?;
+    Some(fingerprint_with(spec, |p| {
+        if p == provider {
+            key.map(str::to_string)
+        } else {
+            fleetify_key(p)
+        }
+    }))
 }
 
 /// Has the agent refused to work since its credentials last changed?
@@ -158,11 +202,17 @@ pub(super) fn indicator_file(ctx: &AuthCtx, ind: &AuthIndicator) -> Option<PathB
 /// A fingerprint of the Fleetify keys the agent reads, to tell when one has
 /// changed. The keys themselves aren't kept.
 pub(super) fn fleetify_keys_fingerprint(spec: &ProviderSpec) -> u64 {
+    fingerprint_with(spec, fleetify_key)
+}
+
+/// The fingerprint over the keys `key` gives for the agent's Fleetify-key
+/// indicators.
+fn fingerprint_with(spec: &ProviderSpec, key: impl Fn(&str) -> Option<String>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for ind in spec.auth_indicators {
         if let AuthIndicator::FleetifyKey { provider } = *ind {
-            fleetify_key(provider).hash(&mut h);
+            key(provider).hash(&mut h);
         }
     }
     h.finish()

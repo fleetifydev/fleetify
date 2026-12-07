@@ -635,10 +635,14 @@ export function effortForDiscoveredModel(
  *  else "claude-code". `model` = the persisted `defaultModel` when it is a
  *  valid model id for that tool's group, otherwise the group's first
  *  model. This is what stops the hub from defaulting to "Auto" after
- *  onboarding pinned a real model. */
+ *  onboarding pinned a real model. `dynamicModels` (the discovered lineups,
+ *  loaded at startup) let a live-probe agent's default resolve against its
+ *  real list: against its static placeholder, a persisted real model would
+ *  heal to the placeholder. */
 export function resolveStartupDefault(
   tiles: ProviderTile[],
   persistedDefaultModel?: string | null,
+  dynamicModels?: Record<string, PickerModel[]>,
 ): { tool: string; model: string | undefined } {
   const pick =
     tiles.find((t) => t.is_default && t.connected) ?? tiles.find((t) => t.connected);
@@ -646,6 +650,7 @@ export function resolveStartupDefault(
   const groups = buildPickerGroups(
     tiles,
     tiles.filter((t) => t.spec.kind === "cli" && t.connected).map((t) => t.spec.id),
+    dynamicModels,
   );
   // Gather models across ALL groups that dispatch to this tool. Perplexity
   // splits its catalog into "perplexity" (Sonar) + "perplexity:<brand>"
