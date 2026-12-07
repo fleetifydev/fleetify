@@ -857,12 +857,6 @@ export function Sidebar() {
   // component; the modal itself is position:fixed so DOM placement
   // doesn't affect stacking.
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  // the chat header's session menu asks for it too
-  useEffect(() => {
-    const open = () => setFeedbackOpen(true);
-    window.addEventListener("fleet:feedback", open);
-    return () => window.removeEventListener("fleet:feedback", open);
-  }, []);
   // Sessions whose nested sessions and sub-agents are folded away, and how
   // the list is grouped: remembered across launches.
   const [foldedNests, setFoldedNests] = useState<Set<string>>(() => {

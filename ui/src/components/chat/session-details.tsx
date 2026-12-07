@@ -42,6 +42,7 @@ import { useCreatePRAsk } from "@/stores/pr-store";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
 import { useSessionDelete } from "@/components/layout/sidebar";
+import { FeedbackModal } from "@/components/feedback-modal";
 import { archiveSessionNow, togglePin, forkAndOpen, stopAgent, restartAgent, resetAgent } from "@/lib/session-actions";
 import type { Session } from "@/types/session";
 import type { ChatMessage } from "@/types/chat/messages";
@@ -974,6 +975,9 @@ export function HeaderSessionTitle({ session, onRename, onClear, canClear }: {
   canClear: boolean;
 }) {
   const del = useSessionDelete(session);
+  // its own feedback form, as Settings and Library have theirs: the sidebar's goes with the sidebar when
+  // that is hidden
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const folder = session.worktree_path || session.project_path || null;
   const pr = useSessionPR(folder, !!session.worktree_branch);
   const isActive = ["running", "waiting", "starting"].includes(session.status);
@@ -991,7 +995,7 @@ export function HeaderSessionTitle({ session, onRename, onClear, canClear }: {
             onPin={() => void togglePin(session)}
             onRename={startRename}
             onFork={() => void forkAndOpen(session)}
-            onFeedback={() => window.dispatchEvent(new Event("fleet:feedback"))}
+            onFeedback={() => setFeedbackOpen(true)}
             onClear={canClear ? onClear : undefined}
             onStop={isActive ? () => void stopAgent(session) : undefined}
             onRestart={() => void restartAgent(session)}
@@ -1001,6 +1005,8 @@ export function HeaderSessionTitle({ session, onRename, onClear, canClear }: {
         )}
       />
       {del.dialog}
+      {/* over the window, not in the header's layer (.chat-head is a stacking context) */}
+      {createPortal(<FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />, document.body)}
     </>
   );
 }
