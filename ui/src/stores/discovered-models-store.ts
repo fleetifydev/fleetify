@@ -163,8 +163,10 @@ interface DiscoveredModelsState {
    *  exists for its provider, rewrites it to the provider's flagged default
    *  (via `resolveSessionModel`) and merge-writes config. Silent, fail-open
    *  (skips a pair whose provider has no discovered models). Called at the end
-   *  of `hydrate` / `discoverLive`; never re-triggers them. */
-  reconcileFleetDefault: () => Promise<void>;
+   *  of `hydrate` / `discoverLive`; never re-triggers them. `providers`, when
+   *  given, limits it to those providers' pairs (`preload` passes the ones it
+   *  fetched fresh). */
+  reconcileFleetDefault: (providers?: readonly string[]) => Promise<void>;
 }
 
 /** (providerKey, modelKey) pairs in `FleetConfig` to reconcile. Typed against
@@ -206,12 +208,18 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
       // Cheap lists first: the webview runs a handful of requests to one
       // origin at a time, so the catalog ones shouldn't queue behind an agent
       // whose first probe is still running.
+      // Local Ollama is left out, as in `discoverLive`: its installed models
+      // come from its daemon probe, and its discovery route answers an empty
+      // list by design (docs/MODEL_DISCOVERY.md).
       await Promise.all([
         ...REMOTE_CATALOG_AGENTS.map((id) => storeAgent(id, "", tiles)),
         ...connectedApiIds(tiles).map((pid) => storeProvider(pid, tiles, cached)),
         ...LIVE_PROBE_AGENTS.map((id) => storeAgent(id, "", tiles, cached)),
       ]);
-      await get().reconcileFleetDefault();
+      // Saved defaults are healed only against the lists asked for fresh: a
+      // `cached` one may be a list kept from an earlier start, which can't
+      // vouch that a saved model is gone. The rest heal when a picker opens.
+      await get().reconcileFleetDefault(REMOTE_CATALOG_AGENTS);
     },
 
     async hydrate(tiles) {
@@ -264,7 +272,7 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
       return true;
     },
 
-    async reconcileFleetDefault() {
+    async reconcileFleetDefault(providers) {
       // Best-effort read; no config bridge or a throwing one ⇒ nothing to heal.
       let cfg: FleetConfig | null | undefined;
       try {
@@ -283,6 +291,7 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
         // Fail-open: skip when the provider isn't pinned or has no discovered
         // models (catalog unavailable for it — don't clobber a maybe-valid id).
         if (!prov || !avail || avail.length === 0) continue;
+        if (providers && !providers.includes(prov)) continue;
         const persisted = cfg[mk] as string | undefined;
         const r = resolveSessionModel(persisted ?? null, avail);
         // Only the "healed" verdict means the id was genuinely stale; "ok" /
