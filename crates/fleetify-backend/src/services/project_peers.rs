@@ -5,11 +5,10 @@
 //!
 //! Two ways out:
 //!   - [`turn_note`]: a short note put before a turn's prompt, the user's
-//!     turns' and a dispatched task's alike. An agent that keeps its own
-//!     conversation (a CLI agent) gets it again only when it changed since
-//!     the last one it received, so a quiet project costs nothing after the
-//!     first turn; an HTTP agent, whose conversation is built anew each
-//!     turn, gets it every turn. The note is never stored with the message,
+//!     turns' and a dispatched task's alike. An agent that goes on with the
+//!     same conversation (Claude Code, Codex) gets it again only when it
+//!     changed since the last one it received, so a quiet project costs
+//!     nothing after the first turn; any other agent gets it every turn. The note is never stored with the message,
 //!     and the user doesn't see it.
 //!   - [`peers`]: the same facts for `list_agents`, which also gives one
 //!     agent's recent activity on request (`services::agent_messages`).
@@ -190,8 +189,8 @@ pub async fn peers(pool: &SqlitePool, session: &Session, files_max: usize) -> Ve
                 edited_count,
                 last_active,
             },
+            title: mask_secrets(&s.title),
             id: s.id,
-            title: s.title,
             agent: s.tool,
             status: s.status,
         });
@@ -355,18 +354,19 @@ fn last_notes() -> &'static Mutex<HashMap<String, u64>> {
     LAST.get_or_init(Mutex::default)
 }
 
-/// Whether `tool`'s agent keeps the conversation itself (a CLI agent), so a
-/// note it received is still in front of it on the next turn. An HTTP
-/// agent's conversation is built anew each turn, without the note.
+/// Whether `tool`'s agent goes on with the same conversation turn after
+/// turn, so a note it received is still in front of it on the next one:
+/// Claude Code (`--resume`) and Codex (its thread). Others (an HTTP agent,
+/// whose conversation is built anew each turn; a CLI that starts a new one
+/// each turn, or may) get the note on every turn.
 fn keeps_conversation(tool: &str) -> bool {
-    crate::providers::CATALOG
-        .iter()
-        .any(|p| p.id == tool && p.kind == crate::providers::ProviderKind::Cli)
+    matches!(tool, "claude-code" | "codex-cli")
 }
 
 /// The note for a turn ([`turn_note`]). Its text goes before the prompt;
-/// once the agent has the prompt, [`Note::delivered`] records it, so a turn
-/// that stops before its agent starts leaves the next one to tell it.
+/// once the agent answers, which it does only after reading the prompt,
+/// [`Note::delivered`] records it. A turn that stops before then leaves the
+/// next one to tell it.
 pub struct Note {
     pub text: String,
     session_id: String,
@@ -415,6 +415,12 @@ pub async fn turn_note(pool: &SqlitePool, session: &Session) -> Option<Note> {
         });
     }
     let fresh = session.compact_reseed_pending;
+    if fresh {
+        // A compaction starts the conversation over: what the old one heard
+        // is gone with it. (Should this turn not run, the next one only
+        // tells it again.)
+        lock(last_notes()).remove(&session.id);
+    }
     let last = lock(last_notes()).get(&session.id).copied();
     match text {
         Some(text) => {
@@ -439,11 +445,12 @@ pub async fn turn_note(pool: &SqlitePool, session: &Session) -> Option<Note> {
     }
 }
 
-/// Text that goes from one session to another (a request, a command it
-/// ran), with what looks like a credential masked: the password of a URL,
-/// `NAME=value` where the name says token, secret, password or key, the
-/// value after such a flag, a `Bearer` or `Basic` credential, and tokens of
-/// well-known shapes (GitHub, OpenAI-style `sk-`, Slack, AWS, PostHog).
+/// Text that goes from one session to another (a title, a request, a
+/// command it ran), with what looks like a credential masked: the password
+/// of a URL; a value given to a name that says token, secret, password or
+/// key (`NAME=value`, `"name": "value"`, `name: value`); the value after
+/// such a flag; a `Bearer` or `Basic` credential; and tokens of well-known
+/// shapes (GitHub, OpenAI-style `sk-`, Slack, AWS, PostHog).
 pub fn mask_secrets(text: &str) -> String {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
@@ -455,6 +462,14 @@ pub fn mask_secrets(text: &str) -> String {
             ),
             (
                 r#"(?i)(--?(?:token|password|passwd|secret|api-?key|auth)(?:=|\s+))(?:"[^"]*"|'[^']*'|\S+)"#,
+                "${1}***",
+            ),
+            (
+                r#"(?i)("[a-z0-9_-]*(?:token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|auth|credentials?)[a-z0-9_-]*"\s*:\s*)"[^"]*""#,
+                r#"${1}"***""#,
+            ),
+            (
+                r#"(?i)\b([a-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|credentials?)[a-z0-9_-]*\s*:\s*)[^\s"',}]{6,}"#,
                 "${1}***",
             ),
             (r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}", "${1} ***"),

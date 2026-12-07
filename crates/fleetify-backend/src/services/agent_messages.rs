@@ -333,8 +333,10 @@ pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, 
             can_message: crate::services::permission_clamp::check_dispatch(caller, &s).is_ok(),
             fleet: s.is_fleet(),
             in_your_project: peers.remove(&s.id),
+            // A title may come from a first request: it reaches another
+            // agent, so what reads like a credential is masked.
+            title: project_peers::mask_secrets(&s.title),
             id: s.id,
-            title: s.title,
             agent: s.tool,
             model: s.model_name,
             project: s.project_path,
@@ -387,7 +389,7 @@ pub async fn agent_activity(
     };
     Ok(serde_json::json!({
         "id": &target.id,
-        "title": &target.title,
+        "title": project_peers::mask_secrets(&target.title),
         "agent": &target.tool,
         "status": &target.status,
         "project": &target.project_path,

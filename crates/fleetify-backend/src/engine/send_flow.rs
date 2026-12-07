@@ -203,7 +203,7 @@ pub(super) async fn run_send_flow(
     // What the other agents of the project are doing goes first
     // (`services::project_peers`); it counts as heard once the agent has
     // the prompt.
-    let peers_note = if hidden_work {
+    let mut peers_note = if hidden_work {
         None
     } else {
         crate::services::project_peers::turn_note(&st.auth.pool, &session).await
@@ -236,9 +236,6 @@ pub(super) async fn run_send_flow(
     ));
     let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
         Ok(rx) => {
-            if let Some(note) = peers_note {
-                note.delivered();
-            }
             // Interrupt or Stop may have come while the agent started, and
             // its abort found nothing running yet: the turn stops it now.
             if ctx.is_interrupted() {
@@ -383,6 +380,17 @@ pub(super) async fn run_send_flow(
         }
         ctx.emitter.emit(payload).await;
 
+        // The agent answers: it had the prompt, and the note in front of it.
+        if matches!(
+            ev,
+            BridgeEvent::MessageDelta { .. }
+                | BridgeEvent::Thinking { .. }
+                | BridgeEvent::ToolStart { .. }
+        ) {
+            if let Some(note) = peers_note.take() {
+                note.delivered();
+            }
+        }
         match &ev {
             BridgeEvent::Init {
                 claude_session_id,

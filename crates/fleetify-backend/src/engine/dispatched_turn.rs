@@ -288,7 +288,7 @@ pub(super) async fn run_dispatched_task(
     // What the other agents of the project are doing goes first, as in a
     // turn of the user's (`services::project_peers`); it counts as heard
     // once the agent has the task.
-    let peers_note = crate::services::project_peers::turn_note(&pool, &target).await;
+    let mut peers_note = crate::services::project_peers::turn_note(&pool, &target).await;
     let task = match &peers_note {
         Some(note) => format!("{}\n\n{task}", note.text),
         None => task,
@@ -464,9 +464,6 @@ pub(super) async fn run_dispatched_task(
     ));
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => {
-            if let Some(note) = peers_note {
-                note.delivered();
-            }
             // One that came while the agent started may have found nothing
             // to abort yet.
             if halted.load(Ordering::SeqCst) {
@@ -615,6 +612,17 @@ pub(super) async fn run_dispatched_task(
                     rt.publish(&staff_sid, frame).await;
                 }
 
+                // The agent answers: it had the prompt, and the note in front of it.
+                if matches!(
+                    ev,
+                    BridgeEvent::MessageDelta { .. }
+                        | BridgeEvent::Thinking { .. }
+                        | BridgeEvent::ToolStart { .. }
+                ) {
+                    if let Some(note) = peers_note.take() {
+                        note.delivered();
+                    }
+                }
                 match &ev {
                     BridgeEvent::Init {
                         claude_session_id,
