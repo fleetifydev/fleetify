@@ -49,6 +49,11 @@ pub(super) async fn run_send_flow(
     // persisted; compaction app-owned path is Phase 3 (we still strip it).
     // `[fleet:resume]` re-sends a prompt whose turn stopped at a sign-in card
     // (`LoginRequired`): its user row is already saved, so it isn't again.
+    // The app's own hidden turns (an auto-intro, an enhance) do no work in
+    // the project, so they get no note of the other agents. A re-send after
+    // a sign-in, also unstored, is the user's request and gets it.
+    let hidden_work =
+        user_text.starts_with(AUTO_INTRO_MARKER) || user_text.starts_with(ENHANCE_MARKER);
     let (mut text, persist_user) = unwrap_hidden_markers(user_text);
     // The follow-ups with agent histories and with the reports of the agents
     // the session gave work to are stored with their marker, for the
@@ -195,17 +200,16 @@ pub(super) async fn run_send_flow(
     } else {
         text.clone()
     };
-    // What the other agents of the project are doing goes first, when it
-    // changed since the agent last heard (`services::project_peers`). Not
-    // in the app's hidden turns (an auto-intro, an enhance), which do no
-    // work in the project.
-    let peers_note = if persist_user {
-        crate::services::project_peers::turn_note(&st.auth.pool, &session).await
-    } else {
+    // What the other agents of the project are doing goes first
+    // (`services::project_peers`); it counts as heard once the agent has
+    // the prompt.
+    let peers_note = if hidden_work {
         None
+    } else {
+        crate::services::project_peers::turn_note(&st.auth.pool, &session).await
     };
-    let effective_text = match peers_note {
-        Some(note) => format!("{note}\n\n{effective_text}"),
+    let effective_text = match &peers_note {
+        Some(note) => format!("{}\n\n{effective_text}", note.text),
         None => effective_text,
     };
 
@@ -232,6 +236,9 @@ pub(super) async fn run_send_flow(
     ));
     let mut rx = match any_bridge.send_message(&effective_text, bridge_ctx).await {
         Ok(rx) => {
+            if let Some(note) = peers_note {
+                note.delivered();
+            }
             // Interrupt or Stop may have come while the agent started, and
             // its abort found nothing running yet: the turn stops it now.
             if ctx.is_interrupted() {

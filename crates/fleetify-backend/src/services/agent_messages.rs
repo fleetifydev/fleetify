@@ -309,9 +309,11 @@ pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, 
             .fetch_all(&st.auth.pool)
             .await?
         }
+        // A session with no owner (a build without sign-in) names only the
+        // others with none, never a signed-in user's.
         None => {
             sqlx::query_as::<_, Session>(&format!(
-                "SELECT * FROM sessions WHERE archived_at IS NULL AND id != ? \
+                "SELECT * FROM sessions WHERE user_id IS NULL AND archived_at IS NULL AND id != ? \
                  AND {ROSTER_ELIGIBLE_SQL} ORDER BY created_at DESC LIMIT {ROSTER_MAX}"
             ))
             .bind(&caller.id)
@@ -354,7 +356,9 @@ const CHANGES_MAX: usize = 50;
 /// those [`roster`] lists for `caller`: its last requests, its recent
 /// activity (tools used, files edited, commands run), and for an agent in a
 /// worktree of its own, what its branch changed since it left the base and
-/// what it hasn't committed yet. Reading isn't acting, so no clamp applies.
+/// what it hasn't committed yet. Reading isn't acting, so no clamp applies;
+/// what reads like a credential in a request or a command is masked
+/// ([`project_peers::mask_secrets`]), since it reaches another agent.
 pub async fn agent_activity(
     st: &AppState,
     caller: &Session,
@@ -393,7 +397,9 @@ pub async fn agent_activity(
         "last_asked": project_peers::asked(pool, &target.id, 5).await,
         "recent_activity": recent
             .into_iter()
-            .map(|(at, kind, what)| serde_json::json!({ "at": at, "kind": kind, "what": what }))
+            .map(|(at, kind, what)| {
+                serde_json::json!({ "at": at, "kind": kind, "what": project_peers::mask_secrets(&what) })
+            })
             .collect::<Vec<_>>(),
         "branch_changes": branch_changes,
     }))
@@ -421,15 +427,17 @@ async fn find_agent(pool: &sqlx::SqlitePool, caller: &Session, agent_ref: &str) 
         .await
         .ok()
         .flatten(),
-        None => sqlx::query_as::<_, Session>(&format!("SELECT * FROM sessions WHERE {filter}"))
-            .bind(&caller.id)
-            .bind(agent_ref)
-            .bind(&lower_ref)
-            .bind(agent_ref)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten(),
+        None => sqlx::query_as::<_, Session>(&format!(
+            "SELECT * FROM sessions WHERE user_id IS NULL AND {filter}"
+        ))
+        .bind(&caller.id)
+        .bind(agent_ref)
+        .bind(&lower_ref)
+        .bind(agent_ref)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten(),
     }
 }
 

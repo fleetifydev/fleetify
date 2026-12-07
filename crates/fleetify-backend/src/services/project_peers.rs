@@ -5,10 +5,12 @@
 //!
 //! Two ways out:
 //!   - [`turn_note`]: a short note put before a turn's prompt, the user's
-//!     turns' and a dispatched task's alike. A session gets it again only
-//!     when it changed since the last one it got, so a quiet project costs
-//!     nothing after the first turn. The note is never stored with the
-//!     message, and the user doesn't see it.
+//!     turns' and a dispatched task's alike. An agent that keeps its own
+//!     conversation (a CLI agent) gets it again only when it changed since
+//!     the last one it received, so a quiet project costs nothing after the
+//!     first turn; an HTTP agent, whose conversation is built anew each
+//!     turn, gets it every turn. The note is never stored with the message,
+//!     and the user doesn't see it.
 //!   - [`peers`]: the same facts for `list_agents`, which also gives one
 //!     agent's recent activity on request (`services::agent_messages`).
 //!
@@ -16,9 +18,11 @@
 //! when the outer one is a git repository, so an agent in a repo's
 //! subfolder counts. Only the user's own sessions count, those
 //! `list_agents` names, and of them only the ones active in the last
-//! [`ACTIVE_HOURS`]: not archived ones, not Fleet's own. What each one did
-//! comes from the activity ledger (`services::activity_logger`), which
-//! every agent's tools write to.
+//! [`ACTIVE_HOURS`]: not archived ones, not Fleet's own. A session with no
+//! owner sees only others with none. What each one did comes from the
+//! activity ledger (`services::activity_logger`), which every agent's tools
+//! write to. Text that goes from one session to another passes through
+//! [`mask_secrets`] first.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -26,6 +30,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -46,7 +51,7 @@ const NOTE_FILES_MAX: usize = 6;
 /// The longest "last asked", in characters.
 const ASKED_CHARS: usize = 160;
 
-/// The most sessions looked at for one session's peers.
+/// The most recently active sessions looked at for one session's peers.
 const CANDIDATES_MAX: i64 = 200;
 
 /// The note a session gets once, when the agents it was told about are
@@ -119,30 +124,45 @@ pub async fn peers(pool: &SqlitePool, session: &Session, files_max: usize) -> Ve
     if session.project_path.trim().is_empty() {
         return Vec::new();
     }
+    let since = Utc::now() - chrono::Duration::hours(ACTIVE_HOURS);
+    let since_ts = since.to_rfc3339();
+    // Active ones only, before the limit: newer sessions of other projects
+    // mustn't crowd out a peer that works now.
+    let active = "(EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id \
+                  AND m.timestamp >= ?) \
+                  OR EXISTS (SELECT 1 FROM session_activity a WHERE a.session_id = sessions.id \
+                  AND a.ts >= ?))";
     let candidates = match session.user_id.as_deref() {
         Some(uid) => {
             sqlx::query_as::<_, Session>(&format!(
                 "SELECT * FROM sessions WHERE user_id = ? AND archived_at IS NULL AND id != ? \
-                 AND {ROSTER_ELIGIBLE_SQL} ORDER BY created_at DESC LIMIT {CANDIDATES_MAX}"
+                 AND {ROSTER_ELIGIBLE_SQL} AND {active} \
+                 ORDER BY created_at DESC LIMIT {CANDIDATES_MAX}"
             ))
             .bind(uid)
             .bind(&session.id)
+            .bind(&since_ts)
+            .bind(&since_ts)
             .fetch_all(pool)
             .await
         }
+        // A session with no owner (a build without sign-in) sees only the
+        // others with none, never a signed-in user's.
         None => {
             sqlx::query_as::<_, Session>(&format!(
-                "SELECT * FROM sessions WHERE archived_at IS NULL AND id != ? \
-                 AND {ROSTER_ELIGIBLE_SQL} ORDER BY created_at DESC LIMIT {CANDIDATES_MAX}"
+                "SELECT * FROM sessions WHERE user_id IS NULL AND archived_at IS NULL \
+                 AND id != ? AND {ROSTER_ELIGIBLE_SQL} AND {active} \
+                 ORDER BY created_at DESC LIMIT {CANDIDATES_MAX}"
             ))
             .bind(&session.id)
+            .bind(&since_ts)
+            .bind(&since_ts)
             .fetch_all(pool)
             .await
         }
     }
     .unwrap_or_default();
 
-    let since = Utc::now() - chrono::Duration::hours(ACTIVE_HOURS);
     let mine = work_dir(session).to_string();
     let mut out = Vec::new();
     for s in candidates
@@ -248,7 +268,7 @@ pub async fn asked(pool: &SqlitePool, session_id: &str, n: usize) -> Vec<String>
     rows.iter()
         .map(|c| message_text(c))
         .filter(|t| !t.trim_start().starts_with("[fleet:"))
-        .filter_map(|t| one_line(&t))
+        .filter_map(|t| one_line(&mask_secrets(&t)))
         .take(n)
         .collect()
 }
@@ -277,9 +297,11 @@ async fn edited_files(
     since: DateTime<Utc>,
     max: usize,
 ) -> (Vec<String>, usize) {
+    // One row a file, by its latest edit: a file edited many times doesn't
+    // push the others out.
     let rows = sqlx::query_scalar::<_, String>(
         "SELECT summary FROM session_activity WHERE session_id = ? AND kind = 'file_edit' \
-         AND ts >= ? ORDER BY ts DESC LIMIT 500",
+         AND ts >= ? GROUP BY summary ORDER BY MAX(ts) DESC",
     )
     .bind(&s.id)
     .bind(since.to_rfc3339())
@@ -326,43 +348,130 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The note each session got last, as a hash. In this process only: after
-/// a restart, a session gets its note again on its first turn.
+/// The note each session received last, as a hash. In this process only:
+/// after a restart, a session gets its note again on its first turn.
 fn last_notes() -> &'static Mutex<HashMap<String, u64>> {
     static LAST: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
     LAST.get_or_init(Mutex::default)
 }
 
+/// Whether `tool`'s agent keeps the conversation itself (a CLI agent), so a
+/// note it received is still in front of it on the next turn. An HTTP
+/// agent's conversation is built anew each turn, without the note.
+fn keeps_conversation(tool: &str) -> bool {
+    crate::providers::CATALOG
+        .iter()
+        .any(|p| p.id == tool && p.kind == crate::providers::ProviderKind::Cli)
+}
+
+/// The note for a turn ([`turn_note`]). Its text goes before the prompt;
+/// once the agent has the prompt, [`Note::delivered`] records it, so a turn
+/// that stops before its agent starts leaves the next one to tell it.
+pub struct Note {
+    pub text: String,
+    session_id: String,
+    /// What the session will have received: this note's hash, or `None`
+    /// for the note that says the agents are gone. `None` here for an
+    /// agent that doesn't keep its conversation: nothing to record.
+    record: Option<Option<u64>>,
+}
+
+impl Note {
+    /// The agent got the prompt the note went before.
+    pub fn delivered(self) {
+        let Some(record) = self.record else {
+            return;
+        };
+        let mut last = lock(last_notes());
+        match record {
+            Some(h) => {
+                last.insert(self.session_id, h);
+            }
+            None => {
+                last.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 /// The note for `session`'s next turn, to go before its prompt: what the
-/// other agents of its project are doing, when that changed since the last
-/// note it got. `None` when there is nothing new to tell, and for Fleet's
-/// own session, which runs no project's work. A session whose conversation
-/// starts over after a compaction gets the note again even if unchanged.
-pub async fn turn_note(pool: &SqlitePool, session: &Session) -> Option<String> {
+/// other agents of its project are doing. An agent that keeps its own
+/// conversation gets it only when it changed since the last one it
+/// received, and again after a compaction starts its conversation over;
+/// when the agents it heard of are gone, it hears that once. `None` when
+/// there is nothing to tell, and for Fleet's own session, which runs no
+/// project's work.
+pub async fn turn_note(pool: &SqlitePool, session: &Session) -> Option<Note> {
     if session.is_fleet() || session.project_path.trim().is_empty() {
         return None;
     }
     let peers = peers(pool, session, NOTE_FILES_MAX).await;
-    let note = render_note(&peers);
+    let text = render_note(&peers);
+    if !keeps_conversation(&session.tool) {
+        return text.map(|text| Note {
+            text,
+            session_id: session.id.clone(),
+            record: None,
+        });
+    }
     let fresh = session.compact_reseed_pending;
-    let mut last = lock(last_notes());
-    match note {
+    let last = lock(last_notes()).get(&session.id).copied();
+    match text {
         Some(text) => {
             let mut h = DefaultHasher::new();
             text.hash(&mut h);
             let h = h.finish();
-            if !fresh && last.get(&session.id) == Some(&h) {
+            if !fresh && last == Some(h) {
                 return None;
             }
-            last.insert(session.id.clone(), h);
-            Some(text)
+            Some(Note {
+                text,
+                session_id: session.id.clone(),
+                record: Some(Some(h)),
+            })
         }
         // The agents it was told about are gone: it hears that once.
-        None => last
-            .remove(&session.id)
-            .filter(|_| !fresh)
-            .map(|_| NO_PEERS_NOTE.to_string()),
+        None => last.filter(|_| !fresh).map(|_| Note {
+            text: NO_PEERS_NOTE.to_string(),
+            session_id: session.id.clone(),
+            record: Some(None),
+        }),
     }
+}
+
+/// Text that goes from one session to another (a request, a command it
+/// ran), with what looks like a credential masked: the password of a URL,
+/// `NAME=value` where the name says token, secret, password or key, the
+/// value after such a flag, a `Bearer` or `Basic` credential, and tokens of
+/// well-known shapes (GitHub, OpenAI-style `sk-`, Slack, AWS, PostHog).
+pub fn mask_secrets(text: &str) -> String {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        [
+            (r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@", "${1}***@"),
+            (
+                r#"(?i)\b([a-z0-9_]*(?:token|secret|password|passwd|pwd|api_?key|access_?key|auth|credentials?)[a-z0-9_]*)=(?:"[^"]*"|'[^']*'|\S+)"#,
+                "${1}=***",
+            ),
+            (
+                r#"(?i)(--?(?:token|password|passwd|secret|api-?key|auth)(?:=|\s+))(?:"[^"]*"|'[^']*'|\S+)"#,
+                "${1}***",
+            ),
+            (r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}", "${1} ***"),
+            (
+                r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|phc_[A-Za-z0-9]{20,})\b",
+                "***",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(re, to)| Regex::new(re).ok().map(|re| (re, to)))
+        .collect()
+    });
+    let mut out = text.to_string();
+    for (re, to) in rules {
+        out = re.replace_all(&out, *to).into_owned();
+    }
+    out
 }
 
 /// The note that names `peers`, or `None` when there are none.

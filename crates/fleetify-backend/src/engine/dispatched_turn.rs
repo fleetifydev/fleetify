@@ -286,9 +286,11 @@ pub(super) async fn run_dispatched_task(
     // summary in front, as the composer's does: the guard cleared it as one.
     let task = reseed_after_compaction(&target, task);
     // What the other agents of the project are doing goes first, as in a
-    // turn of the user's (`services::project_peers`).
-    let task = match crate::services::project_peers::turn_note(&pool, &target).await {
-        Some(note) => format!("{note}\n\n{task}"),
+    // turn of the user's (`services::project_peers`); it counts as heard
+    // once the agent has the task.
+    let peers_note = crate::services::project_peers::turn_note(&pool, &target).await;
+    let task = match &peers_note {
+        Some(note) => format!("{}\n\n{task}", note.text),
         None => task,
     };
 
@@ -462,6 +464,9 @@ pub(super) async fn run_dispatched_task(
     ));
     let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
         Ok(rx) => {
+            if let Some(note) = peers_note {
+                note.delivered();
+            }
             // One that came while the agent started may have found nothing
             // to abort yet.
             if halted.load(Ordering::SeqCst) {

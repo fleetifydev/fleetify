@@ -263,16 +263,39 @@ pub async fn worktree_changes(
     max: usize,
 ) -> Option<WorktreeChanges> {
     let base = resolve_base(project_path).await.ok()?;
+    // The base as a commit of the project's checkout: a bare `HEAD` (a
+    // detached checkout with no default branch) would name the worktree's
+    // own HEAD once the commands run there.
+    let (rc_sha, sha, _) = git(
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{base}^{{commit}}"),
+        ],
+        project_path,
+    )
+    .await;
+    if rc_sha != 0 || sha.is_empty() {
+        return None;
+    }
     let lines = |out: String| -> Vec<String> {
         out.lines()
-            .map(str::trim)
+            .map(|l| l.trim_end_matches('\r'))
             .filter(|l| !l.is_empty())
             .take(max)
             .map(str::to_string)
             .collect()
     };
+    // Paths as they are, not octal-quoted when they hold non-ASCII.
     let (rc, committed, _) = git(
-        &["diff", "--name-only", &format!("{base}...HEAD")],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            &format!("{sha}...HEAD"),
+        ],
         worktree_path,
     )
     .await;
@@ -284,7 +307,7 @@ pub async fn worktree_changes(
             "log",
             "--format=%s",
             &format!("-n{max}"),
-            &format!("{base}..HEAD"),
+            &format!("{sha}..HEAD"),
         ],
         worktree_path,
     )
@@ -292,9 +315,19 @@ pub async fn worktree_changes(
     // Tracked files changed (staged or not), then new files git doesn't
     // ignore. `git status` would give both, but its lines start with a
     // space that the trimmed output loses.
-    let (_, changed, _) = git(&["diff", "--name-only", "HEAD"], worktree_path).await;
+    let (_, changed, _) = git(
+        &["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"],
+        worktree_path,
+    )
+    .await;
     let (_, untracked, _) = git(
-        &["ls-files", "--others", "--exclude-standard"],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ],
         worktree_path,
     )
     .await;
