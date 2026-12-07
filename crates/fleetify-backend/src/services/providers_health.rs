@@ -195,4 +195,22 @@ mod tests {
     fn is_key_rejection_body_handles_empty_body() {
         assert!(!is_key_rejection_body(""));
     }
+
+    #[test]
+    fn auth_header_follows_the_providers_auth_spec() {
+        let bearer = AuthSpec::Bearer { env_hint: None };
+        assert_eq!(
+            auth_header(&bearer, "k1"),
+            Some(("authorization", "Bearer k1".to_string()))
+        );
+        let api_key = AuthSpec::ApiKey {
+            header: "x-api-key",
+            env_hint: None,
+        };
+        assert_eq!(
+            auth_header(&api_key, "k1"),
+            Some(("x-api-key", "k1".to_string()))
+        );
+        assert_eq!(auth_header(&AuthSpec::None, "k1"), None);
+    }
 }
