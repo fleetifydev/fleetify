@@ -58,6 +58,18 @@ function lineBreakOf(text: string): "\r\n" | "\n" {
   return crlf > lf ? "\r\n" : "\n";
 }
 
+/** Whether a file indents with tabs: a Makefile must, another file does
+ *  when more of its lines start with a tab than with spaces. */
+function indentsWithTabs(name: string, text: string): boolean {
+  if (/^(gnu)?makefile(\.(am|in))?$|\.mk$/i.test(name)) return true;
+  let tabs = 0, spaces = 0;
+  for (const line of text.split("\n", 2000)) {
+    if (line.startsWith("\t")) tabs++;
+    else if (line.startsWith("  ")) spaces++;
+  }
+  return tabs > spaces;
+}
+
 type SaveResult = "saved" | "failed" | "changed" | "deleted";
 
 /** Writes `text` to the file only if the file still holds `base`, the text
@@ -117,6 +129,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const comps = useRef<Cm | null>(null);
   /** the file's text as last read from disk or saved to it */
   const disk = useRef("");
+  /** the file indents with tabs: Enter and Tab indent with one too */
+  const tabs = useRef(false);
   const dirty = useRef(false);
   const remote = useRef(false);
   const saveTimer = useRef<number | null>(null);
@@ -133,7 +147,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;
   const sid = usePaneSessionId();
-  const ext = (path.split(/[\\/]/).pop() ?? "").split(".").pop()?.toLowerCase() ?? "";
+  const name = path.split(/[\\/]/).pop() ?? "";
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
 
   const setDirty = (d: boolean) => { if (dirty.current !== d) { dirty.current = d; onDirty(d); } };
   const showConflict = (c: typeof conflict) => { conflictRef.current = c; setConflict(c); };
@@ -284,6 +299,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const s = useFilesSettings.getState();
       const content = kept?.text ?? file.content ?? "";
       disk.current = kept ? kept.disk : file.content ?? "";
+      tabs.current = indentsWithTabs(name, content);
       const state = EditorState.create({
         doc: content,
         extensions: [
@@ -296,7 +312,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
             ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab,
           ]),
           wrapC.of(s.wrap ? EditorView.lineWrapping : []),
-          tabC.of([EditorState.tabSize.of(s.tab), indentUnit.of(" ".repeat(s.tab))]),
+          tabC.of([EditorState.tabSize.of(s.tab), indentUnit.of(tabs.current ? "\t" : " ".repeat(s.tab))]),
           lookC.of(lookOf(useThemeStore.getState().theme === "dark")),
           EditorView.updateListener.of(u => {
             if (!u.docChanged || remote.current) return;
@@ -359,7 +375,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (!v || !c) return;
     v.dispatch({ effects: [
       c.wrap.reconfigure(wrap ? c.EditorView.lineWrapping : []),
-      c.tab.reconfigure([c.EditorState.tabSize.of(tab), c.indentUnit.of(" ".repeat(tab))]),
+      c.tab.reconfigure([c.EditorState.tabSize.of(tab), c.indentUnit.of(tabs.current ? "\t" : " ".repeat(tab))]),
     ] });
   }, [wrap, tab, loading]);
 
