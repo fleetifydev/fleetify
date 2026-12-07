@@ -3837,8 +3837,13 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
         hasOlderRef.current = rows.length >= READ_ONLY_PAGE;
         // An attach reloaded the transcript meanwhile, leaving out the rows
         // a running turn writes to: that page stands, and this one, which
-        // may hold them, isn't written.
-        if (wsManager.transcriptReloads.get(sessionId) !== reloadsAtStart) return;
+        // may hold them, isn't written. Unless that reload left nothing (it
+        // failed, or hasn't landed): then this page is written, and a reload
+        // that lands later replaces it with its own.
+        if (
+          wsManager.transcriptReloads.get(sessionId) !== reloadsAtStart &&
+          (useChatStore.getState().sessions[sessionId]?.messages.length ?? 0) > 0
+        ) return;
         const now = useChatStore.getState().sessions[sessionId];
         const shown = now?.messages ?? [];
         // A turn ran meanwhile. The page may hold the row it writes to, and
