@@ -7,7 +7,7 @@
  */
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from "react";
 import type { EditorView as View } from "@codemirror/view";
-import type { Compartment } from "@codemirror/state";
+import type { Compartment, Extension } from "@codemirror/state";
 import { Plus } from "lucide-react";
 import { useThemeStore } from "@/stores/theme-store";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
@@ -44,10 +44,34 @@ async function language(ext: string) {
   return fn ? fn() : null;
 }
 
+/** The line break a file uses most. CodeMirror ends a line at any of them
+ *  and joins lines with "\n" unless told otherwise, which turned a CRLF
+ *  file's text into LF: it never matched the file again, and a save
+ *  rewrote every line. */
+function lineBreakOf(text: string): "\r\n" | "\n" {
+  let crlf = 0, lf = 0;
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) {
+    if (text.charCodeAt(i - 1) === 13) crlf++; else lf++;
+  }
+  return crlf > lf ? "\r\n" : "\n";
+}
+
 /* Calm IDE colours, one set per appearance: keywords violet, control flow
    blue, strings green, numbers amber, comments grey. */
 const DARK = { kw: "#c4a1ff", ctl: "#7fb4ff", str: "#b5d98a", num: "#f2b97a", fn: "#82b8ff", type: "#79d4c8", prop: "#e6e6e6", com: "#6b6f76", punc: "#9aa0a8", tag: "#ff9b8f" };
 const LIGHT = { kw: "#7c3aed", ctl: "#1d63d8", str: "#2f7d32", num: "#b45309", fn: "#1f5fbf", type: "#0f766e", prop: "#24292f", com: "#8b949e", punc: "#57606a", tag: "#c2410c" };
+
+/** The editor's parts that change in place, and the CodeMirror pieces they are made of. */
+interface Cm {
+  wrap: Compartment;
+  tab: Compartment;
+  eol: Compartment;
+  EditorView: typeof View;
+  EditorState: typeof import("@codemirror/state").EditorState;
+  indentUnit: typeof import("@codemirror/language").indentUnit;
+  /** the line break the editor keeps: "\r\n" is kept only when asked for */
+  eolOf: (nl: string) => Extension;
+}
 
 export const FilesEditor = forwardRef<FilesEditorApi, {
   path: string;
@@ -59,7 +83,9 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const host = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const view = useRef<View | null>(null);
-  const comps = useRef<{ wrap: Compartment; tab: Compartment; EditorView: typeof View; EditorState: typeof import("@codemirror/state").EditorState; indentUnit: typeof import("@codemirror/language").indentUnit } | null>(null);
+  const comps = useRef<Cm | null>(null);
+  /** the file's text as last read from disk or saved to it */
+  const disk = useRef("");
   const dirty = useRef(false);
   const remote = useRef(false);
   const saveTimer = useRef<number | null>(null);
@@ -79,14 +105,31 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     const v = view.current;
     if (!v) return;
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
-    const text = v.state.doc.toString();
+    // the text with the file's own line breaks (`doc.toString()` joins with "\n")
+    const text = v.state.sliceDoc();
     if (await apiSave(path, text)) {
+      disk.current = text;
       // edits typed while the save was on its way stay unsaved
-      if (view.current?.state.doc.toString() === text) setDirty(false);
+      if (view.current?.state.sliceDoc() === text) setDirty(false);
     }
   };
   const saveRef = useRef(save);
   saveRef.current = save;
+
+  /** Shows `content`, the file as just read from disk, in place of the buffer. */
+  const fromDisk = (v: View, c: Cm, content: string) => {
+    disk.current = content;
+    remote.current = true;
+    try {
+      // an agent may have rewritten it with other line breaks
+      const nl = lineBreakOf(content);
+      if (nl !== v.state.lineBreak) v.dispatch({ effects: c.eol.reconfigure(c.eolOf(nl)) });
+      const doc = v.state.toText(content);
+      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: doc }, selection: { anchor: Math.min(v.state.selection.main.head, doc.length) } });
+    } finally {
+      remote.current = false;
+    }
+  };
 
   useImperativeHandle(ref, () => ({
     save: () => { void saveRef.current(); },
@@ -94,7 +137,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const v = view.current;
       if (v) void import("@codemirror/search").then(m => m.openSearchPanel(v));
     },
-    text: () => view.current?.state.doc.toString() ?? "",
+    text: () => view.current?.state.sliceDoc() ?? "",
   }), []);
 
   // Build the editor for this file.
@@ -165,10 +208,18 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       }, { dark: isDark });
       const wrapC = new Compartment();
       const tabC = new Compartment();
+      const eolC = new Compartment();
+      const eolOf = (nl: string): Extension => nl === "\r\n"
+        // then only "\r\n" ends a line: what is pasted or dropped gets it too
+        ? [EditorState.lineSeparator.of(nl), EditorView.clipboardInputFilter.of(t => t.replace(/\r\n?|\n/g, nl))]
+        : [];
       const s = useFilesSettings.getState();
+      const content = file.content ?? "";
+      disk.current = content;
       const state = EditorState.create({
-        doc: file.content ?? "",
+        doc: content,
         extensions: [
+          eolC.of(eolOf(lineBreakOf(content))),
           lineNumbers(), foldGutter({ openText: "⌄", closedText: "›" }), highlightActiveLineGutter(), highlightActiveLine(), highlightSpecialChars(),
           drawSelection(), dropCursor(), rectangularSelection(), crosshairCursor(), history(), indentOnInput(), bracketMatching(),
           highlightSelectionMatches(), search({ top: true }),
@@ -194,7 +245,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       host.current.innerHTML = "";
       const v = new EditorView({ state, parent: host.current });
       view.current = v;
-      comps.current = { wrap: wrapC, tab: tabC, EditorView, EditorState, indentUnit };
+      comps.current = { wrap: wrapC, tab: tabC, eol: eolC, EditorView, EditorState, indentUnit, eolOf };
       v.scrollDOM.addEventListener("scroll", () => setHover(null), { passive: true });
       setLoading(false);
     })().catch(e => { if (!gone) { setErr(String(e)); setLoading(false); } });
@@ -203,7 +254,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       // an edit waiting on auto save is written before the file goes
       if (saveTimer.current && view.current && dirty.current) {
         window.clearTimeout(saveTimer.current);
-        void apiSave(path, view.current.state.doc.toString());
+        void apiSave(path, view.current.state.sliceDoc());
       }
       saveTimer.current = null;
       try { view.current?.destroy(); } catch { /* gone */ }
@@ -231,14 +282,11 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const v = view.current;
       if (!v || dirty.current) return;
       const r = await apiFile(path);
-      const now = view.current;
-      if (!now || now !== v || dirty.current || r.error || typeof r.content !== "string") return;
-      const cur = now.state.doc.toString();
-      if (r.content === cur) return;
-      remote.current = true;
-      const head = Math.min(now.state.selection.main.head, r.content.length);
-      now.dispatch({ changes: { from: 0, to: cur.length, insert: r.content }, selection: { anchor: head } });
-      remote.current = false;
+      const now = view.current, c = comps.current;
+      if (!now || now !== v || !c || dirty.current || r.error || typeof r.content !== "string") return;
+      // against what was read, not the buffer: CodeMirror may have changed a stray line break
+      if (r.content === disk.current) return;
+      fromDisk(now, c, r.content);
     }, 2500);
     return () => window.clearInterval(id);
   }, [path]);
