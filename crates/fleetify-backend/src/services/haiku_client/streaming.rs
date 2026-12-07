@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::{helper_cwd, DEFAULT_TIMEOUT};
 use crate::services::cli_sessions::spawned;
 use crate::services::{haiku_breaker, meta_cost};
+use crate::session_backends::{refuses, Sink, Taken};
 
 /// Streaming variant of `call_haiku` that pins an explicit `model` and reads
 /// the CLI's **stream-json** output, invoking `on_bytes(total_activity_bytes)`
@@ -186,6 +187,11 @@ pub async fn call_model_streaming_with_meta_cost<F>(
 where
     F: FnMut(usize),
 {
+    if refuses(Sink::HelperModel, Taken::Session(parent_session_id)) {
+        return Err(anyhow!(
+            "a session of another backend is never sent to a helper model"
+        ));
+    }
     let text = call_model_streaming(model, prompt, system, timeout, on_bytes).await?;
     let _ = meta_cost::track_meta_call(pool, kind, parent_session_id, model, prompt, &text).await;
     Ok(text)

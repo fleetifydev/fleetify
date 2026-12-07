@@ -12,6 +12,7 @@
  *   auto         — refine + auto-fire continue decisions (cap-bound)
  */
 import { create } from "zustand";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 
 export type FleetSessionStatus =
   | "idle"            // Fleet is on but nothing pending
@@ -203,10 +204,13 @@ function loadCap(sessionId: string): number {
 }
 
 function persistMode(sessionId: string, mode: FleetMode): void {
+  // Nothing keyed by a display-only session's ID is kept.
+  if (isDisplayOnlySession(sessionId)) return;
   try { localStorage.setItem(`fleet:mode:${sessionId}`, mode); } catch { /* ignore */ }
 }
 
 function persistCap(sessionId: string, cap: number): void {
+  if (isDisplayOnlySession(sessionId)) return;
   try { localStorage.setItem(`fleet:cap:${sessionId}`, String(cap)); } catch { /* ignore */ }
 }
 
@@ -254,7 +258,7 @@ function persistDecisions(decisions: FleetDecision[]): void {
   try {
     // Only persist what fits in the cap. Newer first (the store
     // already prepends), so slice from the head.
-    const trimmed = decisions.slice(0, DECISION_CAP);
+    const trimmed = decisions.filter(d => !isDisplayOnlySession(d.sessionId)).slice(0, DECISION_CAP);
     localStorage.setItem(DECISIONS_KEY, JSON.stringify(trimmed));
   } catch { /* quota / serialization — ignore */ }
 }
@@ -275,7 +279,9 @@ function loadReports(): FleetReport[] {
 
 function persistReports(reports: FleetReport[]): void {
   try {
-    localStorage.setItem(REPORTS_KEY, JSON.stringify(reports.slice(0, REPORT_CAP)));
+    localStorage.setItem(REPORTS_KEY, JSON.stringify(
+      reports.filter(r => !isDisplayOnlySession(r.sessionId)).slice(0, REPORT_CAP),
+    ));
   } catch { /* quota — ignore */ }
 }
 

@@ -130,6 +130,9 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
         mgr.endTurnView(sid);
       }
       return true;
+    case "subscription_ended":
+      mgr.subscriptionEnded(sid);
+      return true;
     default:
       return false;
   }

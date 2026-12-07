@@ -22,6 +22,7 @@ import { createSession, updateSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { wsManager } from "@/services/ws-manager";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 
 export type Schedule = "manual" | "hourly" | "daily" | "weekdays" | "weekly";
 // Any connected catalog provider id (claude, codex, gemini, openai, deepseek,
@@ -109,7 +110,13 @@ export function loadRoutines(): Routine[] {
 }
 
 export function saveRoutines(rs: Routine[]) {
-  try { localStorage.setItem(ROUTINES_KEY, JSON.stringify(rs)); } catch { /* quota */ }
+  // A routine works on local sessions: a display-only session's ID is never kept.
+  const kept = rs.map((r) => ({
+    ...r,
+    resumeSessionId: isDisplayOnlySession(r.resumeSessionId) ? null : r.resumeSessionId,
+    rollingSessionId: isDisplayOnlySession(r.rollingSessionId) ? null : r.rollingSessionId,
+  }));
+  try { localStorage.setItem(ROUTINES_KEY, JSON.stringify(kept)); } catch { /* quota */ }
 }
 
 export function loadRuns(): RoutineRun[] {
@@ -122,7 +129,8 @@ export function loadRuns(): RoutineRun[] {
 }
 
 function saveRuns(rs: RoutineRun[]) {
-  try { localStorage.setItem(RUNS_KEY, JSON.stringify(rs.slice(0, RUNS_CAP))); } catch { /* quota */ }
+  const kept = rs.map((r) => (isDisplayOnlySession(r.sessionId) ? { ...r, sessionId: null } : r));
+  try { localStorage.setItem(RUNS_KEY, JSON.stringify(kept.slice(0, RUNS_CAP))); } catch { /* quota */ }
 }
 
 export function runsForRoutine(routineId: string, runs?: RoutineRun[]): RoutineRun[] {
@@ -144,7 +152,8 @@ export function loadSpawnedSessionIds(): Set<string> {
 }
 
 function saveSpawnedSessionIds(ids: Set<string>) {
-  try { localStorage.setItem(SPAWNED_KEY, JSON.stringify([...ids])); } catch { /* quota */ }
+  const kept = [...ids].filter((id) => !isDisplayOnlySession(id));
+  try { localStorage.setItem(SPAWNED_KEY, JSON.stringify(kept)); } catch { /* quota */ }
 }
 
 function markSpawned(sessionId: string) {

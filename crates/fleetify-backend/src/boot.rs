@@ -70,6 +70,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         api_token,
         app_origins,
         intelligence,
+        session_backends,
     } = opts;
     // Code without the app's state reaches it through the process.
     crate::intelligence::install(intelligence.clone());
@@ -173,6 +174,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
         http_health_cache: services::provider_caches::HttpHealthCache::default(),
         session_rt: session_rt.clone(),
         intelligence,
+        session_backends: crate::session_backends::SessionBackends::new(session_backends),
     };
     // After the boot reconcile, before the first command: the runtime runs
     // every session's turns through the agent bridges. The runtime and the
