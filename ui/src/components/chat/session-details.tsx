@@ -39,6 +39,8 @@ import { getSessionRules, setSessionRules } from "@/lib/api";
 import { listServers, type MCPServerRow } from "@/lib/mcp-api";
 import { git, type PRStatus } from "@/lib/git-api";
 import { useCreatePRAsk } from "@/stores/pr-store";
+import { useIsInPane, usePaneSessionId } from "./pane-session-context";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
 import { useSessionDelete } from "@/components/layout/sidebar";
@@ -439,9 +441,17 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const setActiveSession = useAppStore(s => s.setActiveSession);
   const plan = lineOfUse(session, useUsageStore(useShallow(pickView)));
 
+  // a view opens in the workspace that shows this session, a split pane's own column or else the app's
+  // panel, and comes to the front there
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
   const openView = (v: Parameters<typeof addWorkspaceView>[0]) => {
-    addWorkspaceView(v);
-    if (!useAppStore.getState().rightPanelOpen) useAppStore.getState().toggleRightPanel();
+    if (inPane && paneSid) useAppStore.getState().paneAddWorkspaceView(paneSid, v);
+    else {
+      addWorkspaceView(v);
+      if (!useAppStore.getState().rightPanelOpen) useAppStore.getState().toggleRightPanel();
+    }
+    showWorkspaceTab(inPane && paneSid ? paneSid : "main", v);
   };
   const openSettings = (tab?: string) => window.dispatchEvent(new CustomEvent("fleet:open-settings", tab ? { detail: { tab } } : undefined));
 
