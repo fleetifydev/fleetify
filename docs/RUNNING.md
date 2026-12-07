@@ -187,6 +187,24 @@ $env:OPENSSL_ia32cap = '~0x200000200000000'; npm ci --maxsockets 1 --fetch-retri
 test run left a process holding the binary. Close it with
 `Stop-Process -Name "fleetify_backend-*" -Force` and rebuild.
 
+**`npm run dev:tauri` fails with `ENOSPC: System limit for number of file
+watchers reached` on Linux**. Vite and `tauri dev` both watch files through
+inotify, and editors and other tools have used up the per-user watch limit.
+See the current limit with `cat /proc/sys/fs/inotify/max_user_watches`.
+Raise it until the next reboot:
+
+```bash
+sudo sysctl fs.inotify.max_user_watches=524288
+```
+
+To keep it, put `fs.inotify.max_user_watches=524288` in a file in
+`/etc/sysctl.d/` (for example `60-inotify.conf`) and reload the settings:
+
+```bash
+echo 'fs.inotify.max_user_watches=524288' | sudo tee /etc/sysctl.d/60-inotify.conf
+sudo sysctl --system
+```
+
 **WS client refuses to connect ("not signed in")**. Expected when no
 Fleetify account is signed in. The loop pauses 30s between attempts
 and picks up the token automatically once you sign in.
