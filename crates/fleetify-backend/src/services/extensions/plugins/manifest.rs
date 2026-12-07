@@ -99,11 +99,34 @@ pub fn needs_newer_fleetify(m: &PluginManifest) -> Option<String> {
     }
 }
 
+/// What a manifest is parsed for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A plugin about to be installed or updated: it must target one of
+    /// this build's providers.
+    Install,
+    /// A plugin already installed: see [`parse_installed`].
+    Installed,
+}
+
 /// Parse `<dir>/.fleetify-plugin/plugin.json` into a typed manifest
 /// with regex-validated name + version, keeping only the providers this
 /// build knows (at least one), then auto-derive `provides` from `declares`
-/// when it's missing.
+/// when it's missing. For a plugin about to be installed or updated.
 pub fn parse_plugin(dir: &Path) -> Result<PluginManifest, ManifestInvalid> {
+    parse(dir, Purpose::Install)
+}
+
+/// An installed plugin's manifest: as [`parse_plugin`], except that one left
+/// with none of this build's providers (it targeted only a retired one,
+/// `cursor-cli`) still loads, with no providers. It stays listed, can be
+/// turned off and removed, and its MCP servers stay its own; nothing is
+/// written for it in any agent's home.
+pub fn parse_installed(dir: &Path) -> Result<PluginManifest, ManifestInvalid> {
+    parse(dir, Purpose::Installed)
+}
+
+fn parse(dir: &Path, purpose: Purpose) -> Result<PluginManifest, ManifestInvalid> {
     let path = dir.join(PLUGIN_PATH);
     if !path.is_file() {
         return Err(invalid(format!(
@@ -146,10 +169,10 @@ pub fn parse_plugin(dir: &Path) -> Result<PluginManifest, ManifestInvalid> {
         });
     } else {
         // A provider this build doesn't know is skipped, not refused (see
-        // `retain_supported_providers`). Only a plugin left with none of
-        // this build's providers is refused.
+        // `retain_supported_providers`). Only a plugin to install that is
+        // left with none of this build's providers is refused.
         let unknown = retain_supported_providers(&mut m);
-        if m.providers.is_empty() {
+        if m.providers.is_empty() && purpose == Purpose::Install {
             issues.push(ManifestIssue {
                 field: "providers".into(),
                 message: format!("names no provider this Fleetify supports: {unknown:?}"),

@@ -65,8 +65,8 @@ pub fn set_enabled(install_id: &str, enabled: bool) -> Result<Option<PathBuf>, I
     }
     if was != enabled {
         if enabled {
-            let m =
-                manifest::parse_plugin(&dir).map_err(|e| InstallError::Manifest(e.to_string()))?;
+            let m = manifest::parse_installed(&dir)
+                .map_err(|e| InstallError::Manifest(e.to_string()))?;
             let (_, written) = materialize_providers(&m.name, &dir, &m.providers);
             let left = super::super::state::get(install_id)
                 .materialized
@@ -97,7 +97,7 @@ pub fn record_legacy_installs() {
         if id.starts_with('.') || !dir.is_dir() {
             continue;
         }
-        let Ok(m) = manifest::parse_plugin(&dir) else {
+        let Ok(m) = manifest::parse_installed(&dir) else {
             continue;
         };
         owned_mcp(&id, &dir);
