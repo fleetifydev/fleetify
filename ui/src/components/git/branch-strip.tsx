@@ -65,6 +65,10 @@ type GitContext = {
    *  Optional so partial/legacy context payloads default to "not behind". */
   baseBehind?: number;
   remoteHttpsUrl: string | null;
+  /** Set instead of the rest when the folder is no git repository (the
+   *  shell's `get_context`: "not a git repository"). A repo on a detached
+   *  HEAD has no branch and no error. */
+  error?: string;
 };
 
 /** Branch names that conventionally serve as the integration branch
@@ -1371,6 +1375,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   if (controlCenter) return null;
 
   const noGit = !ctx?.branch;
+  // The folder has no git repo: the shell said so. Not a context still
+  // loading (`ctx` null), and not a repo on a detached HEAD (no branch, no
+  // error), where setting a repo up would `checkout -B` the planned branch
+  // over one that may exist.
+  const noRepo = !!ctx?.error;
   // A terminal-linked session in a folder that is no git repo: there is no
   // branch to show, and Fleetify makes no repo of that folder.
   if (terminalLinked && noGit) return null;
@@ -1382,13 +1391,14 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // Show Create PR whenever we have something the dispatcher can act
   // on. Three shapes flow through:
   //   - feature branch (existing happy path)
-  //   - noGit with plannedBranch → the dispatcher sets the repo up: git init
-  //     on main, a baseline commit, the planned branch carrying the session's
-  //     work, a GitHub repo when there is no remote, then the PR
+  //   - no repo with plannedBranch → the dispatcher sets the repo up: git
+  //     init on main, a baseline commit, the planned branch carrying the
+  //     session's work, a GitHub repo when there is no remote, then the PR
   //   - on default branch with plannedBranch → dispatcher carves
   // Without plannedBranch the bootstrap states can't pick a target
-  // branch, so we fall back to hiding the button.
-  const showCreatePR = githubConnected && (noGit ? !!plannedBranch : (!onDefaultBranch || !!plannedBranch));
+  // branch, so we fall back to hiding the button. Nor is it shown while
+  // the context loads, or on a detached HEAD (`noRepo`).
+  const showCreatePR = githubConnected && (noGit ? noRepo && !!plannedBranch : (!onDefaultBranch || !!plannedBranch));
   // ── Empty-diff gating ──
   // `ctx.plus/minus` already refresh on the 5s git-context poll, so
   // this costs nothing extra. Bootstrap shapes (no git yet, or on the
@@ -1744,7 +1754,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       glog("ui", "executeCreatePR.bail", { reason: !folder ? "no-folder" : "already-creating" });
       return;
     }
-    const isBootstrap = noGit || (onDefaultBranch && !!plannedBranch);
+    const isBootstrap = noRepo || (onDefaultBranch && !!plannedBranch);
     if (isBootstrap && !plannedBranch) {
       glog("ui", "executeCreatePR.bail", { reason: "bootstrap-without-planned-branch" });
       return;
@@ -2007,7 +2017,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     postMergeCleanedRef.current = false;
     // A folder with no git repo yet has nothing to scan: Create PR sets the
     // repo up, and the scan would only report that it isn't one.
-    if (noGit) {
+    if (noRepo) {
       await executeCreatePR();
       return;
     }
@@ -2194,7 +2204,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
                     <span style={{ color: "rgb(229,83,75)" }}>−{ctx.minus}</span>
                   </div>
                 )}
-                {noGit && (
+                {noRepo && (
                   <div style={{ marginTop: 2 }}>
                     This folder has no git repository yet. Fleetify creates one: main with a first commit, and {head ?? "a new branch"} with the session's work. Without a remote, it also creates a private repository on your GitHub account.
                   </div>

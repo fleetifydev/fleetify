@@ -372,6 +372,32 @@ async fn fetch_existing_pr(token: &str, origin: &Origin, branch: &str) -> Option
     Some((number, html_url))
 }
 
+/// Whether `origin` has the branch `branch`, by the API: `None` when the
+/// API gives no clear answer. A repository with no commits answers 409.
+async fn remote_has_branch(token: &str, origin: &Origin, branch: &str) -> Option<bool> {
+    let url = format!(
+        "{GITHUB_API}/repos/{}/{}/git/ref/heads/{}",
+        origin.owner,
+        origin.repo,
+        branch
+            .split('/')
+            .map(urlencoding_minimal)
+            .collect::<Vec<_>>()
+            .join("/")
+    );
+    let r = fleetify_core::tls::http_client()
+        .get(&url)
+        .headers(auth_headers(token).await)
+        .send()
+        .await
+        .ok()?;
+    match r.status().as_u16() {
+        200 => Some(true),
+        404 | 409 => Some(false),
+        _ => None,
+    }
+}
+
 async fn call_pr(
     token: &str,
     origin: &Origin,
@@ -547,8 +573,30 @@ pub async fn create_pr_via_link(
     }
 
     // 4. Push, the token in the environment. Includes base ref when we just
-    //    carved or bootstrapped — same logic as Python.
+    //    carved or bootstrapped — same logic as Python — and when origin
+    //    lacks it: a retry after a bootstrap whose first push failed finds
+    //    origin set up but empty, and GitHub refuses a PR into a base it
+    //    doesn't have. Pushed only where origin has none, never over one.
     let mut refspecs: Vec<String> = Vec::new();
+    if !repo_created && carved_from_default.is_none() {
+        if let Some(br) = base.filter(|b| !b.is_empty() && *b != branch) {
+            let (rc_local, _, _) = run(
+                "git",
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{br}"),
+                ],
+                folder,
+                Duration::from_secs(10),
+            )
+            .await;
+            if rc_local == 0 && remote_has_branch(token, &origin, br).await == Some(false) {
+                refspecs.push(format!("refs/heads/{br}:refs/heads/{br}"));
+            }
+        }
+    }
     if repo_created || carved_from_default.is_some() {
         let base_ref = base
             .map(String::from)

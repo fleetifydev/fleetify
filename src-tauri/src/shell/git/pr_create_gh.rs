@@ -586,6 +586,43 @@ pub async fn create_pr_via_gh(
         if rc != 0 {
             return step_fail("git push", err.trim(), &trace);
         }
+        // A retry after a bootstrap whose first push failed finds origin set
+        // up but empty, and GitHub refuses a PR into a base it doesn't have.
+        // The base goes too, only when origin has none (`ls-remote` exits 2),
+        // never over one.
+        if let Some(b) = base.filter(|b| !b.is_empty()) {
+            let local_ref = format!("refs/heads/{b}");
+            let (rc_local, _, _) = run_as(
+                profile,
+                "git",
+                &["rev-parse", "--verify", "--quiet", &local_ref],
+                folder,
+                Duration::from_secs(10),
+            )
+            .await;
+            let (rc_ls, _, _) = if rc_local == 0 {
+                run_network(
+                    profile,
+                    &["ls-remote", "--exit-code", "--heads", "origin", &local_ref],
+                    folder,
+                    Duration::from_secs(30),
+                )
+                .await
+            } else {
+                (0, String::new(), String::new())
+            };
+            if rc_ls == 2 {
+                let refspec = format!("{local_ref}:{local_ref}");
+                let (rc, _, err) = run_network(
+                    profile,
+                    &["push", "origin", &refspec],
+                    folder,
+                    Duration::from_secs(60),
+                )
+                .await;
+                note("push base", rc == 0, err.trim());
+            }
+        }
     }
 
     // 5b. Upfront PR existence probe. `gh pr view --json number,url,state`
