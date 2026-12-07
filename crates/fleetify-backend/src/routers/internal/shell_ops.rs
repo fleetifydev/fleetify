@@ -1,5 +1,6 @@
 //! The shell-only routes: the HTTP accounts list, the provider and routing
-//! reloads, the router test and the provider health warm-up.
+//! reloads, the router test, the registered routers and the provider health
+//! warm-up.
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -172,6 +173,18 @@ pub(super) async fn routing_test(
         Ok(_) => json!({ "ok": true }),
         Err(e) => json!({ "ok": false, "error": e }),
     }))
+}
+
+/// The decision routers and proxy gateways the orchestrator has registered,
+/// with the active one of each, for Settings → Routers to list what the
+/// running backend can route with rather than a list of its own. Shell-only,
+/// as the reload is.
+pub(super) async fn routing_registered(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<crate::services::routing::orchestrator::RegisteredRouting>, ApiError> {
+    check_internal_secret(&headers, &st.shell_secret)?;
+    Ok(Json(st.routing.registered()))
 }
 
 pub(super) async fn providers_warm_health(

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
-use super::{RoutingOrchestrator, RoutingStatus};
+use super::{RegisteredRouter, RegisteredRouting, RoutingOrchestrator, RoutingStatus};
 use crate::services::routing::decision::registry::DecisionRouterRegistry;
 use crate::services::routing::proxy::registry::ProxyGatewayRegistry;
 use crate::services::routing::traits::{ProviderKind, ProxyGateway};
@@ -68,6 +68,36 @@ impl RoutingOrchestrator {
             decision_name,
             proxy_id,
             proxy_name,
+        }
+    }
+
+    /// Every router the registries hold, with the active one of each
+    /// flagged. The locks are taken briefly, one at a time.
+    pub fn registered(&self) -> RegisteredRouting {
+        fn rows(list: Vec<(String, String)>, active: &str) -> Vec<RegisteredRouter> {
+            let mut rows: Vec<RegisteredRouter> = list
+                .into_iter()
+                .map(|(id, display_name)| RegisteredRouter {
+                    active: id == active,
+                    id,
+                    display_name,
+                })
+                .collect();
+            rows.sort_by(|a, b| a.id.cmp(&b.id));
+            rows
+        }
+        let decision_routers = {
+            let reg = self.decision.read();
+            rows(reg.list(), reg.active().id())
+        };
+        let proxy_gateways = {
+            let reg = self.proxy.read();
+            rows(reg.list(), reg.active().id())
+        };
+        RegisteredRouting {
+            enabled: self.enabled(),
+            decision_routers,
+            proxy_gateways,
         }
     }
 }
