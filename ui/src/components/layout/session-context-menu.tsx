@@ -22,6 +22,9 @@ import type { Session } from "@/types/session";
 
 interface DetectedEditor { id: string; label: string }
 
+/** Elements that take typing. */
+const FIELD = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+
 export function SessionContextMenu({ x, y, menuRef, session, onClose, onOpen, onPin, onFork, onStop, onRestart, onReset, onDelete, onArchive, nested, onRename, onOpenPR, onFeedback, onClear }: {
   x: number; y: number; menuRef: React.RefObject<HTMLDivElement | null>;
   session: Session; onClose: () => void;
@@ -73,8 +76,12 @@ export function SessionContextMenu({ x, y, menuRef, session, onClose, onOpen, on
       p: onPin, r: doRename, f: onFork, a: onArchive, d: onDelete, s: isActive ? onStop : undefined, g: onOpenPR,
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // a key the IME is composing with is the IME's
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
       if (e.key === "Escape") { claimEscape(e); if (page !== "main") setPage("main"); else onClose(); return; }
+      // A letter typed in a field is the field's. The chat title's chevron opens the menu without taking
+      // focus, so the composer can still have it: typing "add…" there must not archive the session.
+      if (e.target instanceof Element && e.target.closest(FIELD)) return;
       const fn = page === "main" ? keys[e.key.toLowerCase()] : undefined;
       if (fn) { e.preventDefault(); onClose(); fn(); }
     };
