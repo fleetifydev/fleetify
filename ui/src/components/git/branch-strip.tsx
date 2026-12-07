@@ -440,9 +440,11 @@ export function isEmptyDiffBlocked(opts: {
   return opts.plus + opts.minus === 0;
 }
 
-/** PR affordances (Create PR, Review, auto-PR, PR status) require BOTH a git
- *  context AND a Fleetify GitHub connection. Without git → nothing; with git
- *  but no GitHub connection → only branches (no PR UI); with both → full. */
+/** PR affordances (Review, auto-PR, PR status) require BOTH a git context
+ *  AND a Fleetify GitHub connection. Without git → none of these; with git
+ *  but no GitHub connection → only branches (no PR UI); with both → full.
+ *  Create PR is the exception: with GitHub connected it also shows in a
+ *  folder with no git, where the click sets the repo up. */
 export function prAffordancesEnabled(githubConnected: boolean, noGit: boolean): boolean {
   return githubConnected && !noGit;
 }
@@ -1380,15 +1382,13 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // Show Create PR whenever we have something the dispatcher can act
   // on. Three shapes flow through:
   //   - feature branch (existing happy path)
-  //   - noGit with plannedBranch → dispatcher bootstraps + carves it
+  //   - noGit with plannedBranch → the dispatcher sets the repo up: git init
+  //     on main, a baseline commit, the planned branch carrying the session's
+  //     work, a GitHub repo when there is no remote, then the PR
   //   - on default branch with plannedBranch → dispatcher carves
   // Without plannedBranch the bootstrap states can't pick a target
   // branch, so we fall back to hiding the button.
-  // Create PR requires an actual git repo: a non-git session folder shows no
-  // Create PR at all (carving a repo from nothing is out of scope). With a
-  // repo it shows on feature branches, and on the default branch only when a
-  // plannedBranch will be carved.
-  const showCreatePR = prAffordancesEnabled(githubConnected, noGit) && (!onDefaultBranch || !!plannedBranch);
+  const showCreatePR = githubConnected && (noGit ? !!plannedBranch : (!onDefaultBranch || !!plannedBranch));
   // ── Empty-diff gating ──
   // `ctx.plus/minus` already refresh on the 5s git-context poll, so
   // this costs nothing extra. Bootstrap shapes (no git yet, or on the
@@ -1924,7 +1924,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             mergeable: "UNKNOWN",
             isDraft: false,
             baseRefName: ctx?.baseBranch ?? "main",
-            headRefName: ctx?.branch ?? "",
+            headRefName: branch,
             checks: { passing: 0, failing: 0, pending: 0, total: 0 },
             commentsCount: 0,
           });
@@ -1936,7 +1936,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           usePrStore.getState().upsert({
             number: r.prNumber,
             state: "OPEN",
-            headRefName: ctx?.branch ?? "",
+            headRefName: branch,
             isDraft: false,
             mergeable: "UNKNOWN",
             title: sessionTitle ?? undefined,
@@ -2005,6 +2005,12 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     // the last merge left this flag set (suppressing the stale
     // MERGED PR), clear it so the new round's OPEN PR can appear.
     postMergeCleanedRef.current = false;
+    // A folder with no git repo yet has nothing to scan: Create PR sets the
+    // repo up, and the scan would only report that it isn't one.
+    if (noGit) {
+      await executeCreatePR();
+      return;
+    }
     try {
       glog("ui", "submitCreatePR.preflight", { folder });
       const pf = await git.preflightCheck(folder);
@@ -2127,8 +2133,10 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           {/* Dropdown caret — quiet, directly after the link (no divider /
               no pill, just a small chevron the same blue). Disabled in
               lockstep with the main Create PR action: a clickable menu
-              next to a dead button read as a bug. */}
-          <button
+              next to a dead button read as a bug. Not shown before the
+              folder has a git repo: its custom-title and draft dialogs
+              need one, and only the main action sets one up. */}
+          {!noGit && <button
             onClick={createDisabled ? undefined : () => { setConfirmCreate(false); setCreateMenuOpen(o => !o); }}
             disabled={createDisabled}
             onMouseDown={e => e.preventDefault()}
@@ -2147,7 +2155,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               transform: createMenuOpen ? "rotate(180deg)" : "none",
               transition: "transform 0.15s",
             }} />
-          </button>
+          </button>}
         </div>
 
         {/* Confirm card — what Create PR is about to do, before it does it. */}
@@ -2184,6 +2192,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
                   <div style={{ fontFamily: "var(--font-mono)" }}>
                     <span style={{ color: "rgb(87,171,90)" }}>+{ctx.plus}</span>{" "}
                     <span style={{ color: "rgb(229,83,75)" }}>−{ctx.minus}</span>
+                  </div>
+                )}
+                {noGit && (
+                  <div style={{ marginTop: 2 }}>
+                    This folder has no git repository yet. Fleetify creates one: main with a first commit, and {head ?? "a new branch"} with the session's work. Without a remote, it also creates a private repository on your GitHub account.
                   </div>
                 )}
                 <div style={{ marginTop: 2 }}>
