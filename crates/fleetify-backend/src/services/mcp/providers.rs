@@ -17,9 +17,12 @@
 //! 3. The tokens are kept here, in the MCP secrets file under `@<provider>`,
 //!    a name no server can have, and refreshed the same way they were got.
 //!
-//! Each chosen service becomes a registry entry with `auth: {provider}`.
+//! A server uses a provider's sign-in when its registry entry says
+//! `auth: {provider}` (a marketplace plugin's, such as Gmail's). Its Connect
+//! ([`start_for`]) asks for its own service's scopes only; the provider keeps
+//! one sign-in, whose list of connected services grows with each Connect.
 //! Such entries always go through the MCP gateway, which adds the token only
-//! for the provider's own hosts ([`token_for`]).
+//! for a connected service's own host ([`token_for`]).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -45,18 +48,33 @@ pub enum Exchange {
     Device { token_url: &'static str },
 }
 
-/// One service a provider's sign-in connects: one registry entry.
+/// One service a provider's sign-in can connect: the vendor's MCP server
+/// for it, known by its host.
 pub struct ServiceDef {
-    /// The id the API and the UI use.
+    /// The id kept in the sign-in's list of connected services.
     pub id: &'static str,
-    /// The registry entry's name. Underscores keep it apart from any
-    /// marketplace plugin's server, whose names allow only `[a-z0-9-]`.
-    pub server_name: &'static str,
     /// The vendor's MCP endpoint for the service.
     pub url: &'static str,
     /// The scopes its server needs, as sent (full form).
     pub scopes: &'static [&'static str],
-    pub description: &'static str,
+}
+
+impl ServiceDef {
+    /// Whether `url` is this service's server (the same host).
+    fn serves(&self, url: &str) -> bool {
+        match (host_of(url), host_of(self.url)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+fn host_of(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    if u.scheme() != "https" {
+        return None;
+    }
+    u.host_str().map(str::to_ascii_lowercase)
 }
 
 pub struct ProviderDef {
@@ -86,18 +104,15 @@ static GOOGLE: ProviderDef = ProviderDef {
     services: &[
         ServiceDef {
             id: "gmail",
-            server_name: "google_gmail",
             url: "https://gmailmcp.googleapis.com/mcp/v1",
             scopes: &[
                 google_scope::GMAIL_READONLY,
                 google_scope::GMAIL_COMPOSE,
                 google_scope::GMAIL_MODIFY,
             ],
-            description: "Gmail, through your Google connection",
         },
         ServiceDef {
             id: "calendar",
-            server_name: "google_calendar",
             url: "https://calendarmcp.googleapis.com/mcp/v1",
             scopes: &[
                 google_scope::CALENDAR_LIST_READONLY,
@@ -105,14 +120,11 @@ static GOOGLE: ProviderDef = ProviderDef {
                 google_scope::CALENDAR_EVENTS_READONLY,
                 google_scope::CALENDAR_EVENTS,
             ],
-            description: "Google Calendar, through your Google connection",
         },
         ServiceDef {
             id: "drive",
-            server_name: "google_drive",
             url: "https://drivemcp.googleapis.com/mcp/v1",
             scopes: &[google_scope::DRIVE_READONLY, google_scope::DRIVE_FILE],
-            description: "Google Drive, through your Google connection",
         },
     ],
     extra_authorize: &[
@@ -148,11 +160,9 @@ static ASANA: ProviderDef = ProviderDef {
     exchange: Exchange::Cloud,
     services: &[ServiceDef {
         id: "asana",
-        server_name: "asana_mcp",
         url: "https://mcp.asana.com/v2/mcp",
         // Asana's MCP apps take no scopes: access follows the user's own.
         scopes: &[],
-        description: "Asana, through your Asana connection",
     }],
     extra_authorize: &[],
     send_scope: false,
@@ -172,7 +182,6 @@ static SLACK: ProviderDef = ProviderDef {
     },
     services: &[ServiceDef {
         id: "slack",
-        server_name: "slack_mcp",
         url: "https://mcp.slack.com/mcp",
         // The user scopes the Fleetify Slack app is configured with (a
         // subset of what Slack's MCP server advertises).
@@ -208,7 +217,6 @@ static SLACK: ProviderDef = ProviderDef {
             "users:read",
             "users:read.email",
         ],
-        description: "Slack, through your Slack connection",
     }],
     extra_authorize: &[],
     send_scope: true,
@@ -231,15 +239,44 @@ impl ProviderDef {
         format!("@{}", self.id)
     }
 
-    pub fn service(&self, id: &str) -> Option<&'static ServiceDef> {
-        self.services.iter().find(|s| s.id == id)
+    /// The service whose server is at `url`.
+    fn service_at(&self, url: &str) -> Option<&'static ServiceDef> {
+        self.services.iter().find(|s| s.serves(url))
     }
+}
+
+/// The provider the server `cfg` signs in through (`auth: {provider}`),
+/// when this build knows it.
+pub fn of(cfg: &Value) -> Option<&'static ProviderDef> {
+    cfg.pointer("/auth/provider")
+        .and_then(Value::as_str)
+        .and_then(get)
+}
+
+/// The server `cfg`'s provider and the service its URL is.
+fn service_of(cfg: &Value) -> Option<(&'static ProviderDef, &'static ServiceDef)> {
+    let provider = of(cfg)?;
+    let url = cfg.get("url").and_then(Value::as_str)?;
+    Some((provider, provider.service_at(url)?))
+}
+
+/// The ids of the services `provider`'s sign-in is connected for.
+fn connected_services(provider: &ProviderDef) -> Vec<String> {
+    secrets::get(&provider.secret_name())
+        .and_then(|s| s.extra.get("services").cloned())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+/// Whether the server `cfg` has its provider's sign-in for its service.
+pub fn is_connected(cfg: &Value) -> bool {
+    service_of(cfg).is_some_and(|(p, s)| connected_services(p).iter().any(|id| id == s.id))
 }
 
 struct Pending {
     provider: &'static ProviderDef,
     verifier: String,
-    services: Vec<&'static ServiceDef>,
+    service: &'static ServiceDef,
     started: Instant,
 }
 
@@ -261,32 +298,29 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// Begin `provider`'s sign-in for the services `ids` (all of them when
-/// empty and the provider has one): the URL to open in the browser.
-pub fn start(provider: &'static ProviderDef, ids: &[String]) -> Result<String> {
-    let services: Vec<&'static ServiceDef> = if ids.is_empty() && provider.services.len() == 1 {
-        provider.services.iter().collect()
-    } else {
-        ids.iter().filter_map(|id| provider.service(id)).collect()
-    };
-    if services.is_empty() {
-        bail!("Pick at least one service to connect.");
-    }
+/// Begin the sign-in of the server `cfg` (`auth: {provider}`), asking for
+/// its own service's scopes: the URL to open in the browser.
+pub fn start_for(cfg: &Value) -> Result<String> {
+    let provider = of(cfg).ok_or_else(|| {
+        anyhow!("this server's sign-in goes through a provider Fleetify doesn't know")
+    })?;
+    let (_, service) = service_of(cfg).ok_or_else(|| {
+        anyhow!(
+            "Fleetify can't connect this server through {}: its address isn't one of the services it knows",
+            provider.id
+        )
+    })?;
+    start(provider, service)
+}
+
+fn start(provider: &'static ProviderDef, service: &'static ServiceDef) -> Result<String> {
     let port = url::Url::parse(&internal_auth::backend_url())
         .ok()
         .and_then(|u| u.port_or_known_default())
         .ok_or_else(|| anyhow!("the backend's own address has no port"))?;
     let verifier = random_b64(48);
     let state = format!("{port}.{}", random_b64(24));
-    let mut scopes: Vec<&str> = Vec::new();
-    for s in &services {
-        for scope in s.scopes {
-            if !scopes.contains(scope) {
-                scopes.push(scope);
-            }
-        }
-    }
-    let scope = scopes.join(" ");
+    let scope = service.scopes.join(" ");
     let challenge = s256_challenge(&verifier);
     let mut params: Vec<(&str, &str)> = vec![
         ("client_id", provider.client_id),
@@ -308,7 +342,7 @@ pub fn start(provider: &'static ProviderDef, ids: &[String]) -> Result<String> {
         Pending {
             provider,
             verifier,
-            services,
+            service,
             started: Instant::now(),
         },
     );
@@ -327,8 +361,8 @@ pub fn forget(state: &str) -> bool {
 
 /// Finish a sign-in: `None` when `state` isn't one this backend started
 /// (the regular MCP OAuth callback handles it then), else the provider and
-/// the ids of the services now connected, or why it failed.
-pub async fn callback(code: &str, state: &str) -> Option<(&'static str, Result<Vec<String>>)> {
+/// the id of the service now connected, or why it failed.
+pub async fn callback(code: &str, state: &str) -> Option<(&'static str, Result<&'static str>)> {
     let p = pending()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -337,9 +371,9 @@ pub async fn callback(code: &str, state: &str) -> Option<(&'static str, Result<V
     Some((id, finish(code, p).await))
 }
 
-async fn finish(code: &str, p: Pending) -> Result<Vec<String>> {
+async fn finish(code: &str, p: Pending) -> Result<&'static str> {
     if p.started.elapsed() > STATE_TTL {
-        bail!("The sign-in took too long. Start it again from Settings → Integrations.");
+        bail!("The sign-in took too long. Choose Connect again.");
     }
     let tokens = exchange(
         p.provider,
@@ -351,9 +385,9 @@ async fn finish(code: &str, p: Pending) -> Result<Vec<String>> {
         ],
     )
     .await?;
-    store(p.provider, &tokens, Some(&p.services), None)?;
-    apply_registry(p.provider, &p.services);
-    Ok(p.services.iter().map(|s| s.id.to_string()).collect())
+    store(p.provider, &tokens, Some(p.service), None)?;
+    reprobe(p.provider);
+    Ok(p.service.id)
 }
 
 /// Exchange a grant (`grant` is its form fields) for tokens, the way
@@ -410,7 +444,7 @@ async fn cloud_call(provider: &ProviderDef, grant: &[(&str, &str)]) -> Result<Va
             .get("code")
             .and_then(Value::as_str)
             .unwrap_or("FAILED");
-        bail!("The sign-in wasn't accepted ({code}). Connect again from Settings → Integrations.");
+        bail!("The sign-in wasn't accepted ({code}). Choose Connect again.");
     }
     Ok(answer)
 }
@@ -451,18 +485,19 @@ async fn device_call(
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("refused");
-        bail!("The sign-in wasn't accepted ({why}). Connect again from Settings → Integrations.");
+        bail!("The sign-in wasn't accepted ({why}). Choose Connect again.");
     }
     Ok(answer)
 }
 
-/// Keep a token response. `services` replaces the connected services;
-/// `None` keeps the stored list. A response without a refresh token keeps
-/// `keep_refresh`; one without `expires_in` never expires (no refresh).
+/// Keep a token response, adding `added` to the connected services (the
+/// vendor's new grant covers every scope granted before as well). A
+/// response without a refresh token keeps `keep_refresh`; one without
+/// `expires_in` never expires (no refresh).
 fn store(
     provider: &ProviderDef,
     tokens: &Value,
-    services: Option<&[&'static ServiceDef]>,
+    added: Option<&ServiceDef>,
     keep_refresh: Option<String>,
 ) -> Result<()> {
     let name = provider.secret_name();
@@ -483,13 +518,13 @@ fn store(
     if let Some(scope) = tokens.get("scope") {
         extra.insert("scope".into(), scope.clone());
     }
-    let services = match services {
-        Some(list) => json!(list.iter().map(|s| s.id).collect::<Vec<_>>()),
-        None => secrets::get(&name)
-            .and_then(|s| s.extra.get("services").cloned())
-            .unwrap_or_else(|| json!([])),
-    };
-    extra.insert("services".into(), services);
+    let mut services = connected_services(provider);
+    if let Some(s) = added {
+        if !services.iter().any(|id| id == s.id) {
+            services.push(s.id.to_string());
+        }
+    }
+    extra.insert("services".into(), json!(services));
     secrets::set(
         &name,
         &McpSecret {
@@ -503,40 +538,16 @@ fn store(
     .map_err(|e| anyhow!("couldn't keep the sign-in: {e}"))
 }
 
-/// Make the registry hold exactly the chosen services' entries of
-/// `provider`.
-fn apply_registry(provider: &ProviderDef, chosen: &[&'static ServiceDef]) {
-    for s in provider.services {
-        let name = s.server_name;
-        let exists = registry::get(name).is_some();
-        let wanted = chosen.iter().any(|c| c.id == s.id);
-        let result = if wanted {
-            let cfg = json!({
-                "type": "http",
-                "url": s.url,
-                "auth": { "provider": provider.id },
-                "description": s.description,
+/// Check again every server that signs in through `provider`: its sign-in
+/// just changed.
+fn reprobe(provider: &ProviderDef) {
+    for (name, cfg) in registry::list_all() {
+        if of(&cfg).is_some_and(|p| p.id == provider.id) {
+            status::forget(&name);
+            tokio::spawn(async move {
+                status::probe_and_cache(&name).await;
             });
-            if exists {
-                registry::update(name, cfg)
-            } else {
-                registry::add(name, cfg)
-            }
-        } else if exists {
-            registry::remove(name)
-        } else {
-            Ok(())
-        };
-        if let Err(e) = result {
-            tracing::warn!(target: "mcp_providers", server = name, error = %e, "couldn't update the registry entry");
         }
-        status::forget(name);
-    }
-    for s in chosen {
-        let name = s.server_name;
-        tokio::spawn(async move {
-            status::probe_and_cache(name).await;
-        });
     }
 }
 
@@ -582,31 +593,81 @@ async fn refresh_now(provider: &ProviderDef) -> Result<()> {
     store(provider, &tokens, None, Some(refresh_token))
 }
 
-/// `provider`'s access token for a request to `url`: only its own `https`
-/// hosts get it.
+/// `provider`'s access token for a request to `url`: only a connected
+/// service's own `https` host gets it.
 pub fn token_for(provider: &ProviderDef, url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
     if u.scheme() != "https" || !(provider.host_ok)(u.host_str()?) {
         return None;
     }
+    let service = provider.service_at(url)?;
+    if !connected_services(provider)
+        .iter()
+        .any(|id| id == service.id)
+    {
+        return None;
+    }
     secrets::get(&provider.secret_name())?.access_token
 }
 
-/// `{connected, services}` for the provider's Integrations card.
-pub fn status(provider: &ProviderDef) -> Value {
-    match secrets::get(&provider.secret_name()) {
-        Some(s) => json!({
-            "connected": true,
-            "services": s.extra.get("services").cloned().unwrap_or_else(|| json!([])),
-        }),
-        None => json!({ "connected": false, "services": [] }),
+/// Disconnect the server `cfg`'s service: it no longer gets its provider's
+/// token. The provider's sign-in goes once none of its services is left.
+pub async fn disconnect_for(cfg: &Value) {
+    let Some((provider, service)) = service_of(cfg) else {
+        return;
+    };
+    let mut services = connected_services(provider);
+    services.retain(|id| id != service.id);
+    keep_only(provider, services).await;
+}
+
+/// Forget the services no server uses any more (their plugin was
+/// uninstalled or their server deleted), and a provider's sign-in once none
+/// of its services is left.
+pub async fn release_unused() {
+    let entries = registry::list_all();
+    for provider in all() {
+        if secrets::get(&provider.secret_name()).is_none() {
+            continue;
+        }
+        let current = connected_services(provider);
+        let used: Vec<String> = current
+            .iter()
+            .filter(|id| {
+                entries.values().any(|cfg| {
+                    service_of(cfg).is_some_and(|(p, s)| p.id == provider.id && s.id == id.as_str())
+                })
+            })
+            .cloned()
+            .collect();
+        if used.is_empty() || used.len() != current.len() {
+            keep_only(provider, used).await;
+        }
     }
 }
 
+/// Make `provider`'s sign-in cover exactly `services`; with none left,
+/// revoke and forget it.
+async fn keep_only(provider: &'static ProviderDef, services: Vec<String>) {
+    let name = provider.secret_name();
+    let Some(mut secret) = secrets::get(&name) else {
+        return;
+    };
+    if services.is_empty() {
+        disconnect(provider).await;
+    } else {
+        secret.extra.insert("services".into(), json!(services));
+        if let Err(e) = secrets::set(&name, &secret) {
+            tracing::warn!(target: "mcp_providers", provider = provider.id, error = %e, "couldn't update the connected services");
+        }
+    }
+    reprobe(provider);
+}
+
 /// Disconnect `provider`: revoke the grant at the vendor where that needs
-/// no secret (best-effort), then forget the tokens and remove the services'
-/// entries whatever the vendor said.
-pub async fn disconnect(provider: &ProviderDef) {
+/// no secret (best-effort), then forget the tokens whatever the vendor
+/// said.
+async fn disconnect(provider: &ProviderDef) {
     let name = provider.secret_name();
     if let (Some(s), Some(revoke_url)) = (secrets::get(&name), provider.revoke_url) {
         if let Some(token) = s.refresh_token.or(s.access_token) {
@@ -629,5 +690,4 @@ pub async fn disconnect(provider: &ProviderDef) {
         }
     }
     secrets::delete(&name);
-    apply_registry(provider, &[]);
 }

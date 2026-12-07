@@ -1,0 +1,266 @@
+/**
+ * Connections of an installed plugin's remote MCP servers.
+ *
+ * Adding a plugin adds its servers; a server that needs a sign-in (its
+ * vendor's own, or a built-in provider's such as Google's for Gmail) then
+ * shows Connect, and once connected, Disconnect. The backend runs the
+ * sign-in in the browser and keeps the tokens, which never reach the
+ * renderer; this polls the server's status until it connects.
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
+import {
+  listServers,
+  probeServer,
+  signOut,
+  startAuth,
+  type MCPProbe,
+  type MCPServerRow,
+} from "@/lib/mcp-api";
+import { openExternalUrl } from "@/lib/links";
+
+const POLL_MS = 2000;
+const POLL_LIMIT_MS = 5 * 60 * 1000;
+
+/** Whether the server signs in at all: through a built-in provider, or
+ *  with its own OAuth. */
+function signsIn(row: MCPServerRow): boolean {
+  if (row.config.type === "stdio") return false;
+  return Boolean(row.config.auth?.provider || row.config.oauth);
+}
+
+interface Connections {
+  /** The plugin's remote servers, each with its latest status. */
+  rows: { row: MCPServerRow; probe: MCPProbe }[];
+  /** The server whose sign-in is open in the browser. */
+  waiting: string | null;
+  busy: string | null;
+  error: string | null;
+  connect: (name: string) => Promise<void>;
+  disconnect: (name: string) => Promise<void>;
+  cancel: () => void;
+}
+
+/** `servers`' connections. `probeOnMount`: check every server now, or only
+ *  those not checked since the backend started. */
+function useConnections(servers: string[], probeOnMount: "all" | "unchecked"): Connections {
+  const [rows, setRows] = useState<MCPServerRow[]>([]);
+  const [probes, setProbes] = useState<Record<string, MCPProbe>>({});
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const key = servers.join("\n");
+
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    pollRef.current = null;
+    setWaiting(null);
+  }, []);
+
+  const probe = useCallback(
+    (name: string): Promise<MCPProbe | null> =>
+      probeServer(name).then(
+        (p) => {
+          setProbes((cur) => ({ ...cur, [name]: p }));
+          return p;
+        },
+        () => null,
+      ),
+    [],
+  );
+
+  // State is set in the promise's resolvers, not the effect body
+  // (react-hooks/set-state-in-effect).
+  useEffect(() => {
+    let live = true;
+    const names = key ? key.split("\n") : [];
+    listServers().then(
+      (all) => {
+        if (!live) return;
+        const mine = all.filter((r) => names.includes(r.name) && r.config.type !== "stdio");
+        setRows(mine);
+        setProbes(Object.fromEntries(mine.map((r) => [r.name, r.status])));
+        for (const r of mine) {
+          const unchecked = r.status.status === "unknown" || r.status.status === "checking";
+          if (probeOnMount === "all" || unchecked) void probe(r.name);
+        }
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+      stopPolling();
+    };
+  }, [key, probeOnMount, probe, stopPolling]);
+
+  const connect = async (name: string) => {
+    setError(null);
+    setBusy(name);
+    try {
+      const url = await startAuth(name);
+      openExternalUrl(url);
+      stopPolling();
+      setWaiting(name);
+      const startedAt = Date.now();
+      pollRef.current = setInterval(() => {
+        void probe(name).then((p) => {
+          if (p?.status === "connected" || Date.now() - startedAt > POLL_LIMIT_MS) stopPolling();
+        });
+      }, POLL_MS);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disconnect = async (name: string) => {
+    setError(null);
+    setBusy(name);
+    stopPolling();
+    try {
+      await signOut(name);
+      await probe(name);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return {
+    rows: rows.map((row) => ({ row, probe: probes[row.name] ?? row.status })),
+    waiting,
+    busy,
+    error,
+    connect,
+    disconnect,
+    cancel: stopPolling,
+  };
+}
+
+/** The plugin page's connection controls, beside its Uninstall. */
+export function PluginConnections({ servers }: { servers: string[] }) {
+  const c = useConnections(servers, "all");
+  const shown = c.rows.filter(({ row, probe }) => probe.status === "auth_needed" || signsIn(row));
+  if (shown.length === 0) return null;
+  const many = shown.length > 1;
+
+  return (
+    <>
+      {shown.map(({ row, probe }) => {
+        const name = row.name;
+        if (c.waiting === name) {
+          return (
+            <div key={name} style={line}>
+              <ConnectionStatusPill status="testing" label="Waiting for the sign-in" busy />
+              <button type="button" onClick={c.cancel} style={ghostBtn}>Cancel</button>
+            </div>
+          );
+        }
+        if (probe.status === "connected") {
+          return (
+            <div key={name} style={line}>
+              <ConnectionStatusPill status="connected" label={many ? `${name} connected` : "Connected"} />
+              <button
+                type="button"
+                disabled={c.busy === name}
+                onClick={() => void c.disconnect(name)}
+                style={ghostBtn}
+              >
+                Disconnect
+              </button>
+            </div>
+          );
+        }
+        if (probe.status === "auth_needed") {
+          return (
+            <button
+              key={name}
+              type="button"
+              disabled={c.busy === name}
+              onClick={() => void c.connect(name)}
+              style={{ ...primaryBtn, opacity: c.busy === name ? 0.5 : 1 }}
+            >
+              {many ? `Connect ${name}` : "Connect"}
+            </button>
+          );
+        }
+        if (probe.status === "failed") {
+          return (
+            <div key={name} style={line} title={probe.error ?? undefined}>
+              <ConnectionStatusPill status="error" label={many ? `${name}: unreachable` : "Unreachable"} />
+              <button
+                type="button"
+                disabled={c.busy === name}
+                onClick={() => void c.disconnect(name)}
+                style={ghostBtn}
+              >
+                Disconnect
+              </button>
+            </div>
+          );
+        }
+        return <ConnectionStatusPill key={name} status="testing" label="Checking…" />;
+      })}
+      {c.error && (
+        <div role="alert" style={{ maxWidth: 260, fontSize: 11.5, color: "#f87171", textAlign: "right" }}>
+          {c.error}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** An Installed-tab row's Connect, shown only while one of the plugin's
+ *  servers needs a sign-in. */
+export function PluginConnectButton({ servers }: { servers: string[] }) {
+  const c = useConnections(servers, "unchecked");
+  if (c.waiting) return <ConnectionStatusPill status="testing" label="Waiting…" busy />;
+  const first = c.rows.find(({ probe }) => probe.status === "auth_needed");
+  if (!first) return null;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        void c.connect(first.row.name);
+      }}
+      disabled={c.busy !== null}
+      title={c.error ?? `Connect ${first.row.name}`}
+      style={rowBtn}
+    >
+      Connect
+    </button>
+  );
+}
+
+const line: React.CSSProperties = { display: "flex", alignItems: "center", gap: 8 };
+const primaryBtn: React.CSSProperties = {
+  padding: "6px 16px",
+  background: "var(--c-high)",
+  color: "var(--card)",
+  border: "none", borderRadius: 7,
+  fontSize: 12.5, fontWeight: 600,
+  cursor: "pointer",
+};
+const ghostBtn: React.CSSProperties = {
+  display: "inline-flex", alignItems: "center", gap: 5,
+  padding: "6px 12px",
+  background: "transparent",
+  color: "var(--c-low)",
+  border: "1px solid var(--c-brd)",
+  borderRadius: 7,
+  fontSize: 12, fontWeight: 500,
+  cursor: "pointer",
+};
+const rowBtn: React.CSSProperties = {
+  padding: "3px 9px", borderRadius: 5,
+  background: "none",
+  border: "1px solid var(--c-brd)",
+  color: "var(--c-high)",
+  fontSize: 11, fontWeight: 600,
+  cursor: "pointer",
+  flexShrink: 0,
+};

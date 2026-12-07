@@ -225,6 +225,8 @@ export interface PluginInstall {
   last_updated_at: string | null;
   manifest: PluginManifest;
   enablements: PluginEnablement[];
+  /** The registry names of the MCP servers it added. */
+  mcp_servers?: string[];
 }
 
 export interface PluginDetail {

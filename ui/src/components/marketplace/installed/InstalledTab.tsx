@@ -20,6 +20,7 @@ import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { BackupNotices, RecentBackups, UpdateReviewDialog } from "../install/InventoryReview";
 import { inlinePluginIcon } from "@/lib/plugin-icon";
+import { PluginConnectButton } from "../detail/PluginConnections";
 
 interface Props {
   onOpenDetail: (source_id: string, plugin_path: string) => void;
@@ -264,6 +265,7 @@ function InstalledRow({
         }}
       />
 
+      {install.master_enabled && <PluginConnectButton servers={install.mcp_servers ?? []} />}
       {update && (
         <button
           onClick={(e) => { e.stopPropagation(); void onUpdate(); }}

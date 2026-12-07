@@ -199,7 +199,10 @@ pub async fn credential_cfg(server: &str, cfg: &Value) -> Value {
 /// one to try.
 pub async fn refresh_after_401(server: &str, cfg: &Value) -> bool {
     match (provider(cfg), provider_def(cfg)) {
-        (Some(_), Some(def)) => providers::refresh(def).await.is_ok(),
+        // A service that isn't connected has no token to renew.
+        (Some(_), Some(def)) => {
+            providers::is_connected(cfg) && providers::refresh(def).await.is_ok()
+        }
         (Some(_), None) => false,
         (None, _) => matches!(auth::refresh(server).await, Ok(true)),
     }
@@ -208,9 +211,9 @@ pub async fn refresh_after_401(server: &str, cfg: &Value) -> bool {
 /// What to tell the user when the server still refuses its credential.
 pub fn sign_in_hint(server: &str, cfg: &Value) -> String {
     match provider(cfg) {
-        Some(id) => {
-            format!("{server} needs its {id} connection made again: Settings → Integrations")
-        }
+        Some(_) => format!(
+            "{server} needs connecting again: choose Connect on its plugin's page in Plugins, or Authenticate in Settings → MCP"
+        ),
         None => format!("{server} needs you to sign in again: Settings → MCP"),
     }
 }

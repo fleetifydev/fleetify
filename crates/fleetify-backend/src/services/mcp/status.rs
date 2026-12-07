@@ -32,9 +32,10 @@ pub fn forget(name: &str) {
 }
 
 /// Compute one server's live status. Unknown name → failed; a remote
-/// (http/sse) server with an `oauth` block but no stored token →
-/// auth_needed instantly (no network round trip); otherwise refresh a
-/// near-expiry token, splice the bearer, and probe.
+/// (http/sse) server with an `oauth` block but no stored token, or one
+/// signed in through a provider (`auth: {provider}`) that isn't connected
+/// for it → auth_needed instantly (no network round trip); otherwise
+/// refresh a near-expiry token, splice the bearer, and probe.
 pub async fn status_for(name: &str) -> ProbeResult {
     // A turned-off plugin's server isn't started, not even to probe it; nor
     // is a plugin's server that no session mounts because of its name.
@@ -74,7 +75,9 @@ pub async fn status_for(name: &str) -> ProbeResult {
         .filter(|s| s.may_send_to(cfg.get("url").and_then(|v| v.as_str())))
         .and_then(|s| s.access_token)
         .is_some();
-    if is_remote && has_oauth && !has_token {
+    let provider = super::providers::of(&cfg);
+    let unconnected = provider.is_some() && !super::providers::is_connected(&cfg);
+    if is_remote && ((has_oauth && !has_token) || unconnected) {
         return ProbeResult {
             name: name.to_string(),
             status: McpStatus::AuthNeeded,
@@ -84,6 +87,12 @@ pub async fn status_for(name: &str) -> ProbeResult {
             auth_hint: None,
             probed_at: chrono::Utc::now().to_rfc3339(),
         };
+    }
+    // A provider's server is probed with the provider's token, the way the
+    // gateway sends its requests.
+    if is_remote && provider.is_some() {
+        let cred = super::gateway::credential_cfg(name, &cfg).await;
+        return prober::probe(name, &cred).await;
     }
     auth::ensure_fresh(name).await;
     let spliced = spawn_config::splice_for_probe(name, &cfg);

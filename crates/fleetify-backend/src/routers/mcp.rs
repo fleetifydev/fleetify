@@ -30,13 +30,6 @@ pub fn router() -> Router<AppState> {
         .route("/mcp/servers/{name}/auth/start", post(auth_start))
         .route("/mcp/auth/callback", get(auth_callback))
         .route("/mcp/servers/{name}/auth/signout", post(auth_signout))
-        // Built-in connector providers (Google, Asana, Slack): one sign-in
-        // each, through Fleetify's own client for the vendor.
-        .route(
-            "/mcp/providers/{id}",
-            get(provider_status).delete(provider_disconnect),
-        )
-        .route("/mcp/providers/{id}/connect", post(provider_connect))
         // MCP bundles (.mcpb): inspect a file or a URL, then install.
         .route(
             "/mcp/mcpb/inspect",
@@ -136,8 +129,10 @@ async fn delete_server(Path(name): Path<String>) -> impl IntoResponse {
             }
             mcp::status::forget(&name);
             // Its sign-in goes with it, so a later server of that name
-            // doesn't inherit it.
+            // doesn't inherit it; so does a provider's sign-in for a
+            // service no server uses any more.
             crate::services::mcp::secrets::delete(&name);
+            tokio::spawn(mcp::providers::release_unused());
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "detail": e }))).into_response(),
@@ -182,6 +177,14 @@ async fn auth_start(Path(name): Path<String>) -> Json<Value> {
             "error": format!("no MCP server named {name:?}")
         }));
     };
+    // A server signed in through a built-in provider (Gmail, Asana, …)
+    // connects through the provider's sign-in, for its own service.
+    if mcp::providers::of(&cfg).is_some() {
+        return Json(match mcp::providers::start_for(&cfg) {
+            Ok(url) => json!({ "ok": true, "authorize_url": url }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        });
+    }
     match crate::services::mcp::auth::start(&name, &cfg).await {
         Ok(url) => Json(json!({ "ok": true, "authorize_url": url })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
@@ -216,10 +219,10 @@ async fn auth_callback(axum::extract::Query(q): axum::extract::Query<CallbackQ>)
     // A built-in provider's sign-in comes back here too.
     if let Some((provider, result)) = mcp::providers::callback(&code, &state).await {
         return Json(match result {
-            Ok(services) => json!({
+            Ok(service) => json!({
                 "ok": true,
                 "provider": provider,
-                "services": services,
+                "service": service,
                 "message": "Connected. You can close this tab and go back to Fleetify."
             }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -229,46 +232,6 @@ async fn auth_callback(axum::extract::Query(q): axum::extract::Query<CallbackQ>)
         Ok(name) => Json(json!({ "ok": true, "server": name })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
-}
-
-#[derive(serde::Deserialize)]
-struct ProviderConnectBody {
-    /// Service ids (Google: `gmail`, `calendar`, `drive`). Unknown ids are
-    /// ignored; empty connects a one-service provider's only service.
-    #[serde(default)]
-    services: Vec<String>,
-}
-
-fn unknown_provider(id: &str) -> Json<Value> {
-    Json(json!({ "ok": false, "error": format!("no connector provider named {id:?}") }))
-}
-
-async fn provider_connect(
-    Path(id): Path<String>,
-    Json(body): Json<ProviderConnectBody>,
-) -> Json<Value> {
-    let Some(provider) = mcp::providers::get(&id) else {
-        return unknown_provider(&id);
-    };
-    match mcp::providers::start(provider, &body.services) {
-        Ok(url) => Json(json!({ "ok": true, "authorize_url": url })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
-    }
-}
-
-async fn provider_status(Path(id): Path<String>) -> Json<Value> {
-    match mcp::providers::get(&id) {
-        Some(provider) => Json(mcp::providers::status(provider)),
-        None => unknown_provider(&id),
-    }
-}
-
-async fn provider_disconnect(Path(id): Path<String>) -> Json<Value> {
-    let Some(provider) = mcp::providers::get(&id) else {
-        return unknown_provider(&id);
-    };
-    mcp::providers::disconnect(provider).await;
-    Json(json!({ "ok": true }))
 }
 
 /// The bundle file's bytes (the request body).
@@ -314,6 +277,11 @@ async fn mcpb_install(Json(b): Json<McpbInstallBody>) -> Json<Value> {
 }
 
 async fn auth_signout(Path(name): Path<String>) -> Json<Value> {
+    if let Some(cfg) = mcp::registry::get(&name).filter(|c| mcp::providers::of(c).is_some()) {
+        let was = mcp::providers::is_connected(&cfg);
+        mcp::providers::disconnect_for(&cfg).await;
+        return json!({ "ok": true, "was_authenticated": was }).into();
+    }
     let was = crate::services::mcp::secrets::get(&name).is_some();
     crate::services::mcp::auth::signout(&name);
     json!({ "ok": true, "was_authenticated": was }).into()
