@@ -588,9 +588,13 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
       {/* Right panel — same inset-card treatment as the sidebar so
           the two flank the chat as a symmetrical pair: rounded
           corners, 1px border, 8px bottom margin. Collapsed state
-          drops the chrome to zero so the chat reclaims the width. */}
+          drops the chrome to zero so the chat reclaims the width.
+          `data-panel-box`: this box clips the panel, which keeps its full
+          width inside while it slides shut and once shut. CSS can't clip the
+          Browser pane's native page, so that pane checks this box itself
+          (browser-view.tsx). */}
       {!studioComposerOpen && !activeStudio && (
-      <div style={{
+      <div data-panel-box="" style={{
         width: rightPanelFullscreen ? "100%" : rightPanelOpen ? rightWidth : 0,
         flex: rightPanelFullscreen ? 1 : undefined,
         flexShrink: 0,

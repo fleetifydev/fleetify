@@ -165,6 +165,11 @@ function BrowserView() {
     const el = slotRef.current;
     if (!el) return null;
     const r = el.getBoundingClientRect();
+    // The right panel keeps its full width inside a box that clips it while it slides shut and once shut (Hide
+    // panel, Workflows, Marketplace; app-shell.tsx `data-panel-box`). CSS can't clip the native webview, which
+    // would stay over the chat and take its clicks: while the slot doesn't show whole, it is tucked to a 1px corner.
+    const box = el.closest("[data-panel-box]")?.getBoundingClientRect();
+    if (box && (r.left < box.left - 1 || r.right > box.right + 1)) return { x: 0, y: 0, width: 1, height: 1 };
     return { x: Math.round(r.left), y: Math.round(r.top), width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)) };
   }, []);
 
