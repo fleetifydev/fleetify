@@ -13,6 +13,10 @@ import { detectDevServerUrl } from "@/lib/dev-server-url";
 export interface DevServer { url: string; label: string; cwd?: string }
 
 const folderOf = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
+/* The agents' shell tools (as the Tasks pane names them; an ACP agent's are
+   of kind "execute"), and Claude Code's BashOutput, which reads what a
+   command left running has printed. */
+const SHELL_TOOL = /^(bash|shell|run_shell_command|execute|exec_command|bashoutput)$/i;
 
 export function useDevServers(sessionId: string | null): DevServer[] {
   const byCwd = useDevServerStore(useShallow(s => s.byCwd));
@@ -31,15 +35,20 @@ export function useDevServers(sessionId: string | null): DevServer[] {
       const url = e?.manual ?? e?.detected;
       if (url) add({ url, label: folderOf(dir), cwd: dir });
     }
-    // what the agent's commands printed, newest first
+    // what the agent's shell commands printed, newest first: another tool's
+    // output (a file read, a search) names addresses no server is running at
+    const shell = new Set<string>();
     const cmdById = new Map<string, string>();
     const agent: DevServer[] = [];
     for (const m of messages ?? []) {
       if (!Array.isArray(m.content)) continue;
       for (const raw of m.content) {
-        const b = raw as { type: string; tool_id?: string; input?: Record<string, unknown>; output?: string };
-        if (b.type === "tool_use" && b.tool_id && typeof b.input?.command === "string") cmdById.set(b.tool_id, (b.input.command as string).trim().split("\n")[0]!.slice(0, 48));
-        if (b.type === "tool_result" && typeof b.output === "string" && b.output) {
+        const b = raw as { type: string; tool_id?: string; tool_name?: string; tool_kind?: string; input?: Record<string, unknown>; output?: string };
+        if (b.type === "tool_use" && b.tool_id && (SHELL_TOOL.test(b.tool_name ?? "") || b.tool_kind === "execute")) {
+          shell.add(b.tool_id);
+          if (typeof b.input?.command === "string") cmdById.set(b.tool_id, b.input.command.trim().split("\n")[0]!.slice(0, 48));
+        }
+        if (b.type === "tool_result" && b.tool_id && shell.has(b.tool_id) && typeof b.output === "string" && b.output) {
           const url = detectDevServerUrl(b.output.slice(-4000));
           if (url) agent.unshift({ url, label: (b.tool_id && cmdById.get(b.tool_id)) || "Started by the agent", cwd: cwd ?? undefined });
         }
