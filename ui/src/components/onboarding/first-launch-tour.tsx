@@ -50,9 +50,10 @@ const STEPS: TourStep[] = [
     placement: "top",
   },
   {
+    // the account row at the sidebar's foot: Settings opens from its menu
     target: "settings",
     title: "Providers, keys, and budget.",
-    body: "Your API keys, default provider, and monthly cost cap all live in Settings. Nothing leaves your machine that you didn't put there.",
+    body: `Your API keys, default provider, and monthly cost cap all live in Settings, in your account's menu here (or ${formatShortcut(["Mod", ","])}). Nothing leaves your machine that you didn't put there.`,
     placement: "right",
   },
 ];

@@ -151,7 +151,8 @@ export function AccountFooter({ onClickAccount, menu }: AccountFooterProps = {})
   return (
     <div ref={boxRef} style={{ position: "relative" }}>
       {menuEl}
-      <button ref={rowRef} type="button" className={`account-row is-menu${open ? " is-open" : ""}`}
+      {/* the first-launch tour's Settings step points here: Settings opens from this menu */}
+      <button ref={rowRef} type="button" className={`account-row is-menu${open ? " is-open" : ""}`} data-tour="settings"
         onClick={() => { setOpen(o => !o); setSub(false); }} aria-haspopup="menu" aria-expanded={open}>
         {avatar}
         <span className="account-row__name">{displayName}</span>
