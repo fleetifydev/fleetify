@@ -286,6 +286,12 @@ pub(crate) fn parse_session_models(result: &Value) -> (String, Vec<ModelInfo>) {
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
+                            // ACP lets a select group its options (`{group,
+                            // name, options}`), by provider for instance.
+                            .flat_map(|m| match m.get("options").and_then(|v| v.as_array()) {
+                                Some(grouped) => grouped.iter().collect::<Vec<_>>(),
+                                None => vec![m],
+                            })
                             .filter_map(|m| {
                                 let id = m.get("value").and_then(|v| v.as_str())?;
                                 let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);

@@ -88,6 +88,8 @@ pub(super) const KIMI_CLI_INDICATORS: &[AuthIndicator] = &[
 // never needs a sign-in (`cli_auth::sign_in_required`). These record whether a
 // paid provider is linked: `$XDG_DATA_HOME/opencode/auth.json`, else
 // `~/.local/share/opencode/auth.json` (also under `%USERPROFILE%` on Windows).
+// That is OpenCode 1's file; OpenCode 2 imports it once and keeps credentials
+// in its database beside it, which `refusals::sign_in_files` watches too.
 pub(super) const OPENCODE_CLI_INDICATORS: &[AuthIndicator] = &[
     AuthIndicator::ConfigFile {
         env: "XDG_DATA_HOME",
