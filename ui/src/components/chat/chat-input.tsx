@@ -1276,14 +1276,17 @@ export function ChatInput({
   // policy allows, and why the others are off. Null for one that runs here.
   const runSession = useAppStore((s) => (sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined));
   const composerRunServer = useAppStore((s) => (s.composer.execMode === "ssh" ? s.composer.remoteConnectionId : null));
+  const composerTool = useAppStore((s) => s.composer.tool);
   const remoteConnections = useRemoteStore((s) => s.connections);
   const runCap = useMemo(() => {
     const target = sessionId
       ? runSession
       : composerRunServer ? { exec_mode: "ssh" as const, remote_connection_id: composerRunServer } : null;
     const server = serverOf(target, remoteConnections);
-    return server ? modeCap(server.policy, server.name) : null;
-  }, [sessionId, runSession, composerRunServer, remoteConnections]);
+    // Each agent's own modes: Cursor asks in `ask`, OpenCode in `plan`.
+    const tool = sessionId ? runSession?.tool : composerTool;
+    return server ? modeCap(server.policy, server.name, tool) : null;
+  }, [sessionId, runSession, composerRunServer, composerTool, remoteConnections]);
   // Inline AskUserQuestion selection — per-question chosen option labels.
   // Reset whenever a new question arrives (keyed on its id).
   const [askSelected, setAskSelected] = useState<Record<number, string[]>>({});

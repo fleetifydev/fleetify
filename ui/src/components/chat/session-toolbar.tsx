@@ -489,7 +489,7 @@ export function SessionToolbar({
         pendingCloneUrl: null,
         pendingCloneBranch: null,
         // The backend starts the session within the server's policy.
-        permissionMode: server ? cappedMode(server.policy, c.permissionMode) : c.permissionMode,
+        permissionMode: server ? cappedMode(server.policy, c.permissionMode, c.tool) : c.permissionMode,
         // A session doesn't attach the server it runs on.
         remoteAttachments: c.remoteAttachments.filter(a => a.connection_id !== connectionId),
       });

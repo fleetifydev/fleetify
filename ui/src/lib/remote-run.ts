@@ -12,19 +12,61 @@ import type { Policy, RemoteConnectionView } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
 import type { Session } from "@/types/session";
 
-/** The CLI agents that run on a server. API agents with tools run there
- *  too; whether a model has tools is the turn's to say. */
-export const SUPPORTED_RUN_TOOLS = ["claude-code", "codex-cli"];
-
-/** The agents' names on a server, as the backend's profiles have them. */
+/** The agents' names on a server, as the backend's profiles have them
+ *  (`services/remote/profiles.rs`): the CLI agents that run there. API
+ *  agents with tools run there too; whether a model has tools is the
+ *  turn's to say. */
 const RUN_AGENT_LABELS: Record<string, string> = {
   "claude-code": "Claude Code",
   "codex-cli": "Codex",
+  opencode: "OpenCode",
+  "cursor-cli": "Cursor CLI",
+  "grok-build": "Grok Build",
+  "github-copilot": "GitHub Copilot CLI",
+  "kimi-code": "Kimi Code",
+  "hermes-agent": "Hermes Agent",
+  "kilo-cli": "Kilo CLI",
+  "kiro-cli": "Kiro CLI",
+  "cline-cli": "Cline",
+  "qwen-code": "Qwen Code",
+  goose: "Goose",
+  "oh-my-pi": "oh-my-pi",
+  openclaw: "OpenClaw",
+  "pi-agent": "Pi",
 };
 
+/** The CLI agents that run on a server. */
+export const SUPPORTED_RUN_TOOLS = Object.keys(RUN_AGENT_LABELS);
+
+/** The modes a server's policy puts an agent in, by agent: the mode a
+ *  read-only server runs it in, and the mode an `ask` server drops it to.
+ *  The backend's `policy::server_modes`, word for word; every other agent
+ *  takes plan and default. */
+interface ServerModes {
+  readOnly: string;
+  asking: string;
+  /** The agent's modes that ask first (or only read), which an `ask`
+   *  server allows: its modes the backend ranks Ask or below. */
+  askAllowed: string[];
+}
+const SERVER_MODES: Record<string, ServerModes> = {
+  "cursor-cli": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },
+  "grok-build": { readOnly: "plan", asking: "default", askAllowed: ["plan", "default", "acceptEdits"] },
+  "github-copilot": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },
+  "kimi-code": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },
+  opencode: { readOnly: "plan", asking: "plan", askAllowed: ["plan"] },
+  "hermes-agent": { readOnly: "default", asking: "default", askAllowed: ["default"] },
+};
+
+/** Agent `tool`'s server modes ([`SERVER_MODES`]); Claude's, Codex's, the
+ *  generic ACP agents', Pi's and the API agents' otherwise. */
+function serverModes(tool: string | undefined): ServerModes {
+  return (tool && SERVER_MODES[tool]) || { readOnly: "plan", asking: "default", askAllowed: [...ASKING_MODES] };
+}
+
 const ANTIGRAVITY_REFUSED =
-  "Antigravity can't run on a server. Pick Claude Code or Codex for this session, or run it here.";
-const AUTO_REFUSED = "Auto can't run on a server yet. Pick Claude Code or Codex for this session.";
+  "Antigravity can't run on a server. Pick another agent for this session, or run it here.";
+const AUTO_REFUSED = "Auto can't run on a server yet. Pick an agent for this session.";
 const FLEET_HERE = "The Fleet session runs on this machine.";
 
 /** Agent `providerId`'s name for the user: its server profile's, else the
@@ -45,23 +87,35 @@ export function runRefusal(args: { tool: string; isFleet: boolean; tiles: Provid
   if (tool === "antigravity-cli" || tool === "antigravity-sdk") return ANTIGRAVITY_REFUSED;
   const tile = tiles.find((t) => t.spec.id === tool);
   if (tile?.spec.kind !== "cli") return null;
-  return `${agentLabel(tool, tiles)} can't run on a server yet. Pick Claude Code or Codex for this session, or run it here.`;
+  return `${agentLabel(tool, tiles)} can't run on a server yet. Pick another agent for this session, or run it here.`;
 }
 
 /** The modes that ask before acting: what an `ask` server allows, with
  *  plan mode. Claude's and the API agents' `default`, Codex's `untrusted`. */
 const ASKING_MODES = new Set(["plan", "default", "untrusted"]);
 
-/** Which permission modes a session on a server with `policy` may take,
- *  and why the others are off. A `read_only` server keeps plan mode, an
- *  `ask` one the modes that ask first; a `full` one allows every mode. */
-export function modeCap(policy: Policy, server: string): { allowed: (mode: string) => boolean; reason: string | null } {
+/** Which permission modes a session with agent `tool` on a server with
+ *  `policy` may take, and why the others are off. A `read_only` server
+ *  keeps the agent's read-only mode (plan mode for most), an `ask` one its
+ *  modes that ask first; a `full` one allows every mode. */
+export function modeCap(
+  policy: Policy,
+  server: string,
+  tool?: string,
+): { allowed: (mode: string) => boolean; reason: string | null } {
+  const modes = serverModes(tool);
   switch (policy) {
     case "read_only":
-      return { allowed: (mode) => mode === "plan", reason: `${server} is read only, so this session stays in plan mode.` };
+      return {
+        allowed: (mode) => mode === modes.readOnly,
+        reason:
+          modes.readOnly === "plan"
+            ? `${server} is read only, so this session stays in plan mode.`
+            : `${server} is read only, so this session asks first and anything but a read is turned down.`,
+      };
     case "ask":
       return {
-        allowed: (mode) => ASKING_MODES.has(mode),
+        allowed: (mode) => modes.askAllowed.includes(mode),
         reason: `Commands on ${server} ask first, so this session can't skip approvals.`,
       };
     case "full":
@@ -69,11 +123,12 @@ export function modeCap(policy: Policy, server: string): { allowed: (mode: strin
   }
 }
 
-/** The mode a session in `mode` takes on a server with `policy`: its own
- *  when the server allows it, else the backend's cap. */
-export function cappedMode(policy: Policy, mode: string): string {
-  if (modeCap(policy, "").allowed(mode)) return mode;
-  return policy === "read_only" ? "plan" : "default";
+/** The mode a session with agent `tool` in `mode` takes on a server with
+ *  `policy`: its own when the server allows it, else the backend's cap. */
+export function cappedMode(policy: Policy, mode: string, tool?: string): string {
+  if (modeCap(policy, "", tool).allowed(mode)) return mode;
+  const modes = serverModes(tool);
+  return policy === "read_only" ? modes.readOnly : modes.asking;
 }
 
 /** Whether `session` runs its agent on a server. */
