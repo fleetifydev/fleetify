@@ -446,6 +446,13 @@ mod mac {
     }
     static LAST: Mutex<Option<(Key, Option<String>)>> = Mutex::new(None);
 
+    /// Refreshes take turns, in the order they ask (the lock is first come,
+    /// first served): each reads the store, works the colour out and keeps it
+    /// in LAST, and one from the watch sends it too, before the next begins.
+    /// So a slower one can't finish after a newer one and put back the colour
+    /// of a picture that is no longer on the desktop.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// The watch on the store's folder, kept for the life of the app.
     static WATCH: Mutex<Option<Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>>> =
         Mutex::new(None);
@@ -486,9 +493,12 @@ mod mac {
                 }
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    // the turn kept until the colour is sent, so the renderer
+                    // hears the refreshes in the order they ran
+                    let _turn = TURN.lock().await;
                     // None too: a picture it can't read puts the brand blue
                     // back, rather than leave the last picture's colour
-                    let tint = tint(handle.clone()).await;
+                    let tint = refresh(handle.clone()).await;
                     let _ = handle.emit("fleet:wallpaper-tint", tint);
                 });
             },
@@ -511,7 +521,15 @@ mod mac {
         LAST.lock().ok()?.as_ref()?.1.clone()
     }
 
+    /// The colour now, once any refresh under way has finished (TURN).
     pub(super) async fn tint(app: tauri::AppHandle) -> Option<String> {
+        let _turn = TURN.lock().await;
+        refresh(app).await
+    }
+
+    /// Works the colour out (or takes it from LAST, when nothing it comes
+    /// from has changed) and keeps it in LAST. Only with TURN held.
+    async fn refresh(app: tauri::AppHandle) -> Option<String> {
         let dark = system_is_dark();
         let (index, roots) = store_paths();
         let store_time = modified(&index);
