@@ -37,6 +37,15 @@ pub fn router() -> Router<AppState> {
             get(provider_status).delete(provider_disconnect),
         )
         .route("/mcp/providers/{id}/connect", post(provider_connect))
+        // MCP bundles (.mcpb): inspect a file or a URL, then install.
+        .route(
+            "/mcp/mcpb/inspect",
+            post(mcpb_inspect).layer(axum::extract::DefaultBodyLimit::max(
+                mcp::mcpb::MAX_BUNDLE_BYTES,
+            )),
+        )
+        .route("/mcp/mcpb/inspect-url", post(mcpb_inspect_url))
+        .route("/mcp/mcpb/install", post(mcpb_install))
 }
 
 /// The "never probed" status object (grey "Unknown" in the UI), used when
@@ -118,8 +127,13 @@ async fn update_server(Path(name): Path<String>, Json(b): Json<UpdateBody>) -> i
 }
 
 async fn delete_server(Path(name): Path<String>) -> impl IntoResponse {
+    let entry = mcp::registry::get(&name);
     match mcp::registry::remove(&name) {
         Ok(_) => {
+            // An MCP bundle's unpacked files go with its server.
+            if let Some(entry) = entry {
+                mcp::mcpb::remove_files(&entry);
+            }
             mcp::status::forget(&name);
             // Its sign-in goes with it, so a later server of that name
             // doesn't inherit it.
@@ -255,6 +269,48 @@ async fn provider_disconnect(Path(id): Path<String>) -> Json<Value> {
     };
     mcp::providers::disconnect(provider).await;
     Json(json!({ "ok": true }))
+}
+
+/// The bundle file's bytes (the request body).
+async fn mcpb_inspect(body: axum::body::Bytes) -> Json<Value> {
+    match mcp::mcpb::inspect(body.to_vec()) {
+        Ok(summary) => Json(json!({ "ok": true, "bundle": summary })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct McpbUrlBody {
+    url: String,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+async fn mcpb_inspect_url(Json(b): Json<McpbUrlBody>) -> Json<Value> {
+    match mcp::mcpb::inspect_url(&b.url, b.sha256.as_deref()).await {
+        Ok(summary) => Json(json!({ "ok": true, "bundle": summary })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct McpbInstallBody {
+    id: String,
+    #[serde(default)]
+    user_config: serde_json::Map<String, Value>,
+}
+
+async fn mcpb_install(Json(b): Json<McpbInstallBody>) -> Json<Value> {
+    match mcp::mcpb::install(&b.id, &b.user_config) {
+        Ok(server) => {
+            let name = server.clone();
+            tokio::spawn(async move {
+                mcp::status::probe_and_cache(&name).await;
+            });
+            Json(json!({ "ok": true, "server": server }))
+        }
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
 }
 
 async fn auth_signout(Path(name): Path<String>) -> Json<Value> {

@@ -5,6 +5,7 @@ pub mod auth;
 pub mod bridge;
 pub mod elicitation;
 pub mod gateway;
+pub mod mcpb;
 pub mod oauth_discovery;
 pub mod options;
 pub mod prober;

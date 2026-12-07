@@ -30,6 +30,8 @@ sha2.workspace = true
 # HMAC-SHA256: the MCP gateway's per-session tokens and the attached
 # servers' per-session tool tokens.
 hmac = "0.12"
+# MCP bundles (.mcpb): the same zip build the app shell uses.
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 async-stream = "0.3"
