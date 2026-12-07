@@ -126,7 +126,7 @@ function NavArrow({ dir }: { dir: "back" | "forward" }) {
   useEffect(listenToNavigation, []);
   const enabled = useNavHistory(h => dir === "back" ? h.index > 0 : h.index < h.stack.length - 1);
   return (
-    <button type="button" className="side-icon" disabled={!enabled}
+    <button type="button" className="side-icon side-arrow" disabled={!enabled}
       onClick={dir === "back" ? goBack : goForward}
       title={dir === "back" ? "Back" : "Forward"} aria-label={dir === "back" ? "Back" : "Forward"}>
       {dir === "back" ? <ChevronLeft size={20} strokeWidth={1.75} /> : <ChevronRight size={20} strokeWidth={1.75} />}
@@ -1129,11 +1129,15 @@ export function Sidebar() {
       topBar={
         <>
           {/* Top left, after the traffic lights: hide the sidebar, back / forward,
-              then the Map / Chat switch. The gaps between stay a drag region. */}
+              then the Map / Chat switch. The gaps between stay a drag region.
+              Off macOS the title bar above has the sidebar's toggle, and the
+              row holds back / forward and the switch. */}
           <div className="no-drag side-topnav">
-            <button type="button" className="side-icon" onClick={toggleSidebar} title="Hide sidebar" aria-label="Hide sidebar">
-              <SidebarGlyph />
-            </button>
+            {!usesInAppTitleBar() && (
+              <button type="button" className="side-icon" onClick={toggleSidebar} title="Hide sidebar" aria-label="Hide sidebar">
+                <SidebarGlyph />
+              </button>
+            )}
             <NavArrow dir="back" />
             <NavArrow dir="forward" />
           </div>

@@ -3631,14 +3631,19 @@ html:not(.dark) :is(.app-shell, .side-page) .shell-sidebar::before { background:
 .side-icon:hover:not(:disabled) { background: rgba(var(--fg-rgb), 0.08); color: var(--c-high); }
 .side-icon:disabled { color: rgba(var(--fg-rgb), 0.38); cursor: default; }
 .side-mode { position: relative; display: inline-flex; height: 26px; padding: 2px; border-radius: 10px; background: rgba(var(--fg-rgb), 0.075); }
-.side-mode button { position: relative; z-index: 1; width: 33px; height: 22px; border-radius: 8px; border: 0; background: none; display: grid; place-items: center; color: rgba(var(--fg-rgb), 0.55); cursor: pointer; padding: 0; transition: color .2s; }
+.side-mode button { position: relative; z-index: 1; flex: 0 1 33px; min-width: 22px; height: 22px; border-radius: 8px; border: 0; background: none; display: grid; place-items: center; color: rgba(var(--fg-rgb), 0.55); cursor: pointer; padding: 0; transition: color .2s; }
 .side-mode button:hover:not(.is-on) { color: rgba(var(--fg-rgb), 0.8); }
 .side-mode button.is-on { color: var(--c-high); }
-.side-mode__thumb { position: absolute; left: 2px; top: 2px; width: 33px; height: 22px; border-radius: 8px; background: rgba(var(--fg-rgb), 0.14);
+.side-mode__thumb { position: absolute; left: 2px; top: 2px; width: calc(50% - 2px); height: 22px; border-radius: 8px; background: rgba(var(--fg-rgb), 0.14);
   box-shadow: inset 0 0 0 0.5px rgba(var(--fg-rgb), 0.18), 0 1px 2px rgba(0, 0, 0, 0.35);
   transition: transform .34s cubic-bezier(.3, 1.25, .5, 1); }
-.side-mode[data-view="chat"] .side-mode__thumb { transform: translateX(33px); }
+.side-mode[data-view="chat"] .side-mode__thumb { transform: translateX(100%); }
 .side-mode button:focus-visible, .side-icon:focus-visible { outline: 2px solid rgba(var(--fg-rgb), .35); outline-offset: 1px; }
+/* The row narrows with the sidebar (sidebar-shell.tsx; the sidebar can be 170pt wide): the switch gives up
+   some width first, then the back / forward arrows go. Off macOS, with no window buttons in the row, there
+   is room for all of it at any width. */
+.side-toprow { container: side-top / inline-size; }
+@container side-top (max-width: 133px) { .side-arrow { display: none; } }
 
 /* ── Map ⇄ Chat: the page crossfades (sidebar.tsx FleetViewSwitch) ──
    Only while the switch runs: the page leaves a little smaller and softer, the
