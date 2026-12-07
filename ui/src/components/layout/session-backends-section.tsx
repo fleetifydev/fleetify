@@ -108,6 +108,9 @@ function useAwaitingIds(backends: SessionBackend[]): ReadonlySet<string> {
 /** The title the document and the window had before a prefix was put on. */
 let baseDocumentTitle: string | null = null;
 let baseWindowTitle: Promise<string> | null = null;
+/** The last window title asked for, once it is set: each waits for the one
+ *  before, so the last asked is the one the window keeps. */
+let titleWrite: Promise<void> = Promise.resolve();
 
 interface TitledWindow {
   title: () => Promise<string>;
@@ -133,10 +136,12 @@ function setTitlePrefix(prefix: string | null): void {
   document.title = prefix ? `${prefix} — ${baseDocumentTitle}` : baseDocumentTitle;
   const win = appWindow();
   if (!win) return;
-  baseWindowTitle ??= win.title().catch(() => "Fleetify");
-  // Chained on the one base, so the titles are set in the order asked.
-  void baseWindowTitle
-    .then((base) => win.setTitle(prefix ? `${prefix} — ${base}` : base))
+  const base = (baseWindowTitle ??= win.title().catch(() => "Fleetify"));
+  // After the write before it: the window's calls may finish out of order,
+  // and a prefix set late must not outlast the approval it was for.
+  titleWrite = titleWrite
+    .then(() => base)
+    .then((title) => win.setTitle(prefix ? `${prefix} — ${title}` : title))
     .catch(() => { /* the window keeps the title it has */ });
 }
 
