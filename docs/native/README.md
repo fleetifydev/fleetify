@@ -1,0 +1,252 @@
+# Native apps: Phase 1 (architecture)
+
+> **Status (2026-12-07): plan only.** These documents are the plan (milestone
+> M0). No code has moved, and no later milestone starts without the
+> maintainers' go-ahead.
+
+Fleetify is moving from one Tauri + React app to native UIs over a shared Rust
+core: **SwiftUI on macOS** (AppKit and Metal where SwiftUI falls short), **GPUI
+on Windows and Linux**. The Tauri app stays in the repository and keeps working
+as it does today.
+
+Phase 1 is architecture only: write the decisions down, set up the crate
+boundaries, split the desktop logic that doesn't need Tauri out of
+`src-tauri`, set up the view model pattern, and ship two empty but working app
+skeletons. Real screens and animations come in the next phase.
+
+**Success at the end of the phase:** both skeleton apps boot the core and show
+the live session list; the Tauri app runs unchanged and passes its existing
+tests.
+
+- [Decisions (ADRs)](#decisions)
+- [Target architecture](#target-architecture)
+- [Rules for this phase](#rules-for-this-phase)
+- [Milestones](#milestones)
+- [Risks](#risks)
+- [Open questions](#open-questions)
+- [Out of scope](#out-of-scope)
+- [Definition of done](#definition-of-done)
+- [Inventory](INVENTORY.md): every shell module, command, preload member,
+  renderer logic file and protocol message, with where it goes.
+
+## Decisions
+
+Each decision is an ADR under [`adr/`](adr/): context, options, decision,
+consequences. An ADR is changed by a later ADR or an amendment in the same
+file, never silently.
+
+| ADR | Decision |
+|---|---|
+| [0001](adr/0001-ui-per-platform.md) | SwiftUI on macOS, GPUI on Windows and Linux, one Rust core; the Tauri app stays as legacy |
+| [0002](adr/0002-crate-boundaries.md) | Four layers, seven new crates, enforced dependency rules |
+| [0003](adr/0003-process-model.md) | One process; the core on its own tokio runtime; the backend stays on loopback; UIs talk to it through `fleetify-client` |
+| [0004](adr/0004-state-and-threads.md) | View models own state; snapshots plus fine-grained changes, coalesced per frame (≤ 16 ms) |
+| [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, callback interfaces, async); a script builds a universal XCFramework and a Swift package |
+| [0006](adr/0006-gpui-source.md) | GPUI from the `gpui-pre` crates.io snapshots with gpui-component, pinned exactly |
+| [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (syntect), diffs (similar) and terminal grids (alacritty_terminal) in the core |
+| [0008](adr/0008-webview-strategy.md) | WKWebView on macOS, wry in GPUI elsewhere; web content never gets app capabilities or tokens |
+| [0009](adr/0009-design-and-motion-tokens.md) | Tokens in JSON, generated to Rust and Swift, checked in CI |
+| [0010](adr/0010-packaging-signing-updates.md) | Developer ID, notarization and Sparkle on macOS; today's formats and a checksum-verifying updater elsewhere |
+| [0011](adr/0011-identity-and-secrets.md) | OIDC in `fleetify-desktop`; the platform only opens the browser; secrets stay in the OS store |
+| [0012](adr/0012-telemetry.md) | Product events move into the core; consent gates and ANALYTICS.md unchanged |
+| [0013](adr/0013-minimum-os.md) | macOS 14+, Windows 10/11, Linux on Wayland or X11 with Vulkan or GLES |
+
+## Target architecture
+
+UIs only observe view models and send commands; they never touch HTTP, SQLite
+or child processes directly. The backend stays on loopback because the MCP
+sidecars and the legacy app still connect to it.
+
+```mermaid
+flowchart TB
+  subgraph uis["UIs: draw and send commands"]
+    macos["apps/macos<br/>SwiftUI"]
+    gpui["apps/gpui<br/>fleetify-gpui"]
+  end
+  ffi["fleetify-ffi<br/>UniFFI"]
+  host["fleetify-host"]
+  vm["fleetify-viewmodel"]
+  client["fleetify-client"]
+  content["fleetify-content"]
+  tokens["fleetify-tokens"]
+  desktop["fleetify-desktop"]
+  subgraph existing["existing core"]
+    backend["fleetify-backend<br/>axum on loopback"]
+    runtime["fleetify-session-runtime"]
+    agents["fleetify-agents"]
+    fcore["fleetify-core"]
+  end
+  legacy["src-tauri + ui<br/>legacy"]
+  sidecars["fleet-*-mcp sidecars"]
+  macos --> ffi
+  ffi --> host & vm & tokens
+  gpui --> host & vm & tokens
+  host --> backend & desktop & client & vm
+  vm --> client & content & tokens
+  desktop --> fcore
+  backend --> runtime & agents & fcore
+  legacy --> backend
+  legacy -. "M1" .-> desktop
+  client -. "HTTP + WebSocket, X-Fleetify-Token" .-> backend
+  sidecars -. "loopback + internal secret" .-> backend
+```
+
+```text
+crates/
+  fleetify-core/             (exists) paths, process constructors, loopback/TLS clients, git calls
+  fleetify-session-runtime/  (exists) session actors, the event log
+  fleetify-agents/           (exists) agent drivers, BridgeEvent
+  fleetify-backend/          (exists) axum: REST, WebSocket, services; keeps running on loopback
+  mcp-stdio, *-mcp, fleet-wipe (exist)
+  fleetify-desktop/          (new) Tauri-independent desktop services split out of src-tauri/src/shell
+  fleetify-host/             (new) boots everything in one process: tokio runtime, backend, auth, desktop services
+  fleetify-client/           (new) typed client for the backend's REST + WebSocket protocol, over a transport trait
+  fleetify-content/          (new) markdown AST, highlighting spans, diffs, terminal emulation
+  fleetify-viewmodel/        (new) UI state and logic: sessions, chat, the Fleet map, metrics
+  fleetify-tokens/           (new) design and motion tokens: one source, Rust and Swift output
+  fleetify-ffi/              (new) the Swift bridge (UniFFI)
+apps/
+  gpui/                      (new) crate fleetify-gpui: the Windows and Linux app
+  macos/                     (new) the SwiftUI app: XcodeGen project.yml + the generated Swift package
+src-tauri/  ui/  vendor/     (legacy) untouched
+```
+
+The dependency rules are in [ADR-0002](adr/0002-crate-boundaries.md#dependency-rules).
+In short: the view model, content, client and desktop crates depend on no UI
+framework; UniFFI sits behind an optional feature; view models reach the
+network and files only through the client and desktop crates; the host takes
+`Arc<dyn FleetIntelligence>`; the open build and any other build use the same
+crates and differ only in the intelligence passed at the entry point.
+
+## Rules for this phase
+
+1. **The legacy app is untouchable.** `ui/`, `src-tauri/` and `vendor/` are not
+   deleted, moved or renamed, and the Tauri app's behaviour doesn't change:
+   `npm run dev:tauri:wt`, `npm run build` and the existing CI jobs stay green.
+   The only change allowed in `src-tauri/` is mechanical: using a shared crate
+   in place of code that moved into it. A module welded to Tauri types stays
+   where it is, with a note in the inventory.
+2. **Tests:** the testing policy in [CLAUDE.md](../../CLAUDE.md#testing) holds,
+   with two exceptions this phase grants: (a) a moved module's existing tests
+   move with it, unchanged; (b) logic ported from TypeScript to Rust gets
+   behaviour-parity tests (same input, same output). No other new tests; no
+   existing test changed, deleted or skipped.
+3. **No screens.** Apart from one placeholder window per skeleton, no UI code,
+   design or animation.
+4. **Repository rules:** one branch and one PR per milestone, named as
+   [CLAUDE.md](../../CLAUDE.md#workflow-a-branch-per-feature) says. The changes
+   aren't user-visible, so PR titles use hidden prefixes (`docs:`, `refactor:`,
+   `build:`, `ci:`, `chore:`). Every commit is signed off (`git commit -s`).
+   Code, comments, docs and commit messages are in English.
+5. **No hardcoded ports or paths.** Every value comes from the environment with
+   a default. Native development instances take a slot as
+   `scripts/dev-tauri-wt.mjs` does (their own `FLEETIFY_HOME` and backend port)
+   and never write to a Tauri instance's `fleet.db`.
+6. **Fleet's boundary:** Fleet's orchestration is reached only through the
+   `FleetIntelligence` trait (`crates/fleetify-backend/src/intelligence.rs`).
+   Every new entry point takes `Arc<dyn FleetIntelligence>`; the open build
+   passes `BasicIntelligence`. New Fleet surfaces follow the `GET /api/features`
+   gates (only an explicit `false` hides one). Code and comments describe Fleet
+   neutrally.
+7. **Licences:** new dependencies stay on `deny.toml`'s allow list and pass
+   `cargo deny check`. GPL isn't on it, so Zed's editor and terminal crates are
+   out; GPUI (Apache-2.0) is in. Every new licence exception is justified in an
+   ADR.
+8. **Toolchain:** `rust-toolchain.toml` pins 1.100.0. The chosen GPUI builds
+   with it ([ADR-0006](adr/0006-gpui-source.md)); if it ever doesn't, the
+   toolchain doesn't move: stop and ask.
+9. **Security properties hold:** the `api_token` and `app_origins` access guard
+   stays as it is, and the purpose of the two security patches in
+   [FLEETIFY_PATCH.md](../../vendor/tauri-runtime-wry/FLEETIFY_PATCH.md), that
+   embedded web content never gets the app's permissions or token, is met by
+   the new web view strategy ([ADR-0008](adr/0008-webview-strategy.md)).
+
+**Stop and ask** when: M0 is done; the chosen GPUI doesn't build with 1.100.0;
+a module can't move without changing legacy behaviour; a dependency needs a
+licence outside the list; or a decision conflicts with one of these rules.
+
+## Milestones
+
+Eight milestones, each on its own branch and in its own PR. After M0, work stops
+for approval: M1 is the first change that touches the legacy app.
+
+| # | Branch · PR prefix | What | Touches | Accepted when |
+|---|---|---|---|---|
+| M0 | `docs/native-architecture` · `docs:` | 13 ADRs, the inventory, the crate graph | `docs/native/**` only | The documents are in the PR; no code changes |
+| M1 | `refactor/desktop-crate` · `refactor:` | Move the Tauri-independent shell modules into `crates/fleetify-desktop`; `src-tauri` uses the crate and its commands become thin wrappers | root `Cargo.toml` (member), `crates/fleetify-desktop/**`, `src-tauri/Cargo.toml`, `src-tauri/src/shell/**` (moved modules become re-exports or wrappers) | `cargo fmt`, clippy and `cargo check` clean; existing tests pass unchanged; all 143 commands still registered; `npm run dev:tauri:wt` behaves the same |
+| M2 | `refactor/host-client` · `refactor:` | `crates/fleetify-host` boots the backend without a UI (`ServeOptions`, routing setup, `api_token`); `crates/fleetify-client` types the protocol over a `Transport` trait | the two new crates; optionally `src-tauri/src/lib.rs` (moving `setup()`'s backend start onto the host; behaviour unchanged) | `crates/fleetify-host/examples/headless.rs` boots the core, lists sessions and prints a session's live events |
+| M3 | `refactor/viewmodel-content` · `refactor:` | The observable model pattern (State, Snapshot, Change, Command) and the first view models: `SessionListVm`, `ChatTranscriptVm` (today's `ui/src/services/ws/` and `chat-store` accumulation), `FleetMapVm` (`roots-layout.ts`, `camera-policy.ts`, `camera-flight.ts`); `fleet-text.ts`; markdown → AST | `crates/fleetify-viewmodel/**`, `crates/fleetify-content/**`, parity fixtures | Parity tests against the TypeScript for every ported pure module |
+| M4 | `build/design-tokens` · `build:` | Token sources, Rust and Swift generators, a CI check that the outputs are current | `crates/fleetify-tokens/**`, the generated Swift file under `apps/macos/`, CI | The check fails on a stale output and passes on a fresh one |
+| M5 | `build/macos-skeleton` · `build:` | UniFFI bindings, the Swift package, `apps/macos` with XcodeGen; a placeholder window with live session titles from `SessionListVm`; sidecars inside the `.app` | `crates/fleetify-ffi/**`, the entry crate, `scripts/native/**`, `apps/macos/**` | The app boots the core and lists live sessions; the sidecars are in the bundle |
+| M6 | `build/gpui-skeleton` · `build:` | `apps/gpui` shows the same placeholder on Windows and Linux; builds on macOS for development only | `apps/gpui/**`, root `Cargo.toml`, `deny.toml` (advisory triage entries) | Same as M5 on Windows and Linux; the CPU measurements of [ADR-0006](adr/0006-gpui-source.md) are recorded |
+| M7 | `ci/native` · `ci:` | fmt, clippy and check for the new crates on three OSes; `xcodebuild` on a macOS runner; the GPUI build on Windows and Linux; `cargo deny` for the new dependencies | `.github/workflows/**` | New jobs run; the existing Tauri jobs are unchanged and green |
+
+Each milestone ends with a report: what changed, the PR link, open questions and
+the next step.
+
+## Risks
+
+1. **CI scope.** New crates are workspace members, and today's CI runs
+   `cargo clippy --workspace` and `cargo test --workspace`. GPUI adds a long
+   compile (a cold debug build took about 7 minutes on a laptop) and
+   platform-specific crates. M6 decides how `apps/gpui` joins (for example
+   outside `default-members`, or with its own job) so the existing jobs keep
+   their scope and stay green.
+2. **Advisories.** The GPUI tree passes `deny.toml`'s licence, source and ban
+   checks, but four crates in it are marked unmaintained (`instant`, `paste`,
+   `ttf-parser`, `rustls-pemfile`); M6 adds triaged ignores or waits for
+   upstream fixes ([ADR-0006](adr/0006-gpui-source.md)).
+3. **GPUI supply chain and churn.** The snapshots come from one maintainer
+   outside Zed and break APIs weekly; exact pins, reviewed bumps and a
+   documented fallback ([ADR-0006](adr/0006-gpui-source.md)).
+4. **Linux Browser panel.** wry can't embed a web view in a GPUI window on
+   Wayland; the panel may arrive later on Linux ([ADR-0008](adr/0008-webview-strategy.md)).
+5. **macOS needs a Mac.** M5 can't be built or checked on Linux; it needs a
+   macOS machine or runner with Xcode, and M7's macOS job.
+6. **Two copies of backend startup** while `src-tauri` keeps its own `setup()`
+   (M2 makes moving it optional); the inventory tracks it.
+7. **Wire types twice** (backend and client) until a shared protocol crate
+   exists; the phase's test rule doesn't allow new contract tests, so drift is
+   caught by the headless example and the parity tests only.
+8. **Tests that walk `src-tauri/src`.** Two tests in `src-tauri/src/shell/mod.rs`
+   (`no_local_token_server`, `no_lookup_needs_a_window_with_a_single_webview`)
+   scan the shell's source tree. Code moved to `fleetify-desktop` leaves their
+   scope, and the rules forbid changing them; M1 reports the gap and asks.
+9. **Parity tests need the TypeScript to run.** M3 needs a way to produce
+   fixtures from the TypeScript modules (a script that runs them under Node)
+   that the Rust tests read.
+10. **Builds that compose these crates elsewhere** must repeat the root's
+    `[patch.crates-io]`, profiles and lockfile changes; every milestone that
+    touches them says so in its PR.
+11. **Counts in the planning brief.** The brief speaks of 145 Tauri commands;
+    `src-tauri/src/app_commands.rs` lists 143 at the commit this phase started
+    from. The inventory uses the real list.
+
+## Open questions
+
+- How many users are on macOS ([ADR-0001](adr/0001-ui-per-platform.md)).
+- What replaces KaTeX ([ADR-0007](adr/0007-content-processing.md)).
+- How the Linux Browser panel embeds ([ADR-0008](adr/0008-webview-strategy.md)).
+- Whether client/backend contract tests may be added later (risk 7).
+- Whether `src-tauri` moves onto `fleetify-host` in M2 or later.
+- When the legacy app stops getting features, and when it is retired.
+
+## Out of scope
+
+- Real screens, design, animation and the Fleet scene.
+- Moving features beyond M3's reference modules.
+- Deleting, moving or changing the behaviour of `ui/`, `src-tauri/` or `vendor/`.
+- Moving releases, packaging or the update channel to the native apps.
+- Changing the meaning of the backend's HTTP or WebSocket API (additions are
+  allowed).
+- Changing the toolchain.
+
+## Definition of done
+
+- [ ] 13 ADRs and the inventory under `docs/native/`
+- [ ] The new crates are in the workspace and follow [ADR-0002](adr/0002-crate-boundaries.md)
+- [ ] `fleetify-desktop` is split out; the Tauri app works the same and its tests pass
+- [ ] The headless example boots the core and prints live events
+- [ ] The macOS and GPUI skeletons show the live session list
+- [ ] Tokens are generated from one source into Rust and Swift
+- [ ] CI runs the new jobs; the old ones are green
