@@ -14,7 +14,9 @@ use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{json, Value};
 
 use super::display_only::MARK;
-use super::{BackendError, BackendSession, BackendStatus, MessagesPage, SessionBackend};
+use super::{
+    BackendError, BackendSession, BackendStatus, MessagesPage, SessionBackend, SessionCapabilities,
+};
 
 /// What joins a backend's ID and its session's ID into the one ID the routes
 /// and the renderer use. Local session IDs are UUIDs, so never hold it.
@@ -261,7 +263,26 @@ async fn listing_of(backend: &dyn SessionBackend) -> Value {
     })
 }
 
-/// A session as the listing carries it, under its full ID.
+/// What the app serves for a backend's session, whatever its backend says
+/// it may do. Its routes other than history answer 404
+/// ([`local_session_routes_only`]), so it has no files or memory, and the
+/// socket refuses every command for it, so it can't be written to,
+/// answered or steered by Fleet.
+const SERVED: SessionCapabilities = SessionCapabilities::NONE;
+
+/// `listed` cut to what the app serves ([`SERVED`]).
+fn served(listed: SessionCapabilities) -> SessionCapabilities {
+    SessionCapabilities {
+        compose: listed.compose && SERVED.compose,
+        answer: listed.answer && SERVED.answer,
+        files: listed.files && SERVED.files,
+        fleet: listed.fleet && SERVED.fleet,
+        memory: listed.memory && SERVED.memory,
+    }
+}
+
+/// A session as the listing carries it, under its full ID, with its
+/// capabilities cut to what the app serves.
 fn session_entry(backend: &str, session: BackendSession) -> Value {
     let id = BackendSessionId {
         backend,
@@ -274,7 +295,7 @@ fn session_entry(backend: &str, session: BackendSession) -> Value {
         "agent": session.agent,
         "state": session.state,
         "updated_at": session.updated_at.to_rfc3339(),
-        "capabilities": session.capabilities,
+        "capabilities": served(session.capabilities),
         MARK: true,
     })
 }
