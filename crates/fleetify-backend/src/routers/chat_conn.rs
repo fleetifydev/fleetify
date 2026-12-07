@@ -372,16 +372,18 @@ fn backend_command_of(frame: &Value) -> Result<QueuedCommand, NotForBackend> {
 /// closed) and the commands queued before are done, or as soon as nothing
 /// can be written any more.
 ///
-/// When a command's turn comes, it first waits for the connection's
-/// subscription to the session to be answered, for up to
-/// [`BACKEND_SUBSCRIBE_WAIT`], as its `command_accepted` and the frames of
-/// the turn it starts come only on that subscription. A subscription that
-/// ended (refused, stopped, or its frames over) holds nothing up; one the
-/// backend doesn't answer in time fails the command as unreachable. Then it
-/// is checked as the runtime checks a local session's: one its backend took
-/// already ([`SessionBackends::took`]) is a duplicate, even past its expiry,
-/// so a retry learns that it landed; else one past its expiry is refused as
-/// `expired`, and its backend never sees it. Only then is the backend asked.
+/// When a command's turn comes, it is checked as the runtime checks a local
+/// session's: one its backend took already ([`SessionBackends::took`]) is a
+/// duplicate, even past its expiry, so a retry learns that it landed, and
+/// needs neither the backend nor the subscription.
+///
+/// Any other first waits for the connection's subscription to the session to
+/// be answered, for up to [`BACKEND_SUBSCRIBE_WAIT`], as its
+/// `command_accepted` and the frames of the turn it starts come only on that
+/// subscription. A subscription that ended (refused, stopped, or its frames
+/// over) holds nothing up; one the backend doesn't answer in time fails the
+/// command as unreachable. Then one past its expiry is refused as `expired`,
+/// and its backend never sees it. Only then is the backend asked.
 async fn carry_out_backend_commands(
     backends: SessionBackends,
     sid: String,
@@ -398,6 +400,12 @@ async fn carry_out_backend_commands(
             return;
         }
         let command_id = command.command_id.clone();
+        // A command its backend took already needs neither the backend nor
+        // the subscription: a retry learns at once that it landed.
+        if backends.took(&sid, &command_id) {
+            report_backend(&writer, &sid, &command_id, Ok(CommandAck::Duplicate)).await;
+            continue;
+        }
         if let Some(mut subscribed) = subscribed {
             // Only whether the wait timed out is kept: the value's guard
             // isn't held across the report.
@@ -409,6 +417,10 @@ async fn carry_out_backend_commands(
                 let outcome = Err(BackendError::Unreachable);
                 report_backend(&writer, &sid, &command_id, outcome).await;
                 continue;
+            }
+            // The connection may have closed while the command waited.
+            if writer.is_dead() {
+                return;
             }
         }
         let outcome = if backends.took(&sid, &command_id) {
