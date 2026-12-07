@@ -13,10 +13,11 @@ import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompact
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
 import { ensureConnected, subscribeFrame, ensureSocket, _sendOrQueue, command, touch, startIdleReaper, openSharedSocket, scheduleReconnect } from "./ws/socket";
-import { handleSharedEvent, onAttach, reattach, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
+import { handleSharedEvent, onAttach, reattach, subscriptionEnded, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
 import { commandExpired, sendOnItsWay, confirmed, sendNotRun, handleRuntimeFrame, noteDigest, takeDigest, takeAnswerFields } from "./ws/commands";
 import { refreshMirror, waitForStreamingClear, watchSignIns, resumeSignedIn, resumeAfterLogin } from "./ws/resume";
 import { send, sendInternal } from "./ws/send";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 import { isEnhancing, appendEnhanceDelta, finalizeEnhance, enhance } from "./ws/enhance";
 import { sendPermissionResponse, sendQuestionResponse, sendAskQuestionResponse, sendPlanResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
 export { COMPACTION_MARKER, compactionOptimisticId } from "./ws/support";
@@ -46,6 +47,19 @@ export type { FleetTurn, SendOrigin } from "./ws/support";
  * The legacy per-session `createChatWebSocket(sid)` factory is kept
  * for any future debugging / fallback path but isn't used by the
  * manager today. */
+/** The frames a display-only session's view leaves out: they act on other
+ *  sessions, on Fleet's orchestration, on this machine's sign-ins and
+ *  terminal mirrors, or on its accounts (`usage` writes an account's plan
+ *  and windows). */
+const SHOWN_ONLY_SKIPS: ReadonlySet<string> = new Set([
+  "dispatch_ack", "spawn_form", "dispatch_progress", "dispatch_stream", "dispatch_incoming",
+  "agent_context_injected", "agent_results_injected", "dispatch_result",
+  "agent_stopped", "agent_restarted", "agent_report",
+  "dispatch_permission_request", "dispatch_permission_resolved",
+  "auth_required", "login_required", "external_open", "transcript_imported",
+  "usage",
+]);
+
 export class WSManager {
   // Single shared socket. null when no live connection.
   socket: WebSocket | null = null;
@@ -94,6 +108,10 @@ export class WSManager {
    *  number is never used twice, also after a session's entry is dropped. */
   transcriptReloads = new Map<string, number>();
   reloadCount = 0;
+  /** Per session whose subscription the backend ended: the timer that
+   *  subscribes it again, how many ended in a row soon after the last, and
+   *  when that subscribe was due. */
+  resubscribes = new Map<string, { timer: ReturnType<typeof setTimeout>; tries: number; at: number }>();
   // Last-touched timestamp per session. We bump it on every send,
   // delta arrival, and ensureConnected call. The idle reaper
   // (below) closes sockets that haven't seen activity for
@@ -353,6 +371,16 @@ export class WSManager {
     return reattach(this, sid);
   }
 
+  /** The backend ended `sid`'s subscription (`subscription_ended`). The
+   *  session is subscribed again after a wait, from the position the window
+   *  has, and what it shows stays, a streaming turn's partial output
+   *  included, unless the attach that follows can't resume. A subscription
+   *  that keeps ending soon after it starts waits longer each time, up to
+   *  30 s. */
+  subscriptionEnded(sid: string) {
+    return subscriptionEnded(this, sid);
+  }
+
   /** Forgets `sid`'s position so its next attach is a fresh one. A session
    *  that had one is marked stale, so that attach reloads its transcript
    *  even when it finds the session idle: a turn may have ended unseen. */
@@ -530,6 +558,11 @@ export class WSManager {
           return;
       }
     }
+
+    // A session of another backend is only shown (`lib/session-backends.ts`):
+    // its frames build its own view, and none that would reach other
+    // sessions, Fleet or this machine's sign-ins is followed.
+    if (isDisplayOnlySession(sessionId) && SHOWN_ONLY_SKIPS.has(data.type)) return;
 
     switch (data.type) {
       // Bridge init: SDK subprocess is now ready (distinct from WS handshake init which has model="pending")

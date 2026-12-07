@@ -352,15 +352,25 @@ pub async fn gh_repo_list() -> (i32, String, String) {
 
 /// The authenticated `gh` CLI's GitHub token (`gh auth token`), or `None` when
 /// gh is absent / not signed in. Used to authenticate private HTTPS clones when
-/// the user authed via `gh` rather than the Fleetify OAuth link.
+/// the user authed via `gh` rather than the Fleetify OAuth link, and by GitHub's
+/// MCP servers when the user chose the GitHub CLI.
+///
+/// gh's own sign-in: not run through [`gh`], which sets `GH_TOKEN` to the
+/// Fleetify OAuth link's token, and `gh auth token` would print that instead.
 pub async fn gh_auth_token() -> Option<String> {
     resolve_gh()?;
-    let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-    let (rc, out, _err) = gh(&["auth", "token"], &cwd).await;
-    if rc != 0 {
+    let mut cmd = tokio_command(gh_bin());
+    cmd.args(["auth", "token"])
+        .stdin(std::process::Stdio::null())
+        .env("GH_PROMPT_DISABLED", "1");
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
         return None;
     }
-    let tok = out.trim().to_string();
+    let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if tok.is_empty() {
         None
     } else {

@@ -17,6 +17,7 @@
  *     everything for you" — sequential per-provider rows with
  *     spinners that resolve to ✓ / ⚠ / ✗ status pills.
  */
+import { githubConnected } from "@/lib/github-connection";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -606,6 +607,7 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
     if ("skipped" in result) {
       setSelections((s) => ({ ...s, githubSkipped: true }));
       try { localStorage.setItem("fleet:github-auth-method", "skip"); } catch { /* private mode */ }
+      githubConnected();
       pushUser("Skip — connect later");
       await pushAssistant(
         "No problem — you can pick a connection method later. When you click **Create PR**, Fleet will ask which one to use.",
@@ -613,6 +615,8 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
     } else if (result.method === "cli") {
       setSelections((s) => ({ ...s, githubUsername: result.username }));
       try { localStorage.setItem("fleet:github-auth-method", "cli"); } catch { /* private mode */ }
+      // The GitHub plugin's server uses this sign-in; connected, the plugin is added.
+      githubConnected();
       pushUser(result.username ? `Use GitHub CLI (@${result.username})` : "Use GitHub CLI");
       try {
         const cfg = (await window.electronAPI?.getConfig?.()) ?? {
@@ -634,6 +638,8 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
       // method === "oauth"
       setSelections((s) => ({ ...s, githubUsername: result.username }));
       try { localStorage.setItem("fleet:github-auth-method", "oauth"); } catch { /* private mode */ }
+      // The GitHub plugin's server uses this sign-in; connected, the plugin is added.
+      githubConnected();
       pushUser(result.username ? `Connected as @${result.username}` : "Connected with GitHub");
       try {
         const cfg = (await window.electronAPI?.getConfig?.()) ?? {

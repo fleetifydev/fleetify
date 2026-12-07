@@ -82,6 +82,13 @@ export interface WSPromptResolved {
   id: string | null;
 }
 
+/** The subscription to a session ended: nothing more of it comes until the
+ *  window subscribes again. Sent when another backend's frames end. */
+export interface WSSubscriptionEnded {
+  type: "subscription_ended";
+  session_id: string;
+}
+
 /** The session's state in the runtime changed. */
 export interface WSRuntimeState {
   type: "runtime_state";

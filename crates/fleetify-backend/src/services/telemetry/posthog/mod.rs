@@ -35,6 +35,8 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
+use crate::session_backends::{refuses, Sink, Taken};
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static CLIENT: OnceLock<client::Client> = OnceLock::new();
 static DISTINCT_ID: OnceLock<String> = OnceLock::new();
@@ -169,6 +171,10 @@ pub async fn init() -> anyhow::Result<()> {
 /// project key ([`project_key`]).
 pub async fn enqueue_if_enabled(fleetify_payload: &Value) {
     if !is_enabled() || project_key().is_none() {
+        return;
+    }
+    // Nothing of a session another backend holds is captured.
+    if refuses(Sink::ProductAnalytics, Taken::Json(fleetify_payload)) {
         return;
     }
     let Some(event) = mapper::to_posthog_event(distinct_id(), fleetify_payload) else {

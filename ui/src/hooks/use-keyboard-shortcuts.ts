@@ -7,6 +7,7 @@ import { stopSession, archiveSession } from "@/lib/api";
 import { git } from "@/lib/git-api";
 import { getPlatform, type Platform } from "@/lib/utils";
 import { isOnScreen, modalOpen } from "@/hooks/use-escape-to-stop";
+import { isDisplayOnlySession } from "@/lib/session-backends";
 
 /** A panel shortcut opens its view in the agent dived into on Fleet's map, when there is one; otherwise in the active session's panel. */
 function openView(state: ReturnType<typeof useAppStore.getState>, view: Parameters<ReturnType<typeof useAppStore.getState>["openWorkspaceView"]>[0]) {
@@ -119,6 +120,8 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
     run: (e, { state }) => {
       const { activeSessionId, staffSessionId } = state;
       if (!activeSessionId || activeSessionId === staffSessionId) return;
+      // A session of another backend isn't this app's to archive.
+      if (isDisplayOnlySession(activeSessionId)) return;
       e.preventDefault();
       state.removeSession(activeSessionId);
       archiveSession(activeSessionId).catch(() => {});
