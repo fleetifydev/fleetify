@@ -327,7 +327,8 @@ export function DiffView() {
           )}
           {q && files.length > 0 && shown.length === 0 && <PaneEmpty icon={<Search size={18} />} title="No match" text={`Nothing in the changes reads “${q}”.`} />}
           {shown.map(f => (
-            <FileSection key={f.file} file={f} top={top} q={q}
+            // by scope too: what a file read from disk for one diff doesn't carry over to the other
+            <FileSection key={`${current?.scope}:${f.file}`} file={f} top={top} branch={current?.scope === "branch"} q={q}
               collapsed={collapsed.has(f.file)} viewed={isViewed(f.file)}
               onToggle={() => toggleFile(f.file)} onViewed={() => toggleViewed(f.file)} onOpen={() => openInPane(f.file)} />
           ))}
@@ -357,10 +358,12 @@ export function DiffView() {
 }
 
 /* ─── One file ─── */
-function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOpen }: {
+function FileSection({ file, top, branch, q, collapsed, viewed, onToggle, onViewed, onOpen }: {
   file: DiffFile;
   /** the repository's top folder, which the diff names files from */
   top: string;
+  /** the branch's diff, whose new side is the last commit rather than the file on disk */
+  branch: boolean;
   q: string; collapsed: boolean; viewed: boolean;
   onToggle: () => void; onViewed: () => void; onOpen: () => void;
 }) {
@@ -393,8 +396,14 @@ function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOp
   const [full, setFull] = useState<{ lines: string[]; hl: string[] | null } | null>(null);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [tail, setTail] = useState(0);
+  // the file on disk has uncommitted changes: it can't fill a branch diff's gaps
+  const [stale, setStale] = useState(false);
   const needFull = useCallback(async () => {
-    if (full || file.status === "deleted") return full;
+    if (full || stale || file.status === "deleted") return full;
+    if (branch) {
+      const w = await apiGitDiff(top, file.file, "working");
+      if (w.error || w.diff) { setStale(true); return null; }
+    }
     const r = await apiFile(path);
     if (r.content == null) return null;
     const lines = r.content.split("\n");
@@ -402,7 +411,7 @@ function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOp
     setFull(got);
     if (colourable(lines.length, r.content.length)) highlightLines(r.content, lang, isDark).then(h => setFull({ lines, hl: h }));
     return got;
-  }, [full, file.status, path, lang, isDark]);
+  }, [full, stale, branch, top, file.status, file.file, path, lang, isDark]);
   const openGap = async (i: number) => { await needFull(); setOpened(prev => new Set(prev).add(i)); };
   const showMore = async () => { await needFull(); setTail(t => t + 40); };
 
@@ -439,7 +448,7 @@ function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOp
       })}</>;
     }
     return (
-      <button type="button" className="cg-gap" onClick={() => void openGap(i)} title="Show these lines">
+      <button type="button" className="cg-gap" disabled={stale} onClick={() => void openGap(i)} title={stale ? undefined : "Show these lines"}>
         <ChevronUp size={13} />
         <span className="cg-gap__count">{fmt(g.count)} unmodified {g.count === 1 ? "line" : "lines"}</span>
         {file.hunks[i]!.context && <span className="cg-gap__ctx pk-mono">{file.hunks[i]!.context}</span>}
@@ -484,6 +493,7 @@ function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOp
         <div className="cg-code pk-mono">
           {file.binary && <div className="cg-note">Binary file — no line changes to show.</div>}
           {!file.binary && file.hunks.length === 0 && <div className="cg-note">{file.status === "renamed" ? "Renamed, with no changes inside." : "No line changes."}</div>}
+          {stale && <div className="cg-note">The file has uncommitted changes, so the lines around the branch’s changes can’t be shown here.</div>}
           {file.hunks.map((h, i) => (
             <div key={i} className="cg-hunk">
               <Gap i={i} />
@@ -494,7 +504,7 @@ function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOp
             const n = tailFrom + k;
             return <Line key={`t${n}`} kind="ctx" oldN={n + tailOffset} newN={n} text={full.lines[n - 1] ?? ""} html={full.hl?.[n - 1]} q={q} />;
           })}
-          {file.hunks.length > 0 && file.status !== "deleted" && file.status !== "added" && (tailLeft == null || tail < tailLeft) && (
+          {file.hunks.length > 0 && file.status !== "deleted" && file.status !== "added" && !stale && (tailLeft == null || tail < tailLeft) && (
             <button type="button" className="cg-more" onClick={() => void showMore()}>
               <ChevronDown size={13} /> Show more lines
             </button>
