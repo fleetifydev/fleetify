@@ -4,7 +4,7 @@
  * it was shown for. Methods of `WSManager`, moved here as functions taking
  * the manager.
  */
-import { addNotice, ANSWER_TYPES, SEND_CANCELLED, SEND_EMPTY, SEND_EXPIRED, SEND_REFUSED, STOP_EXPIRED, STOP_REFUSED } from "./support";
+import { addNotice, ANSWER_TYPES, SEND_CANCELLED, SEND_EMPTY, SEND_EXPIRED, SEND_REFUSED, SEND_UNSUPPORTED, STOP_EXPIRED, STOP_REFUSED, STOP_UNSUPPORTED } from "./support";
 import type { CommandFrame } from "@/services/ws-resume";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
@@ -86,13 +86,16 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
       if (frame?.type === "send") {
         const text = data.reason === "expired" ? SEND_EXPIRED
           : data.reason === "empty" ? SEND_EMPTY
+          : data.reason === "unsupported" ? SEND_UNSUPPORTED
           : SEND_REFUSED;
         mgr.sendNotRun(sid, data.command_id, text);
       } else if (frame?.type === "abort") {
         // The turn wasn't stopped, and its view was cleared here: a fresh
         // attach shows it again if it still runs (a probe's session started
         // afresh already).
-        addNotice(sid, data.reason === "expired" ? STOP_EXPIRED : STOP_REFUSED);
+        addNotice(sid, data.reason === "expired" ? STOP_EXPIRED
+          : data.reason === "unsupported" ? STOP_UNSUPPORTED
+          : STOP_REFUSED);
         if (!probe) mgr.reattach(sid);
       } else if (frame && ANSWER_TYPES.has(frame.type) && data.reason !== "unknown_prompt") {
         // The prompt may still wait, its card closed here: a fresh attach
@@ -133,6 +136,19 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
     case "subscription_ended":
       mgr.subscriptionEnded(sid);
       return true;
+    case "error":
+      // A command another backend's session couldn't carry out: settled
+      // here, so it isn't written again, and a send's streaming view is let
+      // go. An answer's prompt may still wait, its card closed here: a fresh
+      // attach shows it again, as for a rejected answer. The error itself
+      // shows as any other (`onError`).
+      if (typeof data.command_id === "string") {
+        const frame = mgr.pending.settle(data.command_id);
+        mgr.confirmed(sid, data.command_id);
+        if (mgr.awaitedSends.get(sid) === data.command_id) mgr.awaitedSends.delete(sid);
+        if (frame && ANSWER_TYPES.has(frame.type)) mgr.reattach(sid);
+      }
+      return false;
     default:
       return false;
   }

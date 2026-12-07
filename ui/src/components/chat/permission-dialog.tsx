@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PermissionRequest } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
@@ -13,7 +13,11 @@ interface Props {
   paneIdx?: number;
   onAllow: (id: string, toolName: string) => void;
   onAllowAlways: (id: string, toolName: string) => void;
-  onDeny: (id: string, toolName: string) => void;
+  /** `message`: the reason the person typed, when the card asks for one. */
+  onDeny: (id: string, toolName: string, message?: string) => void;
+  /** Offer a field for a reason that goes with a denial. Off by default:
+   *  only another backend's session takes one. */
+  askDenyReason?: boolean;
 }
 
 /* ── Tool metadata ── */
@@ -64,7 +68,15 @@ export function PermissionDialog({
   onAllow,
   onAllowAlways,
   onDeny,
+  askDenyReason = false,
 }: Props) {
+  // The reason for a denial, when the card asks for one: in this card's
+  // state only, and gone with it. The keyboard handler reads the ref.
+  const [reason, setReason] = useState("");
+  const reasonRef = useRef("");
+  const deny = (id: string, toolName: string) => (
+    askDenyReason ? onDeny(id, toolName, reasonRef.current.trim() || undefined) : onDeny(id, toolName)
+  );
   const verb = request.tool_description ?? toolVerb(request.tool_name);
   const variant = cardVariant(request.tool_name);
   const meta = VARIANT_META[variant];
@@ -110,7 +122,7 @@ export function PermissionDialog({
       if (!paneOwnsInput(paneIdx, useAppStore.getState().focusedPaneIdx)) return;
       if (!isOnScreen(rootRef.current)) return;
       e.preventDefault();
-      if (shortcut === "deny") onDeny(request.id, request.tool_name);
+      if (shortcut === "deny") deny(request.id, request.tool_name);
       // A question, or a call the backend says can't be always-allowed:
       // Mod+Shift+Enter answers it once.
       else if (shortcut === "allowAlways" && offerAlways) onAllowAlways(request.id, request.tool_name);
@@ -118,7 +130,9 @@ export function PermissionDialog({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [request.id, request.tool_name, paneIdx, onAllow, onAllowAlways, onDeny, offerAlways]);
+    // `deny` reads the reason from its ref, so it needn't be a dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request.id, request.tool_name, paneIdx, onAllow, onAllowAlways, onDeny, offerAlways, askDenyReason]);
 
   return (
     <>
@@ -206,6 +220,25 @@ export function PermissionDialog({
               </div>
             )}
 
+            {/* The reason a denial carries, for a session that takes one. */}
+            {askDenyReason && !isQuestion && (
+              <input
+                value={reason}
+                onChange={(e) => { setReason(e.target.value); reasonRef.current = e.target.value; }}
+                maxLength={500}
+                placeholder="Reason if you deny (optional)"
+                aria-label="Reason if you deny"
+                style={{
+                  width: "100%", boxSizing: "border-box",
+                  height: 28, padding: "0 10px", marginBottom: 10,
+                  background: "#0e0e0e",
+                  border: "1px solid rgba(255,255,255,0.08)",
+                  borderRadius: 7, outline: "none",
+                  color: "#dcdcdc", fontSize: 12, fontFamily: "inherit",
+                }}
+              />
+            )}
+
             {/* Button row — compact, all on one line */}
             <div style={{
               display: "flex",
@@ -216,7 +249,7 @@ export function PermissionDialog({
               {/* Deny / Skip */}
               <button
                 className="perm-btn"
-                onClick={() => onDeny(request.id, request.tool_name)}
+                onClick={() => deny(request.id, request.tool_name)}
                 style={{
                   display: "inline-flex", alignItems: "center", gap: 6,
                   height: 26, padding: "0 10px",

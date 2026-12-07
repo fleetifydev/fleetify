@@ -8,6 +8,7 @@ import { FirstLaunchTour } from "@/components/onboarding/first-launch-tour";
 import { WindowsTitleBar } from "./windows-title-bar";
 import { KeychainWarningBanner } from "./keychain-warning-banner";
 import { UpdateBannerSlot } from "./update-ready-banner";
+import { SessionBackendsWatch } from "./session-backends-section";
 import { StudioSession } from "@/components/studio/StudioSession";
 import { StudioComposer } from "@/components/studio/StudioComposer";
 import { isStudioTool } from "@/lib/studio-tools";
@@ -463,6 +464,11 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
           banner itself, once, so it shows before sign-in too, and renders it
           here while this shell shows. */}
       <UpdateBannerSlot />
+
+      {/* The session backends' listing and the window title's approval
+          prefix: kept here, so collapsing the sidebar doesn't stop them.
+          Renders nothing. */}
+      <SessionBackendsWatch />
 
       <div style={{
         display: "flex",

@@ -883,14 +883,16 @@ export class WSManager {
    *  digest. `always` asks the backend to record the request's own
    *  always-allow key (the tool plus the command or path its card showed):
    *  the answer echoes the key its frame carried, and the backend records
-   *  it only when it is that prompt's own. */
+   *  it only when it is that prompt's own. A denial of another backend's
+   *  session's prompt may carry the person's `message`, for that backend. */
   async sendPermissionResponse(
     sessionId: string,
     id: string,
     approved: boolean,
     always: boolean,
+    message?: string,
   ) {
-    return sendPermissionResponse(this, sessionId, id, approved, always);
+    return sendPermissionResponse(this, sessionId, id, approved, always, message);
   }
 
   /** Answer Claude's AskUserQuestion card. `answers` is one entry per

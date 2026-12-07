@@ -1,14 +1,17 @@
 /**
- * Session backends: other places whose sessions this app lists and shows,
- * read-only (`GET /api/session-backends`; the backend's side is
- * crates/fleetify-backend/src/session_backends.rs).
+ * Session backends: other places whose sessions this app lists and shows
+ * (`GET /api/session-backends`; the backend's side is
+ * crates/fleetify-backend/src/session_backends.rs), and, where a session's
+ * capabilities allow it, writes to, answers, interrupts and stops, and where
+ * a backend offers it, starts.
  *
  * A backend's session has one opaque ID, `<backend id>~<session id>`, in the
  * routes and here; a local session's ID is a UUID and never holds a `~`.
- * Its content may be shown and never kept or sent anywhere.
- * `isDisplayOnlySession` is the one place that decides which sessions that
- * covers, and every renderer sink asks it: web storage, product analytics,
- * Fleet.
+ * Its content may be shown and never kept or sent anywhere, and what the
+ * person writes for it (a message, a title, a reason for a denial) goes to
+ * its backend and nowhere else. `isDisplayOnlySession` is the one place that
+ * decides which sessions that covers, and every renderer sink asks it: web
+ * storage, product analytics, Fleet.
  *
  * The listing is fetched while the backend has session backends
  * (`useSessionBackendsFeature`) and the window is visible, every 15 seconds,
@@ -206,6 +209,216 @@ export function useSessionBackendsPolling(enabled: boolean): void {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [enabled]);
+}
+
+/** A runtime state in which a session waits on the person's answer. */
+export function isAwaitingAnswer(state: string): boolean {
+  return state === "waiting_approval" || state === "parked";
+}
+
+/** A runtime state in which a session works, or waits on an answer. */
+export function isLiveState(state: string): boolean {
+  return state === "running" || state === "preparing" || state === "queued" || isAwaitingAnswer(state);
+}
+
+/** Puts `session`, which its backend just answered, in the listing at once,
+ *  ahead of the next poll; that poll's answer replaces it as usual. */
+function putListed(session: BackendSession): void {
+  const backend = backendIdOf(session.id);
+  useSessionBackendsStore.setState((s) => ({
+    backends: s.backends.map((b) => b.id !== backend ? b : {
+      ...b,
+      sessions: [session, ...b.sessions.filter((x) => x.id !== session.id)],
+    }),
+  }));
+}
+
+/* ── Starting a session ── */
+
+/** One choice of a new session: the ID a start names, the name shown. */
+export interface Choice {
+  id: string;
+  label: string;
+}
+
+export interface AgentChoice extends Choice {
+  modes: Choice[];
+}
+
+/** What a new session on a backend can be started with. */
+export interface BackendChoices {
+  repositories: Choice[];
+  agents: AgentChoice[];
+  /** How many sessions the backend runs at once, runs, and holds waiting. */
+  capacity: { slots: number; running: number; queued: number } | null;
+}
+
+function parseChoice(raw: unknown): Choice | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id);
+  return id ? { id, label: str(r.label) || id } : null;
+}
+
+function parseChoices(raw: unknown): Choice[] {
+  return Array.isArray(raw) ? raw.flatMap((c) => parseChoice(c) ?? []) : [];
+}
+
+function count(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+}
+
+/** A backend's choices, read leniently: what doesn't fit is left out. */
+export function parseBackendChoices(raw: unknown): BackendChoices {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const agents = Array.isArray(r.agents)
+    ? r.agents.flatMap((a): AgentChoice[] => {
+      const choice = parseChoice(a);
+      if (!choice) return [];
+      return [{ ...choice, modes: parseChoices((a as Record<string, unknown>).modes) }];
+    })
+    : [];
+  const c = r.capacity && typeof r.capacity === "object" ? r.capacity as Record<string, unknown> : null;
+  return {
+    repositories: parseChoices(r.repositories),
+    agents,
+    capacity: c ? { slots: count(c.slots), running: count(c.running), queued: count(c.queued) } : null,
+  };
+}
+
+/** The choices a new session on `backendId` offers. */
+export async function fetchBackendChoices(backendId: string): Promise<BackendChoices> {
+  const res = await apiFetch(`/api/session-backends/${encodeURIComponent(backendId)}/choices`);
+  if (!res.ok) throw new Error("Couldn't load the choices");
+  return parseBackendChoices(await res.json());
+}
+
+/** The longest title a new session takes, in characters, as the backend's
+ *  start route allows (`MAX_TITLE_CHARS`). */
+export const MAX_TITLE_LENGTH = 200;
+
+/** A new session to start, as the person picked it. */
+export interface StartChoices {
+  repository: string;
+  agent: string;
+  mode: string;
+  title?: string;
+}
+
+/** How many times a write that got no answer is sent, in all. */
+const WRITE_TRIES = 3;
+
+/** `send` until the backend answers, at most `WRITE_TRIES` times, a second
+ *  apart and then two: a network failure gets no answer, and neither does a
+ *  gateway's 502, 503 or 504, after which the write may or may not have
+ *  landed. The caller sends the same ID each time, so the backend carries
+ *  the write out once. */
+async function untilAnswered(send: () => Promise<Response>): Promise<Response> {
+  for (let tries = 1; ; tries++) {
+    try {
+      const res = await send();
+      if (![502, 503, 504].includes(res.status) || tries >= WRITE_TRIES) return res;
+    } catch (err) {
+      if (tries >= WRITE_TRIES) throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000 * tries));
+  }
+}
+
+/** The plain text a failed write answered with, when the backend gave a
+ *  reason the person may read (422), else `fallback`. */
+async function reasonOf(res: Response, fallback: string): Promise<string> {
+  if (res.status !== 422) return fallback;
+  const text = (await res.text().catch(() => "")).trim();
+  return text && text.length <= 200 ? text : fallback;
+}
+
+const START_FAILED = "Couldn't start the session. Try again.";
+
+/** A start whose outcome isn't known: it got no answer, or one that doesn't
+ *  say it started nothing, so the session may have started. Sent again with
+ *  the same session ID and choices, it starts one session at most. */
+export class StartUncertain extends Error {}
+
+/** Starts a session on `backendId` with the picked choices, under
+ *  `sessionId`, and answers it as the listing carries it, already in the
+ *  listing. The ID is made once per start: the retries here send the same,
+ *  and so must a "Try again" after a `StartUncertain`, with the same
+ *  choices, so the session starts once however often it is sent. Only a
+ *  refusal (4xx) says nothing started; any other failure is a
+ *  `StartUncertain`. The title goes to the backend and nowhere else. */
+export async function startBackendSession(
+  backendId: string,
+  picked: StartChoices,
+  sessionId: string = crypto.randomUUID(),
+): Promise<BackendSession> {
+  const body = JSON.stringify({
+    session_id: sessionId,
+    repository: picked.repository,
+    agent: picked.agent,
+    mode: picked.mode,
+    ...(picked.title?.trim() ? { title: picked.title.trim() } : {}),
+  });
+  let res: Response;
+  try {
+    res = await untilAnswered(() => apiFetch(
+      `/api/session-backends/${encodeURIComponent(backendId)}/sessions`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body },
+    ));
+  } catch {
+    throw new StartUncertain(START_FAILED);
+  }
+  if (!res.ok) {
+    const reason = await reasonOf(res, START_FAILED);
+    throw res.status >= 400 && res.status < 500 ? new Error(reason) : new StartUncertain(reason);
+  }
+  const session = parseSession(await res.json().catch(() => null));
+  if (!session || backendIdOf(session.id) !== backendId) throw new StartUncertain(START_FAILED);
+  putListed(session);
+  void loadSessionBackends();
+  return session;
+}
+
+/** Stops the backend session `id` through its backend. The stop's ID is made
+ *  here, once, and a retry sends the same. */
+export async function stopBackendSession(id: string): Promise<void> {
+  const commandId = crypto.randomUUID();
+  const res = await untilAnswered(() => apiFetch(
+    `/api/sessions/${id}/stop?command_id=${commandId}`,
+    { method: "POST" },
+  ));
+  if (!res.ok) throw new Error(await reasonOf(res, "Couldn't stop the session. Try again."));
+  void loadSessionBackends();
+}
+
+/* ── A session's stream ── */
+
+interface BackendLinkState {
+  /** The backend sessions whose stream ended or dropped, and whose log
+   *  hasn't flowed again since. Noted whether or not the session runs; its
+   *  view says so only while it does, so one that starts running while its
+   *  stream is still down says so too. */
+  lost: Record<string, true>;
+}
+
+/** Which backend sessions lost their stream. In memory only. */
+export const useBackendLinkStore = create<BackendLinkState>(() => ({ lost: {} }));
+
+/** The stream of the backend session `id` ended or dropped. */
+export function noteLinkLost(id: string): void {
+  if (!isDisplayOnlySession(id) || useBackendLinkStore.getState().lost[id]) return;
+  useBackendLinkStore.setState((s) => ({ lost: { ...s.lost, [id]: true } }));
+}
+
+/** The log of the backend session `id` flows again: a frame of it came in,
+ *  or the `init` or `resync` a subscription starts with. */
+export function noteLinkLive(id: string): void {
+  if (!useBackendLinkStore.getState().lost[id]) return;
+  useBackendLinkStore.setState((s) => {
+    const { [id]: _back, ...lost } = s.lost;
+    void _back;
+    return { lost };
+  });
 }
 
 /** The listed session with this ID, if a backend lists it. */
