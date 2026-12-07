@@ -304,7 +304,13 @@ async fn disallowed_alg_is_rejected() {
     // two RSA algorithms outside the allowlist, signed with the real key.
     let mut tokens: Vec<(&str, Algorithm, EncodingKey)> = keys()
         .iter()
-        .map(|k| (k.kid, Algorithm::HS256, EncodingKey::from_secret(&k.public)))
+        .map(|k| {
+            (
+                k.kid,
+                Algorithm::HS256,
+                EncodingKey::from_secret(&k.public).unwrap(),
+            )
+        })
         .collect();
     tokens.push(("rsa", Algorithm::RS512, key("rsa").enc.clone()));
     tokens.push(("rsa", Algorithm::PS256, key("rsa").enc.clone()));
