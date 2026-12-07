@@ -188,10 +188,18 @@ export async function reloadTranscript(mgr: WSManager, sid: string, inFlightRows
   const keep = bubble !== undefined && sending !== undefined && !onPage.has(sending)
     ? bubble
     : undefined;
+  // What the reload keeps of the shown transcript (older pages, renderer-only
+  // notices) isn't appended again after it.
+  const retained = keepRendererOnly(shown, keepOlderPages(shown, page));
+  const inRetained = new Set(retained.map((m) => m.id));
   const since = shown.filter(
-    (m) => (!before.has(m.id) || m.id === keep) && !onPage.has(m.id) && !isRendererOnlyMessage(m),
+    (m) =>
+      (!before.has(m.id) || m.id === keep) &&
+      !onPage.has(m.id) &&
+      !inRetained.has(m.id) &&
+      !isRendererOnlyMessage(m),
   );
-  chat.setMessages(sid, [...keepRendererOnly(shown, keepOlderPages(shown, page)), ...since]);
+  chat.setMessages(sid, [...retained, ...since]);
 }
 
 /** `WSManager.endStreamingViews`. */
