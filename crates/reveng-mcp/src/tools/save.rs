@@ -95,7 +95,10 @@ pub(crate) fn write_asset(
     if let Some(why) = bad_asset_name(filename) {
         return Err(why.into());
     }
+    // Without the `\\?\` prefix Windows' canonicalize adds: the path goes
+    // back to the agent, and tools it hands that path to may not take it.
     let project = std::fs::canonicalize(project)
+        .map(|p| fleetify_core::strip_verbatim_prefix(&p))
         .map_err(|e| format!("project folder {}: {e}", project.display()))?;
     if !project.is_dir() {
         return Err(format!("project {} is not a folder", project.display()));
