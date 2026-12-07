@@ -211,7 +211,8 @@ export function TaskCardsWorkspace({ sessionId }: { sessionId: string | null }) 
   const clear = useCallback(() => {
     if (!sessionId) return;
     clearFinished(sessionId);
-    dismiss(sessionId, finished.map(i => i.key));
+    // a background command's task goes, and with it the card its tool call would bring back as "ended"
+    dismiss(sessionId, finished.flatMap(i => (i.kind === "command" && i.task?.toolUseId ? [i.key, `c:${i.task.toolUseId}`] : [i.key])));
   }, [sessionId, clearFinished, dismiss, finished]);
 
   const openAgent = (taskId: string) => {
