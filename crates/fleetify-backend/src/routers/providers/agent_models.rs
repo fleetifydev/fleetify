@@ -193,7 +193,15 @@ async fn probe_agent(id: &'static str, cwd: &str) -> CachedModels {
     let probe = tokio::spawn(async move {
         let _probing = probing;
         let started = Instant::now();
+        // The keys the agent starts with: a refusal of those doesn't count
+        // once the shell has pushed others meanwhile (the boot probes start
+        // before it pushes the keychain keys).
+        let since = std::time::SystemTime::now();
+        let keys = cli_auth::keys_fingerprint(id);
         let (models, current) = discover_agent_models(id, &cwd).await;
+        if let Some(keys) = keys {
+            cli_auth::drop_refusal_if_keys_changed(id, since, keys);
+        }
         record_probe(id, models, current, started.elapsed()).await
     });
     match probe.await {

@@ -63,6 +63,29 @@ pub fn note_signed_in(agent_id: &str) {
     with_refusals(|r| r.remove(agent_id));
 }
 
+/// A fingerprint of the Fleetify keys `agent_id` reads now (see
+/// [`fleetify_keys_fingerprint`]); `None` for an id that isn't an agent.
+pub fn keys_fingerprint(agent_id: &str) -> Option<u64> {
+    crate::providers::find_agent(agent_id).map(fleetify_keys_fingerprint)
+}
+
+/// Forget a refusal noted at or after `since` when the agent's Fleetify keys
+/// are no longer `keys`, the ones it was started with. A model probe that
+/// started before the shell pushed the keys (at boot), or before they
+/// changed, was refused for credentials the agent no longer has; noted with
+/// the new keys' fingerprint, that refusal would read as signed out until
+/// the agent worked again.
+pub fn drop_refusal_if_keys_changed(agent_id: &str, since: SystemTime, keys: u64) {
+    if keys_fingerprint(agent_id).is_none_or(|now| now == keys) {
+        return;
+    }
+    with_refusals(|r| {
+        if r.get(agent_id).is_some_and(|refusal| refusal.at >= since) {
+            r.remove(agent_id);
+        }
+    });
+}
+
 /// Has the agent refused to work since its credentials last changed?
 pub fn sign_in_rejected(spec: &ProviderSpec, ctx: &AuthCtx) -> bool {
     let Some(refusal) = with_refusals(|r| r.get(spec.id).copied()) else {

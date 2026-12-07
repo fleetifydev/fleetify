@@ -41,7 +41,8 @@ pub use install::{
 };
 pub use login::{hermes_key_argv, login_spec, LoginKind, LoginSpec, HERMES_KEY_PROVIDERS};
 pub use refusals::{
-    apply_sign_in_verdicts, note_sign_in_rejected, note_signed_in, sign_in_rejected,
+    apply_sign_in_verdicts, drop_refusal_if_keys_changed, keys_fingerprint, note_sign_in_rejected,
+    note_signed_in, sign_in_rejected,
 };
 pub use status_probe::{parse_status_output, status_probe_for, StatusProbe};
 
