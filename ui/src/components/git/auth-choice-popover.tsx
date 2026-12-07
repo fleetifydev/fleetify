@@ -20,7 +20,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
-import { Github, Terminal, Loader2, ExternalLink, X } from "lucide-react";
+import { Terminal, Loader2, ExternalLink, X } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 import { openExternalUrl } from "@/lib/links";
 
 export type AuthChoiceMethod = "oauth" | "cli";
