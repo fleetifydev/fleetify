@@ -46,7 +46,7 @@ regex = "1"
 # Only `open_external` may call it (clippy.toml).
 open = { version = "5", features = ["shellexecute-on-windows"] }
 url = "2"
-rand = "0.8"
+rand = "0.10"
 parking_lot = "0.12"
 # Used by the Gemini bridge to resolve the `gemini` binary explicitly on
 # Windows (where PATH resolution for .cmd wrappers via Command differs).
@@ -123,7 +123,7 @@ rsa = { version = "0.9", features = ["pem"] }
 # ES256 and EdDSA test keys for tests/auth_jwt.rs: the ring that jsonwebtoken
 # already signs and verifies with.
 ring = "0.17.14"
-rand = "0.8"
+rand = "0.10"
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
