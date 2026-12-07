@@ -53,66 +53,33 @@ export function OpenInMenu({ projectPath }: { projectPath?: string | null }) {
   return (
     <div ref={wrapRef} style={{ position: "relative" }}>
       <button
+        type="button"
         onClick={() => setOpen((v) => !v)}
         onMouseDown={(e) => e.preventDefault()}
         title="Open the project in an editor"
-        style={{
-          display: "inline-flex", alignItems: "center", gap: 5,
-          height: 22, padding: "0 8px", borderRadius: 5,
-          background: open ? "rgba(var(--fg-rgb),0.06)" : "transparent",
-          border: "none", outline: "none", cursor: "pointer",
-          color: open ? "var(--c-med)" : "var(--c-low)",
-          fontSize: 12, fontWeight: 500, fontFamily: "var(--font-sans)",
-          transition: "color 0.12s, background 0.12s",
-        }}
-        onMouseEnter={(e) => { if (!open) { e.currentTarget.style.background = "rgba(var(--fg-rgb),0.06)"; e.currentTarget.style.color = "var(--c-med)"; } }}
-        onMouseLeave={(e) => { if (!open) { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--c-low)"; } }}
+        className={`chat-head-btn chat-head-btn--text${open ? " is-on" : ""}`}
       >
-        <SquareCode size={13} strokeWidth={1.9} />
+        <SquareCode size={15} strokeWidth={1.75} />
         <span>{faceLabel}</span>
-        <ChevronDown size={11} strokeWidth={2} style={{ color: "var(--c-ghost)" }} />
+        <ChevronDown size={12} strokeWidth={2} className="chat-head-btn__chev" />
       </button>
       {open && (
-        <div style={{
-          position: "absolute", top: "calc(100% + 6px)", right: 0,
-          minWidth: 190,
-          background: "var(--popover, #161616)",
-          border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
-          borderRadius: 7, padding: 3,
-          boxShadow: "0 8px 28px rgba(0,0,0,0.42)", zIndex: 60,
-          fontFamily: "var(--font-sans)",
-        }}>
+        <div role="menu" className="ctx-menu open-in-menu">
           {detecting ? (
-            <div style={{ ...menuItemStyle, color: "var(--c-ghost)", cursor: "default" }} aria-disabled>
-              Detecting editors…
-            </div>
+            <div className="ctx-note" aria-disabled>Detecting editors…</div>
           ) : editors.length > 0 ? editors.map((ed) => (
-            <button
-              key={ed.id}
-              onClick={() => launch(ed.id)}
-              onMouseDown={(e) => e.preventDefault()}
-              style={menuItemStyle}
-              onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.06)"; }}
-              onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
-            >{ed.label}</button>
+            <button key={ed.id} type="button" className="ctx-row"
+              onClick={() => launch(ed.id)} onMouseDown={(e) => e.preventDefault()}>
+              <span className="ctx-row__label">{ed.label}</span>
+            </button>
           )) : (
-            <button
-              onClick={openFolder}
-              onMouseDown={(e) => e.preventDefault()}
-              style={menuItemStyle}
-              onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.06)"; }}
-              onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
-            >Open folder</button>
+            <button type="button" className="ctx-row"
+              onClick={openFolder} onMouseDown={(e) => e.preventDefault()}>
+              <span className="ctx-row__label">Open folder</span>
+            </button>
           )}
         </div>
       )}
     </div>
   );
 }
-
-const menuItemStyle: React.CSSProperties = {
-  display: "block", width: "100%", textAlign: "left",
-  padding: "5px 9px", borderRadius: 4,
-  background: "transparent", border: "none", outline: "none",
-  color: "var(--c-med)", fontSize: 12.5, fontFamily: "inherit", cursor: "pointer",
-};

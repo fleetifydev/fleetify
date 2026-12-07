@@ -81,6 +81,10 @@ function applyMode(mode: ThemeMode): Pick<ThemeState, "mode" | "theme" | "colorT
     /* private mode / quota — the DOM still updates below */
   }
   applyColorTheme(colorTheme);
+  // The window's own look follows (the macOS sidebar material does too);
+  // "system" hands it back to the system, so prefers-color-scheme stays the
+  // system's for resolveTheme.
+  void window.electronAPI?.setWindowAppearance?.(mode)?.catch(() => { /* an older shell: the window keeps the system's look */ });
   return { mode, theme, colorTheme };
 }
 

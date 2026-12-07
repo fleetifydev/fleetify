@@ -1,14 +1,14 @@
 /**
  * The Memories pane: the active session's memory notes; list, add, remove.
  */
-import { useState, useEffect, useRef, useCallback, useContext } from "react";
-import { RefreshCw, X, Trash2, Layers, Plus } from "lucide-react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { RefreshCw, Trash2, Layers, Plus, X } from "lucide-react";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
+import { formatAgo } from "@/lib/format";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
-import { PaneCloseContext } from "@/components/workspace/pane-close-context";
-import { MONO, SANS } from "@/components/workspace/typography";
 import { fetchSessionMemory, createSessionMemory, deleteSessionMemory, type SessionMemoryItem } from "@/lib/api";
-import { TermActionBtn } from "./terminal-view";
+import { Spinner } from "@/components/ui/spinner";
+import { PaneHeader, PaneBtn, PaneToolbar, PaneEmpty, PaneSearch } from "./pane-kit";
 
 /* ══════════════════════════════════════════════════════════
    PlanView — agent's running plan / scratch buffer.
@@ -31,12 +31,11 @@ import { TermActionBtn } from "./terminal-view";
    the same project (the `from_other_session` flag is honoured so
    the user can tell which entries crossed over).
 
-   Operations: list, add (title + content), delete. Edit lands in a
-   follow-up — the API supports PATCH already, but inline editing
+   Operations: list, filter, add (title + content), delete. Edit lands
+   in a follow-up — the API supports PATCH already, but inline editing
    needs a couple of dialogs we don't ship in this turn.
    ══════════════════════════════════════════════════════════ */
 export function MemoriesView() {
-  const requestClose = useContext(PaneCloseContext);
   const sessionId = usePaneSessionId();
 
   const [items, setItems] = useState<SessionMemoryItem[] | null>(null);
@@ -45,6 +44,7 @@ export function MemoriesView() {
   const [composing, setComposing] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
   const [draftBody, setDraftBody]   = useState("");
+  const [query, setQuery] = useState("");
 
   const reqIdRef = useRef(0);
   const refresh = useCallback(() => {
@@ -80,136 +80,89 @@ export function MemoriesView() {
     catch { /* best-effort — refresh will resync */ refresh(); }
   };
 
-  return (
-    <div style={{
-      display: "flex", flexDirection: "column",
-      height: "100%", minHeight: 0,
-      background: "var(--sidebar)",
-    }}>
-      <div style={{
-        height: 44, flexShrink: 0,
-        display: "flex", alignItems: "center",
-        padding: "0 8px 2px 8px",
-        gap: 4,
-      }}>
-        <span data-pane-handle="true" style={{ flex: 1, fontSize: 12.5, fontWeight: 600, color: "#e6e6e6", letterSpacing: 0.1, cursor: "grab" }}>Memories</span>
-        {items && items.length > 0 && (
-          <span style={{ fontSize: 11, color: "#9a9a9a", marginRight: 6 }}>
-            {items.length}
-          </span>
-        )}
-        <TermActionBtn title={composing ? "Cancel" : "New memory"} onClick={() => setComposing(c => !c)}>
-          {composing ? <X size={13} /> : <Plus size={13} />}
-        </TermActionBtn>
-        <TermActionBtn title="Refresh" onClick={refresh} disabled={loading}>
-          <RefreshCw size={13} />
-        </TermActionBtn>
-        <TermActionBtn title="Close memories pane" onClick={() => requestClose?.("memories")}>
-          <X size={13} />
-        </TermActionBtn>
-      </div>
+  const cancelCompose = () => { setComposing(false); setDraftTitle(""); setDraftBody(""); };
 
-      {/* Compose strip — appears when user clicks +. Two short
-          inputs (title + content). Submit on ⌘↵ or the explicit
-          button. */}
-      {composing && (
-        <div style={{
-          flexShrink: 0,
-          margin: "0 10px 8px",
-          padding: 8,
-          background: "var(--c-srf)",
-          border: "1px solid var(--c-brd)",
-          borderRadius: 8,
-          display: "flex", flexDirection: "column", gap: 6,
-        }}>
+  const total = items?.length ?? 0;
+  const q = query.trim().toLowerCase();
+  const shown = useMemo(
+    () => !q ? (items ?? []) : (items ?? []).filter(m =>
+      m.title.toLowerCase().includes(q) || m.content.toLowerCase().includes(q)),
+    [items, q],
+  );
+  const note = total === 0 ? "" : q ? `${shown.length} of ${total}` : String(total);
+  const canSave = !!draftTitle.trim() && !!draftBody.trim();
+
+  return (
+    <div className="pk-tm-pane">
+      <PaneHeader title="Memories" note={note} view="memories">
+        {sessionId && (
+          <PaneBtn title={composing ? "Cancel" : "New memory"} active={composing} onClick={() => composing ? cancelCompose() : setComposing(true)}>
+            {composing ? <X size={14} /> : <Plus size={14} />}
+          </PaneBtn>
+        )}
+        <PaneBtn title="Refresh" onClick={refresh} disabled={loading}>
+          <RefreshCw size={13} />
+        </PaneBtn>
+      </PaneHeader>
+
+      {/* The filter, once there is something to filter. */}
+      {sessionId && total > 0 && (
+        <PaneToolbar>
+          <PaneSearch value={query} onChange={setQuery} placeholder="Filter memories" />
+        </PaneToolbar>
+      )}
+
+      {/* Compose — appears when the user clicks +. A title and the
+          note itself, the details panel's rules field look. Save on
+          ⌘↵ or the explicit button; Esc cancels. */}
+      {composing && sessionId && (
+        <div className="pk-tm-compose" onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); cancelCompose(); } }}>
           <input
             value={draftTitle}
             onChange={e => setDraftTitle(e.target.value)}
             placeholder="Title"
             autoFocus
-            style={{
-              padding: "5px 9px",
-              background: "var(--c-srf2)",
-              border: "1px solid var(--c-brd)",
-              borderRadius: 5,
-              color: "#e6e6e6", fontSize: 12, fontFamily: SANS, fontWeight: 500,
-              outline: "none",
-            }}
+            spellCheck={false}
           />
           <textarea
             value={draftBody}
             onChange={e => setDraftBody(e.target.value)}
             onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submit(); }}
-            placeholder={`Content (${formatShortcut(["Mod", "Enter"])} to save)`}
+            placeholder={`What should be remembered (${formatShortcut(["Mod", "Enter"])} to save)`}
             rows={3}
-            style={{
-              padding: "6px 9px",
-              background: "var(--c-srf2)",
-              border: "1px solid var(--c-brd)",
-              borderRadius: 5,
-              color: "#dcdcdc", fontSize: 12, fontFamily: MONO, lineHeight: 1.5,
-              outline: "none", resize: "vertical",
-            }}
           />
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-            <button
-              onClick={() => { setComposing(false); setDraftTitle(""); setDraftBody(""); }}
-              style={{
-                padding: "4px 10px", fontSize: 11, fontFamily: SANS,
-                background: "transparent", border: "1px solid var(--c-brd)",
-                borderRadius: 4, color: "#bdbdbd", cursor: "pointer", outline: "none",
-              }}
-            >Cancel</button>
-            <button
-              onClick={submit}
-              disabled={!draftTitle.trim() || !draftBody.trim()}
-              style={{
-                padding: "4px 12px", fontSize: 11, fontFamily: SANS, fontWeight: 600,
-                background: draftTitle.trim() && draftBody.trim()
-                  ? "var(--c-fg)"
-                  : "var(--c-srf2)",
-                border: "1px solid " + (draftTitle.trim() && draftBody.trim()
-                  ? "var(--c-fg)"
-                  : "var(--c-brd)"),
-                borderRadius: 4,
-                color: draftTitle.trim() && draftBody.trim()
-                  ? "var(--card)"
-                  : "var(--c-dim)",
-                cursor: draftTitle.trim() && draftBody.trim() ? "pointer" : "default",
-                outline: "none",
-              }}
-            >Save</button>
+          <div className="pk-tm-compose__bar">
+            <button type="button" className="sd-btn" onClick={cancelCompose}>Cancel</button>
+            <button type="button" className="sd-btn is-primary" onClick={submit} disabled={!canSave}>Save</button>
           </div>
         </div>
       )}
 
       {/* Body */}
-      <div className="scroll-subtle" style={{
-        flex: 1, minHeight: 0, overflowY: "auto",
-        padding: "0 10px 10px",
-      }}>
+      <div className="pk-tm-body scroll-subtle">
         {!sessionId ? (
-          <div style={{ padding: "60px 20px", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-            <Layers size={20} color="#5a5a5a" />
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#c8c8c8", fontFamily: SANS }}>No session</span>
-            <span style={{ fontSize: 11.5, color: "#7a7a7a", fontFamily: SANS, textAlign: "center" }}>
-              Memories live per-session. Open a session to view its memory.
-            </span>
-          </div>
+          <PaneEmpty
+            icon={<Layers size={18} />}
+            title="No session"
+            text="Memories live per session. Open a session to see its memory."
+          />
         ) : loading && !items ? (
-          <div style={{ padding: 20, fontSize: 12, color: "#7a7a7a", textAlign: "center", fontFamily: SANS }}>Loading…</div>
+          <div className="pk-tm-note"><Spinner size={12} /> Loading…</div>
         ) : err ? (
-          <div style={{ padding: 20, fontSize: 11.5, color: "#ff8888", fontFamily: MONO }}>{err}</div>
+          <div className="pk-tm-note pk-tm-err">{err}</div>
         ) : items && items.length === 0 ? (
-          <div style={{ padding: "60px 20px", display: "flex", flexDirection: "column", alignItems: "center", gap: 8, textAlign: "center" }}>
-            <Layers size={20} color="#5a5a5a" />
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#c8c8c8", fontFamily: SANS }}>No memories yet</span>
-            <span style={{ fontSize: 11.5, color: "#7a7a7a", fontFamily: SANS, maxWidth: 280, lineHeight: 1.5 }}>
-              Memories are persistent notes the agent (or you) save during a session — visible across sessions on the same project.
-            </span>
-          </div>
+          <PaneEmpty
+            icon={<Layers size={18} />}
+            title="No memories yet"
+            text="Memories are lasting notes the agent (or you) save during a session, visible across sessions on the same project."
+            action={!composing && <button type="button" className="sd-btn" onClick={() => setComposing(true)}>New memory</button>}
+          />
+        ) : q && shown.length === 0 ? (
+          <div className="pk-tm-note">No memories match “{query.trim()}”</div>
         ) : (
-          (items ?? []).map(m => <MemoryCard key={m.id} item={m} onRemove={() => remove(m.id)} />)
+          <div className="pk-tm-list">
+            {shown.map(m => <MemoryCard key={m.id} item={m} onRemove={() => remove(m.id)} />)}
+          </div>
         )}
       </div>
     </div>
@@ -217,63 +170,22 @@ export function MemoriesView() {
 }
 
 function MemoryCard({ item, onRemove }: { item: SessionMemoryItem; onRemove: () => void }) {
-  const [hovered, setHovered] = useState(false);
   return (
-    <div
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      style={{
-        marginTop: 6,
-        padding: "8px 10px",
-        background: "rgba(255,255,255,0.025)",
-        border: "1px solid var(--c-brd)",
-        borderRadius: 7,
-        display: "flex", flexDirection: "column", gap: 4,
-        position: "relative",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span style={{
-          fontSize: 12, fontWeight: 600, color: "#e6e6e6",
-          flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>{item.title}</span>
+    <div className="pk-tm-mem">
+      <div className="pk-tm-mem__l1">
+        <span className="pk-tm-mem__title" title={item.title}>{item.title}</span>
         {item.from_other_session && (
           <span
+            className="pk-pill"
             title="Saved during a previous session on this project — Fleet pools memories across sessions per project."
-            style={{
-              fontSize: 9.5, color: "var(--c-dim)", fontFamily: MONO,
-              padding: "1px 5px", borderRadius: 3,
-              background: "var(--c-srf2)",
-              border: "1px solid var(--c-brd)",
-            }}
           >shared</span>
         )}
-        {hovered && (
-          <button
-            onClick={onRemove}
-            title="Delete"
-            style={{
-              width: 18, height: 18, borderRadius: 4,
-              display: "inline-flex", alignItems: "center", justifyContent: "center",
-              background: "none", border: "none", outline: "none",
-              color: "#7a7a7a", cursor: "pointer",
-            }}
-            onMouseEnter={e => { e.currentTarget.style.color = "#ff8888"; }}
-            onMouseLeave={e => { e.currentTarget.style.color = "#7a7a7a"; }}
-          >
-            <Trash2 size={11} />
-          </button>
-        )}
+        <button type="button" className="pk-tm-mem__del" onClick={onRemove} title="Delete" aria-label="Delete">
+          <Trash2 size={13} />
+        </button>
       </div>
-      <span style={{
-        fontSize: 11.5, fontFamily: MONO, color: "#bdbdbd",
-        whiteSpace: "pre-wrap", wordBreak: "break-word",
-        lineHeight: 1.5,
-      }}>{item.content}</span>
-      <span style={{
-        fontSize: 10, color: "#6a6a6a", fontFamily: MONO,
-        marginTop: 2,
-      }}>{item.kind} · {new Date(item.created_at).toLocaleString()}</span>
+      <span className="pk-tm-mem__text">{item.content}</span>
+      <span className="pk-tm-mem__meta">{item.kind} · <span title={new Date(item.created_at).toLocaleString()}>{formatAgo(Date.now() - new Date(item.created_at).getTime(), { suffix: true })}</span></span>
     </div>
   );
 }

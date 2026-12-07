@@ -153,6 +153,13 @@ pub enum BridgeEvent {
         used: u64,
         window: u64,
     },
+    /// A background task of the agent's, already in its wire shape: a sub-agent, a command it left
+    /// running (`run_in_background`) or a workflow, as `subagent_start` {task_id, tool_use_id,
+    /// description, task_type, kind}, `subagent_progress` and `subagent_end` {status, summary,
+    /// usage}. `kind` is the agent's own word for it (Claude Code: `local_bash`, `local_agent`, …).
+    Task {
+        frame: Value,
+    },
     Usage {
         /// the agent (`"claude"`, `"codex"`)
         provider: String,
@@ -244,6 +251,7 @@ impl BridgeEvent {
                 }
                 v
             }
+            BridgeEvent::Task { frame } => frame.clone(),
             BridgeEvent::Live { kind, detail } => {
                 json!({"type": "live", "kind": kind, "detail": detail})
             }

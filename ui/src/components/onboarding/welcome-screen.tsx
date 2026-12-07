@@ -138,7 +138,13 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
     const parts = [lockupRef.current, titleRef.current, lineRef.current, ctaRef.current, footRef.current].filter(
       (el): el is NonNullable<typeof el> => el !== null && typeof el.animate === "function",
     );
-    if (parts.length === 0 || prefersReducedMotion()) { onLeftRef.current?.(); return; }
+    // Behind another window (the browser the sign-in ran in), the system
+    // holds animations and frames back, so nothing is waited on there: the
+    // next screen takes over at once, as nobody sees the change anyway.
+    if (parts.length === 0 || prefersReducedMotion() || document.visibilityState === "hidden") {
+      onLeftRef.current?.();
+      return;
+    }
     const anims = parts.map((el) => el.animate(
       [{ opacity: 1, filter: "blur(0px)", transform: "none" }, { opacity: 0, filter: "blur(6px)", transform: "scale(0.98)" }],
       { duration: 300, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
@@ -146,8 +152,10 @@ export function WelcomeScreen({ onAuth, intro = false, leaving = false, onLeft }
     let done = false;
     const finish = () => { if (!done) { done = true; onLeftRef.current?.(); } };
     void anims[0]!.finished.then(finish, finish);
+    // and never wait on the animation alone: a timer hands over regardless
+    const backstop = setTimeout(finish, 380);
     // the exit holds the parts gone (`fill: "forwards"`) until it is cancelled
-    return () => { done = true; for (const a of anims) a.cancel(); };
+    return () => { done = true; clearTimeout(backstop); for (const a of anims) a.cancel(); };
   }, [leaving]);
 
   const handleSignIn = async () => {

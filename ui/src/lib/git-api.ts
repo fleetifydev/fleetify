@@ -85,6 +85,10 @@ export type PRStatus = {
   headRefName: string;
   checks: { passing: number; failing: number; pending: number; total: number; runs?: CheckRun[] };
   commentsCount: number;
+  /** The PR's title on GitHub and its size; absent from an older shell. */
+  title?: string;
+  additions?: number | null;
+  deletions?: number | null;
 };
 type PRStatusResult  = { ok: true; pr: PRStatus | null } | { ok: false; code?: string; error: string };
 type CreatePRResult =

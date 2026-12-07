@@ -12,6 +12,7 @@
 
 use std::path::Path;
 
+use fleetify_backend::services::routing::orchestrator::RegisteredRouting;
 use fleetify_backend::services::routing::setup::{ResolvedRouterCredential, RoutingSetup};
 
 use crate::shell::config;
@@ -224,6 +225,46 @@ pub async fn test_on_backend(id: &str) -> Result<(), String> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("the router refused the key")
             .to_string())
+    }
+}
+
+/// The decision routers and proxy gateways the running backend has
+/// registered (`GET /api/internal/routing/registered`), for Settings →
+/// Routers. `None` when the app's backend hasn't reported its bind, or
+/// doesn't answer: the caller then lists its own catalog.
+pub async fn registered_on_backend() -> Option<RegisteredRouting> {
+    let port = crate::shell::backend_ready::bound_port()?;
+    let secret = fleetify_backend::services::internal_auth::shell_secret();
+    let url = crate::shell::backend_ready::backend_url(port, "/api/internal/routing/registered");
+    let client = fleetify_core::loopback::http_client_builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let result = async {
+        let resp = client
+            .get(&url)
+            .header("X-Fleet-Internal", secret)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("the backend answered {}", resp.status()));
+        }
+        resp.json::<RegisteredRouting>()
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    match result {
+        Ok(registered) => Some(registered),
+        Err(e) => {
+            tracing::warn!(
+                target: "fleet-shell",
+                error = %e,
+                "routing: couldn't read the registered routers; listing the catalog"
+            );
+            None
+        }
     }
 }
 

@@ -45,7 +45,7 @@ struct TestKey {
 fn keys() -> &'static [TestKey] {
     static KEYS: OnceLock<Vec<TestKey>> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let rsa = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("rsa keygen");
+        let rsa = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("rsa keygen");
         let rsa_pub = RsaPublicKey::from(&rsa);
         let n = rsa_pub.n().to_bytes_be();
 
@@ -304,7 +304,13 @@ async fn disallowed_alg_is_rejected() {
     // two RSA algorithms outside the allowlist, signed with the real key.
     let mut tokens: Vec<(&str, Algorithm, EncodingKey)> = keys()
         .iter()
-        .map(|k| (k.kid, Algorithm::HS256, EncodingKey::from_secret(&k.public)))
+        .map(|k| {
+            (
+                k.kid,
+                Algorithm::HS256,
+                EncodingKey::from_secret(&k.public).unwrap(),
+            )
+        })
         .collect();
     tokens.push(("rsa", Algorithm::RS512, key("rsa").enc.clone()));
     tokens.push(("rsa", Algorithm::PS256, key("rsa").enc.clone()));

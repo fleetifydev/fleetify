@@ -24,7 +24,7 @@ thiserror.workspace = true
 sqlx.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 toml = "0.8"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2.workspace = true
 # The MCP gateway's per-session tokens (HMAC-SHA256).
@@ -46,11 +46,11 @@ regex = "1"
 # Only `open_external` may call it (clippy.toml).
 open = { version = "5", features = ["shellexecute-on-windows"] }
 url = "2"
-rand = "0.8"
+rand = "0.10"
 parking_lot = "0.12"
 # Used by the Gemini bridge to resolve the `gemini` binary explicitly on
 # Windows (where PATH resolution for .cmd wrappers via Command differs).
-which = "6"
+which = "8"
 # `agentic::executor` uses walkdir + glob for grep / glob tool impls — pure
 # Rust, no external `rg` / `find` shellout, so the agent works on a clean
 # Windows install without a unix toolchain.
@@ -119,11 +119,12 @@ fleetify-session-runtime = { workspace = true, features = ["test-util"] }
 # developer's own Fleetify home (`fleetify_core::helper_cwd`).
 fleetify-core = { workspace = true, features = ["tokio", "tls", "test-support", "test-pinned-home"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-rsa = { version = "0.9", features = ["pem"] }
+# RSA test keys; getrandom gives rsa its own OsRng, since rand 0.10 implements
+# a newer rand_core than rsa 0.9 takes.
+rsa = { version = "0.9", features = ["pem", "getrandom"] }
 # ES256 and EdDSA test keys for tests/auth_jwt.rs: the ring that jsonwebtoken
 # already signs and verifies with.
 ring = "0.17.14"
-rand = "0.8"
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }

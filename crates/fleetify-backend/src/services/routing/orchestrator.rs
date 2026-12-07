@@ -65,6 +65,27 @@ pub struct RoutingStatus {
     pub proxy_name: String,
 }
 
+/// A router the orchestrator holds, as `/api/internal/routing/registered`
+/// lists it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RegisteredRouter {
+    pub id: String,
+    pub display_name: String,
+    /// Whether it is the registry's active one.
+    pub active: bool,
+}
+
+/// The decision routers and proxy gateways the orchestrator has registered
+/// right now: the always-present defaults, and each connected router whose
+/// key resolved. Sorted by id.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RegisteredRouting {
+    /// The master routing toggle.
+    pub enabled: bool,
+    pub decision_routers: Vec<RegisteredRouter>,
+    pub proxy_gateways: Vec<RegisteredRouter>,
+}
+
 mod proxy;
 mod registry;
 mod reload;

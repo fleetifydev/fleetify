@@ -1,0 +1,66 @@
+/**
+ * What a session's menu does, from any surface that shows one (a sidebar
+ * row, the chat header's title menu). Each reads and writes the app store
+ * itself, so a caller needs only the session.
+ */
+import { useAppStore } from "@/stores/app-store";
+import { forkSession, stopSession, restartSession, resetSession, archiveSession, apiFetch } from "@/lib/api";
+import { isTerminalLinked } from "@/lib/cli-sessions";
+import type { Session } from "@/types/session";
+
+/** Archive: out of the list, kept on the server (the backend's archive). */
+export function archiveSessionNow(session: Session): void {
+  useAppStore.getState().removeSession(session.id);
+  archiveSession(session.id).catch(() => {});
+}
+
+export async function togglePin(session: Session): Promise<void> {
+  const pinned = !session.pinned;
+  await apiFetch(`/api/sessions/${session.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned }) });
+  useAppStore.getState().updateSession(session.id, { pinned });
+}
+
+/** A copy of the session, opened. */
+export async function forkAndOpen(session: Session): Promise<void> {
+  try {
+    const f = await forkSession(session.id);
+    const st = useAppStore.getState();
+    st.addSession(f);
+    st.setActiveSession(f.id);
+  } catch (e) { console.error(e); }
+}
+
+export async function stopAgent(session: Session): Promise<void> {
+  try {
+    await stopSession(session.id);
+    useAppStore.getState().updateSession(session.id, { status: "idle" });
+  } catch (e) { console.error(e); }
+}
+
+export async function restartAgent(session: Session): Promise<void> {
+  try {
+    await restartSession(session.id);
+    useAppStore.getState().updateSession(session.id, { status: "idle" });
+  } catch (e) { console.error(e); }
+}
+
+/** Confirm, then drop the upstream resume id: the next message starts a new
+ *  agent conversation, and the chat here stays. */
+export async function resetAgent(session: Session): Promise<void> {
+  const ok = typeof window === "undefined" ? true : window.confirm(
+    `Reset "${session.title}"?\n\n` +
+    "This wipes the Claude conversation cursor and starts the next " +
+    "message in a brand-new Claude session. Your chat history here " +
+    "is preserved — only the upstream resume id is dropped. " +
+    "Use this if the agent is stuck on \"No conversation found\"."
+  );
+  if (!ok) return;
+  try {
+    await resetSession(session.id);
+    // Not on a terminal-linked row: that one stays on its CLI conversation,
+    // and the backend keeps its id.
+    useAppStore.getState().updateSession(session.id, isTerminalLinked(session)
+      ? { status: "idle" }
+      : { status: "idle", claude_session_id: null });
+  } catch (e) { console.error(e); }
+}
