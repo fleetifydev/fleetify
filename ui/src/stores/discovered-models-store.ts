@@ -182,10 +182,11 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
     cwd: string,
     tiles: ProviderTile[],
     opts?: DiscoveryOptions,
-  ) => {
+  ): Promise<boolean> => {
     const { models } = await fetchAgentModels(agentId, cwd, opts);
-    if (models.length === 0) return; // keep static fallback
+    if (models.length === 0) return false; // keep static fallback
     set((s) => ({ models: { ...s.models, [agentId]: toPickerModels(agentId, models, tiles) } }));
+    return true;
   };
   const storeProvider = async (pid: string, tiles: ProviderTile[], opts?: DiscoveryOptions) => {
     const models = await fetchProviderModels(pid, opts);
@@ -211,15 +212,20 @@ export const useDiscoveredModelsStore = create<DiscoveredModelsState>((set, get)
       // Local Ollama is left out, as in `discoverLive`: its installed models
       // come from its daemon probe, and its discovery route answers an empty
       // list by design (docs/MODEL_DISCOVERY.md).
+      const fresh = Promise.all(
+        REMOTE_CATALOG_AGENTS.map(async (id) => ((await storeAgent(id, "", tiles)) ? id : null)),
+      );
       await Promise.all([
-        ...REMOTE_CATALOG_AGENTS.map((id) => storeAgent(id, "", tiles)),
+        fresh,
         ...connectedApiIds(tiles).map((pid) => storeProvider(pid, tiles, cached)),
         ...LIVE_PROBE_AGENTS.map((id) => storeAgent(id, "", tiles, cached)),
       ]);
-      // Saved defaults are healed only against the lists asked for fresh: a
-      // `cached` one may be a list kept from an earlier start, which can't
-      // vouch that a saved model is gone. The rest heal when a picker opens.
-      await get().reconcileFleetDefault(REMOTE_CATALOG_AGENTS);
+      // Saved defaults are healed only against the lists this preload got
+      // fresh: a `cached` one may be a list kept from an earlier start, and a
+      // failed fetch leaves an older list in the store; neither can vouch that
+      // a saved model is gone. The rest heal when a picker opens.
+      const healable = (await fresh).filter((id): id is (typeof REMOTE_CATALOG_AGENTS)[number] => id !== null);
+      await get().reconcileFleetDefault(healable);
     },
 
     async hydrate(tiles) {
