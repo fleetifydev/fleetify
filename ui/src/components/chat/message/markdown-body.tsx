@@ -340,10 +340,10 @@ const chatUrlTransform: UrlTransform = (url, key, node) =>
 function MarkdownBodyInner({ text }: { text: string }) {
   const openFile = useAppStore(s => s.openFile);
   // The chat's own session, which may not be the active one (a split pane
-  // a click here doesn't focus): its links open on its machine. A session
-  // on a server resolves them in its folder there, not its marker.
+  // a click here doesn't focus): its links open on its machine, and only
+  // for a session that has files. A session on a server resolves them in
+  // its folder there, not its marker.
   const chatSessionId = useChatSessionId();
-  const activeSessionId = useAppStore(s => s.activeSessionId);
   const chatSession = useAppStore(s => {
     return chatSessionId ? s.sessions.find(x => x.id === chatSessionId) ?? null : null;
   });
@@ -353,8 +353,6 @@ function MarkdownBodyInner({ text }: { text: string }) {
   const projectRoot = onServer
     ? chatSession.remote_workdir ?? ""
     : chatSession?.project_path ?? "";
-  // `openFile` takes the active session when given none.
-  const ownerArg = chatSessionId && chatSessionId !== activeSessionId ? chatSessionId : null;
 
   const components: Components = useMemo(() => ({
     ...mdComponents,
@@ -375,8 +373,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              if (ownerArg) openFile(resolved, ownerArg);
-              else openFile(resolved);
+              openFile(resolved, chatSessionId);
             }}
             title={tip}
             style={{
@@ -405,7 +402,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
         </MarkdownLink>
       );
     },
-  }), [openFile, projectRoot, onServer, ownerArg]);
+  }), [openFile, projectRoot, onServer, chatSessionId]);
 
   return (
     <div style={{ color: "var(--foreground)" }}>

@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 
 use super::outbox;
 use crate::services::routing::traits::{AgentKind, TaskFlow};
+use crate::session_backends::{refuses, Sink, Taken};
 
 mod privacy;
 mod provider;
@@ -90,6 +91,10 @@ async fn enqueue_payload(payload: Value) -> Result<()> {
 }
 
 async fn enqueue_for_cloud(payload: &Value) -> Result<()> {
+    // Nothing of a session another backend holds is synced.
+    if refuses(Sink::DashboardSync, Taken::Json(payload)) {
+        return Ok(());
+    }
     let event_id = uuid::Uuid::new_v4().to_string();
     outbox::enqueue(&event_id, &cloud_view(payload)).await?;
     if !super::cloud_enabled() {

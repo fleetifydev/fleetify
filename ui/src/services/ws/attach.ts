@@ -95,6 +95,31 @@ export function reattach(mgr: WSManager, sid: string) {
   mgr._sendOrQueue(mgr.subscribeFrame([sid]));
 }
 
+/** How long the window waits to subscribe again after a subscription ended,
+ *  the first time; doubled for each one that ends within a minute of the
+ *  last, up to `RESUBSCRIBE_MAX_MS`. */
+const RESUBSCRIBE_FIRST_MS = 1_000;
+const RESUBSCRIBE_MAX_MS = 30_000;
+const RESUBSCRIBE_QUICK_END_MS = 60_000;
+
+/** `WSManager.subscriptionEnded`. */
+export function subscriptionEnded(mgr: WSManager, sid: string) {
+  // The view and its position stay together, a turn's partial output
+  // included: the subscribe below resumes from that position, and its
+  // attach, resumed, leaves the view as it is (`onAttach`). Only an attach
+  // that can't resume (`resumed: false`, or a `resync`) clears them.
+  const last = mgr.resubscribes.get(sid);
+  if (last) clearTimeout(last.timer);
+  const now = Date.now();
+  const tries = last && now - last.at < RESUBSCRIBE_QUICK_END_MS ? last.tries + 1 : 0;
+  const delay = Math.min(RESUBSCRIBE_FIRST_MS * 2 ** tries, RESUBSCRIBE_MAX_MS);
+  const timer = setTimeout(() => {
+    // Still followed: subscribed again, from the position the window has.
+    if (mgr.subscribed.has(sid)) mgr._sendOrQueue(mgr.subscribeFrame([sid]));
+  }, delay);
+  mgr.resubscribes.set(sid, { timer, tries, at: now + delay });
+}
+
 /** `WSManager.forgetPosition`. */
 export function forgetPosition(mgr: WSManager, sid: string) {
   if (mgr.tracker.get(sid) !== undefined) mgr.staleViews.add(sid);
@@ -164,10 +189,18 @@ export async function reloadTranscript(mgr: WSManager, sid: string, inFlightRows
   const keep = bubble !== undefined && sending !== undefined && !onPage.has(sending)
     ? bubble
     : undefined;
+  // What the reload keeps of the shown transcript (older pages, renderer-only
+  // notices) isn't appended again after it.
+  const retained = keepRendererOnly(shown, keepOlderPages(shown, page));
+  const inRetained = new Set(retained.map((m) => m.id));
   const since = shown.filter(
-    (m) => (!before.has(m.id) || m.id === keep) && !onPage.has(m.id) && !isRendererOnlyMessage(m),
+    (m) =>
+      (!before.has(m.id) || m.id === keep) &&
+      !onPage.has(m.id) &&
+      !inRetained.has(m.id) &&
+      !isRendererOnlyMessage(m),
   );
-  chat.setMessages(sid, [...keepRendererOnly(shown, keepOlderPages(shown, page)), ...since]);
+  chat.setMessages(sid, [...retained, ...since]);
 }
 
 /** `WSManager.endStreamingViews`. */

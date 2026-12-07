@@ -7,6 +7,7 @@ use anyhow::{anyhow, Result};
 use super::{helper_cwd, DEFAULT_MODEL, DEFAULT_TIMEOUT};
 use crate::services::cli_sessions::spawned;
 use crate::services::{haiku_breaker, meta_cost};
+use crate::session_backends::{refuses, Sink, Taken};
 
 /// `(text, error?)`. On success returns the trimmed stdout text.
 /// On failure logs + bumps the breaker + returns Err.
@@ -121,6 +122,11 @@ pub async fn call_haiku_with_meta_cost(
     system: Option<&str>,
     timeout: Option<Duration>,
 ) -> Result<String> {
+    if refuses(Sink::HelperModel, Taken::Session(parent_session_id)) {
+        return Err(anyhow!(
+            "a session of another backend is never sent to a helper model"
+        ));
+    }
     let text = call_haiku(prompt, system, timeout).await?;
     // Best-effort meta-cost accounting — failures inside this don't
     // propagate (caller already has the text it wanted).

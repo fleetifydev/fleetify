@@ -30,6 +30,7 @@ import { SideRow, SidebarShell } from "./sidebar-shell";
 export { SideRow } from "./sidebar-shell"; // keep existing import sites working
 import { AccountFooter } from "./account-footer";
 import { OtherDevicesSection } from "./other-devices-section";
+import { SessionBackendsSections } from "./session-backends-section";
 import { StateMark, type MarkKind } from "@/components/ui/state-mark";
 import { formatAgo } from "@/lib/format";
 
@@ -1173,6 +1174,10 @@ export function Sidebar() {
               </>
             )}
         </div>
+
+        {/* The sessions of the other places the backend shows read-only,
+            one section each. Nothing unless the backend has any. */}
+        {appMode === "workspace" && <SessionBackendsSections search={searchVal} />}
 
         {/* Open sessions on the account's other desktops, read-only: they
             run on those machines. Hidden when there are none. */}

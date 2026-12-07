@@ -16,6 +16,7 @@ import { folderName } from "@/lib/utils";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import type { AttachmentInput } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
+import { isDisplayOnlySession, sessionCapabilities } from "@/lib/session-backends";
 
 /** Compose-mode welcome line. Names the picked project so the greeting
  *  reflects the current folder; falls back to the "pick a folder" nudge
@@ -370,9 +371,10 @@ interface AppState {
   openWorkspaceView: (view: WorkspaceView) => void;
   /** Open a specific file in the File pane. Sets openFilePath +
    *  ensures the "file" view is in the grid (adds without
-   *  disrupting other panes). `sessionId` is the session the path
-   *  belongs to; without it, the active session. */
-  openFile: (path: string, sessionId?: string) => void;
+   *  disrupting other panes). `fromSessionId` names the session whose chat
+   *  named the file, when the caller knows it: the path is that session's,
+   *  on its machine (a server's, for one that runs there). */
+  openFile: (path: string, fromSessionId?: string | null) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   setMainView: (view: MainView) => void;
   setAppMode: (mode: AppMode) => void;
@@ -792,6 +794,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ transcriptFontScale: n });
   },
   setStaffSessionId: (id) => {
+    // Fleet's own session is a local one: a display-only session's ID is
+    // neither kept nor taken.
+    if (isDisplayOnlySession(id)) return;
     if (id) localStorage.setItem("fleet:staffSessionId", id);
     else localStorage.removeItem("fleet:staffSessionId");
     set({ staffSessionId: id });
@@ -881,8 +886,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       rightPanelOpen: true,
       rightPanelTab: "workspace",
     }),
-  openFile: (path, sessionId) =>
+  openFile: (path, fromSessionId) =>
     set((state) => {
+      // The chat the file was named in: the one the caller names, else the
+      // focused pane's, else the active one. A session whose capabilities
+      // leave out files (a session of another backend) opens none: its
+      // paths aren't this machine's.
+      const from = fromSessionId !== undefined
+        ? fromSessionId
+        : state.splitPaneIds.length > 1
+          ? state.splitPaneIds[Math.min(state.focusedPaneIdx, state.splitPaneIds.length - 1)]
+          : state.activeSessionId;
+      if (!sessionCapabilities(from).files) return state;
       // Same add-or-keep semantics as addWorkspaceView, but always
       // updates openFilePath so an already-open File pane refreshes
       // to the newly clicked file instead of staying on the old one.
@@ -893,7 +908,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? [...next.slice(0, -1), "file"]
           : [...next, "file"];
       }
-      const owner = sessionId ?? state.activeSessionId ?? null;
+      const owner = from ?? null;
       const row = owner ? state.sessions.find((x) => x.id === owner) : undefined;
       return {
         openFilePath: path,

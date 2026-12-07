@@ -136,6 +136,7 @@ async fn test_app_state() -> crate::routers::AppState {
         remote,
         session_rt: crate::test_support::session_rt().await,
         intelligence: crate::intelligence::installed(),
+        session_backends: Default::default(),
     }
 }
 

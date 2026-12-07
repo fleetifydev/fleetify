@@ -227,7 +227,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
           // toggles the live reasoning — collapsed by default, never auto-open.
           const clickable = !!liveFilePath || hasLiveThinking;
           const onClick = liveFilePath
-            ? (e: React.MouseEvent) => { e.stopPropagation(); useAppStore.getState().openFile(liveFilePath, sid ?? undefined); }
+            ? (e: React.MouseEvent) => { e.stopPropagation(); useAppStore.getState().openFile(liveFilePath, sid); }
             : hasLiveThinking
               ? () => setLiveThoughtsOpen(v => !v)
               : undefined;

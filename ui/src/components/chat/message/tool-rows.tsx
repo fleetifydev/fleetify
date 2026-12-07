@@ -34,6 +34,7 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
 }) {
   const [openLocal, setOpen] = useState(false);
   const open = forceOpen || openLocal;
+  const paneSid = usePaneSessionId();
   void toolKind; // legacy plumbing — kept on the prop for ToolGroup callers
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const serverName = useServerNames(activeSessionId);
@@ -119,7 +120,7 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
             background: "var(--sidebar)",
             overflow: "hidden",
           }}>
-            {renderToolDetail(toolName, input, output, isError, done)}
+            {renderToolDetail(toolName, input, output, isError, done, paneSid)}
           </div>
         </div>
       </div>

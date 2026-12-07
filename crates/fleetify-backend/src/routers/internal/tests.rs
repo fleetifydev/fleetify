@@ -116,6 +116,7 @@ async fn build_state(secret: &str) -> AppState {
         ),
         session_rt: crate::test_support::session_rt().await,
         intelligence: crate::intelligence::installed(),
+        session_backends: Default::default(),
     }
 }
 

@@ -32,6 +32,10 @@ interface RemoteConfig extends ServerOptions {
   url: string;
   headers?: Record<string, string>;
   oauth?: OAuthSettings;
+  /** Signed in through a built-in provider (a plugin's Gmail server through
+   *  Google): its Connect runs that provider's sign-in. */
+  auth?: { provider: string };
+  description?: string;
   /** A command whose JSON output is added to the headers. */
   headersHelper?: string;
 }

@@ -12,6 +12,7 @@ import { StudioSession } from "@/components/studio/StudioSession";
 import { StudioComposer } from "@/components/studio/StudioComposer";
 import { isStudioTool } from "@/lib/studio-tools";
 import { sweepInactiveSessions } from "@/lib/session-eviction";
+import { githubConnected } from "@/lib/github-connection";
 // MarketplacePage and WorkflowsPage are lazy-loaded — they're
 // rarely the first surface a user lands on (chat is), and pulling
 // them out of the initial bundle measurably speeds up cold start.
@@ -27,6 +28,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { providers } from "@/lib/providers-api";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
+import { useSessionCapabilities } from "@/lib/session-backends";
 import { fetchSessions, deleteEmptyDrafts, updateSession as apiUpdateSession } from "@/lib/api";
 import { withApiTokenQuery } from "@/lib/api-token";
 import type { Session, SessionStatus } from "@/types/session";
@@ -125,6 +127,12 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
   // sidebar + button and ⌘N now jump straight to a draft session.
   const [showNewAgent, setShowNewAgent] = useState(false);
   const beginDraft = useAppStore(s => s.beginDraft);
+
+  // At launch: tell the backend which GitHub sign-in the GitHub plugin's
+  // server uses, and add the plugin if GitHub was connected before it could be.
+  useEffect(() => {
+    githubConnected();
+  }, []);
 
   useEffect(() => {
     const handler = () => { void beginDraft(); };
@@ -434,6 +442,7 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
   const activeStudio = activeSessionId
     ? sessions.find(s => s.id === activeSessionId && isStudioTool(s.tool))
     : undefined;
+  const panelsAllowed = useSessionCapabilities(activeSessionId).files;
 
   return (
     <div ref={shellRef} style={{
@@ -562,8 +571,10 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
       {/* Right panel — same inset-card treatment as the sidebar so
           the two flank the chat as a symmetrical pair: rounded
           corners, 1px border, 8px bottom margin. Collapsed state
-          drops the chrome to zero so the chat reclaims the width. */}
-      {!studioComposerOpen && !activeStudio && (
+          drops the chrome to zero so the chat reclaims the width.
+          None for a session whose capabilities leave its panels out
+          (a session of another backend, `lib/session-backends.ts`). */}
+      {!studioComposerOpen && !activeStudio && panelsAllowed && (
       <div style={{
         width: rightPanelFullscreen ? "100%" : rightPanelOpen ? rightWidth : 0,
         flex: rightPanelFullscreen ? 1 : undefined,

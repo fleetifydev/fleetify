@@ -30,6 +30,7 @@ pub async fn auth_sign_out(app: tauri::AppHandle) -> serde_json::Value {
 /// sign-out, and the new user's clone token.
 pub(crate) async fn identity_changed(app: &tauri::AppHandle) {
     fleetify_backend::services::clone::set_github_token(None);
+    fleetify_backend::services::mcp::github::clear();
     // On a first sign-in the backend has no row for the user until it sees
     // their token; the account keys pushed next are looked up by that row.
     crate::shell::providers_setup::ensure_backend_user(app).await;

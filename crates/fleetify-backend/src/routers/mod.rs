@@ -30,6 +30,7 @@ mod remote_mcp;
 pub(crate) mod remote_tunnel;
 pub mod routing;
 pub mod runtime;
+pub mod session_backends;
 pub mod sessions;
 pub mod usage;
 pub mod user;

@@ -8,6 +8,7 @@
  *  the session: every session on one account shares them. Kept across reloads. */
 import { create } from "zustand";
 import { fetchAccountAuth } from "@/lib/api";
+import { withoutDisplayOnly } from "@/lib/session-backends";
 
 export type Billing = "subscription" | "api";
 export type WindowStatus = "ok" | "warning" | "limited";
@@ -94,7 +95,8 @@ let saveTimer = 0;
 function save(s: UsageState) {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ billing: s.billing, accounts: s.accounts, accountOf: s.accountOf, auth: s.auth, defaults: s.defaults, context: s.context, turns: s.turns, env: s.env })); } catch { /* not kept */ }
+    // The maps keyed by session keep no display-only session's entry.
+    try { localStorage.setItem(KEY, JSON.stringify({ billing: withoutDisplayOnly(s.billing), accounts: s.accounts, accountOf: withoutDisplayOnly(s.accountOf), auth: s.auth, defaults: s.defaults, context: withoutDisplayOnly(s.context), turns: withoutDisplayOnly(s.turns), env: withoutDisplayOnly(s.env) })); } catch { /* not kept */ }
   }, 300);
 }
 
@@ -109,7 +111,7 @@ function loadRouted(): Record<string, RoutedTurn> {
   } catch { return {}; }
 }
 function saveRouted(routed: Record<string, RoutedTurn>) {
-  try { localStorage.setItem(ROUTED_KEY, JSON.stringify(routed)); } catch { /* not kept */ }
+  try { localStorage.setItem(ROUTED_KEY, JSON.stringify(withoutDisplayOnly(routed))); } catch { /* not kept */ }
 }
 
 const num = (x: unknown) => (typeof x === "number" && isFinite(x) ? x : null);
