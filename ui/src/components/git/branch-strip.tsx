@@ -67,7 +67,7 @@ type GitContext = {
   remoteHttpsUrl: string | null;
   /** Set instead of the rest when the folder is no git repository (the
    *  shell's `get_context`: "not a git repository"). A repo on a detached
-   *  HEAD has no branch and no error. */
+   *  HEAD, or one with no commit yet, has no branch and no error. */
   error?: string;
 };
 
@@ -1920,6 +1920,15 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       });
       glog("ui", "executeCreatePR.result", { ok: r.ok, code: r.ok ? undefined : r.code, prNumber: r.ok ? r.prNumber : null, existed: r.ok ? !!r.existed : null });
       if (r.ok) {
+        // The folder just became a repo on the planned branch, or moved to
+        // it: read its context now rather than at the next poll, so the new
+        // PR reads as this branch's own at once (Merge's cleanup keys on it).
+        if (isBootstrap) {
+          const api = (window as unknown as { electronAPI?: {
+            getGitContext?: (f: string) => Promise<GitContext>;
+          } }).electronAPI;
+          api?.getGitContext?.(folder).then(c => setCtx(c ?? null)).catch(() => {});
+        }
         // Optimistic Merge UI — flip the strip from "Create PR" to
         // "Open + Merge" the instant the backend returns, instead of
         // waiting for the prStatus round-trip (~200-500ms gh hop).

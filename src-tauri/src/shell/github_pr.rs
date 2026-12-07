@@ -572,31 +572,36 @@ pub async fn create_pr_via_link(
         }
     }
 
-    // 4. Push, the token in the environment. Includes base ref when we just
-    //    carved or bootstrapped — same logic as Python — and when origin
-    //    lacks it: a retry after a bootstrap whose first push failed finds
-    //    origin set up but empty, and GitHub refuses a PR into a base it
-    //    doesn't have. Pushed only where origin has none, never over one.
-    let mut refspecs: Vec<String> = Vec::new();
+    // 4a. A retry after a bootstrap whose first push failed finds origin set
+    //     up but empty, and GitHub refuses a PR into a base it doesn't have:
+    //     the base goes first, only where origin has none, never over one.
+    //     The lease with no value refuses the push if the base appeared in
+    //     the meantime. A refused push is left to the PR call to report.
     if !repo_created && carved_from_default.is_none() {
         if let Some(br) = base.filter(|b| !b.is_empty() && *b != branch) {
+            let base_ref = format!("refs/heads/{br}");
             let (rc_local, _, _) = run(
                 "git",
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{br}"),
-                ],
+                &["rev-parse", "--verify", "--quiet", &base_ref],
                 folder,
                 Duration::from_secs(10),
             )
             .await;
             if rc_local == 0 && remote_has_branch(token, &origin, br).await == Some(false) {
-                refspecs.push(format!("refs/heads/{br}:refs/heads/{br}"));
+                let specs = [
+                    format!("--force-with-lease={base_ref}:"),
+                    format!("{base_ref}:{base_ref}"),
+                ];
+                if let Ok((push, _)) = push_command(folder, &origin, token, &specs, profile).await {
+                    let _ = run_command(push, Duration::from_secs(60)).await;
+                }
             }
         }
     }
+
+    // 4. Push, the token in the environment. Includes base ref when we just
+    //    carved or bootstrapped — same logic as Python.
+    let mut refspecs: Vec<String> = Vec::new();
     if repo_created || carved_from_default.is_some() {
         let base_ref = base
             .map(String::from)

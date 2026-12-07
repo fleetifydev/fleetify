@@ -589,7 +589,8 @@ pub async fn create_pr_via_gh(
         // A retry after a bootstrap whose first push failed finds origin set
         // up but empty, and GitHub refuses a PR into a base it doesn't have.
         // The base goes too, only when origin has none (`ls-remote` exits 2),
-        // never over one.
+        // never over one: the lease with no value refuses the push if the
+        // base appeared in the meantime.
         if let Some(b) = base.filter(|b| !b.is_empty()) {
             let local_ref = format!("refs/heads/{b}");
             let (rc_local, _, _) = run_as(
@@ -612,10 +613,11 @@ pub async fn create_pr_via_gh(
                 (0, String::new(), String::new())
             };
             if rc_ls == 2 {
+                let lease = format!("--force-with-lease={local_ref}:");
                 let refspec = format!("{local_ref}:{local_ref}");
                 let (rc, _, err) = run_network(
                     profile,
-                    &["push", "origin", &refspec],
+                    &["push", &lease, "origin", &refspec],
                     folder,
                     Duration::from_secs(60),
                 )

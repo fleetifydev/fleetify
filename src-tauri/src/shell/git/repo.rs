@@ -23,6 +23,21 @@ pub(super) fn behind_if_fast_forward(left_right: &str) -> i64 {
 pub async fn get_context(folder: &Path) -> Value {
     let (rc_b, branch, _) = git(&["rev-parse", "--abbrev-ref", "HEAD"], folder).await;
     if rc_b != 0 {
+        // A repository with no commit yet has no HEAD to name, but it is one,
+        // and may hold staged work: only a folder git finds no repository
+        // in gets the error, the one Create PR sets a repository up for.
+        let (rc_g, _, _) = git(&["rev-parse", "--git-dir"], folder).await;
+        if rc_g == 0 {
+            return json!({
+                "branch": Value::Null,
+                "baseBranch": Value::Null,
+                "plus": 0,
+                "minus": 0,
+                "baseBehind": 0,
+                "remoteHttpsUrl": Value::Null,
+                "unborn": true,
+            });
+        }
         return json!({ "error": "not a git repository" });
     }
     let branch = branch.trim();
