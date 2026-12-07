@@ -102,6 +102,17 @@ while running. Reloading wipes the external registry entries and re-hydrates
 Not Diamond / Weave / LiteLLM **without an app restart**, so
 connect/disconnect/activate from Settings → Routers takes effect live.
 
+**What is registered.** `GET /api/internal/routing/registered` (shell-only,
+like the reload) answers `{ enabled, decision_routers, proxy_gateways }`, each
+list a `{ id, display_name, active }` row per router the registries hold right
+now, sorted by id: the always-present defaults, and every connected router
+whose key resolved. Settings → Routers lists its tiles from it: a router shows
+as connected and active as the running backend has it, and a router the build
+registered that the shell's catalog doesn't name gets a tile of its own, under
+the backend's name for it. When
+the backend hasn't bound yet or doesn't answer, the tiles come from the shell's
+catalog and `fleet.config.json` alone.
+
 ---
 
 ## 2. Per-turn resolution (`persist.rs`)

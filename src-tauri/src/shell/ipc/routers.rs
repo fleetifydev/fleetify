@@ -37,17 +37,11 @@ pub async fn routers_list_routers(app: tauri::AppHandle) -> serde_json::Value {
     let cfg = config::load_config_from(&dir);
     let routing = config::routing_from(&cfg);
 
-    // TODO(v1.1): replace this hardcoded list with a query against the
-    // live `RoutingOrchestrator`'s `DecisionRouterRegistry::list()` and
-    // `ProxyGatewayRegistry::list()`. The orchestrator owns the source
-    // of truth for which routers are actually registered, but it lives
-    // inside the embedded backend process and isn't directly reachable
-    // from this Tauri IPC layer — fixing this requires a backend HTTP
-    // endpoint (e.g. `GET /api/routing/registered`) and an internal
-    // fetch from here. Day-1 simplification: keep the list in sync with
-    // the four known routers + the direct gateway. See
-    // `docs/superpowers/test-plans/2026-05-22-provider-router-e2e.md`
-    // "Known Day-1 limitations" for the user-facing caveat.
+    // The routers Settings → Routers offers to connect. Which of them the
+    // running backend actually holds, which are active, and any router the
+    // build registered that this catalog doesn't name come from the backend
+    // (`GET /api/internal/routing/registered`); when it can't be reached,
+    // the tiles come from this catalog and the saved config alone.
     // (id, display_name, capabilities, modes)
     //   - capabilities: which dropdowns the router shows up in
     //   - modes: which credential flavors the router accepts. Drives the
@@ -94,11 +88,31 @@ pub async fn routers_list_routers(app: tauri::AppHandle) -> serde_json::Value {
         ("none-proxy", "None / Direct", &["proxy"], &[]),
     ];
 
-    let tiles: Vec<RouterTileMetadata> = known
+    let live = crate::shell::routing_setup::registered_on_backend().await;
+    let live_registered = |id: &str| {
+        live.as_ref().is_some_and(|l| {
+            l.decision_routers
+                .iter()
+                .chain(l.proxy_gateways.iter())
+                .any(|r| r.id == id)
+        })
+    };
+    let live_active = |id: &str, decision: bool| -> Option<bool> {
+        let l = live.as_ref()?;
+        let list = if decision {
+            &l.decision_routers
+        } else {
+            &l.proxy_gateways
+        };
+        Some(list.iter().any(|r| r.id == id && r.active))
+    };
+
+    let mut tiles: Vec<RouterTileMetadata> = known
         .iter()
         .map(|(id, name, caps, modes)| {
             let always_present = *id == "builtin" || *id == "none-proxy";
             let connected = always_present
+                || live_registered(id)
                 || routing
                     .connected_routers
                     .get(*id)
@@ -115,12 +129,46 @@ pub async fn routers_list_routers(app: tauri::AppHandle) -> serde_json::Value {
                 capabilities: caps.to_vec(),
                 modes: modes.to_vec(),
                 connected,
-                active_for_decision: routing.active_decision_router == *id,
-                active_for_proxy: routing.active_proxy_gateway == *id,
+                active_for_decision: live_active(id, true)
+                    .unwrap_or(routing.active_decision_router == *id),
+                active_for_proxy: live_active(id, false)
+                    .unwrap_or(routing.active_proxy_gateway == *id),
                 metadata,
             }
         })
         .collect();
+
+    // A router the backend registered that the catalog doesn't name: the
+    // build set it up itself, so it needs no credentials from here.
+    if let Some(l) = live.as_ref() {
+        let mut extra: Vec<RouterTileMetadata> = Vec::new();
+        for (decision, list) in [(true, &l.decision_routers), (false, &l.proxy_gateways)] {
+            for r in list {
+                if known.iter().any(|(id, ..)| *id == r.id) {
+                    continue;
+                }
+                let capability = if decision { "decision" } else { "proxy" };
+                if let Some(tile) = extra.iter_mut().find(|t| t.id == r.id) {
+                    tile.capabilities.push(capability);
+                    tile.active_for_decision |= decision && r.active;
+                    tile.active_for_proxy |= !decision && r.active;
+                    continue;
+                }
+                extra.push(RouterTileMetadata {
+                    id: r.id.clone(),
+                    display_name: r.display_name.clone(),
+                    capabilities: vec![capability],
+                    modes: Vec::new(),
+                    connected: true,
+                    active_for_decision: decision && r.active,
+                    active_for_proxy: !decision && r.active,
+                    metadata: serde_json::Value::Null,
+                });
+            }
+        }
+        extra.sort_by(|a, b| a.id.cmp(&b.id));
+        tiles.extend(extra);
+    }
 
     serde_json::json!({ "ok": true, "tiles": tiles, "enabled": routing.enabled })
 }
