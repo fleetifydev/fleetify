@@ -83,7 +83,9 @@ fn enrich_grok_prompt_error(formatted: &str) -> String {
 /// discovery endpoint to populate the picker before any chat session has
 /// cold-started. `availableModels` is empty until the key is present + valid;
 /// the caller then falls back to the static catalog entries (`GROK_MODELS`).
-pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
+/// `key` is the saved Grok key (`keys::get_key("grok")`), read by the caller,
+/// which notes a sign-in refusal against the key Grok was actually given.
+pub async fn list_models(project_path: &str, key: Option<String>) -> Result<Vec<ModelInfo>> {
     let bin = resolve_grok_bin().ok_or_else(|| anyhow!("grok not found"))?;
     let cwd_raw = if project_path.is_empty() {
         std::env::var("USERPROFILE")
@@ -106,7 +108,7 @@ pub async fn list_models(project_path: &str) -> Result<Vec<ModelInfo>> {
         .kill_on_drop(true);
     // Auth: grok needs XAI_API_KEY on the process env; its ACP `authenticate`
     // is non-functional and `session/new` 401s without the key.
-    if let Some(key) = crate::providers::keys::get_key("grok") {
+    if let Some(key) = key {
         cmd.env("XAI_API_KEY", key);
     }
 

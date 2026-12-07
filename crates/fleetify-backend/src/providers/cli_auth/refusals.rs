@@ -50,9 +50,23 @@ pub fn note_sign_in_rejected(agent_id: &str) {
     let Some(spec) = crate::providers::find_agent(agent_id) else {
         return;
     };
+    record_refusal(agent_id, fleetify_keys_fingerprint(spec));
+}
+
+/// [`note_sign_in_rejected`], against `keys`: the fingerprint of the Fleetify
+/// keys the refused process was given ([`keys_fingerprint_given`]) rather
+/// than of those there are by the time it answered. A key the shell pushes
+/// meanwhile then makes the refusal stale, as any later key change does.
+pub fn note_sign_in_rejected_with(agent_id: &str, keys: u64) {
+    if crate::providers::find_agent(agent_id).is_some() {
+        record_refusal(agent_id, keys);
+    }
+}
+
+fn record_refusal(agent_id: &str, keys: u64) {
     let refusal = Refusal {
         at: SystemTime::now(),
-        keys: fleetify_keys_fingerprint(spec),
+        keys,
     };
     with_refusals(|r| r.insert(agent_id.to_string(), refusal));
 }
@@ -63,27 +77,18 @@ pub fn note_signed_in(agent_id: &str) {
     with_refusals(|r| r.remove(agent_id));
 }
 
-/// A fingerprint of the Fleetify keys `agent_id` reads now (see
-/// [`fleetify_keys_fingerprint`]); `None` for an id that isn't an agent.
-pub fn keys_fingerprint(agent_id: &str) -> Option<u64> {
-    crate::providers::find_agent(agent_id).map(fleetify_keys_fingerprint)
-}
-
-/// Forget a refusal noted at or after `since` when the agent's Fleetify keys
-/// are no longer `keys`, the ones it was started with. A model probe that
-/// started before the shell pushed the keys (at boot), or before they
-/// changed, was refused for credentials the agent no longer has; noted with
-/// the new keys' fingerprint, that refusal would read as signed out until
-/// the agent worked again.
-pub fn drop_refusal_if_keys_changed(agent_id: &str, since: SystemTime, keys: u64) {
-    if keys_fingerprint(agent_id).is_none_or(|now| now == keys) {
-        return;
-    }
-    with_refusals(|r| {
-        if r.get(agent_id).is_some_and(|refusal| refusal.at >= since) {
-            r.remove(agent_id);
+/// The fingerprint of `agent_id`'s Fleetify keys (see
+/// [`fleetify_keys_fingerprint`]) with `provider`'s key taken as `key`, the
+/// value a process was given; `None` for an id that isn't an agent.
+pub fn keys_fingerprint_given(agent_id: &str, provider: &str, key: Option<&str>) -> Option<u64> {
+    let spec = crate::providers::find_agent(agent_id)?;
+    Some(fingerprint_with(spec, |p| {
+        if p == provider {
+            key.map(str::to_string)
+        } else {
+            fleetify_key(p)
         }
-    });
+    }))
 }
 
 /// Has the agent refused to work since its credentials last changed?
@@ -199,11 +204,17 @@ pub(super) fn indicator_file(ctx: &AuthCtx, ind: &AuthIndicator) -> Option<PathB
 /// A fingerprint of the Fleetify keys the agent reads, to tell when one has
 /// changed. The keys themselves aren't kept.
 pub(super) fn fleetify_keys_fingerprint(spec: &ProviderSpec) -> u64 {
+    fingerprint_with(spec, fleetify_key)
+}
+
+/// The fingerprint over the keys `key` gives for the agent's Fleetify-key
+/// indicators.
+fn fingerprint_with(spec: &ProviderSpec, key: impl Fn(&str) -> Option<String>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for ind in spec.auth_indicators {
         if let AuthIndicator::FleetifyKey { provider } = *ind {
-            fleetify_key(provider).hash(&mut h);
+            key(provider).hash(&mut h);
         }
     }
     h.finish()

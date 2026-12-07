@@ -193,15 +193,7 @@ async fn probe_agent(id: &'static str, cwd: &str) -> CachedModels {
     let probe = tokio::spawn(async move {
         let _probing = probing;
         let started = Instant::now();
-        // The keys the agent starts with: a refusal of those doesn't count
-        // once the shell has pushed others meanwhile (the boot probes start
-        // before it pushes the keychain keys).
-        let since = std::time::SystemTime::now();
-        let keys = cli_auth::keys_fingerprint(id);
         let (models, current) = discover_agent_models(id, &cwd).await;
-        if let Some(keys) = keys {
-            cli_auth::drop_refusal_if_keys_changed(id, since, keys);
-        }
         record_probe(id, models, current, started.elapsed()).await
     });
     match probe.await {
@@ -296,11 +288,25 @@ fn models_json(id: &str, models: &ModelList, current: &Option<String>) -> Value 
 /// scan: these probes open an ACP session, which the agent refuses while it
 /// isn't signed in, whatever its credential files say.
 pub(super) fn note_probe_verdict<T>(id: &str, res: anyhow::Result<T>) -> anyhow::Result<T> {
+    note_probe_verdict_against(id, None, res)
+}
+
+/// [`note_probe_verdict`], for a probe whose child was given Fleetify keys
+/// with the fingerprint `keys`: a refusal is noted against those, so a key the
+/// shell pushes while the probe runs (the boot probes start before it pushes
+/// the keychain keys) makes it stale instead of reading as a refusal of the
+/// new key.
+fn note_probe_verdict_against<T>(
+    id: &str,
+    keys: Option<u64>,
+    res: anyhow::Result<T>,
+) -> anyhow::Result<T> {
     match &res {
         Ok(_) => cli_auth::note_signed_in(id),
-        Err(e) if crate::bridges::acp::is_sign_in_error(&format!("{e:#}")) => {
-            cli_auth::note_sign_in_rejected(id)
-        }
+        Err(e) if crate::bridges::acp::is_sign_in_error(&format!("{e:#}")) => match keys {
+            Some(keys) => cli_auth::note_sign_in_rejected_with(id, keys),
+            None => cli_auth::note_sign_in_rejected(id),
+        },
         Err(_) => {}
     }
     res
@@ -332,16 +338,20 @@ pub(super) async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Op
                 .unwrap_or_default(),
             None,
         ),
-        "grok-build" => (
-            probe_models(
-                id,
-                note_probe_verdict(id, crate::bridges::grok_cli::list_models(cwd).await),
+        "grok-build" => {
+            // The key Grok is given, read once, so its refusal is noted
+            // against that key.
+            let key = crate::providers::keys::get_key("grok");
+            let keys = cli_auth::keys_fingerprint_given(id, "grok", key.as_deref());
+            let res = crate::bridges::grok_cli::list_models(cwd, key).await;
+            (
+                probe_models(id, note_probe_verdict_against(id, keys, res))
+                    .into_iter()
+                    .map(|m| (m.id, m.name))
+                    .collect(),
+                None,
             )
-            .into_iter()
-            .map(|m| (m.id, m.name))
-            .collect(),
-            None,
-        ),
+        }
         "github-copilot" => (
             probe_models(
                 id,
