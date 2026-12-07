@@ -232,14 +232,15 @@ fn settled<T>(
 }
 
 /// One backend's entry in the listing. A backend that can't list its
-/// sessions shows none, and as unreachable unless it said why already.
+/// sessions shows none, and as unreachable, with the reason its status gave
+/// if it was unreachable already.
 async fn listing_of(backend: &dyn SessionBackend) -> Value {
     let mut status = backend.status();
     let listed = tokio::time::timeout(LIST_TIMEOUT, backend.list()).await;
     let mut sessions = match settled(backend.id(), "list", listed) {
         Ok(sessions) => sessions,
         Err(_) => {
-            if status == BackendStatus::Connected {
+            if !matches!(status, BackendStatus::Unreachable { .. }) {
                 status = BackendStatus::Unreachable { reason: None };
             }
             Vec::new()
