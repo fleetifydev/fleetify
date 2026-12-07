@@ -37,8 +37,8 @@ export function WorkspaceTabs({ views: given }: { views: WorkspaceView[] }) {
   const pageIcon = useBrowserPage(s => s.icon);
   const [badIcon, setBadIcon] = useState("");
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  // the Files tab reads as its open file, as Claude's does
-  const openFilePath = useAppStore(s => s.openFilePath);
+  // the Files tab reads as its open file, as Claude's does (a split pane's own)
+  const openFilePath = useAppStore(s => (inPane && sid ? s.paneOpenFiles[sid] ?? null : s.openFilePath));
   const fileName = openFilePath ? openFilePath.split(/[\\/]/).pop() || null : null;
   const isFiles = (v: WorkspaceView) => v === "files" || v === "file";
   const labelOf = (v: WorkspaceView) => ((v === "browser" || v === "preview") && pageTitle ? pageTitle

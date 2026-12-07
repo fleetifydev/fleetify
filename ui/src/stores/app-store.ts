@@ -219,6 +219,10 @@ interface AppState {
    *  shows. Empty stack means "no workspace selected yet"; the
    *  pane's right column stays closed even if paneRightOpen flips. */
   paneWorkspaceViews: Record<string, WorkspaceView[]>;
+  /** Per-pane open file of the Files view, keyed like paneWorkspaceViews:
+   *  each pane's Files shows its own, and the main panel's is
+   *  openFilePath. */
+  paneOpenFiles: Record<string, string | null>;
   /** Transcript view mode — which content blocks the chat
    *  surface renders. Mirrors Claude Code's "Transcript view"
    *  popover (the user's reference):
@@ -427,6 +431,9 @@ interface AppState {
   /** Replace the pane's workspace stack with a single view —
    *  used by the "Just open panel" menu item to clear and pin one. */
   paneSetWorkspaceView: (sessionId: string, view: WorkspaceView) => void;
+  /** Open a file in the pane's Files view (null closes it): openFile
+   *  for a pane, which adds Files to its stack and opens its panel. */
+  paneOpenFile: (sessionId: string, path: string | null) => void;
   setTranscriptView: (v: AppState["transcriptView"]) => void;
   setTranscriptFontScale: (n: number) => void;
 }
@@ -450,6 +457,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   focusedPaneIdx: 0,
   paneRightOpen: {},
   paneWorkspaceViews: {},
+  paneOpenFiles: {},
   transcriptView: (localStorage.getItem("fleet:transcriptView") as AppState["transcriptView"]) || "normal",
   transcriptFontScale: parseFloat(localStorage.getItem("fleet:transcriptFontScale") || "1"),
   sidebarCollapsed: false,
@@ -636,6 +644,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // mounted ChatView) making toggles look broken.
       const { [sessionId]: _ro, ...paneRightOpenRest } = state.paneRightOpen;
       const { [sessionId]: _vw, ...paneWorkspaceViewsRest } = state.paneWorkspaceViews;
+      const { [sessionId]: _of, ...paneOpenFilesRest } = state.paneOpenFiles;
 
       // Last pane out → exit split mode and surface that pane as the
       // active single view, so the user doesn't lose their place.
@@ -646,6 +655,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeSessionId: next[0] ?? state.activeSessionId,
           paneRightOpen: paneRightOpenRest,
           paneWorkspaceViews: paneWorkspaceViewsRest,
+          paneOpenFiles: paneOpenFilesRest,
         };
       }
       return {
@@ -653,6 +663,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         focusedPaneIdx: Math.min(state.focusedPaneIdx, next.length - 1),
         paneRightOpen: paneRightOpenRest,
         paneWorkspaceViews: paneWorkspaceViewsRest,
+        paneOpenFiles: paneOpenFilesRest,
       };
     }),
 
@@ -757,6 +768,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
       paneRightOpen: { ...state.paneRightOpen, [sessionId]: true },
     })),
+
+  paneOpenFile: (sessionId, path) =>
+    set((state) => {
+      const paneOpenFiles = { ...state.paneOpenFiles, [sessionId]: path };
+      if (!path) return { paneOpenFiles };
+      // as openFile: the file opens in Files, which an old lone "file" view folds into
+      let next = (state.paneWorkspaceViews[sessionId] ?? []).filter(v => v !== "file");
+      if (!next.includes("files")) {
+        next = next.length >= WORKSPACE_VIEW_LIMIT
+          ? [...next.slice(0, -1), "files"]
+          : [...next, "files"];
+      }
+      return {
+        paneOpenFiles,
+        paneWorkspaceViews: { ...state.paneWorkspaceViews, [sessionId]: next },
+        paneRightOpen: { ...state.paneRightOpen, [sessionId]: true },
+      };
+    }),
 
   setTranscriptView: (v) => {
     try { localStorage.setItem("fleet:transcriptView", v); } catch { /* ignore */ }

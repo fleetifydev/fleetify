@@ -12,7 +12,7 @@ import {
   File as FileIcon, Code, StickyNote, FileImage, Eye, Code2,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
-import { usePaneSessionId } from "@/components/chat/pane-session-context";
+import { usePaneSessionId, useIsInPane } from "@/components/chat/pane-session-context";
 import { useFilesSettings, type TreePos } from "@/lib/files-settings";
 import { searchProjectFiles, type FileSearchEntry } from "@/lib/api/session-info";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
@@ -162,8 +162,17 @@ function FloatMenu({ at, items, onClose, width = 250 }: { at: { top: number; lef
 /* ══════════════════════════════════════════════════════════ */
 export function FilesView() {
   const root = useFilesRoot();
-  const path = useAppStore(s => s.openFilePath);
-  const openFileStore = useAppStore(s => s.openFile);
+  // a split pane's Files has its own open file; the main panel's is openFilePath
+  const inPane = useIsInPane();
+  const sidPane = usePaneSessionId();
+  const paneKey = inPane && sidPane ? sidPane : null;
+  const path = useAppStore(s => (paneKey ? s.paneOpenFiles[paneKey] ?? null : s.openFilePath));
+  const openFileStore = useCallback((p: string | null) => {
+    const st = useAppStore.getState();
+    if (paneKey) st.paneOpenFile(paneKey, p);
+    else if (p) st.openFile(p);
+    else useAppStore.setState({ openFilePath: null });
+  }, [paneKey]);
   const settings = useFilesSettings();
   const marks = useGitMarks(root);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -284,7 +293,7 @@ export function FilesView() {
       { label: "Copy relative path", disabled: !path, run: () => path && copy(relOf(root, path)) },
       { label: "Reveal in Finder", disabled: !path && !root, run: () => reveal(path ?? root!) },
       "sep",
-      { label: "Close file", disabled: !path, run: () => useAppStore.setState({ openFilePath: null }) },
+      { label: "Close file", disabled: !path, run: () => openFileStore(null) },
     ] },
   ];
 
