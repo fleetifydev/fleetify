@@ -33,11 +33,12 @@ pub struct CommandSummary {
 
 /// Agents that auto-discover materialized skills — a typed `/skill` directive is
 /// enough. Everyone else needs the skill body injected as the prompt. Unknown /
-/// missing tool → inject the body (always works).
+/// missing tool → inject the body (always works). OpenCode 2 reads the skills
+/// in `~/.config/opencode/skills`, where they're materialized, on its own.
 fn native_skills(tool: &str) -> bool {
     matches!(
         tool,
-        "claude-code" | "codex-cli" | "antigravity-cli" | "antigravity-sdk"
+        "claude-code" | "codex-cli" | "antigravity-cli" | "antigravity-sdk" | "opencode"
     )
 }
 

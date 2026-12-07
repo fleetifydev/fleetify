@@ -38,8 +38,45 @@ pub fn materialize_subagent_item(
     ensure_vacant(&target)?;
     std::fs::copy(payload_md, &target)?;
     let _ = rewrite_skill_frontmatter(&target, slug, description);
+    if provider == "opencode" {
+        let _ = ensure_opencode_subagent(&target);
+    }
     r.paths.push(target.to_string_lossy().into_owned());
     Ok(r)
+}
+
+/// Mark an OpenCode agent file a sub-agent, unless its frontmatter names a
+/// `mode` of its own. OpenCode 2 makes an agent without one a primary agent,
+/// one more mode beside build and plan, where OpenCode 1 made it both. A file
+/// without frontmatter is left alone.
+pub(super) fn ensure_opencode_subagent(path: &Path) -> std::io::Result<()> {
+    let content = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.first().map(|l| l.trim()) != Some("---") {
+        return Ok(());
+    }
+    let Some(close) = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, l)| l.trim() == "---")
+        .map(|(i, _)| i)
+    else {
+        return Ok(());
+    };
+    if lines[1..close]
+        .iter()
+        .any(|l| l.trim_start().starts_with("mode:"))
+    {
+        return Ok(());
+    }
+    let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
+    out.insert(close, "mode: subagent".to_string());
+    let mut s = out.join("\n");
+    if content.ends_with('\n') {
+        s.push('\n');
+    }
+    std::fs::write(path, s)
 }
 
 /// Convert an authored agent markdown (frontmatter `name`/`description` + body)
