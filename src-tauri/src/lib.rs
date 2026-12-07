@@ -53,10 +53,33 @@ fn mobile_main() {
     ));
 }
 
+/// What the embedded backend runs with, which the binary that starts the app
+/// picks ([`run_with`]).
+pub struct AppParts {
+    /// Fleet's logic (`fleetify_backend::ServeOptions::intelligence`).
+    pub intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::FleetIntelligence>,
+    /// The other places whose sessions the app shows read-only
+    /// (`fleetify_backend::ServeOptions::session_backends`).
+    pub session_backends:
+        Vec<std::sync::Arc<dyn fleetify_backend::session_backends::SessionBackend>>,
+}
+
 /// Starts the app. `intelligence` is the Fleet logic the embedded backend
 /// runs with (`fleetify_backend::ServeOptions::intelligence`); the binary
-/// that calls this picks it.
+/// that calls this picks it. No session backends: [`run_with`] takes them.
 pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::FleetIntelligence>) {
+    run_with(AppParts {
+        intelligence,
+        session_backends: Vec::new(),
+    });
+}
+
+/// Starts the app with `parts`.
+pub fn run_with(parts: AppParts) {
+    let AppParts {
+        intelligence,
+        session_backends,
+    } = parts;
     // WebKitGTK sends even the app's own page loads through the proxy in
     // `http_proxy`/`HTTP_PROXY`, so the loopback hosts join `NO_PROXY` (read
     // first by hyper-util) and `no_proxy` (read first by curl).
@@ -679,6 +702,7 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
                     // debug. The access guard allows it as an Origin.
                     app_origins: vec![app_origin],
                     intelligence,
+                    session_backends,
                 };
                 match fleetify_backend::serve(addr, opts).await {
                     Ok(handle) => {

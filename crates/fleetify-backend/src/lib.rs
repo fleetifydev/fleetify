@@ -25,6 +25,7 @@ pub mod open_external;
 pub mod providers;
 pub mod routers;
 pub mod services;
+pub mod session_backends;
 pub mod session_manager;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_support;
@@ -75,6 +76,9 @@ pub struct ServeOptions {
     pub app_origins: Vec<String>,
     /// Fleet's logic, or the build without it ([`intelligence`]).
     pub intelligence: std::sync::Arc<dyn intelligence::FleetIntelligence>,
+    /// The other places whose sessions the app shows read-only
+    /// ([`session_backends`]). Empty in this repository's build.
+    pub session_backends: Vec<std::sync::Arc<dyn session_backends::SessionBackend>>,
 }
 
 impl ServeOptions {
@@ -89,6 +93,7 @@ impl ServeOptions {
             api_token,
             app_origins: Vec::new(),
             intelligence: intelligence::default(),
+            session_backends: Vec::new(),
         }
     }
 }
