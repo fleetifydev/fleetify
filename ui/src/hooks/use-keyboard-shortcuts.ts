@@ -219,9 +219,10 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
     },
   },
   {
-    // Cmd+Shift+A — abort all running agents. An emergency stop, so it also
-    // works while Settings or Library hides the shell, and it ignores case:
-    // Caps Lock, or Cmd+Shift on macOS, can deliver "a".
+    // Cmd+Shift+A — abort all running agents on this machine (its /help row
+    // says so). An emergency stop, so it also works while Settings or
+    // Library hides the shell, and it ignores case: Caps Lock, or Cmd+Shift
+    // on macOS, can deliver "a".
     id: "abort-all",
     worksWhileParked: true,
     matches: (e, mod, shift) => mod && shift && e.key.toLowerCase() === "a",

@@ -151,7 +151,10 @@ export function HelpDialog({
                   <SubHeader text={group} />
                   {rows.map((s) => (
                     <div key={s.id} style={rowStyle}>
-                      <span style={rowDesc}>{s.label}</span>
+                      <span style={rowDesc}>
+                        {s.label}
+                        {s.note && <span style={rowNote}>{s.note}</span>}
+                      </span>
                       <span style={{ display: "flex", gap: 2, flexShrink: 0 }}>
                         <span style={kbd}>{formatShortcut(shortcutKeysForDoc(s))}</span>
                       </span>
@@ -212,6 +215,7 @@ const subHeader: React.CSSProperties = { fontSize: 9.5, fontWeight: 700, color: 
 const subHeaderWithIcon: React.CSSProperties = { ...subHeader, display: "flex", alignItems: "center", gap: 6 };
 const rowStyle: React.CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "4px 2px" };
 const rowDesc: React.CSSProperties = { fontSize: 12.5, color: "var(--c-low)", flex: 1, minWidth: 0 };
+const rowNote: React.CSSProperties = { display: "block", marginTop: 2, fontSize: 11.5, color: "var(--c-dim)" };
 const cmdName: React.CSSProperties = { fontSize: 12, fontFamily: "var(--font-mono)", color: "var(--c-med)", flexShrink: 0 };
 const kbd: React.CSSProperties = { fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--c-dim)", background: "var(--c-srf)", border: "1px solid var(--c-brd2)", borderRadius: 4, padding: "1px 5px", lineHeight: "16px" };
 function tabBtn(active: boolean): React.CSSProperties {
