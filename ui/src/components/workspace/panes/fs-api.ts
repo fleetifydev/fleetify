@@ -7,7 +7,11 @@ import { backendFetch } from "@/lib/api";
 
 /* ─── Types ─── */
 export interface FsEntry  { name: string; path: string; type: "file" | "folder" }
-interface GitInfo  { branch?: string; staged?: string[]; modified?: string[]; untracked?: string[]; commits?: { hash: string; msg: string }[]; error?: string }
+interface GitInfo  {
+  branch?: string; staged?: string[]; modified?: string[]; untracked?: string[]; commits?: { hash: string; msg: string }[]; error?: string;
+  /** the folder's path in the repository ("" at its top, else ending in "/"): the lists name files from the top */
+  prefix?: string;
+}
 
 /* ─── API ─── */
 export async function apiDir(p: string): Promise<FsEntry[]> {

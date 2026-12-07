@@ -59,7 +59,11 @@ function useGitMarks(root: string | undefined): GitMarks {
     const pull = () => apiGit(root).then(g => {
       if (off) return;
       const files = new Map<string, Mark>(), dirs = new Map<string, Mark>(), untrackedDirs: string[] = [];
-      const put = (raw: string, m: Mark) => {
+      // git names files from the repository's top, which this folder may be below
+      const prefix = g.prefix ?? "";
+      const put = (full: string, m: Mark) => {
+        if (!full.startsWith(prefix) || full.length === prefix.length) return;
+        const raw = full.slice(prefix.length);
         const isDir = raw.endsWith("/");
         const rel = isDir ? raw.slice(0, -1) : raw;
         if (isDir) untrackedDirs.push(rel); else files.set(rel, m);

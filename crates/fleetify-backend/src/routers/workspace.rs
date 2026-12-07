@@ -240,7 +240,7 @@ async fn rename_entry(Json(b): Json<RenameBody>) -> Json<Value> {
 }
 
 // ── /api/fs/git — branch + porcelain status + recent commits ─────
-// Faithful with workspace.py git_status: fan out 4 probes in parallel.
+// Faithful with workspace.py git_status: fan out the probes in parallel.
 async fn run_git(args: &[&str], cwd: &str) -> (String, i32) {
     let cmd = async {
         fleetify_core::git::tokio_command(Some(std::path::Path::new(cwd)), args)
@@ -316,11 +316,14 @@ fn parse_oneline_log(out: &str) -> Vec<Value> {
 
 async fn git_status(Query(q): Query<PathQ>) -> Json<Value> {
     let path = q.path.clone();
-    let (branch_r, status_r, log_r, diff_r) = tokio::join!(
+    let (branch_r, status_r, log_r, diff_r, prefix_r) = tokio::join!(
         run_git(&["rev-parse", "--abbrev-ref", "HEAD"], &path),
         run_git(&["status", "--porcelain", "-z"], &path),
         run_git(&["log", "--oneline", "-8"], &path),
         run_git(&["diff", "--stat"], &path),
+        // The status names files from the repository's top: the folder's
+        // own path in it ("" at the top, else ending in "/") places them.
+        run_git(&["rev-parse", "--show-prefix"], &path),
     );
     let branch = branch_r.0.trim();
     if branch.is_empty() {
@@ -339,6 +342,7 @@ async fn git_status(Query(q): Query<PathQ>) -> Json<Value> {
         "untracked": untracked,
         "commits": commits,
         "diff_stat": diff_r.0.trim(),
+        "prefix": prefix_r.0.trim_end_matches(['\r', '\n']),
     }))
 }
 

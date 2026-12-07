@@ -164,6 +164,8 @@ export function DiffView() {
   const [scope, setScopeState] = useState<DiffScope>(() => (localStorage.getItem(SCOPE_KEY) as DiffScope) || "auto");
   const setScope = (s: DiffScope) => { setScopeState(s); try { localStorage.setItem(SCOPE_KEY, s); } catch { /* private */ } };
   const [branch, setBranch] = useState<string | null>(null);
+  /** the session folder's path in the repository, from git (see `top`) */
+  const [prefixOf, setPrefixOf] = useState<{ cwd: string; prefix: string } | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [viewed, setViewed] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(sessionStorage.getItem(VIEWED_KEY) ?? "[]")); } catch { return new Set(); }
@@ -177,7 +179,7 @@ export function DiffView() {
   useEffect(() => {
     if (!activeCwd) { setBranch(null); return; }
     let off = false;
-    apiGit(activeCwd).then(g => { if (!off) setBranch(g.branch ?? null); });
+    apiGit(activeCwd).then(g => { if (!off) { setBranch(g.branch ?? null); setPrefixOf({ cwd: activeCwd, prefix: g.prefix ?? "" }); } });
     return () => { off = true; };
   }, [activeCwd]);
 
@@ -218,7 +220,14 @@ export function DiffView() {
     return next;
   });
   const toggleFile = (f: string) => setCollapsed(prev => { const n = new Set(prev); if (n.has(f)) n.delete(f); else n.add(f); return n; });
-  const openInPane = (f: string) => { if (activeCwd) openFile(`${activeCwd.replace(/[\\/]+$/, "")}/${f}`); };
+  // the diff names files from the repository's top, which the session folder may be below
+  const top = useMemo(() => {
+    const prefix = prefixOf && prefixOf.cwd === activeCwd ? prefixOf.prefix : "";
+    let t = (activeCwd ?? "").replace(/[\\/]+$/, "");
+    for (let n = prefix.split("/").filter(Boolean).length; n > 0; n--) t = t.replace(/[\\/][^\\/]*$/, "");
+    return t;
+  }, [activeCwd, prefixOf]);
+  const openInPane = (f: string) => { if (activeCwd) openFile(`${top}/${f}`); };
   const jumpTo = (f: string) => {
     setActiveFile(f);
     setCollapsed(prev => { const n = new Set(prev); n.delete(f); return n; });
@@ -298,7 +307,7 @@ export function DiffView() {
           )}
           {q && files.length > 0 && shown.length === 0 && <PaneEmpty icon={<Search size={18} />} title="No match" text={`Nothing in the changes reads “${q}”.`} />}
           {shown.map(f => (
-            <FileSection key={f.file} file={f} cwd={activeCwd ?? ""} q={q}
+            <FileSection key={f.file} file={f} top={top} q={q}
               collapsed={collapsed.has(f.file)} viewed={isViewed(f.file)}
               onToggle={() => toggleFile(f.file)} onViewed={() => toggleViewed(f.file)} onOpen={() => openInPane(f.file)} />
           ))}
@@ -328,12 +337,15 @@ export function DiffView() {
 }
 
 /* ─── One file ─── */
-function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOpen }: {
-  file: DiffFile; cwd: string; q: string; collapsed: boolean; viewed: boolean;
+function FileSection({ file, top, q, collapsed, viewed, onToggle, onViewed, onOpen }: {
+  file: DiffFile;
+  /** the repository's top folder, which the diff names files from */
+  top: string;
+  q: string; collapsed: boolean; viewed: boolean;
   onToggle: () => void; onViewed: () => void; onOpen: () => void;
 }) {
   const { dir, name } = splitPath(file.file);
-  const path = `${cwd.replace(/[\\/]+$/, "")}/${file.file}`;
+  const path = `${top}/${file.file}`;
   const lang = langFromPath(file.file);
   const isDark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
 
