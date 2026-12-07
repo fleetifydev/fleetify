@@ -805,7 +805,9 @@ impl GrokCliBridge {
                 }
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let formatted = format!("Grok prompt failed: {e}");
                 // Log at ERROR with session context — the raw JSON-RPC error was
                 // already logged by the ACP layer (`target: "acp"`); this gives

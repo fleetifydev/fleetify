@@ -487,11 +487,13 @@ pub(super) fn spawn_error(e: &std::io::Error, label: &str) -> RemoteError {
     }
 }
 
-/// The askpass route on the running backend. Read when ssh starts: `serve`
-/// sets the variable once it has bound its port.
+/// The askpass route on this backend: the port `serve` bound
+/// (`internal_auth::backend_url`), read when ssh starts. Never an
+/// inherited `FLEETIFY_BACKEND_URL` or a default port, which would send
+/// ssh's question and the run's token to another process (another
+/// Fleetify instance on 8765, say).
 fn askpass_url() -> String {
-    let base =
-        std::env::var("FLEETIFY_BACKEND_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into());
+    let base = crate::services::internal_auth::backend_url();
     format!("{}{ASKPASS_ROUTE}", base.trim_end_matches('/'))
 }
 

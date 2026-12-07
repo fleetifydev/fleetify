@@ -57,6 +57,30 @@ struct State {
     available_models: Vec<ModelInfo>,
 }
 
+/// OpenCode's config on a server whose policy isn't Full, passed as
+/// `OPENCODE_CONFIG_CONTENT`, which outranks the user's and the project's
+/// config there: edits, shell commands and web fetches ask, in both its
+/// agents. Its plan agent runs shell commands without asking (OpenCode
+/// 1.19), so plan mode alone holds neither a read-only server, where
+/// Fleetify turns down every request that isn't a read
+/// (`AcpClient::deny_writes`), nor an ask-first one, where the user
+/// answers. With it, `build` asks too, which is why an ask-first server
+/// runs OpenCode in `build` (`policy::server_modes`).
+const SERVER_ASKING_CONFIG: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"},"agent":{"build":{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}},"plan":{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}}}"#;
+
+/// The env OpenCode starts with on a server with `policy`: the asking
+/// config ([`SERVER_ASKING_CONFIG`]) unless the server lets agents act
+/// freely.
+fn server_envs(policy: crate::services::remote::model::Policy) -> Vec<(String, String)> {
+    match policy {
+        crate::services::remote::model::Policy::Full => Vec::new(),
+        _ => vec![(
+            "OPENCODE_CONFIG_CONTENT".to_string(),
+            SERVER_ASKING_CONFIG.to_string(),
+        )],
+    }
+}
+
 pub struct OpenCodeBridge {
     pub session_id: String,
     pub project_path: String,
@@ -225,7 +249,7 @@ impl OpenCodeBridge {
                     run,
                     program,
                     &["acp".to_string()],
-                    &[],
+                    &server_envs(run.connection.policy),
                 )
                 .await?,
                 false,
@@ -694,7 +718,9 @@ impl OpenCodeBridge {
                 }
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let _ = bridge_tx
                     .send(BridgeEvent::sign_in_or_error(
                         "opencode",

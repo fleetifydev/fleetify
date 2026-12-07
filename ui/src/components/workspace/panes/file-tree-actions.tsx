@@ -6,8 +6,10 @@
  * session's folder and never overwrites what is there.
  */
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { FilePlus, FolderPlus, Pencil, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { claimEscape, escapeWasClaimed } from "@/hooks/use-escape-to-stop";
 import { joinServerPath, parentServerPath } from "@/lib/server-path";
 import { apiCreate, apiDelete, apiRename } from "./fs-api";
 
@@ -68,7 +70,10 @@ export function useFileTreeActions(root: string | undefined, session?: string) {
 
   const newIn = useCallback((dir: string, folder: boolean) => setDialog({ kind: "new", dir, folder }), []);
 
-  const ui = (
+  // On the document's body, not in the pane: the docked pane is a
+  // containing block for `position: fixed` (a transform above it), so a
+  // menu fixed at the pointer would land off to the side, off screen.
+  const ui = createPortal(
     <>
       {menu && (
         <TreeMenu
@@ -130,7 +135,8 @@ export function useFileTreeActions(root: string | undefined, session?: string) {
           onConfirm={() => setDialog(null)}
         />
       )}
-    </>
+    </>,
+    document.body,
   );
 
   return { context, newIn, ui };
@@ -211,14 +217,19 @@ function TreeMenu({ x, y, target, onClose, onNew, onRename, onDelete }: {
     const away = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
+    // Escape closes the menu alone: claimed, it doesn't also close the
+    // session view or stop a stream.
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape" || escapeWasClaimed(e)) return;
+      claimEscape(e);
+      onClose();
     };
     document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", key);
+    // Capture, so the menu hears Escape before the view's own handlers.
+    document.addEventListener("keydown", key, true);
     return () => {
       document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", key);
+      document.removeEventListener("keydown", key, true);
     };
   }, [onClose]);
   const folder = target.type === "folder";

@@ -54,7 +54,9 @@ const SERVER_MODES: Record<string, ServerModes> = {
   "grok-build": { readOnly: "plan", asking: "default", askAllowed: ["plan", "default", "acceptEdits"] },
   "github-copilot": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },
   "kimi-code": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },
-  opencode: { readOnly: "plan", asking: "plan", askAllowed: ["plan"] },
+  // `build` asks on a server that isn't Full: the bridge sets OpenCode's
+  // permissions to ask there.
+  opencode: { readOnly: "plan", asking: "build", askAllowed: ["plan", "build"] },
   "hermes-agent": { readOnly: "default", asking: "default", askAllowed: ["default"] },
 };
 

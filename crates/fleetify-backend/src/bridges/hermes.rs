@@ -910,7 +910,9 @@ impl HermesBridge {
                 }
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let _ = bridge_tx
                     .send(BridgeEvent::sign_in_or_error(
                         "hermes-agent",

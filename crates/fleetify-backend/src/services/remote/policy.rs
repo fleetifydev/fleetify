@@ -87,15 +87,17 @@ pub fn split_tool_name(name: &str) -> Option<(&str, &str)> {
 /// The modes a server's policy puts agent `tool` in: `(read-only server,
 /// ask server)`. Claude Code, Codex, Pi, the generic ACP agents and the API
 /// agents take `plan` and `default`; the CLIs that name theirs otherwise
-/// take their own. OpenCode's only mode that asks is its `plan` (`build`
-/// runs freely). Hermes has no plan mode: on a read-only server it runs in
+/// take their own. OpenCode runs in `build` on an ask server: its bridge
+/// makes every edit, shell command and fetch ask there
+/// (`bridges::opencode::SERVER_ASKING_CONFIG`), which its plan mode alone
+/// doesn't do for shell commands. Hermes has no plan mode: on a read-only server it runs in
 /// `default`, which asks before every edit and command, and its bridge
 /// turns down whatever isn't a read (`AcpClient::deny_writes`), as every
 /// ACP bridge does there.
 pub fn server_modes(tool: &str) -> (&'static str, &'static str) {
     match tool {
         "cursor-cli" | "github-copilot" | "kimi-code" => ("plan", "ask"),
-        "opencode" => ("plan", "plan"),
+        "opencode" => ("plan", "build"),
         "hermes-agent" => ("default", "default"),
         _ => ("plan", "default"),
     }

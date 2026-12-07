@@ -287,7 +287,12 @@ function FileTreeNode({
     const id = window.setInterval(() => {
       const myId = ++reqIdRef.current;
       apiDir(path, session).then(res => {
-        if (myId !== reqIdRef.current || res === null) return;
+        if (myId !== reqIdRef.current) return;
+        // The poll can take the first load's place (its id is newer), so it
+        // ends the loading too: the first answer would be dropped as stale
+        // and leave "Loading…" up for good.
+        setLoading(false);
+        if (res === null) return;
         const sorted = sortEntries(res);
         setEntries(prev => entriesEqual(prev, sorted) ? prev : sorted);
       });
