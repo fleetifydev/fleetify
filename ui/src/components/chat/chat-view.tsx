@@ -3815,14 +3815,22 @@ function ReadOnlyChatView({ sessionId, paneIdx, onClosePane }: {
   const followRef = useRef(true);
 
   // The latest page of its history. A turn streaming meanwhile owns the
-  // view: its frames build it, and the page would overwrite them.
+  // view: its frames build it, and the page would overwrite them. A message
+  // a live frame added while the page was on its way stays, after it.
   useEffect(() => {
     ensureSession(sessionId);
-    if (useChatStore.getState().sessions[sessionId]?.isStreaming) return;
+    const atStart = useChatStore.getState().sessions[sessionId];
+    if (atStart?.isStreaming) return;
+    const before = new Set((atStart?.messages ?? []).map((m) => m.id));
     let cancelled = false;
     fetchMessages(sessionId, { limit: 50 })
       .then((rows: unknown) => {
-        if (!cancelled && Array.isArray(rows)) setMessages(sessionId, rows.map(parseStoredMessage));
+        if (cancelled || !Array.isArray(rows)) return;
+        const page = rows.map(parseStoredMessage);
+        const onPage = new Set(page.map((m) => m.id));
+        const shown = useChatStore.getState().sessions[sessionId]?.messages ?? [];
+        const since = shown.filter((m) => !before.has(m.id) && !onPage.has(m.id));
+        setMessages(sessionId, [...page, ...since]);
       })
       .catch(() => { /* the frames still come; the page comes with the next open */ });
     return () => { cancelled = true; };
