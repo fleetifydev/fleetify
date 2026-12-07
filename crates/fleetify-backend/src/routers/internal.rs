@@ -35,7 +35,8 @@ use self::memory::{memory_create, memory_list};
 use self::messages::{agents_list, message_send};
 use self::permission_mcp::{mcp_permission_get, mcp_permission_post, permission_prompt};
 use self::shell_ops::{
-    http_accounts, providers_reload, providers_warm_health, routing_reload, routing_test,
+    http_accounts, providers_reload, providers_warm_health, routing_registered, routing_reload,
+    routing_test,
 };
 use crate::access::constant_time_eq;
 use crate::models::session::Session;
@@ -49,7 +50,8 @@ pub fn router() -> Router<AppState> {
     // `GET`/`POST /api/internal/memory`,
     // `POST /api/internal/permission_prompt`,
     // `POST`/`GET`/`DELETE /api/internal/mcp/gw/{sid}/{server}`,
-    // `POST /api/internal/routing/reload`, and
+    // `POST /api/internal/routing/reload`,
+    // `GET /api/internal/routing/registered`, and
     // `POST /api/internal/providers/reload`.
     Router::new()
         .route("/dispatch", post(dispatch))
@@ -78,6 +80,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/routing/reload", post(routing_reload))
         .route("/routing/test", post(routing_test))
+        .route("/routing/registered", get(routing_registered))
         .route("/providers/reload", post(providers_reload))
         .route("/providers/warm-health", post(providers_warm_health))
         .route("/accounts/http", axum::routing::get(http_accounts))
