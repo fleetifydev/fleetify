@@ -106,6 +106,36 @@ struct Handlers {
     /// Same, for arbitrary inbound *notifications* (e.g. Cursor's
     /// `cursor/update_todos`). Consulted after `session/update` misses.
     generic_notify: HashMap<String, NotificationHandler>,
+    /// The agent runs on a read-only server ([`AcpClient::deny_writes`]):
+    /// a permission request for anything but a read is turned down here,
+    /// before any handler, mode or override sees it.
+    deny_writes: bool,
+}
+
+/// The ACP tool kinds that only look (`read`, `search`, `fetch`,
+/// `think`): all a read-only server lets an agent do.
+const READ_KINDS: &[&str] = &["read", "search", "fetch", "think"];
+
+/// What a read-only server answers a permission request that isn't a
+/// read: its reject option, else a cancel. None for a read, which goes
+/// on to the handler.
+fn read_only_verdict(params: &Value) -> Option<Value> {
+    let kind = params
+        .get("toolCall")
+        .and_then(|tc| tc.get("kind"))
+        .and_then(|k| k.as_str());
+    if kind.is_some_and(|k| READ_KINDS.contains(&k)) {
+        return None;
+    }
+    let options = params.get("options").cloned().unwrap_or(Value::Null);
+    Some(
+        match crate::bridges::acp::forks::pick_permission_option(&options, false) {
+            Some(option_id) => {
+                json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+            }
+            None => json!({ "outcome": { "outcome": "cancelled" } }),
+        },
+    )
 }
 
 /// Pipe writer abstraction — any `AsyncWrite + Unpin + Send`.
@@ -196,6 +226,14 @@ impl AcpClient {
         // Drop the writer (closes the pipe).
         let mut w = self.writer.lock().await;
         *w = None;
+    }
+
+    /// Turns down, from now on, every permission request that isn't a read
+    /// ([`READ_KINDS`]): the agent runs on a server whose policy is read
+    /// only. Its own plan mode is the first line; this is the one Fleetify
+    /// holds whatever the agent's mode does.
+    pub async fn deny_writes(&self) {
+        self.handlers.lock().await.deny_writes = true;
     }
 
     pub async fn on_permission_request(&self, h: RequestHandler) {
@@ -585,6 +623,14 @@ async fn handle_inbound_request(
         .unwrap_or(Value::Object(Default::default()));
     let h = {
         let guard = handlers.lock().await;
+        if method == "session/request_permission" && guard.deny_writes {
+            if let Some(verdict) = read_only_verdict(&params) {
+                drop(guard);
+                tracing::debug!(target: "acp", "a read-only server turned down a permission request");
+                write_result(&writer, req_id, verdict).await;
+                return;
+            }
+        }
         match method.as_str() {
             "session/request_permission" => guard.permission.clone(),
             "fs/read_text_file" => guard.fs_read.clone(),

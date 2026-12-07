@@ -584,6 +584,12 @@ pub fn acp_mcp_caps(init: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether `mcp_caps` (from [`acp_mcp_caps`]) advertise http MCP, which
+/// attached servers are reached over.
+pub fn acp_takes_http(mcp_caps: &Value) -> bool {
+    acp_takes(mcp_caps, "http")
+}
+
 /// Whether `mcp_caps` advertise MCP over `transport` (`http`, `sse`).
 fn acp_takes(mcp_caps: &Value, transport: &str) -> bool {
     mcp_caps

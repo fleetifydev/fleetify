@@ -621,8 +621,7 @@ async fn terminal_argv(
                     script.push('\n');
                 } else {
                     let install = profile
-                        .container()
-                        .and_then(|s| s.install_sh)
+                        .install_posix()
                         .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
                     // The install's own status is the terminal's, so a good one
                     // can check the server again by itself.
@@ -640,7 +639,7 @@ async fn terminal_argv(
                     }
                 } else {
                     let install = profile
-                        .install_ps
+                        .install_windows()
                         .ok_or_else(|| refused(profiles::unsupported_reason(provider)))?;
                     WindowsTerminal::Install(install)
                 };

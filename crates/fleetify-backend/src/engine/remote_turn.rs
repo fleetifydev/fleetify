@@ -231,8 +231,8 @@ pub(crate) async fn prepare(
     if let Some(profile) = profile {
         // The install terminal's command for this server's kind.
         let installs = match windows {
-            Some(_) => profile.install_ps.is_some(),
-            None => profile.container().and_then(|c| c.install_sh).is_some(),
+            Some(_) => profile.install_windows().is_some(),
+            None => profile.install_posix().is_some(),
         };
         let reinstall: &[&'static str] = if installs {
             &["install", "check_again"]

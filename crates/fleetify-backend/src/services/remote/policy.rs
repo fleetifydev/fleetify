@@ -84,21 +84,42 @@ pub fn split_tool_name(name: &str) -> Option<(&str, &str)> {
     (!slug.is_empty() && !tool.is_empty()).then_some((slug, tool))
 }
 
+/// The modes a server's policy puts agent `tool` in: `(read-only server,
+/// ask server)`. Claude Code, Codex, Pi, the generic ACP agents and the API
+/// agents take `plan` and `default`; the CLIs that name theirs otherwise
+/// take their own. OpenCode's only mode that asks is its `plan` (`build`
+/// runs freely). Hermes has no plan mode: on a read-only server it runs in
+/// `default`, which asks before every edit and command, and its bridge
+/// turns down whatever isn't a read (`AcpClient::deny_writes`), as every
+/// ACP bridge does there.
+pub fn server_modes(tool: &str) -> (&'static str, &'static str) {
+    match tool {
+        "cursor-cli" | "github-copilot" | "kimi-code" => ("plan", "ask"),
+        "opencode" => ("plan", "plan"),
+        "hermes-agent" => ("default", "default"),
+        _ => ("plan", "default"),
+    }
+}
+
 /// The permission mode a session running on a server with `policy` must
 /// drop to, or None when `mode` is within the policy (spec §9.3):
 ///
-/// - `read_only`: plan mode.
-/// - `ask`: the agent's asking mode (`default`) when `mode` would let it
-///   act without asking. Plan mode stays: it acts less than asking does,
-///   whatever rank a CLI gives it (Codex runs plan as approval `never` in
-///   a read-only sandbox).
+/// - `read_only`: the agent's read-only mode ([`server_modes`]), plan mode
+///   for most.
+/// - `ask`: the agent's asking mode ([`server_modes`]) when `mode` would
+///   let it act without asking. Plan mode stays: it acts less than asking
+///   does, whatever rank a CLI gives it (Codex runs plan as approval
+///   `never` in a read-only sandbox).
 /// - `full`: no cap.
 pub fn cap_mode(policy: Policy, tool: &str, mode: &str) -> Option<&'static str> {
     use crate::providers::capabilities::{permission_rank, PermissionRank};
+    let (read_only, asking) = server_modes(tool);
     match policy {
-        Policy::ReadOnly => (mode != "plan").then_some("plan"),
-        Policy::Ask => (mode != "plan" && permission_rank(tool, mode) > PermissionRank::Ask)
-            .then_some("default"),
+        Policy::ReadOnly => (mode != read_only).then_some(read_only),
+        Policy::Ask => {
+            (mode != "plan" && mode != asking && permission_rank(tool, mode) > PermissionRank::Ask)
+                .then_some(asking)
+        }
         Policy::Full => None,
     }
 }
