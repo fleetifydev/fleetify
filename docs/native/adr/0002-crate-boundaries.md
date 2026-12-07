@@ -47,13 +47,20 @@ the workspace; two apps sit on top.
 - `fleetify-viewmodel` depends only on `fleetify-client`, `fleetify-content` and
   `fleetify-tokens`. Network and file access go through the client and desktop
   crates, never from a view model directly.
+- `fleetify-desktop` depends on `fleetify-core` and `fleetify-backend`: the shell
+  code it takes over already calls backend services (the telemetry gates, CLI
+  sessions, worktrees, the provider catalog and CLI sign-in, `open_external`,
+  the browser URL policy, the clone service), and keeping those calls is what
+  makes M1 a mechanical move. It never depends on `fleetify-host`,
+  `fleetify-viewmodel` or a UI framework. Where a small pure helper is the
+  simpler cut, M1 may move it down to `fleetify-core` instead.
 - `fleetify-host` composes `fleetify-backend`, `fleetify-desktop`,
   `fleetify-client` and `fleetify-viewmodel`, and takes
   `Arc<dyn FleetIntelligence>`.
 - `fleetify-gpui` uses host, viewmodel and tokens (plus GPUI and
   gpui-component). `fleetify-ffi` exposes host, viewmodel and tokens to Swift.
   Swift sees only the package `fleetify-ffi` generates.
-- The open build and the official build use the same crates. The only
+- The open build and any other build use the same crates. The only
   difference is the intelligence passed at the entry point: `fleetify-gpui`
   exposes `run(intelligence)` and its own binary passes `BasicIntelligence`;
   `fleetify-ffi` exposes `boot(intelligence)` at the Rust level, and the open
@@ -72,6 +79,11 @@ the workspace; two apps sit on top.
   and the `Transport` trait only); `fleetify-host` turns `loopback` on. The
   backend keeps its own types in Phase 1: the HTTP and WebSocket API's meaning
   doesn't change, and only additions are allowed.
+- **A route beats a command.** Where a Tauri command duplicates a backend
+  route (the inventory lists them), the native apps use the route through
+  `fleetify-client`, and only the legacy command keeps the duplicate. Desktop
+  services keep what needs the OS: the keychain, dialogs, PTYs, sign-in, git
+  with credentials, local installs.
 - **Events out of desktop services go through traits or channels**, not Tauri
   events: for example a sign-in state stream, or an updater progress stream.
   `src-tauri` forwards them as Tauri events; the host forwards them into view

@@ -60,10 +60,20 @@ Option 1 now, with room for an in-process transport later.
   so a native instance never shares `fleet.db` with a Tauri one.
 - **The UI files** the backend serves to the webview aren't needed by a native
   build: the host passes `ServeOptions { ui: None, .. }`, which serves the API
-  only, as a debug build already does; `app_origins` is empty, since the
+  only, as a debug build already does (the backend also has
+  `ServeOptions::api_only(token)` for headless runs); `app_origins` is empty, since the
   backend's own origin is always allowed and a native client sends no `Origin`.
-- **Single instance:** one running app per user and home, as today
-  ([ADR-0010](0010-packaging-signing-updates.md)).
+- **Data and identity are shared with the legacy app.** Native builds keep
+  the identifier `com.fleetify.app`, so they read and write the same
+  application data directory (`dirs::data_dir()/com.fleetify.app`:
+  `fleet.config.json`, `device-id`), the same log directory and the same
+  keychain services (`Fleetify`, `Fleetify-GitHub`, `Fleetify-Provider-*`,
+  `Fleetify-Router-*`, `Fleetify-Voice`), besides `FLEETIFY_HOME`. A user can
+  switch between the legacy and a native app without losing settings or
+  sign-in. The host computes these paths without Tauri, exactly as Tauri does
+  today.
+- **Single instance:** one running app per user and home, checked before the
+  host binds the backend port ([ADR-0010](0010-packaging-signing-updates.md)).
 
 ## Consequences
 
@@ -72,6 +82,19 @@ Option 1 now, with room for an in-process transport later.
   path the renderer uses today, so it is known to be fast enough. The
   in-process transport is the escape hatch if measurements say otherwise.
 - The headless example (M2) proves the model: boot the host, list sessions,
-  print a session's live events, with no UI at all.
+  print a session's live events, with no UI at all. It must boot its own
+  backend: the API token exists only in the process that calls `serve()`, so a
+  separate process can't borrow a running app's. It signs in through the
+  desktop crate's OIDC flow, or runs with `FLEETIFY_NOAUTH=1` on its own
+  `FLEETIFY_HOME` in a debug build.
 - Until `src-tauri` moves onto `fleetify-host` (optional in M2), backend
   startup exists twice; the [inventory](../INVENTORY.md) records it.
+- **One host per process.** Much of the moving shell code keeps process-wide
+  state today (auth tokens, the tracked backend, PTY registries, watchers);
+  the host is a singleton, which matches the one-app-per-user rule.
+- If the legacy app moves onto the host, Tauri and the host must share one
+  tokio runtime, or commands and host tasks run on two; M2 settles how.
+- Two Linux environment settings the shell makes today for WebKitGTK and the
+  updater (loopback hosts in `NO_PROXY`, `SSL_CERT_*`) are inherited by agent
+  processes. The host keeps them, in the same order, so agents see the same
+  environment under every app.
