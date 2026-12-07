@@ -122,6 +122,8 @@ pub async fn execute(
             );
         }
         Disposition::AutoAllow => {}
+        // An MCP tool the user set to run without asking.
+        Disposition::Ask if crate::agentic::mcp_tools::auto_approved(&call.name) => {}
         Disposition::Ask => {
             let allowed = gate.ask(&call.id, &call.name, &call.input).await;
             if !allowed {
@@ -144,6 +146,10 @@ pub async fn execute(
         "grep" => exec_grep(&call.input, workspace).await,
         "glob" => exec_glob(&call.input, workspace).await,
         "run_command" => exec_run_command(&call.input, workspace).await,
+        // One of the user's MCP servers' tools, through the turn's toolset.
+        name if crate::agentic::mcp_tools::is_mcp_tool(name) => {
+            crate::agentic::mcp_tools::call(name, &call.input).await
+        }
         // Unreachable: Disposition::Deny upstream short-circuits any
         // unknown tool before we get here. Kept as a defence-in-depth
         // catch in case the catalog grows out of step with disposition.

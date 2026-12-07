@@ -8,6 +8,7 @@ import { useState, useCallback } from "react";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
 import { folderName } from "@/lib/utils";
+import { AgentRow, useAgentTool } from "./agent-avatar";
 
 /* ── Dispatch permission card ─────────────────────────────────────
    Permission state lives entirely in the right sidebar:
@@ -72,12 +73,8 @@ export function DispatchPendingCard({ block }: { block: import("@/types/chat").D
 
   return (
     <div className="fade-in" style={{ margin: "2px 0 16px" }}>
+      <AgentRow tool={targetSession?.tool ?? null} busy>
       <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-        <span style={{ display: "flex", gap: 2.5, flexShrink: 0 }}>
-          {[0,1,2].map(j => (
-            <span key={j} style={{ width: 3, height: 3, borderRadius: "50%", background: "var(--c-ghost)", display: "block", animation: `dot-seq 1.4s ease-in-out ${j*0.22}s infinite` }} />
-          ))}
-        </span>
         <span style={{ fontSize: 12, color: "var(--c-dim)" }}>
           {"Dispatching to "}
           {/* Agent name is a click-through into the target session's own
@@ -126,12 +123,17 @@ export function DispatchPendingCard({ block }: { block: import("@/types/chat").D
             {phaseLabel}
           </span>
         )}
+        <span style={{ display: "flex", gap: 2.5, flexShrink: 0 }} aria-hidden>
+          {[0,1,2].map(j => (
+            <span key={j} style={{ width: 3, height: 3, borderRadius: "50%", background: "var(--c-ghost)", display: "block", animation: `dot-seq 1.4s ease-in-out ${j*0.22}s infinite` }} />
+          ))}
+        </span>
       </div>
 
-      {/* Live preview rail. Indented to align with the dot column above. */}
+      {/* Live preview rail, under the line, in the avatar's content column. */}
       {(showText || showTool || showThinking) && (
         <div style={{
-          marginTop: 6, marginLeft: 18,
+          marginTop: 6,
           paddingLeft: 8, borderLeft: "1.5px solid var(--c-brd)",
           fontSize: 11.5, lineHeight: 1.45,
           color: "var(--c-dim)",
@@ -159,6 +161,7 @@ export function DispatchPendingCard({ block }: { block: import("@/types/chat").D
           )}
         </div>
       )}
+      </AgentRow>
     </div>
   );
 }
@@ -177,10 +180,12 @@ export function AgentReportCard({ block }: { block: import("@/types/chat").Agent
     info:  { dot: "rgba(96,165,250,0.85)", bg: "rgba(96,165,250,0.05)",  brd: "rgba(96,165,250,0.15)",  badge: "rgba(96,165,250,0.10)"  },
   };
   const p = palette[block.level] ?? palette.info;
+  const tool = useAgentTool(block.agent_id);
 
   return (
-    <div className="fade-in" style={{
-      margin: "4px 0 14px",
+    <div className="fade-in" style={{ margin: "4px 0 14px" }}>
+    <AgentRow tool={tool}>
+    <div style={{
       borderRadius: 10,
       border: `1px solid ${p.brd}`,
       background: p.bg,
@@ -236,6 +241,8 @@ export function AgentReportCard({ block }: { block: import("@/types/chat").Agent
       <div style={{ padding: "9px 12px 10px 25px", fontSize: 13, color: "var(--c-high)", lineHeight: 1.6 }}>
         {block.message}
       </div>
+    </div>
+    </AgentRow>
     </div>
   );
 }

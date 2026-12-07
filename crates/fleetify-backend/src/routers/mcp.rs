@@ -30,6 +30,22 @@ pub fn router() -> Router<AppState> {
         .route("/mcp/servers/{name}/auth/start", post(auth_start))
         .route("/mcp/auth/callback", get(auth_callback))
         .route("/mcp/servers/{name}/auth/signout", post(auth_signout))
+        // Built-in connector providers (Google, Asana, Slack): one sign-in
+        // each, through Fleetify's own client for the vendor.
+        .route(
+            "/mcp/providers/{id}",
+            get(provider_status).delete(provider_disconnect),
+        )
+        .route("/mcp/providers/{id}/connect", post(provider_connect))
+        // MCP bundles (.mcpb): inspect a file or a URL, then install.
+        .route(
+            "/mcp/mcpb/inspect",
+            post(mcpb_inspect).layer(axum::extract::DefaultBodyLimit::max(
+                mcp::mcpb::MAX_BUNDLE_BYTES,
+            )),
+        )
+        .route("/mcp/mcpb/inspect-url", post(mcpb_inspect_url))
+        .route("/mcp/mcpb/install", post(mcpb_install))
 }
 
 /// The "never probed" status object (grey "Unknown" in the UI), used when
@@ -111,8 +127,13 @@ async fn update_server(Path(name): Path<String>, Json(b): Json<UpdateBody>) -> i
 }
 
 async fn delete_server(Path(name): Path<String>) -> impl IntoResponse {
+    let entry = mcp::registry::get(&name);
     match mcp::registry::remove(&name) {
         Ok(_) => {
+            // An MCP bundle's unpacked files go with its server.
+            if let Some(entry) = entry {
+                mcp::mcpb::remove_files(&entry);
+            }
             mcp::status::forget(&name);
             // Its sign-in goes with it, so a later server of that name
             // doesn't inherit it.
@@ -173,16 +194,121 @@ struct CallbackQ {
     code: Option<String>,
     #[serde(default)]
     state: Option<String>,
+    /// Set instead of `code` when the user cancelled at the provider.
+    #[serde(default)]
+    error: Option<String>,
 }
 
 async fn auth_callback(axum::extract::Query(q): axum::extract::Query<CallbackQ>) -> Json<Value> {
     let code = q.code.unwrap_or_default();
     let state = q.state.unwrap_or_default();
+    if let Some(error) = q.error.as_deref().filter(|e| !e.is_empty()) {
+        if mcp::providers::forget(&state) {
+            return Json(json!({
+                "ok": false,
+                "error": format!("The sign-in didn't finish ({error}). You can close this tab.")
+            }));
+        }
+    }
     if code.is_empty() || state.is_empty() {
         return Json(json!({ "ok": false, "error": "code + state are required" }));
     }
+    // A built-in provider's sign-in comes back here too.
+    if let Some((provider, result)) = mcp::providers::callback(&code, &state).await {
+        return Json(match result {
+            Ok(services) => json!({
+                "ok": true,
+                "provider": provider,
+                "services": services,
+                "message": "Connected. You can close this tab and go back to Fleetify."
+            }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        });
+    }
     match crate::services::mcp::auth::callback(&code, &state).await {
         Ok(name) => Json(json!({ "ok": true, "server": name })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ProviderConnectBody {
+    /// Service ids (Google: `gmail`, `calendar`, `drive`). Unknown ids are
+    /// ignored; empty connects a one-service provider's only service.
+    #[serde(default)]
+    services: Vec<String>,
+}
+
+fn unknown_provider(id: &str) -> Json<Value> {
+    Json(json!({ "ok": false, "error": format!("no connector provider named {id:?}") }))
+}
+
+async fn provider_connect(
+    Path(id): Path<String>,
+    Json(body): Json<ProviderConnectBody>,
+) -> Json<Value> {
+    let Some(provider) = mcp::providers::get(&id) else {
+        return unknown_provider(&id);
+    };
+    match mcp::providers::start(provider, &body.services) {
+        Ok(url) => Json(json!({ "ok": true, "authorize_url": url })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn provider_status(Path(id): Path<String>) -> Json<Value> {
+    match mcp::providers::get(&id) {
+        Some(provider) => Json(mcp::providers::status(provider)),
+        None => unknown_provider(&id),
+    }
+}
+
+async fn provider_disconnect(Path(id): Path<String>) -> Json<Value> {
+    let Some(provider) = mcp::providers::get(&id) else {
+        return unknown_provider(&id);
+    };
+    mcp::providers::disconnect(provider).await;
+    Json(json!({ "ok": true }))
+}
+
+/// The bundle file's bytes (the request body).
+async fn mcpb_inspect(body: axum::body::Bytes) -> Json<Value> {
+    match mcp::mcpb::inspect(body.to_vec()) {
+        Ok(summary) => Json(json!({ "ok": true, "bundle": summary })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct McpbUrlBody {
+    url: String,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+async fn mcpb_inspect_url(Json(b): Json<McpbUrlBody>) -> Json<Value> {
+    match mcp::mcpb::inspect_url(&b.url, b.sha256.as_deref()).await {
+        Ok(summary) => Json(json!({ "ok": true, "bundle": summary })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct McpbInstallBody {
+    id: String,
+    #[serde(default)]
+    user_config: serde_json::Map<String, Value>,
+}
+
+async fn mcpb_install(Json(b): Json<McpbInstallBody>) -> Json<Value> {
+    match mcp::mcpb::install(&b.id, &b.user_config) {
+        Ok(server) => {
+            let name = server.clone();
+            tokio::spawn(async move {
+                mcp::status::probe_and_cache(&name).await;
+            });
+            Json(json!({ "ok": true, "server": server }))
+        }
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
 }

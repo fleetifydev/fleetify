@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw, FileJson2, Plus } from "lucide-react";
+import { RefreshCw, FileJson2, Plus, Package } from "lucide-react";
 import { useMCPStore } from "@/stores/mcp-store";
-import { openConfig, getConfigPath, startAuth, signOut, type MCPServerRow } from "@/lib/mcp-api";
+import { openConfig, getConfigPath, startAuth, signOut, inspectBundle, type BundleSummary, type MCPServerRow } from "@/lib/mcp-api";
 import { openExternalUrl } from "@/lib/links";
 import { MCPCard } from "./mcp-card";
 import { MCPEditDialog } from "./mcp-edit-dialog";
+import { McpbInstallDialog } from "./mcpb-install-dialog";
 
 export function MCPSection() {
   const {
@@ -16,6 +17,8 @@ export function MCPSection() {
   const [configPath, setConfigPath] = useState<string>("");
   const [authInFlight, setAuthInFlight] = useState<Set<string>>(new Set());
   const pollHandles = useRef<Record<string, number>>({});
+  const bundleInput = useRef<HTMLInputElement>(null);
+  const [bundle, setBundle] = useState<BundleSummary | null>(null);
 
   useEffect(() => {
     fetchAll();
@@ -126,6 +129,29 @@ export function MCPSection() {
             />
           </IconBtn>
           <IconBtn
+            testId="mcp-add-bundle"
+            title="Install an MCP bundle (.mcpb)"
+            onClick={() => bundleInput.current?.click()}
+          >
+            <Package size={14} />
+          </IconBtn>
+          <input
+            ref={bundleInput}
+            type="file"
+            accept=".mcpb,.dxt"
+            style={{ display: "none" }}
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              try {
+                setBundle(await inspectBundle(await file.arrayBuffer()));
+              } catch (err) {
+                alert(err instanceof Error ? err.message : String(err));
+              }
+            }}
+          />
+          <IconBtn
             testId="mcp-add"
             title="Add server"
             primary
@@ -178,6 +204,15 @@ export function MCPSection() {
           onSignOut={handleSignOut}
         />
       ))}
+
+      <McpbInstallDialog
+        bundle={bundle}
+        onClose={() => setBundle(null)}
+        onInstalled={() => {
+          setBundle(null);
+          void refresh();
+        }}
+      />
 
       <MCPEditDialog
         open={dialogOpen}

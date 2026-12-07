@@ -4,7 +4,10 @@
 //! ([`server_features`], from the build's intelligence); the renderer hides
 //! the rest. When the intelligence names a plan for Fleet
 //! ([`FleetIntelligence::fleet_plan`]), the answer also carries it as
-//! `fleet_plan`, for the renderer to show beside Fleet. `/personas` lists the ready-made roles of the new-agent dialog
+//! `fleet_plan`, for the renderer to show beside Fleet. When at least one
+//! session backend is installed ([`crate::session_backends`]), it carries
+//! `session_backends: true`; a build without any answers as it always has,
+//! and the renderer counts the key off unless it says `true`. `/personas` lists the ready-made roles of the new-agent dialog
 //! (names, icons, starting model), empty when the build has none. Read-only, like the other catalog routes.
 
 use axum::extract::State;
@@ -15,6 +18,7 @@ use serde_json::{json, Value};
 use crate::intelligence::FleetIntelligence;
 use crate::routers::AppState;
 use crate::services::features::server_features;
+use crate::session_backends::SessionBackends;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -23,14 +27,24 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn features(State(st): State<AppState>) -> Json<Value> {
-    Json(features_answer(&*st.intelligence))
+    Json(features_answer(&*st.intelligence, &st.session_backends))
 }
 
-/// The build's features, with Fleet's plan when its intelligence names one.
-fn features_answer(intelligence: &dyn FleetIntelligence) -> Value {
+/// The build's features, with Fleet's plan when its intelligence names one
+/// and the session backends' gate when any is installed. The gate isn't the
+/// intelligence's to decide, so it isn't one of [`server_features`]'.
+fn features_answer(
+    intelligence: &dyn FleetIntelligence,
+    session_backends: &SessionBackends,
+) -> Value {
     let mut answer = json!(server_features(intelligence));
-    if let (Some(plan), Some(fields)) = (intelligence.fleet_plan(), answer.as_object_mut()) {
-        fields.insert("fleet_plan".to_owned(), json!(plan));
+    if let Some(fields) = answer.as_object_mut() {
+        if let Some(plan) = intelligence.fleet_plan() {
+            fields.insert("fleet_plan".to_owned(), json!(plan));
+        }
+        if !session_backends.is_empty() {
+            fields.insert("session_backends".to_owned(), json!(true));
+        }
     }
     answer
 }

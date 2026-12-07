@@ -73,7 +73,7 @@ leaves the machine:
 | `cost` | An agent turn reports its usage | `local_session_id`, `model`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`, `cost_usd`, `occurred_at`, and `routing_decision_id` when Fleet routed the turn |
 | `status_change` | A session changes state | `local_session_id`, `status` (`running`, `idle`, `error` or `stopped`), `occurred_at` |
 | `activity` | An agent finishes a tool call | `local_session_id`, `activity_kind`, `occurred_at` |
-| `device_heartbeat` | Every 60 seconds | `occurred_at`, `app_version`, `platform`, `catalog_commit`, `catalog_tag`, `catalog_bucket` |
+| `device_heartbeat` | Every 60 seconds | `occurred_at`, `app_version`, `platform`, `catalog_commit`, `catalog_tag`, `catalog_bucket`, `open_sessions` |
 
 Each event also carries its `kind`, and goes out as
 `{ "v": 1, "type": "event", "id": "<random UUID>", "payload": { … } }`.
@@ -98,6 +98,14 @@ What the fields hold:
   action) are never sent.
 - **`tool`** and **`model`**: the agent or provider (`claude-code`,
   `openai`, …) and the model id.
+- **`open_sessions`**: the sessions open in Fleetify right now (not
+  archived), up to 500, most recently used first, each as its
+  `local_session_id` and `status` and nothing else. The dashboard keeps
+  this device's session list to exactly these, so an archived session
+  leaves it within a minute. A session a crash cut off stays on it, with
+  the status Fleetify sets at its next start (`idle`). Terminal sessions
+  you haven't brought into Fleetify are left out, as they are from every
+  other event.
 - **Token and cost fields**: the counts the provider reported, and the
   cost in US dollars as a string with six decimals.
 - **`local_session_id`**, **`routing_decision_id`**: random ids Fleetify
@@ -260,6 +268,14 @@ These fire from `ui/src/lib/posthog.ts` callers in the renderer.
 | `frontend_error` | `window.onerror`, `unhandledrejection`, or a render error that brings up the recovery screen | `source` (`uncaught`, `unhandled-rejection` or `render`), `error_type` (the error's class, such as `TypeError`, or its JS type; never its message or stack) |
 | `$identify` | At sign-in, at each launch while signed in, or at opt-in | `distinct_id` = your `user_id`, `$anon_distinct_id` = the previous anonymous id: the device id, or after a sign-out in the same session, the random id the sign-out gave the app's events |
 
+A session shown read-only from another session backend sends none of the
+session events above: no `$pageview` or `session_opened` when you open it,
+and no `message_sent`, `message_error`, `model_selected`,
+`permission_answered` or `turn_stopped`. Opened from another place, such as
+Workflows, the move to the Fleet screen still sends its `$pageview`
+(`/main/fleet`). A `frontend_error` raised while one is shown is still sent,
+with only its `source` and `error_type`.
+
 posthog-js adds its standard properties to every event, such as `$os`,
 `$os_version`, `$browser`, `$browser_version`, `$device_type`,
 `$raw_user_agent` (the WebView's user agent), `$screen_height`,
@@ -362,3 +378,42 @@ answer, and installs only when you choose **Restart to update**.
 
 To stop the checks, turn **Automatic updates** off. Fleetify then checks
 only when you click **Check now**.
+
+## Devices and sign-ins
+
+Separately from both channels, a signed-in app tells your account it is
+signed in, so that you can see it in **Settings → Account → Devices and
+sign-ins** (and on the Devices page of your dashboard) and sign it out
+from another device. It does this whether or not dashboard sync is on:
+it is part of keeping the account secure, not telemetry. The app sends it
+right after you sign in, when it starts, after each token refresh and
+every 15 minutes. The shell code is in
+`src-tauri/src/shell/account_devices.rs`.
+
+Each report is one request to `fleetify.dev`, made with your sign-in, and
+carries:
+
+- the random device id the app keeps in `device.json`;
+- the operating system (`darwin` for macOS, `win32` or `linux`);
+- the version of Fleetify you run;
+- the SHA-256 of the app's refresh token, the value the sign-in server
+  already stores for it (not the token), so it can tell which sign-in to
+  end when you sign this device out;
+- whether the report follows a sign-in you just made.
+
+It never sends your hostname. From the request's IP address, the cloud
+works out an approximate city, region and country and keeps only the
+latest one for the device, not the address. When a new device or
+browser signs in, the account's owner gets an email about it.
+
+When you sign a device out from elsewhere, the cloud ends that device's
+sign-in. The device notices through its next report, its next token
+refresh or, while dashboard sync is on, at once through the sync
+connection, and goes to the sign-in screen.
+
+Under each of your other signed-in desktops, that card and the
+sidebar's **On other devices** section list the sessions open there, with
+each one's title (or project folder), agent and status. They come from
+dashboard sync, so a device with sync off lists none, and they are
+read-only: a session runs on the machine that started it, and you open it
+there to continue. Its prompts and replies stay on that machine.

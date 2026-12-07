@@ -38,6 +38,8 @@ struct PendingState {
     code_verifier: String,
     token_url: String,
     client_id: String,
+    /// The secret of the user's own OAuth client, when they gave one.
+    client_secret: Option<String>,
     redirect_uri: String,
     resource: Option<String>,
     /// The server and token endpoint the resulting token is bound to.
@@ -49,7 +51,7 @@ fn callback_base() -> String {
     crate::services::internal_auth::backend_url()
 }
 
-fn random_b64(bytes: usize) -> String {
+pub(crate) fn random_b64(bytes: usize) -> String {
     use base64::Engine;
     use rand::RngCore;
     let mut buf = vec![0u8; bytes];
@@ -57,7 +59,7 @@ fn random_b64(bytes: usize) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&buf)
 }
 
-fn s256_challenge(verifier: &str) -> String {
+pub(crate) fn s256_challenge(verifier: &str) -> String {
     use base64::Engine;
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(verifier.as_bytes());
@@ -102,7 +104,23 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
         }
     });
 
-    let oauth_block: Value = match manual_oauth {
+    // The user's own OAuth client at an authorization server they name
+    // (`oauth.auth_server_metadata_url` + `oauth.client_id`): its endpoints
+    // come from that metadata, not from discovery or registration.
+    let own_client = match (manual_oauth.is_none() && !plugin_owned)
+        .then(|| config.get("oauth"))
+        .flatten()
+    {
+        Some(o) => own_client_block(o).await?,
+        None => None,
+    };
+    if let (Some(block), Some(obj)) = (own_client.as_ref(), config.as_object()) {
+        let mut new_cfg = obj.clone();
+        new_cfg.insert("oauth".to_string(), block.clone());
+        let _ = registry::update(server_name, Value::Object(new_cfg));
+    }
+
+    let oauth_block: Value = match manual_oauth.or(own_client) {
         Some(o) => o,
         None => {
             // Auto-discovery path.
@@ -152,6 +170,11 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let client_secret = oauth_block
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let resource = oauth_block
         .get("resource")
         .and_then(|v| v.as_str())
@@ -185,6 +208,7 @@ pub async fn start(server_name: &str, config: &Value) -> Result<String> {
                 code_verifier: verifier,
                 token_url,
                 client_id: client_id.clone(),
+                client_secret,
                 redirect_uri: redirect_uri.clone(),
                 resource: resource.clone(),
                 binding,
@@ -231,6 +255,9 @@ pub async fn callback(code: &str, state: &str) -> Result<String> {
         ("client_id", &pending.client_id),
         ("code_verifier", &pending.code_verifier),
     ];
+    if let Some(ref secret) = pending.client_secret {
+        form.push(("client_secret", secret.as_str()));
+    }
     if let Some(ref res) = pending.resource {
         form.push(("resource", res.as_str()));
     }
@@ -333,11 +360,19 @@ pub async fn refresh(server_name: &str) -> Result<bool> {
     }
     let binding = secret.binding.clone();
 
+    let client_secret = oauth
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", &refresh_token),
         ("client_id", &client_id),
     ];
+    if let Some(ref secret) = client_secret {
+        form.push(("client_secret", secret.as_str()));
+    }
     if let Some(ref res) = resource {
         form.push(("resource", res.as_str()));
     }
@@ -389,6 +424,54 @@ pub async fn refresh(server_name: &str) -> Result<bool> {
     )
     .map_err(|e| anyhow!(e))?;
     Ok(true)
+}
+
+/// The OAuth block for the user's own client at an authorization server
+/// they named: `oauth.auth_server_metadata_url` (https) and
+/// `oauth.client_id` (with an optional `client_secret` and `scopes`). The
+/// endpoints come from that metadata. `None` when the config names no such
+/// client.
+async fn own_client_block(oauth: &Value) -> Result<Option<Value>> {
+    let (Some(metadata_url), Some(client_id)) = (
+        oauth
+            .get("auth_server_metadata_url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty()),
+        oauth
+            .get("client_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    if !metadata_url.starts_with("https://") {
+        return Err(anyhow!(
+            "the authorization server's metadata URL must be https"
+        ));
+    }
+    let asm = oauth_discovery::metadata_at(metadata_url).await?;
+    let endpoint = |key: &str| -> Result<String> {
+        asm.get(key)
+            .and_then(|v| v.as_str())
+            .filter(|u| u.starts_with("https://"))
+            .map(String::from)
+            .ok_or_else(|| anyhow!("the metadata has no https {key}"))
+    };
+    let mut block = serde_json::json!({
+        "authorize_url": endpoint("authorization_endpoint")?,
+        "token_url": endpoint("token_endpoint")?,
+        "client_id": client_id,
+        "auth_server_metadata_url": metadata_url,
+    });
+    for key in ["client_secret", "scopes"] {
+        if let Some(v) = oauth
+            .get(key)
+            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        {
+            block[key] = v.clone();
+        }
+    }
+    Ok(Some(block))
 }
 
 /// Refresh the stored token when it is within 60s of its `expires_at`.

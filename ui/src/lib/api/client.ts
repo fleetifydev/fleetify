@@ -54,9 +54,17 @@ export async function apiFetch(input: RequestInfo, init?: RequestInit): Promise<
   };
   let res = await send();
   if (res.status === 401) {
-    await window.fleetify?.getAccessToken({ force: true });
+    const fresh = await window.fleetify?.getAccessToken({ force: true });
     res = await send();
     if (res.status === 401) {
+      // No token after a forced refresh can mean the sign-in server is
+      // out of reach (offline, asleep): the saved sign-in is still good
+      // then and must survive. Ask the shell, which keeps it when the
+      // server was unreachable and drops it when the server refused it.
+      if (!fresh?.token) {
+        const state = await window.fleetify?.getState?.();
+        if (state?.transient) throw new Error("Can't reach the sign-in server");
+      }
       await window.fleetify?.signOut();
       window.dispatchEvent(new Event("fleet:logout"));
       throw new Error("Session expired");

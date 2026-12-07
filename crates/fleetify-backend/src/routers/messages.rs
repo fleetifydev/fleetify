@@ -1,9 +1,12 @@
 //! Faithful port of `app/routers/messages.py` — paginated history with
 //! cursor `before` (timestamp strictly older), DESC+reverse → chronological,
 //! ownership enforced (legacy user_id NULL accessible). Messages with one
-//! timestamp come in the order they were stored.
+//! timestamp come in the order they were stored. A session of another
+//! backend gets that backend's page instead ([`crate::session_backends`]).
 
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -12,6 +15,7 @@ use crate::auth::AuthUser;
 use crate::models::message::Message;
 use crate::models::session::Session;
 use crate::routers::{ApiError, AppState};
+use crate::session_backends::{is_backend_session_id, BackendError, MessagesPage};
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/sessions/{id}/messages", get(get_messages))
@@ -32,7 +36,10 @@ async fn get_messages(
     AuthUser(user): AuthUser,
     Path(session_id): Path<String>,
     Query(q): Query<MsgQ>,
-) -> Result<Json<Vec<Message>>, ApiError> {
+) -> Result<Response, ApiError> {
+    if is_backend_session_id(&session_id) {
+        return Ok(backend_messages(&st, &session_id, q).await);
+    }
     let session = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
         .bind(&session_id)
         .fetch_optional(&st.auth.pool)
@@ -45,7 +52,28 @@ async fn get_messages(
     }
     let limit = q.limit.clamp(1, 200);
     let rows = page(&st.auth.pool, &session_id, limit, q.before.as_deref()).await?;
-    Ok(Json(rows))
+    Ok(Json(rows).into_response())
+}
+
+/// The page of a backend session's history: its backend's answer, which
+/// never touches the database. Not found when no installed backend has the
+/// session.
+async fn backend_messages(st: &AppState, id: &str, q: MsgQ) -> Response {
+    let page = MessagesPage {
+        limit: u32::try_from(q.limit.clamp(1, 200)).unwrap_or(50),
+        before: q.before,
+    };
+    match st.session_backends.messages(id, page).await {
+        Ok(rows) => Json(rows).into_response(),
+        Err(BackendError::NotFound) => {
+            ApiError::NotFound("Session not found".into()).into_response()
+        }
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The session's backend can't be reached",
+        )
+            .into_response(),
+    }
 }
 
 /// One page of a session's messages, oldest first: the newest `limit` of

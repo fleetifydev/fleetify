@@ -67,6 +67,9 @@ pub struct AppState {
     /// Fleet's logic, or the build without it: every decision or prompt of
     /// Fleet's goes through it ([`crate::intelligence`]).
     pub intelligence: std::sync::Arc<dyn crate::intelligence::FleetIntelligence>,
+    /// The other places whose sessions the app shows read-only, consulted
+    /// only for a session ID of theirs ([`crate::session_backends`]).
+    pub session_backends: crate::session_backends::SessionBackends,
 }
 
 impl FromRef<AppState> for AuthState {

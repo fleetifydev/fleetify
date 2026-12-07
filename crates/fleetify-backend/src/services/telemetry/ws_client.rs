@@ -77,6 +77,32 @@ fn ws_url_for(base: &str) -> String {
 /// Bearer source. The host (Tauri shell or backend test harness)
 /// provides a callback that returns the current Fleetify access token
 /// (or None if the user isn't signed in).
+/// Called when the cloud closes the socket because the owner signed this
+/// install out (close code [`CLOSE_SIGNED_OUT`], or a `bye` with reason
+/// `signed_out`). Set once by the shell, which tries a refresh and, when the
+/// cloud refuses it, takes the app to its sign-in screen.
+pub type SignedOutHook = Arc<dyn Fn() + Send + Sync>;
+
+/// Close code the cloud uses for a remote sign-out (Settings → Devices).
+pub const CLOSE_SIGNED_OUT: u16 = 4401;
+
+fn signed_out_hook() -> &'static std::sync::OnceLock<SignedOutHook> {
+    static HOOK: std::sync::OnceLock<SignedOutHook> = std::sync::OnceLock::new();
+    &HOOK
+}
+
+/// Install the remote sign-out handler. Only the first call counts.
+pub fn set_signed_out_hook(hook: SignedOutHook) {
+    let _ = signed_out_hook().set(hook);
+}
+
+fn signed_out() {
+    tracing::warn!(target: "fleetify.telemetry.ws", "the cloud signed this device out");
+    if let Some(hook) = signed_out_hook().get() {
+        hook();
+    }
+}
+
 pub type BearerSource = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>
         + Send
@@ -298,6 +324,9 @@ async fn one_connection_attempt(bearer_source: &BearerSource, connected: &mut bo
                             target: "fleetify.telemetry.ws",
                             "← close frame: {:?}", cf
                         );
+                        if cf.as_ref().is_some_and(|f| u16::from(f.code) == CLOSE_SIGNED_OUT) {
+                            signed_out();
+                        }
                         return Err(anyhow!("ws closed by peer"));
                     }
                 }
@@ -377,6 +406,10 @@ async fn handle_inbound(text: &str) {
                     }
                 }
             }
+        }
+        // The owner signed this install out from another device.
+        "bye" if msg.pointer("/payload/reason").and_then(|v| v.as_str()) == Some("signed_out") => {
+            signed_out();
         }
         // The cloud noticed, from our own heartbeat, that we're on a catalog
         // we shouldn't be. Re-probe the pointer, which invalidates the model

@@ -1,6 +1,6 @@
 //! The MCP servers an ACP bridge hands its agent for a turn: the shape of
 //! the list, and what is left of it in a container. Which servers a session
-//! gets at all is `services::mcp_dispatch::build_merged_map`'s call; the
+//! gets at all is `services::mcp_dispatch::build_session_map`'s call; the
 //! bridges pass its map through here unchanged.
 
 use serde_json::Value;

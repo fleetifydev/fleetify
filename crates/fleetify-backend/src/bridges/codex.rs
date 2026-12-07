@@ -259,7 +259,7 @@ impl CodexBridge {
         // The merged MCP map (user registry + fleet builtins). Logged so a
         // missing fleet_dispatch on a non-staff session is visible without
         // strace-ing the spawn.
-        let mcp_map = crate::services::mcp_dispatch::build_merged_map(
+        let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),

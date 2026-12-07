@@ -45,6 +45,7 @@ import { GeneralSection as GeneralSectionV2 } from "./settings/general/general-s
 import { WindowsTitleBar } from "./layout/windows-title-bar";
 import { openDocs } from "./layout/sidebar";
 import { SidebarShell, SideRow } from "./layout/sidebar-shell";
+import { DevicesCard } from "./settings/account/devices-card";
 import { AccountFooter } from "./layout/account-footer";
 import { FeedbackModal } from "./feedback-modal";
 import { ThemeModeCards } from "@/components/theme/theme-mode-cards";
@@ -519,6 +520,9 @@ function AccountSection() {
           <ExternalLink size={12} />
         </GhostButton>
       </div>
+
+      <SectionHeader>Devices and sign-ins</SectionHeader>
+      <DevicesCard />
 
       <div style={{
         display: "flex", alignItems: "baseline", justifyContent: "space-between",
