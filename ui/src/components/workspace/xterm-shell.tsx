@@ -35,6 +35,12 @@ function termTheme() {
   };
 }
 
+/** Whether `el` shows. A shell out of sight (another tab or shell in front, under `display: none`) measures
+ *  nothing, and a fit there sizes it, and its PTY, to a few cells from its unrendered `100%`. */
+function shows(el: HTMLElement | null): boolean {
+  return !!el && el.clientWidth > 0 && el.clientHeight > 0;
+}
+
 /** What the pane around a shell can ask of it (its menu's actions). */
 export interface XtermApi {
   clear: () => void;
@@ -189,16 +195,20 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
     // Spawn once the pane has settled at its size: the panel slides open
     // over ~300 ms, and a shell started mid-slide drew its prompt at a width
     // it then had to redraw, which leaves wrapped prompts garbled. Measure
-    // each frame until two frames agree (at most ~500 ms).
+    // each frame until two frames agree (at most ~500 ms). A shell out of
+    // sight waits until it shows (the resize observer below wakes it): it
+    // would otherwise start at the few cells a hidden fit gives.
+    let wake: (() => void) | null = null;
     const waitForFit = (): Promise<{ cols: number; rows: number }> =>
       new Promise((resolve) => {
         let last = "", same = 0, frames = 0;
         const step = () => {
+          if (!shows(container)) { wake = step; return; }
           try { fitAddon.fit(); } catch { /* not measured yet */ }
           const key = `${term.cols}x${term.rows}`;
           same = key === last ? same + 1 : 0;
           last = key;
-          if ((same >= 2 && container.clientWidth > 0) || ++frames > 30) {
+          if (same >= 2 || ++frames > 30) {
             resolve({ cols: Math.max(20, term.cols || 80), rows: Math.max(5, term.rows || 24) });
             return;
           }
@@ -260,9 +270,11 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
     // ── 3. Resize observer ──
     const ro = new ResizeObserver(() => {
       // a hidden terminal (another one in front) measures 0: keep its size
-      if (!container.clientWidth || !container.clientHeight) return;
+      if (!shows(container)) return;
       try { fitAddon.fit(); } catch { /* ignore transient zero-sized states */ }
       syncBar();
+      // a shell that waited to show before it starts
+      if (wake) { const next = wake; wake = null; requestAnimationFrame(next); }
     });
     ro.observe(container);
 
@@ -289,11 +301,13 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, shell]);
 
-  // The font size changes live.
+  // The font size changes live. A shell out of sight is fitted to it when it
+  // shows (its resize observer).
   useEffect(() => {
     const term = termRef.current;
     if (!term || term.options.fontSize === fontSize) return;
     term.options.fontSize = fontSize;
+    if (!shows(containerRef.current)) return;
     try { fitRef.current?.fit(); } catch { /* not measured yet */ }
   }, [fontSize]);
 
