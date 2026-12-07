@@ -23,7 +23,10 @@ anyhow.workspace = true
 thiserror.workspace = true
 sqlx.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
-toml = "0.8"
+toml = "1"
+# Writes the Codex helper's `-c` string values as basic strings
+# (services/agents/codex_toml.rs). Already in the tree through toml.
+toml_writer = "1"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2.workspace = true
