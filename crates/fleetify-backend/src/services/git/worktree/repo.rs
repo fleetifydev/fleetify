@@ -238,3 +238,112 @@ pub async fn ensure_git_repo(project_path: &str) -> bool {
     .await;
     true
 }
+
+/// What a session's own worktree holds that its project's base branch
+/// doesn't ([`worktree_changes`]).
+#[derive(Debug, serde::Serialize)]
+pub struct WorktreeChanges {
+    /// The branch it is compared with, e.g. `main`.
+    pub base: String,
+    /// The files its commits changed since it left the base.
+    pub committed_files: Vec<String>,
+    /// The subjects of its commits since then, newest first.
+    pub commits: Vec<String>,
+    /// The files changed and not committed yet, new ones too.
+    pub uncommitted_files: Vec<String>,
+}
+
+/// What the worktree at `worktree_path`, of the project at `project_path`,
+/// changed: committed since it left the project's base ([`resolve_base`]),
+/// and not committed yet. Each list holds at most `max` entries. `None`
+/// when git can't compare it with the base.
+pub async fn worktree_changes(
+    project_path: &str,
+    worktree_path: &str,
+    max: usize,
+) -> Option<WorktreeChanges> {
+    let base = resolve_base(project_path).await.ok()?;
+    // The base as a commit of the project's checkout: a bare `HEAD` (a
+    // detached checkout with no default branch) would name the worktree's
+    // own HEAD once the commands run there.
+    let (rc_sha, sha, _) = git(
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{base}^{{commit}}"),
+        ],
+        project_path,
+    )
+    .await;
+    if rc_sha != 0 || sha.is_empty() {
+        return None;
+    }
+    let lines = |out: String| -> Vec<String> {
+        out.lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .filter(|l| !l.is_empty())
+            .take(max)
+            .map(str::to_string)
+            .collect()
+    };
+    // Paths as they are, not octal-quoted when they hold non-ASCII.
+    let (rc, committed, _) = git(
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            &format!("{sha}...HEAD"),
+        ],
+        worktree_path,
+    )
+    .await;
+    if rc != 0 {
+        return None;
+    }
+    let (_, commits, _) = git(
+        &[
+            "log",
+            "--format=%s",
+            &format!("-n{max}"),
+            &format!("{sha}..HEAD"),
+        ],
+        worktree_path,
+    )
+    .await;
+    // Tracked files changed (staged or not), then new files git doesn't
+    // ignore. `git status` would give both, but its lines start with a
+    // space that the trimmed output loses.
+    let (_, changed, _) = git(
+        &["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"],
+        worktree_path,
+    )
+    .await;
+    let (_, untracked, _) = git(
+        &[
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ],
+        worktree_path,
+    )
+    .await;
+    let mut uncommitted = lines(changed);
+    for f in lines(untracked) {
+        if uncommitted.len() >= max {
+            break;
+        }
+        if !uncommitted.contains(&f) {
+            uncommitted.push(f);
+        }
+    }
+    Some(WorktreeChanges {
+        base,
+        committed_files: lines(committed),
+        commits: lines(commits),
+        uncommitted_files: uncommitted,
+    })
+}
