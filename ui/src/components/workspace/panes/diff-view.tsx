@@ -187,10 +187,14 @@ export function DiffView() {
     return () => { off = true; };
   }, [activeCwd]);
 
+  const req = useRef(0);
   const refresh = useCallback(() => {
+    const id = ++req.current;
     if (!activeCwd) return;
     setLoading(true); setErr("");
     apiGitDiff(activeCwd, undefined, scope).then(r => {
+      // a reply to an earlier request (another comparison, another session) comes too late
+      if (id !== req.current) return;
       if (r.error) setErr(r.error);
       else setDiff({ cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null });
       setLoading(false);
