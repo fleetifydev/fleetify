@@ -101,7 +101,9 @@ type Screen = "splash" | "welcome" | "onboarding-chat" | "main";
 // vertical breathing room for the conversation. Main expands to a
 // full editor canvas.
 const ONBOARDING_SIZE = { w: 760, h: 740 };
-const ONBOARDING_CHAT_SIZE = { w: 760, h: 820 };
+// The same size as the welcome screen, so signing in moves straight on to
+// the chat without the window jumping (the chat scrolls in any height).
+const ONBOARDING_CHAT_SIZE = ONBOARDING_SIZE;
 const MAIN_SIZE = { w: 1500, h: 960 };
 
 /** Whether the system asks for reduced motion. The global reset in
@@ -191,6 +193,7 @@ export function App() {
   // leaves the window as it opened: the shell opens it at the last screen's
   // size, so a launch straight into main doesn't shrink for the splash and
   // grow again.
+  const lastWindowSize = useRef<string | null>(null);
   useEffect(() => {
     if (screen === "splash") return;
     const target =
@@ -204,6 +207,11 @@ export function App() {
     // from the larger main canvas to the onboarding panel leaves the
     // smaller window anchored to the previous top-left — the user
     // sees it pinned to the side of where main used to sit.
+    // Same size as the screen before (welcome → chat): leave the window
+    // where it is, so it doesn't jump back to the middle if it was moved.
+    const key = `${target.w}x${target.h}`;
+    if (lastWindowSize.current === key) return;
+    lastWindowSize.current = key;
     window.electronAPI?.setWindowSize(target.w, target.h, { center: true, animate: true });
   }, [screen]);
 
@@ -219,6 +227,16 @@ export function App() {
     apply();
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
+  }, []);
+
+  // Signing in moves on from the welcome screen by letting it go out of
+  // focus where it stands first (WelcomeScreen `leaving`), then the next
+  // screen comes into focus: one continuous change, no cut. A sign-out
+  // calls it off (the listeners below).
+  const [leavingTo, setLeavingTo] = useState<Screen | null>(null);
+  const leaveWelcome = useCallback((next: Screen) => {
+    if (prefersReducedMotion()) setScreen(next);
+    else setLeavingTo(next);
   }, []);
 
 // Verify token on startup before deciding which screen to show
@@ -318,6 +336,8 @@ export function App() {
           authGeneration.current += 1;
           clearToken();
           setAuthedUser(null);
+          // a sign-in the welcome screen was still leaving for has ended too
+          setLeavingTo(null);
           setScreen("welcome");
         },
       }),
@@ -325,11 +345,26 @@ export function App() {
     return off;
   }, []);
 
-  const handleSplashDone = useCallback(() => setScreen("welcome"), []);
+  // The welcome screen takes over the splash's lockup only when it comes straight after the splash; after
+  // a sign-out it fades in as one.
+  const [welcomeIntro, setWelcomeIntro] = useState(false);
+  // The chat's code, fetched while the welcome screen shows, so the chat is
+  // drawn the moment sign-in finishes: straight, not through Suspense, which
+  // holds back what it reveals by a few hundred ms and would leave a gap
+  // between the welcome screen going and the chat coming.
+  const [chatModule, setChatModule] = useState<typeof import("@/components/onboarding/onboarding-chat") | null>(null);
+  useEffect(() => {
+    if (screen !== "welcome" || chatModule) return;
+    let alive = true;
+    void import("@/components/onboarding/onboarding-chat").then((m) => { if (alive) setChatModule(m); });
+    return () => { alive = false; };
+  }, [screen, chatModule]);
+  const handleSplashDone = useCallback(() => { setWelcomeIntro(true); setScreen("welcome"); }, []);
 
   const [authedUser, setAuthedUser] = useState<AuthUser | null>(null);
 
   const handleAuth = useCallback(async (user: AuthUser, _token: string, isNew: boolean) => {
+    setWelcomeIntro(false);
     const generation = authGeneration.current;
     localStorage.setItem("fleet:onboarded", "1");
     localStorage.setItem("fleet:user", JSON.stringify(user));
@@ -360,7 +395,8 @@ export function App() {
       } catch {
         /* best-effort */
       }
-      setScreen("onboarding-chat");
+      if (generation !== authGeneration.current) return;
+      leaveWelcome("onboarding-chat");
       return;
     }
 
@@ -380,8 +416,8 @@ export function App() {
     // WelcomeScreen keeps its button busy until this returns.
     if (complete) await preloadModelLists();
     if (generation !== authGeneration.current) return;
-    setScreen(complete ? "main" : "onboarding-chat");
-  }, []);
+    leaveWelcome(complete ? "main" : "onboarding-chat");
+  }, [leaveWelcome]);
 
   const handleOnboardingDone = useCallback(() => {
     // Legacy origin-scoped marker — kept for back-compat with any reader.
@@ -447,6 +483,7 @@ export function App() {
       try { await window.fleetify?.signOut(); } catch { /* best-effort */ }
       clearToken();
       setAuthedUser(null);
+      setLeavingTo(null);
       setSettingsOpen(false);
       setScreen("welcome");
     };
@@ -547,9 +584,25 @@ export function App() {
         >
           <OnboardingBackdrop />
           {screen === "splash"          && <SplashScreen onDone={handleSplashDone} hold={splashHeld} />}
-          {screen === "welcome"         && <WelcomeScreen onAuth={handleAuth} />}
-          {screen === "onboarding-chat" && (
-            <Suspense fallback={<div style={{ position: "fixed", inset: 0, background: "var(--background)" }} />}>
+          {screen === "welcome"         && (
+            <WelcomeScreen
+              onAuth={handleAuth}
+              intro={welcomeIntro}
+              leaving={leavingTo !== null}
+              onLeft={() => {
+                if (leavingTo) setScreen(leavingTo);
+                setLeavingTo(null);
+              }}
+            />
+          )}
+          {/* The chat mounts as the welcome screen starts to go, under it, so
+              one comes into focus while the other goes out of it. */}
+          {(screen === "onboarding-chat" || leavingTo === "onboarding-chat") && chatModule && (
+            <chatModule.OnboardingChat user={authedUser} onDone={handleOnboardingDone} />
+          )}
+          {(screen === "onboarding-chat" || leavingTo === "onboarding-chat") && !chatModule && (
+            // nothing of its own while the chat's code arrives: the backdrop shows through
+            <Suspense fallback={null}>
               <OnboardingChat user={authedUser} onDone={handleOnboardingDone} />
             </Suspense>
           )}

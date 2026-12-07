@@ -313,8 +313,11 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
   const firstName = (user?.name || "").trim().split(/\s+/)[0] || "there";
 
   useEffect(() => {
-    const t = setTimeout(() => setShow(true), 60);
-    return () => clearTimeout(t);
+    // the frame after the first paint, so the entry has a start to run from
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => setShow(true));
+    });
+    return () => cancelAnimationFrame(raf);
   }, []);
 
   useEffect(() => {
@@ -825,9 +828,10 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
         flexDirection: "column",
         alignItems: "center",
         background: "transparent",
+        // comes into focus where it stands, as the welcome screen went out of it
         opacity: show ? 1 : 0,
-        transform: show ? "translateY(0)" : "translateY(8px)",
-        transition: "all 0.5s cubic-bezier(0.16, 1, 0.3, 1)",
+        transform: show ? "none" : "scale(0.985)",
+        transition: "opacity 0.52s cubic-bezier(0.2, 0, 0, 1), transform 0.7s cubic-bezier(0.32, 0.72, 0, 1)",
       }}
     >
       <div

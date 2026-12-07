@@ -53,6 +53,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "window_set_size",
     "window_set_taskbar_icon",
     "window_can_keep_running",
+    "wallpaper_tint",
     "fs_get_project_root",
     "fs_scaffold_plugin",
     "dialog_open_folder",

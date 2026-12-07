@@ -370,6 +370,8 @@ fn listen_for_code(timeout: Duration) -> Result<Cb, AuthError> {
     let (tx, rx) = std::sync::mpsc::channel();
     let state_c = state.clone();
     let dash = dashboard_url();
+    // The app's light colour, so the success and error pages draw theirs in it.
+    let tint = crate::shell::wallpaper::current_tint();
     let deadline = std::time::Instant::now() + timeout;
 
     std::thread::spawn(move || loop {
@@ -389,11 +391,17 @@ fn listen_for_code(timeout: Duration) -> Result<Cb, AuthError> {
                 page.set_path("/oauth/error");
                 page.query_pairs_mut()
                     .append_pair("error", "invalid_callback");
+                if let Some(t) = &tint {
+                    page.query_pairs_mut().append_pair("tint", t);
+                }
                 let _ = req.respond(redirect(&page));
             }
             Callback::Denied(e) => {
                 page.set_path("/oauth/error");
                 page.query_pairs_mut().append_pair("error", &e);
+                if let Some(t) = &tint {
+                    page.query_pairs_mut().append_pair("tint", t);
+                }
                 let _ = req.respond(redirect(&page));
                 let _ = tx.send(Err(AuthError::new(
                     format!("Authorize failed: {e}"),
@@ -403,6 +411,9 @@ fn listen_for_code(timeout: Duration) -> Result<Cb, AuthError> {
             }
             Callback::Code(code) => {
                 page.set_path("/oauth/success");
+                if let Some(t) = &tint {
+                    page.query_pairs_mut().append_pair("tint", t);
+                }
                 let _ = req.respond(redirect(&page));
                 let _ = tx.send(Ok(code));
                 break;
@@ -448,13 +459,19 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
     let (verifier, challenge) = new_pkce();
     let cb = capture_code()?;
 
-    let u = authorize_url(
+    let mut u = authorize_url(
         &auth_base(),
         &cb.redirect_uri,
         &cb.state,
         &challenge,
         &resource(),
     )?;
+    // The app's light colour, for the sign-in pages to draw theirs in it.
+    // Not part of the OAuth request: authorization servers ignore parameters
+    // they don't know (RFC 6749 §3.1).
+    if let Some(t) = crate::shell::wallpaper::current_tint() {
+        u.query_pairs_mut().append_pair("tint", &t);
+    }
     fleetify_backend::open_external::open_url(u.as_str())
         .map_err(|e| AuthError::new(format!("browser-failed: {e}"), "browser"))?;
 

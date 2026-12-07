@@ -832,6 +832,11 @@ body {
    on from the first frame, picking up where the static first frame in
    index.html (and the shell's placeholder page) left the light: keep those
    in step with the sizes, positions and opacities here. */
+/* The light's colour: the desktop picture's own hue (lib/wallpaper-tint.ts sets
+   it on the root, macOS), else the brand blue. Registered, so a new picture
+   crossfades the light from one colour to the next. */
+@property --backdrop-light { syntax: "<color>"; inherits: true; initial-value: #6f8fe8; }
+:root { --backdrop-light: var(--m-brand); transition: --backdrop-light 0.8s cubic-bezier(0.4, 0, 0.2, 1); }
 .onboarding-stage { position: relative; height: 100%; isolation: isolate; }
 .onboarding-backdrop {
   position: absolute; inset: 0; z-index: -1;
@@ -840,7 +845,7 @@ body {
 .onboarding-backdrop__light {
   position: absolute;
   border-radius: 50%;
-  background: radial-gradient(closest-side, var(--m-brand), transparent);
+  background: radial-gradient(closest-side, var(--backdrop-light), transparent);
   will-change: transform;
 }
 .onboarding-backdrop__light--a {
@@ -885,6 +890,49 @@ body {
   from { transform: translate3d(-22vmax, 4vmax, 0); }
   to   { transform: translate3d(22vmax, -4vmax, 0); }
 }
+/* ── The launch's light (welcome-screen.tsx, `intro`): a breath of the brand blue
+   behind the mark while it comes into focus in the middle of the window, then gone
+   into the backdrop. Its motion is a Web Animation on the launch's one timeline;
+   at rest it is invisible, so with reduced motion it simply never shows. */
+.launch-glow {
+  position: fixed; left: 50%; top: 50%; width: 520px; height: 520px; margin: -260px 0 0 -260px;
+  border-radius: 50%; pointer-events: none; opacity: 0; will-change: transform, opacity;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--backdrop-light) 50%, transparent), color-mix(in srgb, var(--backdrop-light) 16%, transparent) 45%, transparent);
+}
+
+/* The launch's large mark: alone in the middle of the window, over the page. Its motion is a Web
+   Animation on the launch's timeline; at rest it is invisible, so with reduced motion it never shows. */
+.launch-big {
+  position: fixed; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+  display: flex; pointer-events: none; opacity: 0; will-change: transform, opacity, filter;
+}
+/* The welcome screen's one action, the way Apple draws a primary button: a capsule of light on the dark,
+   in the system's own type, no icon; it brightens a touch under the pointer and gives under a press, on the
+   same spring the launch moves on. On a light theme it turns to a dark capsule. */
+.welcome-cta {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 40px; min-width: 196px; margin-top: 28px; padding: 0 24px; border: 0; border-radius: 999px;
+  font: 590 14px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; letter-spacing: -0.012em;
+  color: #0b0b0c; background: linear-gradient(180deg, #ffffff 0%, #ebebef 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 22px -10px rgba(0, 0, 0, 0.7);
+  cursor: pointer; outline: none;
+  transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1), filter 0.18s ease, box-shadow 0.18s ease;
+}
+.welcome-cta:hover { filter: brightness(1.05); }
+.welcome-cta:active { transform: scale(0.965); filter: brightness(0.95); }
+.welcome-cta:focus-visible {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 0 0 1px rgba(0, 0, 0, 0.2), 0 0 0 4px color-mix(in srgb, var(--m-brand) 55%, transparent);
+}
+.welcome-cta:disabled { cursor: default; filter: none; transform: none; color: var(--m-text-3); background: rgba(255, 255, 255, 0.07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
+html:not(.dark) .welcome-cta { color: #ffffff; background: linear-gradient(180deg, #2c2c2e 0%, #1c1c1e 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 22px -10px rgba(0, 0, 0, 0.45); }
+/* its own focus ring: the rule above outranks .welcome-cta:focus-visible, and the button draws no outline */
+html:not(.dark) .welcome-cta:focus-visible {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 0 1px rgba(255, 255, 255, 0.6), 0 0 0 4px color-mix(in srgb, var(--m-brand) 55%, transparent);
+}
+html:not(.dark) .welcome-cta:disabled { color: var(--m-text-3); background: rgba(0, 0, 0, 0.05); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
+
+
 /* Reduced motion: the global reset at the end of this file cancels these
    animations, the exit fade too, so App skips the exit stage altogether
    (prefersReducedMotion in App.tsx) instead of waiting for an animationend
