@@ -342,15 +342,18 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
 
   return (
     <div className="xt" style={{ position: "relative", width: "100%", height: "100%", background: "var(--card)" }}>
+      {/* The padding is the host's, and the terminal opens in the box inside it: the fit addon sizes the terminal
+          to the box it opens in, and counted padding there as room for a row and columns more than show. */}
       <div
-        ref={containerRef}
         className="xt__host"
         style={{
           width: "100%", height: "100%",
           padding: "12px 16px 6px 18px",
           boxSizing: "border-box",
         }}
-      />
+      >
+        <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
+      </div>
       <div ref={barRef} className="xt__bar" onPointerDown={onTrackDown} aria-hidden>
         <div ref={thumbRef} className="xt__thumb" />
       </div>
