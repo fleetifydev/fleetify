@@ -398,11 +398,13 @@ fn command_rejected(sid: &str, command_id: &str, reason: &str) -> Value {
 
 /// Tells the connection what came of a backend session's command, when its
 /// frames won't: a command the backend took shows as the `command_accepted`
-/// it streams. A duplicate is written as a local session's is; a session no
-/// backend has, or whose capabilities don't allow the command, is refused
-/// as before; any other failure is the usual error frame, naming the
-/// command, with plain text that holds nothing of the session and never
-/// reads as a session that is gone.
+/// it streams. A duplicate is written as a local session's is. A session no
+/// backend has is refused as before. A command the session's capabilities
+/// don't allow, or its backend doesn't do, is rejected as `unsupported`,
+/// naming the command, so the window says it didn't run and goes on
+/// following the session. Any other failure is the usual error frame,
+/// naming the command, with plain text that holds nothing of the session
+/// and never reads as a session that is gone.
 async fn report_backend(
     writer: &Writer,
     sid: &str,
@@ -417,7 +419,8 @@ async fn report_backend(
             "command_id": command_id,
             "duplicate": true,
         }),
-        Err(BackendError::NotFound | BackendError::Unsupported) => refusal(sid),
+        Err(BackendError::NotFound) => refusal(sid),
+        Err(BackendError::Unsupported) => command_rejected(sid, command_id, "unsupported"),
         Err(e) => json!({
             "type": "error",
             "session_id": sid,

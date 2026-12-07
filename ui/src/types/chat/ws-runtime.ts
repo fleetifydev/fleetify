@@ -59,7 +59,8 @@ export interface WSCommandAccepted {
 }
 
 /** A command was refused: `expired`, `stale_owner`, `unknown_prompt`,
- *  `digest_mismatch` or `not_ready`. */
+ *  `digest_mismatch` or `not_ready`; for another backend's session also
+ *  `unsupported`, when the session doesn't take that command. */
 export interface WSCommandRejected {
   type: "command_rejected";
   session_id: string;
