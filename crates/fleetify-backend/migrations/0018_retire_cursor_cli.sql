@@ -10,9 +10,11 @@
 --     "no model chosen", so Grok's default applies on the next turn;
 --   * the agent's own resume id (`claude_session_id` holds the Cursor ACP
 --     session id, which `grok` can't `session/load`) and the effort;
---   * the tool overrides, keyed by Cursor's tool names (Grok has no matrix);
 --   * the account: a Cursor login isn't an xAI key, so the session falls
 --     back to the System account, and Cursor's account rows go.
+-- The tool overrides stay: both bridges check them the same way, by the
+-- request's ACP tool kind and before the mode's own approval, so a tool the
+-- user denied on Cursor stays denied on Grok, in `agent` sessions too.
 -- Messages, cost events, session_turns and the metrics stay as they are: they
 -- record what Cursor did, as they do when a user switches a session's agent.
 -- Files Fleetify wrote into the user's home for Cursor (`~/.cursor/...`) are
@@ -27,14 +29,14 @@ UPDATE sessions
 
 -- Cursor sessions stay listed and their next message runs on Grok Build.
 -- Cursor's modes map onto Grok's by what they did: `agent` allowed every
--- tool (Grok's `bypassPermissions`), `ask` asked before acting (Grok's
--- `default`), `plan` stays `plan`; the shared ids are kept as they are.
+-- tool its overrides didn't deny (Grok's `bypassPermissions`), `ask` asked
+-- before acting (Grok's `default`), `plan` stays `plan`; the shared ids are
+-- kept as they are.
 UPDATE sessions
    SET tool              = 'grok-build',
        model_name        = NULL,
        claude_session_id = NULL,
        effort            = NULL,
-       tool_overrides    = NULL,
        account_id        = NULL,
        permission_mode   = CASE permission_mode
                              WHEN 'agent' THEN 'bypassPermissions'
