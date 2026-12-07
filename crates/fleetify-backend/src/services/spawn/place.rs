@@ -14,9 +14,7 @@ use crate::services::exec_target::validate_project_path;
 use crate::services::remote::model::RemoteConnection;
 use crate::services::remote::policy::cap_mode;
 use crate::services::remote::profiles::check_tool;
-use crate::services::remote::run_target::{
-    resolve_for_write, RunTarget, RunTargetError, CLIENT_UNSUPPORTED,
-};
+use crate::services::remote::run_target::{resolve_for_write, RunTarget, RunTargetError};
 use crate::services::remote::store;
 
 /// Where a prepared spawn's agent runs. Boxed: the server arms are large.
@@ -47,10 +45,9 @@ pub enum SpawnRefusal {
 /// a caller may prepare before its permission clamp and `create` prepares
 /// once more.
 /// - **This machine:** the folder must be one `validate_project_path` takes.
-/// - **Run:** not from a Windows client; an agent that can run on a server;
-///   one of the user's servers, and an absolute folder there (a drive path
-///   on a Windows server); no worktree; the mode capped by the server's
-///   policy.
+/// - **Run:** an agent that can run on a server; one of the user's servers,
+///   and an absolute folder there (a drive path on a Windows server); no
+///   worktree; the mode capped by the server's policy.
 /// - **Attach:** an agent that can take server tools, and a folder here.
 pub async fn prepare(
     st: &AppState,
@@ -99,9 +96,6 @@ pub async fn prepare(
     spec.mode = Some(mode.to_string());
 
     if mode == "run" {
-        if cfg!(windows) {
-            return Err(SpawnRefusal::Invalid(CLIENT_UNSUPPORTED.into()));
-        }
         let tool = match spec.tool.clone() {
             Some(t) => t,
             None => server_tool(st, &connection.id).await,

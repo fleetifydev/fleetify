@@ -9,7 +9,6 @@
  */
 import type { ProviderTile } from "@/lib/providers-api";
 import type { Policy, RemoteConnectionView } from "@/lib/remote-api";
-import { isWindowsPlatform } from "@/lib/utils";
 import { useRemoteStore } from "@/stores/remote-store";
 import type { Session } from "@/types/session";
 
@@ -27,20 +26,11 @@ const ANTIGRAVITY_REFUSED =
   "Antigravity can't run on a server. Pick Claude Code or Codex for this session, or run it here.";
 const AUTO_REFUSED = "Auto can't run on a server yet. Pick Claude Code or Codex for this session.";
 const FLEET_HERE = "The Fleet session runs on this machine.";
-export const CLIENT_UNSUPPORTED =
-  "Running agents on a server needs Fleetify on macOS or Linux for now. On Windows, attach the server to a session instead.";
 
 /** Agent `providerId`'s name for the user: its server profile's, else the
  *  catalog's, else the id. */
 export function agentLabel(providerId: string, tiles: ProviderTile[] = []): string {
   return RUN_AGENT_LABELS[providerId] ?? tiles.find((t) => t.spec.id === providerId)?.spec.display_name ?? providerId;
-}
-
-/** Why no session can run on a server from here: a Windows client. Null
- *  when nothing in the way is about this machine; a Windows server runs
- *  agents as a Linux or macOS one does. */
-export function platformRefusal(): string | null {
-  return isWindowsPlatform() ? CLIENT_UNSUPPORTED : null;
 }
 
 /** Why a session with agent `tool` can't run on a server; null when it can.

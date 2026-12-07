@@ -2,6 +2,9 @@
 //! and Linux that is an OpenSSH master (`ControlMaster`) every command rides;
 //! without a control directory (Windows, whose ssh has no masters) each
 //! command connects by itself and "connected" means the last try got through.
+//! There an agent's reverse forward is an `ssh -N -R` of the connection's own
+//! ([`RemoteManager::forward_remote`]), and a key passphrase the user types is
+//! kept in memory until the connection ends ([`PromptBroker::forget_answers`]).
 //!
 //! A connection goes Disconnected → Connecting (→ NeedsYou while ssh waits
 //! for the user) → Connected, or ends in Error; concurrent callers share one
@@ -34,9 +37,9 @@ use super::errors::{stderr_tail, ErrorKind, RemoteError};
 use super::link::Link;
 use super::model::RemoteConnection;
 use super::probe::{probe_agents, run_check, run_probe, run_probe_asking, ProbeResult, TurnCheck};
-use super::prompts::PromptBroker;
+use super::prompts::{PromptBroker, TokenGuard};
 use super::ssh_cmd::{common_options, no_master_options, SshDest};
-use super::ssh_proc::{ssh_error, Ssh, SSH_FAILED};
+use super::ssh_proc::{ssh_error, Ssh, CHECK_TIMEOUT, SSH_FAILED};
 use super::state::{ConnState, RemoteEvent};
 
 const EVENT_CAPACITY: usize = 256;
@@ -245,10 +248,33 @@ pub(super) struct Entry {
     /// remote port)`: it lives as long as that master, and the link clears
     /// it when the master ends.
     pub(super) forward: Option<(u16, u16)>,
+    /// Without masters (Windows): the ssh that holds the reverse forward,
+    /// until the connection ends or it dies.
+    tunnel: Option<DirectTunnel>,
+    /// Where the connection's key passphrases are kept without a master,
+    /// wiped when it ends.
+    broker: Arc<PromptBroker>,
+}
+
+/// The reverse forward of a connection without a master: an `ssh -N -R`
+/// of its own ([`Ssh::tunnel_command`]), killed when dropped.
+struct DirectTunnel {
+    child: tokio::process::Child,
+    /// Its askpass token, kept as long as the ssh.
+    _token: TokenGuard,
+    local: u16,
+    remote: u16,
+}
+
+impl DirectTunnel {
+    /// Whether its ssh still runs, forwarding `local_port`.
+    fn serves(&mut self, local_port: u16) -> bool {
+        self.local == local_port && matches!(self.child.try_wait(), Ok(None))
+    }
 }
 
 impl Entry {
-    fn new(id: &str, owner: Option<String>, dest: SshDest) -> Self {
+    fn new(id: &str, owner: Option<String>, dest: SshDest, broker: Arc<PromptBroker>) -> Self {
         Self {
             id: id.to_owned(),
             owner,
@@ -265,6 +291,8 @@ impl Entry {
             done: None,
             probe: None,
             forward: None,
+            tunnel: None,
+            broker,
         }
     }
 
@@ -333,6 +361,8 @@ impl Entry {
         self.stop = None;
         self.attempt = None;
         self.forward = None;
+        self.tunnel = None;
+        self.broker.forget_answers(&self.id);
         self.done.clone()
     }
 }
@@ -647,14 +677,11 @@ impl RemoteManager {
     /// A reverse forward on the lease's master from a port sshd picks on
     /// the server's loopback to `local_port` on this machine's: the port on
     /// the server. One per master, reused while it lives. Without masters
-    /// there is none to forward on; a server that refuses forwarding fails
-    /// with ssh's words.
+    /// (Windows) an ssh of its own holds it ([`forward_direct`](Self::forward_direct)).
+    /// A server that refuses forwarding fails with ssh's words.
     pub async fn forward_remote(&self, lease: &Lease, local_port: u16) -> Result<u16, RemoteError> {
         let Some(sock) = self.ssh.socket(&lease.id, &lease.dest) else {
-            return Err(RemoteError::Io(
-                "Port forwarding needs a shared connection, which this platform doesn't have."
-                    .into(),
-            ));
+            return self.forward_direct(lease, local_port).await;
         };
         {
             let entries = self.entries.lock().await;
@@ -711,6 +738,77 @@ impl RemoteManager {
         {
             entry.forward = Some((local_port, remote));
         }
+        Ok(remote)
+    }
+
+    /// [`forward_remote`](Self::forward_remote) without a master: an
+    /// `ssh -N -R` of the connection's own, kept while the connection lives
+    /// and reused while it runs. ssh says which port the server picked on
+    /// its stderr, which is read until then and drained after, so ssh never
+    /// blocks on it. Two runs that open one at once share whichever is kept
+    /// first; the other ssh is dropped.
+    async fn forward_direct(&self, lease: &Lease, local_port: u16) -> Result<u16, RemoteError> {
+        {
+            let mut entries = self.entries.lock().await;
+            let entry = entries
+                .get_mut(&lease.id)
+                .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
+                .filter(|e| matches!(e.state, ConnState::Connected { .. }));
+            if let Some(entry) = entry {
+                if let Some(tunnel) = entry.tunnel.as_mut() {
+                    if tunnel.serves(local_port) {
+                        return Ok(tunnel.remote);
+                    }
+                }
+                entry.tunnel = None;
+            }
+        }
+        let label = lease.dest.label();
+        let (mut cmd, token) = self.ssh.tunnel_command(&lease.id, &lease.dest, local_port);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| RemoteError::Io(format!("Couldn't start ssh for {label}: {e}")))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| RemoteError::Io(format!("Couldn't read ssh's output for {label}.")))?;
+        // A passphrase question waits for the user; the sign-in after it
+        // gets the usual time.
+        let limit = self.ssh.cfg.prompt_timeout + CHECK_TIMEOUT;
+        let remote = match tokio::time::timeout(limit, allocated_port(stderr)).await {
+            Ok(Ok(port)) => port,
+            Ok(Err(said)) if said.trim().is_empty() => {
+                return Err(RemoteError::Io(format!(
+                    "{label} didn't say which port it forwards."
+                )));
+            }
+            Ok(Err(said)) => return Err(RemoteError::Io(stderr_tail(&said))),
+            Err(_) => {
+                return Err(RemoteError::Io(format!(
+                    "{label} took too long to open a port forward."
+                )));
+            }
+        };
+        let mut entries = self.entries.lock().await;
+        let Some(entry) = entries
+            .get_mut(&lease.id)
+            .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
+        else {
+            return Err(RemoteError::Io(format!(
+                "The connection to {label} closed."
+            )));
+        };
+        if let Some(kept) = entry.tunnel.as_mut() {
+            if kept.serves(local_port) {
+                return Ok(kept.remote);
+            }
+        }
+        entry.tunnel = Some(DirectTunnel {
+            child,
+            _token: token,
+            local: local_port,
+            remote,
+        });
         Ok(remote)
     }
 
@@ -897,9 +995,14 @@ impl RemoteManager {
                 self.closing.lock().insert(conn.id.clone(), done);
             }
         }
-        entries
-            .entry(conn.id.clone())
-            .or_insert_with(|| Entry::new(&conn.id, conn.user_id.clone(), dest))
+        entries.entry(conn.id.clone()).or_insert_with(|| {
+            Entry::new(
+                &conn.id,
+                conn.user_id.clone(),
+                dest,
+                Arc::clone(&self.ssh.broker),
+            )
+        })
     }
 
     /// Returns once `conn` is connected, starting a connect unless one is
@@ -967,6 +1070,41 @@ impl RemoteManager {
         entry.done = Some(task.map(|_| ()).boxed().shared());
         attempt
     }
+}
+
+/// Most bytes of what a tunnel's ssh said that are kept for its error.
+const TUNNEL_SAID_KEEP: usize = 4096;
+
+/// Reads the stderr of an `ssh -R 127.0.0.1:0:…` up to the line naming the
+/// port the server picked, then drains the rest in the background. Err:
+/// what ssh said before its stderr closed without one.
+async fn allocated_port(stderr: tokio::process::ChildStderr) -> Result<u16, String> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut lines = BufReader::new(stderr).split(b'\n');
+    let mut said = String::new();
+    while let Ok(Some(line)) = lines.next_segment().await {
+        let line = String::from_utf8_lossy(&line);
+        if let Some(port) = allocated_port_in(&line) {
+            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_segment().await {} });
+            return Ok(port);
+        }
+        if said.len() < TUNNEL_SAID_KEEP {
+            said.push_str(line.trim_end());
+            said.push('\n');
+        }
+    }
+    Err(said)
+}
+
+/// The port in ssh's `Allocated port N for remote forward to HOST:PORT`,
+/// which it logs at INFO once the server picked one.
+fn allocated_port_in(line: &str) -> Option<u16> {
+    let rest = line.trim().strip_prefix("Allocated port ")?;
+    let (port, tail) = rest.split_once(' ')?;
+    if !tail.starts_with("for remote forward") {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|port| *port != 0)
 }
 
 #[cfg(all(test, unix))]

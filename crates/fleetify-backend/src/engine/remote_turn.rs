@@ -32,7 +32,6 @@ use crate::services::remote::model::RemoteConnection;
 use crate::services::remote::probe::{Platform, TurnCheck, WindowsProbe};
 use crate::services::remote::profiles::{self, RemoteProfile, RemoteSupport};
 use crate::services::remote::run::{self, RunContext, RunTurnGuard, WinRun, NOT_READY};
-use crate::services::remote::run_target::CLIENT_UNSUPPORTED;
 use crate::services::remote::state::ConnState;
 use crate::services::remote::{attachments, policy, store, tunnel, Lease, RemoteManager};
 use crate::services::turn_scope::TurnScope;
@@ -105,17 +104,7 @@ pub(crate) async fn prepare(
         Err(Box::new(r))
     };
 
-    // 1. This machine: no masters on Windows, so no forward.
-    if cfg!(windows) {
-        return refuse(
-            refusal,
-            "client_unsupported",
-            CLIENT_UNSUPPORTED.into(),
-            &[],
-        );
-    }
-
-    // 2. The server.
+    // 1. The server.
     let ExecTarget::Ssh {
         connection_id,
         workdir,
@@ -145,7 +134,7 @@ pub(crate) async fn prepare(
     };
     refusal.server = conn.name.clone();
 
-    // 3. The agent.
+    // 2. The agent.
     if let Err(message) = profiles::check_tool(&session.tool) {
         return refuse(refusal, "agent_unsupported", message, &[]);
     }
@@ -153,7 +142,7 @@ pub(crate) async fn prepare(
         profiles::profile_for(&session.tool).filter(|p| p.support == RemoteSupport::Supported);
     let cli = profile.map(|p| p.provider_id);
 
-    // 4. The connection.
+    // 3. The connection.
     let lease = match lease_for(mgr, &conn, interactive, scope.as_ref()).await {
         Ok(lease) => lease,
         Err(Leasing::Stopped) => return refuse(refusal, STOPPED, String::new(), &[]),
@@ -166,7 +155,7 @@ pub(crate) async fn prepare(
         }
     };
 
-    // 5. What a dropped connection left running there.
+    // 4. What a dropped connection left running there.
     if unless_halted(scope.as_ref(), run::finish_pending_kills(mgr, &lease))
         .await
         .is_none()
@@ -174,7 +163,7 @@ pub(crate) async fn prepare(
         return refuse(refusal, STOPPED, String::new(), &[]);
     }
 
-    // 6. The check.
+    // 5. The check.
     let key = (conn.id.clone(), cli.map(str::to_string), workdir.clone());
     let check = match cached_check(&key) {
         Some(check) => check,
@@ -286,7 +275,7 @@ pub(crate) async fn prepare(
         return refuse(refusal, "no_folder", message, &["pick_folder"]);
     }
 
-    // 7. The credential (§9.4): the CLI's own sign-in there, else the key
+    // 6. The credential (§9.4): the CLI's own sign-in there, else the key
     //    from here when the server takes it. Unknown runs; a sign-in the
     //    agent asks for mid-turn is rewritten ([`rewrite`]).
     let mut forwarded_env = Vec::new();
@@ -306,7 +295,7 @@ pub(crate) async fn prepare(
         }
     }
 
-    // 8. The mode, capped by the server's policy, on this turn's copy of
+    // 7. The mode, capped by the server's policy, on this turn's copy of
     //    the row (create, PATCH and policy changes cap the stored one).
     if let Some(mode) = policy::cap_mode(conn.policy, &session.tool, &session.permission_mode) {
         session.permission_mode = mode.to_string();
@@ -315,7 +304,7 @@ pub(crate) async fn prepare(
         session.sandbox = sandbox.map(str::to_string);
     }
 
-    // 9. The tunnel: Claude asks through it unless it skips approvals, and
+    // 8. The tunnel: Claude asks through it unless it skips approvals, and
     //    the tools of attached servers ride it. Without it, Claude in a
     //    mode that asks isn't started; anything else runs without.
     let asks = profile.is_some_and(|p| p.asks_over_tunnel);
@@ -357,7 +346,7 @@ pub(crate) async fn prepare(
     // A check that let the turn start is kept for the next ones.
     keep_check(key, &check);
 
-    // 10. The turn's context, which the bridge starts the agent through.
+    // 9. The turn's context, which the bridge starts the agent through.
     let marker = run_marker(&conn.id, &workdir);
     let windows = check.windows.map(|w| WinRun {
         login: w.login,

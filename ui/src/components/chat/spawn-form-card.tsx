@@ -3,7 +3,6 @@ import type { SpawnFormBlock, SpawnSpecDraft } from "@/types/chat";
 import { pillFor } from "@/components/remote/status";
 import { spawnSession } from "@/lib/api";
 import type { RemoteConnectionView } from "@/lib/remote-api";
-import { platformRefusal } from "@/lib/remote-run";
 import { useAppStore } from "@/stores/app-store";
 import { useRemoteStore } from "@/stores/remote-store";
 import { PermissionDetail } from "./permission-detail";
@@ -49,10 +48,10 @@ const CHIP: CSSProperties = {
 const openRemoteSettings = () =>
   window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
 
-/** The mode a spawn onto `c` takes when it names none: attach where run is
- *  off (a Windows client), else the server's default. */
+/** The mode a spawn onto `c` takes when it names none: the server's
+ *  default. */
 function serverDefaultMode(c: RemoteConnectionView) {
-  return platformRefusal() ? "attach" : c.default_mode;
+  return c.default_mode;
 }
 
 /** Inline spawn card rendered in the staff transcript from a `spawn_form`

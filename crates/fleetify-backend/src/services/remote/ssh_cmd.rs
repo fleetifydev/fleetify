@@ -134,6 +134,23 @@ pub fn batch_options() -> Vec<String> {
     options(true)
 }
 
+/// [`common_options`] for a command on a connection without a master
+/// (Windows) that the user waits on, such as an agent's turn: it signs in
+/// with a key only, so the one thing it may ask is that key's passphrase
+/// (which the prompt broker keeps for the connection), never a password or
+/// a keyboard-interactive question.
+pub fn key_only_options() -> Vec<String> {
+    let mut options = options(false);
+    for option in [
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+    ] {
+        options.push("-o".into());
+        options.push(option.into());
+    }
+    options
+}
+
 fn options(batch: bool) -> Vec<String> {
     [
         format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}"),
@@ -221,7 +238,7 @@ pub fn control_options(path: &Path, master: bool) -> Vec<String> {
 /// Options that keep a call off every master, one the user's
 /// `~/.ssh/config` asks for (`ControlMaster auto`, `ControlPersist`)
 /// included: it neither rides one nor leaves one behind. None on Windows,
-/// whose ssh has no masters.
+/// whose ssh has no masters (each command signs in by itself there).
 pub fn no_master_options() -> Vec<String> {
     if cfg!(unix) {
         ["-o", "ControlMaster=no", "-o", "ControlPath=none"]

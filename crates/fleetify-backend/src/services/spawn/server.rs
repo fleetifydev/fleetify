@@ -59,14 +59,9 @@ pub fn match_server(hint: &str, connections: &[RemoteConnection]) -> ServerMatch
     ServerMatch::None
 }
 
-/// The mode a spawn on `connection` that names none takes: attach where
-/// running there is impossible (this machine is Windows), as the source
-/// picker starts there; otherwise the server's default, on a Windows
-/// server too.
+/// The mode a spawn on `connection` that names none takes: the server's
+/// default, on any server and from any machine.
 pub(super) fn default_mode(connection: &RemoteConnection) -> &'static str {
-    if cfg!(windows) {
-        return "attach";
-    }
     connection.default_mode.as_str()
 }
 

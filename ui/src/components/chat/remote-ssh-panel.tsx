@@ -17,8 +17,7 @@
  * session's agent run on the server, in the folder listed (`runRefusal`
  * says why this session can't). "Attach to this session": "Attach this
  * folder" attaches the server to the session with its tools starting in
- * the folder listed, and the session's own folder is untouched. On a
- * Windows client, run is off, saying why, and attach is the choice. A
+ * the folder listed, and the session's own folder is untouched. A
  * Windows server's trail starts at "This PC", which lists its drives.
  *
  * Locked to one server (`serverId`), it browses that server from its
@@ -35,7 +34,6 @@ import { Choice } from "@/components/settings/remote/dialog-fields";
 import { destination } from "@/components/settings/remote/labels";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
 import { connectServer, listServerDir, type ConnState, type DefaultMode, type RemoteDirListing } from "@/lib/remote-api";
-import { platformRefusal } from "@/lib/remote-run";
 import { useRemoteStore } from "@/stores/remote-store";
 import { focusRing, RemoteFolderListing, RING, rowHandlers, rowStyle } from "./remote-folder-listing";
 
@@ -52,13 +50,11 @@ type Status =
  *  and what is under way or failed (null when nothing is). */
 interface Browsing { id: string; listing: RemoteDirListing | null; status: Status | null }
 
-/** The footer's switch. Run is off, saying why, when `runOff` is set. */
-function footerModes(runOff: string | null): { value: DefaultMode; label: string; disabled?: boolean; title?: string }[] {
-  return [
-    { value: "run", label: "Run on server", disabled: runOff !== null, title: runOff ?? undefined },
-    { value: "attach", label: "Attach to this session" },
-  ];
-}
+/** The footer's switch. */
+const FOOTER_MODES: { value: DefaultMode; label: string }[] = [
+  { value: "run", label: "Run on server" },
+  { value: "attach", label: "Attach to this session" },
+];
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -218,10 +214,8 @@ export function RemoteSshPanel({
   }
 
   const { listing, status } = browsing;
-  const runOff = platformRefusal();
-  const mode: DefaultMode =
-    only ?? (runOff !== null ? "attach" : picked?.id === server.id ? picked.mode : server.default_mode);
-  const refusal = only === "run" && runOff !== null ? runOff : mode === "run" ? runRefusal : attachRefusal;
+  const mode: DefaultMode = only ?? (picked?.id === server.id ? picked.mode : server.default_mode);
+  const refusal = mode === "run" ? runRefusal : attachRefusal;
   // A Windows server's drive list (an empty path) is no folder to pick.
   const canPick = !!listing && listing.path !== "" && !status && !picking && refusal === null;
   const pick = async () => {
@@ -303,7 +297,7 @@ export function RemoteSshPanel({
         ) : (
           <Choice<DefaultMode>
             label="This session"
-            options={footerModes(runOff)}
+            options={FOOTER_MODES}
             value={mode}
             onChange={(next) => setPicked({ id: server.id, mode: next })}
             inline

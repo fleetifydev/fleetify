@@ -16,8 +16,8 @@ use super::errors::{user_message, ErrorKind, RemoteError, PROMPT_TIMED_OUT};
 use super::manager::{CmdOutput, RemoteManagerConfig};
 use super::prompts::{PromptBroker, TokenGuard};
 use super::ssh_cmd::{
-    askpass_env, batch_options, common_options, control_options, control_path, no_master_options,
-    AskpassEnv, SshDest,
+    askpass_env, batch_options, common_options, control_options, control_path, key_only_options,
+    no_master_options, AskpassEnv, SshDest,
 };
 
 /// Longest an `-O check`/`-O exit` or a heartbeat command may take.
@@ -33,6 +33,10 @@ const STDERR_EOF_WAIT: Duration = Duration::from_millis(500);
 /// Most bytes of a master's stderr kept.
 const STDERR_KEEP: usize = 16 * 1024;
 const ASKPASS_ROUTE: &str = "/api/internal/remote/askpass";
+/// How long past the prompt timeout a streaming command without a master
+/// keeps its askpass token: it signs in when it starts, and a passphrase
+/// question waits for the user at most the prompt timeout.
+const SIGN_IN_SLACK: Duration = Duration::from_secs(60);
 
 /// Runs ssh: the config and the broker its questions go to. Links hold it
 /// without holding the manager.
@@ -246,7 +250,12 @@ impl Ssh {
         remote_cmd: &str,
         stdin: Option<Vec<u8>>,
     ) -> Result<impl Future<Output = std::io::Result<Output>>, RemoteError> {
-        let mut cmd = self.remote_command(id, token, dest, remote_cmd, self.batch);
+        let options = if self.batch {
+            batch_options()
+        } else {
+            common_options()
+        };
+        let mut cmd = self.remote_command(id, token, dest, remote_cmd, options);
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
@@ -265,10 +274,10 @@ impl Ssh {
 
     /// Starts `remote_cmd` on `dest` as [`start`](Self::start) does, and
     /// hands back its ssh with stdin, stdout and stderr piped, for a caller
-    /// that streams. It asks nothing (`BatchMode=yes`): its askpass token
-    /// ends with this call, so a question would find nobody. Through a
-    /// master there is nothing to ask; without one, a key or ssh-agent
-    /// signs in again.
+    /// that streams. Through a master there is nothing to ask, and it asks
+    /// nothing (`BatchMode=yes`). Without one (Windows) it signs in again
+    /// with a key and may ask that key's passphrase
+    /// ([`agent_command`](Self::agent_command)).
     pub(super) fn spawn(
         &self,
         id: &str,
@@ -281,32 +290,91 @@ impl Ssh {
     }
 
     /// The ssh that runs `remote_cmd` on `dest` for a caller that streams
-    /// (an agent on the server): through connection `id`'s master, stdin,
-    /// stdout and stderr piped, killed when dropped. It asks nothing
-    /// (`BatchMode=yes`), as [`spawn`](Self::spawn) explains.
+    /// (an agent on the server), stdin, stdout and stderr piped, killed when
+    /// dropped. Through connection `id`'s master it asks nothing
+    /// (`BatchMode=yes`). Without masters (Windows) it signs in by itself
+    /// with a key only ([`key_only_options`]): a passphrase the key needs
+    /// is asked at once, as the user waits on the run, and kept for the
+    /// connection by the broker. Its token outlives this call by the time a
+    /// sign-in can take, since the caller holds only the process.
     pub(super) fn agent_command(
         &self,
         id: &str,
         dest: &SshDest,
         remote_cmd: &str,
     ) -> tokio::process::Command {
-        let token = self.token(id, false);
-        let mut cmd = self.remote_command(id, &token, dest, remote_cmd, true);
+        let direct = !self.has_masters();
+        let token = self.token(id, direct);
+        let options = if direct {
+            key_only_options()
+        } else {
+            batch_options()
+        };
+        let mut cmd = self.remote_command(id, &token, dest, remote_cmd, options);
         cmd.stdin(Stdio::piped()).kill_on_drop(true);
+        if direct {
+            self.hold_for_sign_in(token);
+        }
         cmd
+    }
+
+    /// Keeps `token` alive for as long as a sign-in may take: the prompt
+    /// timeout and [`SIGN_IN_SLACK`]. Outside a runtime it drops at once.
+    fn hold_for_sign_in(&self, token: TokenGuard) {
+        let hold = self.cfg.prompt_timeout + SIGN_IN_SLACK;
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                sleep(hold).await;
+                drop(token);
+            });
+        }
+    }
+
+    /// The ssh that holds a reverse forward for connection `id` without a
+    /// master (Windows): `ssh -N -R 127.0.0.1:0:127.0.0.1:<local_port>`,
+    /// signing in by itself with a key only, as
+    /// [`agent_command`](Self::agent_command) does. ssh picks the server's
+    /// port and says so on stderr (`Allocated port N …`), which is piped;
+    /// `LogLevel=INFO` comes first so a user's `LogLevel QUIET` can't hide
+    /// it. It exits if the forward is refused (`ExitOnForwardFailure`), and
+    /// is killed when dropped. Its token goes with it: the caller keeps
+    /// both while the forward lives.
+    pub(super) fn tunnel_command(
+        &self,
+        id: &str,
+        dest: &SshDest,
+        local_port: u16,
+    ) -> (tokio::process::Command, TokenGuard) {
+        let token = self.token(id, true);
+        let mut cmd = self.command(&token);
+        cmd.args(no_master_options())
+            .args([
+                "-N",
+                "-o",
+                "LogLevel=INFO",
+                "-o",
+                "ExitOnForwardFailure=yes",
+            ])
+            .args(key_only_options())
+            .arg("-R")
+            .arg(format!("127.0.0.1:0:127.0.0.1:{local_port}"))
+            .args(dest.args(&self.cfg.home))
+            .stderr(Stdio::piped());
+        (cmd, token)
     }
 
     /// The ssh that runs `remote_cmd` on `dest`: through connection `id`'s
     /// master when there is one and `no_master` doesn't keep it off, flags
     /// before the destination and `--` before the command, stdout and
-    /// stderr piped. `batch`: it asks nothing.
+    /// stderr piped. `options`: how it signs in ([`common_options`],
+    /// [`batch_options`] or [`key_only_options`]).
     fn remote_command(
         &self,
         id: &str,
         token: &TokenGuard,
         dest: &SshDest,
         remote_cmd: &str,
-        batch: bool,
+        options: Vec<String>,
     ) -> tokio::process::Command {
         let mut cmd = self.command(token);
         if self.no_master {
@@ -314,15 +382,11 @@ impl Ssh {
         } else if let Some(sock) = self.socket(id, dest) {
             cmd.args(control_options(&sock, false));
         }
-        cmd.args(if batch {
-            batch_options()
-        } else {
-            common_options()
-        })
-        .args(dest.args(&self.cfg.home))
-        .args(["--", remote_cmd])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.args(options)
+            .args(dest.args(&self.cfg.home))
+            .args(["--", remote_cmd])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         cmd
     }
 }

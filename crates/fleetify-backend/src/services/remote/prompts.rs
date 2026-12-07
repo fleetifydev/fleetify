@@ -3,7 +3,10 @@
 //! for each ssh run; ssh runs Fleetify's askpass program
 //! ([`super::askpass`]), which posts the question and the token to the
 //! backend; [`PromptBroker::ask`] announces it as a [`RemoteEvent`] and waits
-//! for the UI's [`PromptBroker::answer`]. Answers are never stored or logged.
+//! for the UI's [`PromptBroker::answer`]. Answers are never logged or
+//! written anywhere. One kind is kept in memory: the key passphrase of a
+//! connection without a master (Windows), where every command signs in again,
+//! until that connection ends ([`PromptBroker::forget_answers`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -13,6 +16,7 @@ use parking_lot::Mutex;
 use regex::Regex;
 use serde::Serialize;
 use tokio::sync::{broadcast, oneshot};
+use zeroize::Zeroizing;
 
 use super::state::RemoteEvent;
 
@@ -97,6 +101,11 @@ struct State {
     tokens: HashMap<String, TokenInfo>,
     /// Oldest first.
     waiting: Vec<Waiting>,
+    /// The key passphrases the user typed for connections without a master,
+    /// by connection and ssh's prompt (which names the key): there every
+    /// command signs in again, and one answer serves them all until the
+    /// connection ends. Only in memory, wiped as they drop.
+    remembered: HashMap<(String, String), Zeroizing<String>>,
 }
 
 struct TokenInfo {
@@ -105,6 +114,9 @@ struct TokenInfo {
     direct: bool,
     /// Why a question under it went unanswered, once one did.
     unanswered: Option<Unanswered>,
+    /// The passphrase prompt its run was given an answer to: asked again,
+    /// that answer was wrong.
+    answered: Option<String>,
 }
 
 /// Why a question went unanswered.
@@ -165,6 +177,7 @@ impl PromptBroker {
                 interactive,
                 direct,
                 unanswered: None,
+                answered: None,
             },
         );
         TokenGuard {
@@ -179,21 +192,42 @@ impl PromptBroker {
     /// token went unanswered, the rest get `None` at once, unasked: ssh asks
     /// a turned-down password again straight away, and the connection
     /// manager is about to stop it.
+    ///
+    /// On a connection without a master, a key passphrase the user typed
+    /// answers the same prompt (the same key) again, unasked, until the
+    /// connection ends; asked again under one token, it was wrong and goes.
     pub async fn ask(&self, token: &str, text: &str) -> Result<Option<String>, AskError> {
         let (reply, mut answered) = oneshot::channel();
+        let kind = classify_prompt(text);
+        let mut remember = None;
         let id = {
             let mut state = self.shared.state.lock();
             let info = state.tokens.get(token).ok_or(AskError::UnknownToken)?;
             if info.unanswered.is_some() {
                 return Ok(None);
             }
+            let (connection_id, interactive, direct) =
+                (info.connection_id.clone(), info.interactive, info.direct);
+            if direct && kind == PromptKind::Passphrase {
+                let asked_again = info.answered.as_deref() == Some(text);
+                let key = (connection_id.clone(), text.to_owned());
+                if asked_again {
+                    state.remembered.remove(&key);
+                } else if let Some(answer) = state.remembered.get(&key).map(|a| a.to_string()) {
+                    if let Some(info) = state.tokens.get_mut(token) {
+                        info.answered = Some(text.to_owned());
+                    }
+                    return Ok(Some(answer));
+                }
+                remember = Some(key);
+            }
             let request = PromptRequest {
                 id: uuid::Uuid::new_v4().to_string(),
-                connection_id: info.connection_id.clone(),
-                kind: classify_prompt(text),
+                connection_id,
+                kind,
                 text: text.to_owned(),
-                interactive: info.interactive,
-                direct: info.direct,
+                interactive,
+                direct,
             };
             let id = request.id.clone();
             // Events go out under the lock, in the order the prompts change.
@@ -211,18 +245,38 @@ impl PromptBroker {
             shared: &self.shared,
             id: &id,
         };
-        match tokio::time::timeout(self.shared.timeout, &mut answered).await {
-            Ok(received) => Ok(received.ok().flatten()),
+        let answer = match tokio::time::timeout(self.shared.timeout, &mut answered).await {
+            Ok(received) => received.ok().flatten(),
             Err(_elapsed) => {
                 if self.shared.resolve(&id, None, Some(Unanswered::TimedOut)) {
-                    Ok(None)
+                    None
                 } else {
                     // Resolved just as the timeout fired: its answer is
                     // already sent.
-                    Ok(answered.try_recv().ok().flatten())
+                    answered.try_recv().ok().flatten()
                 }
             }
+        };
+        if let (Some(key), Some(answer)) = (remember, &answer) {
+            let mut guard = self.shared.state.lock();
+            let state = &mut *guard;
+            // Only while its run lives: a connection that ended meanwhile
+            // has forgotten its answers, and this one isn't proven.
+            if let Some(info) = state.tokens.get_mut(token) {
+                info.answered = Some(key.1.clone());
+                state.remembered.insert(key, Zeroizing::new(answer.clone()));
+            }
         }
+        Ok(answer)
+    }
+
+    /// Wipes the passphrases kept for `connection_id`: it ended.
+    pub fn forget_answers(&self, connection_id: &str) {
+        self.shared
+            .state
+            .lock()
+            .remembered
+            .retain(|(id, _), _| id != connection_id);
     }
 
     /// Answers prompt `prompt_id`; `None` cancels it. Whether it was

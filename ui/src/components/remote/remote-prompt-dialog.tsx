@@ -19,6 +19,10 @@ import { useRemoteStore, type RemoteStore } from "@/stores/remote-store";
 const PROMPT_LAYER = 1100;
 
 const WINDOWS_NOTICE = "On Windows, Fleetify can't keep a password sign-in open. Add this server's key to ssh-agent to stay connected.";
+/** A key's passphrase on Windows: each command signs in again, so Fleetify
+ *  keeps it in memory for this server until the connection ends. */
+const WINDOWS_PASSPHRASE_NOTICE =
+  "On Windows, every command signs in again. Fleetify keeps this passphrase in memory until you disconnect; add the key to ssh-agent to skip this.";
 
 /** The prompt the user opened, else the oldest interactive one. */
 function shownPrompt(s: RemoteStore): PromptRequest | null {
@@ -45,7 +49,13 @@ export function RemotePromptDialog() {
       name={name}
       question={prompt.text.trim()}
       masked={masked}
-      notice={prompt.direct && masked ? WINDOWS_NOTICE : null}
+      notice={
+        prompt.direct && masked
+          ? prompt.kind.kind === "passphrase"
+            ? WINDOWS_PASSPHRASE_NOTICE
+            : WINDOWS_NOTICE
+          : null
+      }
       onAnswer={answer}
     />
   );
