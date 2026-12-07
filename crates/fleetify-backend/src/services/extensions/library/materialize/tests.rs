@@ -420,7 +420,6 @@ fn a_folder_rule_is_never_written_outside_its_folder() {
         scope: RuleScope::Folder,
         folder: Some(proj.to_string_lossy().into_owned()),
         globs: globs.map(str::to_string),
-        ..Default::default()
     };
     with_test_home(&home, || {
         // The project's CLAUDE.md points outside it.
@@ -513,7 +512,6 @@ fn copilot_rule_applyto_path_file_vs_plain() {
                 scope: RuleScope::Folder,
                 folder: Some(folder.clone()),
                 globs: Some("**/*.ts,**/*.tsx".into()),
-                ..Default::default()
             },
         );
         it.description = Some("Strict TS conventions".into());
