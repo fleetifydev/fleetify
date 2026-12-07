@@ -19,7 +19,8 @@ struct KnownModels {
     models: ModelList,
     /// The agent's configured/active model id (Hermes only today) — surfaced
     /// so the renderer can resolve & self-heal the `"default"` placeholder;
-    /// `None` for agents that don't report one.
+    /// `None` for agents that don't report one. Kept with the list, but
+    /// answered only once confirmed ([`CachedModels::confirmed_current`]).
     #[serde(default)]
     current: Option<String>,
     /// Whether its latest probe found nothing (not installed, signed out,
@@ -46,6 +47,19 @@ impl CachedModels {
             && self
                 .checked_at
                 .is_some_and(|at| at.elapsed() < AGENT_MODELS_TTL)
+    }
+
+    /// The agent's configured model, only when a successful probe in this run
+    /// reported it. After a failed probe, or from an earlier run's record on
+    /// disk, `current` may be a model the user has since changed away from,
+    /// and the renderer saves it into a session (the Hermes `"default"`
+    /// heal), so it isn't reported then.
+    fn confirmed_current(&self) -> Option<String> {
+        if self.checked_at.is_some() && !self.known.last_probe_failed {
+            self.known.current.clone()
+        } else {
+            None
+        }
     }
 }
 
@@ -93,7 +107,11 @@ pub(super) async fn list_agent_models(
 
     if let Some(entry) = agent_models(&id, &cwd, refresh, cached).await {
         if !entry.known.models.is_empty() {
-            return Json(models_json(&id, &entry.known.models, &entry.known.current));
+            return Json(models_json(
+                &id,
+                &entry.known.models,
+                &entry.confirmed_current(),
+            ));
         }
     }
     // No list from a probe, now or before — the agent isn't installed or
