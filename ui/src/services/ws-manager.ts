@@ -48,14 +48,16 @@ export type { FleetTurn, SendOrigin } from "./ws/support";
  * for any future debugging / fallback path but isn't used by the
  * manager today. */
 /** The frames a display-only session's view leaves out: they act on other
- *  sessions, on Fleet's orchestration, or on this machine's sign-ins and
- *  terminal mirrors. */
+ *  sessions, on Fleet's orchestration, on this machine's sign-ins and
+ *  terminal mirrors, or on its accounts (`usage` writes an account's plan
+ *  and windows). */
 const SHOWN_ONLY_SKIPS: ReadonlySet<string> = new Set([
   "dispatch_ack", "spawn_form", "dispatch_progress", "dispatch_stream", "dispatch_incoming",
   "agent_context_injected", "agent_results_injected", "dispatch_result",
   "agent_stopped", "agent_restarted", "agent_report",
   "dispatch_permission_request", "dispatch_permission_resolved",
   "auth_required", "login_required", "external_open", "transcript_imported",
+  "usage",
 ]);
 
 export class WSManager {
