@@ -60,24 +60,27 @@ export const useDetailsOpen = create<{ open: boolean; toggle: () => void }>((set
   },
 }));
 
-/* ── a session's pull request, read once a minute at most per folder ── */
-const usePRs = create<{ byFolder: Record<string, { pr: PRStatus | null; at: number }>; put: (f: string, pr: PRStatus | null) => void }>((set) => ({
-  byFolder: {},
-  put: (f, pr) => set(st => ({ byFolder: { ...st.byFolder, [f]: { pr, at: Date.now() } } })),
+/* ── a session's pull request, read once a minute at most per checkout: its folder and the branch it's on.
+   A folder can change branch, and another branch's PR (its number for Mark ready) must not show for it. ── */
+const usePRs = create<{ byKey: Record<string, { pr: PRStatus | null; at: number }>; put: (k: string, pr: PRStatus | null) => void }>((set) => ({
+  byKey: {},
+  put: (k, pr) => set(st => ({ byKey: { ...st.byKey, [k]: { pr, at: Date.now() } } })),
 }));
+const prKey = (folder: string | null, branch: string | null | undefined) => (folder && branch ? `${folder}\n${branch}` : null);
 const prInFlight = new Set<string>();
-function useSessionPR(folder: string | null, enabled: boolean): PRStatus | null {
-  const hit = usePRs(s => (folder ? s.byFolder[folder] : undefined));
+function useSessionPR(folder: string | null, branch: string | null | undefined, enabled: boolean): PRStatus | null {
+  const key = prKey(folder, branch);
+  const hit = usePRs(s => (key ? s.byKey[key] : undefined));
   useEffect(() => {
-    if (!folder || !enabled || prInFlight.has(folder)) return;
+    if (!folder || !key || !enabled || prInFlight.has(key)) return;
     if (hit && Date.now() - hit.at < 60_000) return;
-    prInFlight.add(folder);
+    prInFlight.add(key);
     git.prStatus(folder)
-      .then(r => usePRs.getState().put(folder, r.ok ? r.pr : null))
-      .catch(() => usePRs.getState().put(folder, null))
-      .finally(() => prInFlight.delete(folder));
-  }, [folder, enabled, hit]);
-  return hit?.pr ?? null;
+      .then(r => usePRs.getState().put(key, r.ok ? r.pr : null))
+      .catch(() => usePRs.getState().put(key, null))
+      .finally(() => prInFlight.delete(key));
+  }, [folder, key, enabled, hit]);
+  return enabled ? hit?.pr ?? null : null;
 }
 
 const AGENTS: Record<string, string> = {
@@ -490,7 +493,8 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const git_ = useGitContext(folder, turnTick);
   const repo = repoOf(git_?.remoteHttpsUrl);
   const branch = git_?.branch || session.worktree_branch;
-  const pr = useSessionPR(folder, !!branch && branch !== git_?.baseBranch);
+  const pr = useSessionPR(folder, branch, !!branch && branch !== git_?.baseBranch);
+  const prK = prKey(folder, branch);
   // Create PR runs in the session's branch strip, which asks first with its confirm card: offered only while
   // a strip can take it (none before the session is under way, or while its own Create PR can't act)
   const canCreatePR = useCreatePRAsk(s => (s.askers[session.id] ?? 0) > 0);
@@ -498,7 +502,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const markReady = async () => {
     if (!folder || !pr) return;
     setReady("busy");
-    try { await git.markPRReady(folder, pr.number); usePRs.getState().put(folder, { ...pr, isDraft: false }); } finally { setReady("idle"); }
+    try { await git.markPRReady(folder, pr.number); if (prK) usePRs.getState().put(prK, { ...pr, isDraft: false }); } finally { setReady("idle"); }
   };
 
   const outputs = useMemo(() => outputsOf(messages), [messages]);
@@ -815,7 +819,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
                   <RowMenu title="Pull request" items={[
                     { label: "Open on GitHub", run: () => void git.openPR(folder, pr.number) },
                     ...(pr.url ? [{ label: "Copy link", run: () => void navigator.clipboard.writeText(pr.url) }] : []),
-                    { label: "Refresh", run: () => { usePRs.getState().put(folder, pr); git.prStatus(folder, pr.number).then(r => r.ok && usePRs.getState().put(folder, r.pr)); } },
+                    { label: "Refresh", run: () => { if (!prK) return; usePRs.getState().put(prK, pr); git.prStatus(folder, pr.number).then(r => r.ok && usePRs.getState().put(prK, r.pr)); } },
                   ]}><MoreHorizontal size={15} /></RowMenu>
                 </span>
                 <span className="sd-pr-row__l2">
@@ -997,7 +1001,7 @@ export function HeaderSessionTitle({ session, onRename, onClear, canClear }: {
   // that is hidden
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const folder = session.worktree_path || session.project_path || null;
-  const pr = useSessionPR(folder, !!session.worktree_branch);
+  const pr = useSessionPR(folder, session.worktree_branch, !!session.worktree_branch);
   const isActive = ["running", "waiting", "starting"].includes(session.status);
   return (
     <>
