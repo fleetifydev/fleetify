@@ -105,7 +105,11 @@ pub(crate) fn read_live_cache<T: serde::de::DeserializeOwned>(kind: &str, id: &s
 
 /// Keep `value` as `id`'s last-known record (atomic tmp+rename). Best-effort:
 /// a failed write only means the next start probes before it can show a list.
+/// Each call writes its own temp file: two refreshes of one provider can
+/// write at once, and with a shared one the second could truncate it after
+/// the first renamed it into place.
 pub(crate) fn write_live_cache<T: Serialize>(kind: &str, id: &str, value: &T) {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = live_cache_path(kind, id);
     let Some(dir) = path.parent() else {
         return;
@@ -116,9 +120,14 @@ pub(crate) fn write_live_cache<T: Serialize>(kind: &str, id: &str, value: &T) {
     let Ok(json) = serde_json::to_string(value) else {
         return;
     };
-    let tmp = path.with_extension("json.tmp");
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{write}.tmp", std::process::id()));
     if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
