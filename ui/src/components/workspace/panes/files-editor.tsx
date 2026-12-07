@@ -100,8 +100,8 @@ function inTurn<T>(path: string, run: () => Promise<T>): Promise<T> {
    from. The file opens with it again, still unsaved. */
 const unsaved = new Map<string, { text: string; disk: string }>();
 
-/* The bar that asks what to do when the file changed on disk under unsaved edits. */
-const CONFLICT_BAR: React.CSSProperties = {
+/* The bar that says what the last save ran into, and what can be done. */
+const ISSUE_BAR: React.CSSProperties = {
   position: "absolute", top: 8, left: 12, right: 12, zIndex: 4,
   display: "flex", alignItems: "center", gap: 6, padding: "6px 6px 6px 12px",
   borderRadius: 9, border: "1px solid var(--c-brd)", background: "var(--card)",
@@ -153,9 +153,10 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [hover, setHover] = useState<{ line: number; top: number; h: number } | null>(null);
-  /** the file changed on disk under unsaved edits: nothing is saved until the user picks a side */
-  const [conflict, setConflict] = useState<"changed" | "deleted" | null>(null);
-  const conflictRef = useRef(conflict);
+  /** what the last save ran into: the file changed (or went) on disk under unsaved
+   *  edits, and nothing is saved until the user picks a side; or the write failed */
+  const [issue, setIssue] = useState<"changed" | "deleted" | "failed" | null>(null);
+  const issueRef = useRef(issue);
   const isDark = useThemeStore(s => s.theme) === "dark";
   const { wrap, tab, autosave } = useFilesSettings();
   const autosaveRef = useRef(autosave);
@@ -171,7 +172,9 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
 
   const setDirty = (d: boolean) => { if (dirty.current !== d) { dirty.current = d; onDirty(d); } };
-  const showConflict = (c: typeof conflict) => { conflictRef.current = c; setConflict(c); };
+  const showIssue = (i: typeof issue) => { issueRef.current = i; setIssue(i); };
+  /** a change on disk waits for the user's pick (a failed write is simply tried again) */
+  const waiting = () => issueRef.current === "changed" || issueRef.current === "deleted";
 
   /** Saves the buffer (auto save, Mod-s), unless the file changed on disk since
    *  it was read or saved; `overwrite` writes it all the same. */
@@ -179,7 +182,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
     return inTurn(path, async () => {
       const v = view.current;
-      if (!v || (conflictRef.current && !overwrite)) return;
+      if (!v || (waiting() && !overwrite)) return;
       // the text with the file's own line breaks (`doc.toString()` joins with "\n")
       const text = v.state.sliceDoc();
       const r: SaveResult = overwrite
@@ -188,10 +191,10 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       if (r === "saved") disk.current = text;
       if (view.current !== v) return;
       if (r === "saved") {
-        showConflict(null);
+        showIssue(null);
         // edits typed while the save was on its way stay unsaved
         if (v.state.sliceDoc() === text) setDirty(false);
-      } else if (r !== "failed") showConflict(r);
+      } else showIssue(r);
     });
   };
   const saveRef = useRef(save);
@@ -220,7 +223,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     const r = await apiFile(path);
     if (view.current !== v) return;
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
-    showConflict(null);
+    showIssue(null);
     setDirty(false);
     if (typeof r.content === "string") fromDisk(v, c, r.content);
     else setErr(r.error ?? "Failed");
@@ -368,7 +371,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
         // and auto save still writes them, over the text they were made from only
         const kept = { text: v.state.sliceDoc(), disk: disk.current };
         unsaved.set(path, kept);
-        if (autosaveRef.current && !conflictRef.current) {
+        if (autosaveRef.current && !waiting()) {
           void inTurn(path, async () => {
             kept.disk = disk.current;
             if (await saveOver(path, kept.disk, kept.text) === "saved" && unsaved.get(path) === kept) unsaved.delete(path);
@@ -472,13 +475,19 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   return (
     <div ref={wrapRef} className="fx-code" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
       {loading && <div className="fx-code__loading" />}
-      {conflict && (
-        <div role="alert" style={CONFLICT_BAR}>
+      {issue && (
+        <div role="alert" style={ISSUE_BAR}>
           <span style={{ flex: 1, minWidth: 0 }}>
-            {conflict === "deleted" ? "The file was deleted on disk." : "The file changed on disk."} Your edits aren’t saved.
+            {issue === "failed" ? "Your edits couldn’t be saved." : `The file ${issue === "deleted" ? "was deleted" : "changed"} on disk. Your edits aren’t saved.`}
           </span>
-          <button type="button" className="sd-btn" title="Show the file as it is on disk, without your edits" onClick={() => void reload()}>Reload</button>
-          <button type="button" className="sd-btn" title="Save your version over it" onClick={() => void save(true)}>Overwrite</button>
+          {issue === "failed" ? (
+            <button type="button" className="sd-btn" title="Save again" onClick={() => void save()}>Retry</button>
+          ) : (
+            <>
+              <button type="button" className="sd-btn" title="Show the file as it is on disk, without your edits" onClick={() => void reload()}>Reload</button>
+              <button type="button" className="sd-btn" title="Save your version over it" onClick={() => void save(true)}>Overwrite</button>
+            </>
+          )}
         </div>
       )}
       <div ref={host} className="fx-code__host" />
