@@ -406,8 +406,12 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     ] });
   }, [wrap, tab, loading]);
 
-  // Turning auto save on writes what is waiting.
-  useEffect(() => { if (autosave && dirty.current) void saveRef.current(); }, [autosave]);
+  // Turning auto save on writes what is waiting; turning it off drops the save
+  // about to run, and the edits wait for Mod-s.
+  useEffect(() => {
+    if (autosave) { if (dirty.current) void saveRef.current(); }
+    else if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+  }, [autosave]);
 
   // Follow the file on disk while nothing here is unsaved.
   useEffect(() => {
