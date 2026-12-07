@@ -48,26 +48,25 @@ pub fn materialize_subagent_item(
 /// Mark an OpenCode agent file a sub-agent, unless its frontmatter names a
 /// `mode` of its own. OpenCode 2 makes an agent without one a primary agent,
 /// one more mode beside build and plan, where OpenCode 1 made it both. A file
-/// without frontmatter is left alone.
+/// without frontmatter is left alone. Only an unindented `---` closes the
+/// frontmatter and only a root `mode:` key counts: an indented one belongs to
+/// a block value such as a multi-line description.
 pub(super) fn ensure_opencode_subagent(path: &Path) -> std::io::Result<()> {
     let content = std::fs::read_to_string(path)?;
     let lines: Vec<&str> = content.lines().collect();
-    if lines.first().map(|l| l.trim()) != Some("---") {
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
         return Ok(());
     }
     let Some(close) = lines
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, l)| l.trim() == "---")
+        .find(|(_, l)| l.trim_end() == "---")
         .map(|(i, _)| i)
     else {
         return Ok(());
     };
-    if lines[1..close]
-        .iter()
-        .any(|l| l.trim_start().starts_with("mode:"))
-    {
+    if lines[1..close].iter().any(|l| l.starts_with("mode:")) {
         return Ok(());
     }
     let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
