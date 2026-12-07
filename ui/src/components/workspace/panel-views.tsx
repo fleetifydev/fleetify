@@ -11,6 +11,7 @@ import { useChatStore } from "@/stores/chat-store";
 import { useDevServerStore } from "@/stores/dev-server-store";
 import { useGitContext } from "@/lib/git-context";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
+import { useBrowserPage } from "@/lib/browser-page";
 import { usePaneSessionId, useIsInPane } from "@/components/chat/pane-session-context";
 import { isViewSelectable } from "@/components/workspace/view-gate";
 import { FileDiff, Globe, FolderOpen, Terminal as TerminalIcon, ListTodo, Layers, Sparkles, Check, Plus, MessagesSquare } from "lucide-react";
@@ -121,6 +122,13 @@ export function AddViewButton() {
   const [at, setAt] = useState<{ top: number; right: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  // the menu drops over the view in front, where a Browser page would cover it (the native webview paints above
+  // the DOM): the page is tucked away while it is open (browser-page.ts)
+  useEffect(() => {
+    if (!at) return;
+    useBrowserPage.getState().setOverlay(true);
+    return () => useBrowserPage.getState().setOverlay(false);
+  }, [at]);
   useEffect(() => {
     if (!at) return;
     const click = (e: MouseEvent) => { const t = e.target as Node; if (!btn.current?.contains(t) && !menu.current?.contains(t)) setAt(null); };

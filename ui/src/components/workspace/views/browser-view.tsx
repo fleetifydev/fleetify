@@ -371,8 +371,10 @@ function BrowserView() {
   // suggestions) — the native webview renders above the DOM.
   // The native webview paints above the page's DOM, so a menu over it needs it tucked away. So the page
   // doesn't vanish while one is open, a picture of it takes its place first: the menu opens over a frozen
-  // frame of the page, and the live page comes back when the menu closes.
-  const wantOverlay = histOpen || menuOpen || modeOpen || serversOpen || showSuggest || !!markFrame;
+  // frame of the page, and the live page comes back when the menu closes. A menu from outside the view
+  // counts too: the tab bar's "+" drops over the page (browser-page.ts).
+  const outsideMenu = useBrowserPage((s) => s.overlay);
+  const wantOverlay = histOpen || menuOpen || modeOpen || serversOpen || showSuggest || !!markFrame || outsideMenu;
   const [freeze, setFreeze] = useState<string | null>(null);
   const [freezeReady, setFreezeReady] = useState(false);
   useEffect(() => {
