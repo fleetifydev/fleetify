@@ -1,8 +1,7 @@
 //! Rule materialization: append a slug-fenced markdown block to a provider's
 //! **user-global** rule file (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, …)
 //! so a Library rule coexists with the user's own instructions and un-merges
-//! precisely on delete. Cursor is NOT handled here — its rules are standalone
-//! `~/.cursor/rules/<slug>.mdc` files written directly by the materializer.
+//! precisely on delete.
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +25,7 @@ fn end_marker(slug: &str) -> String {
 }
 
 /// The user-global rule file a provider reads, or `None` for providers without
-/// a single-file merge target (Cursor uses standalone `.mdc`; Hermes is
-/// profile-identity, not project rules).
+/// a single-file merge target (Hermes is profile-identity, not project rules).
 pub fn rule_file(provider: &str) -> Option<PathBuf> {
     let h = super::providers::provider_home(provider)?;
     let name = match provider {
@@ -43,8 +41,7 @@ pub fn rule_file(provider: &str) -> Option<PathBuf> {
 /// (as opposed to the user-global home `rule_file`). Used for session-scoped
 /// rules — the provider spawns in the session's working dir and reads these.
 /// Copilot reads `.github/copilot-instructions.md`; `None` for providers with
-/// no project rule-file convention (Cursor uses `.cursor/rules/*.mdc`, handled
-/// by the materializer; Hermes has none).
+/// no project rule-file convention (Hermes has none).
 pub fn project_rule_file(provider: &str, dir: &Path) -> Option<PathBuf> {
     let p = match provider {
         "claude-code" => dir.join("CLAUDE.md"),
@@ -93,7 +90,7 @@ pub fn write_block(provider: &str, slug: &str, body: &str, file: &Path) -> Resul
 }
 
 /// Merge a rule into `provider`'s user-global rule file. `None` when the
-/// provider has no single-file target (e.g. Cursor).
+/// provider has no single-file target (e.g. Hermes).
 pub fn materialize_rule(provider: &str, slug: &str, body: &str) -> Result<Option<RuleMergeRecord>> {
     let Some(file) = rule_file(provider) else {
         return Ok(None);
@@ -236,7 +233,6 @@ mod tests {
         assert!(rule_file("github-copilot")
             .unwrap()
             .ends_with("copilot-instructions.md"));
-        assert!(rule_file("cursor-cli").is_none());
         assert!(rule_file("hermes-agent").is_none());
     }
 }

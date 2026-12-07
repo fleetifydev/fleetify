@@ -354,29 +354,6 @@ pub static CATALOG: &[ProviderSpec] = &[
         install_hints: None,
         login_hint: "copilot login",
     },
-    // Cursor — driven over ACP (`cursor-agent acp`). Models are sourced live
-    // from the ACP session (same as OpenCode), so `default_models` is empty.
-    // The installer ships a shell script (no npm) and writes the binary
-    // off-PATH on Windows, so install uses per-OS `install_hints` and detection
-    // uses the custom `ScanProbe::CursorCli` (see routers/providers.rs).
-    ProviderSpec {
-        id: "cursor-cli",
-        display_name: "Cursor CLI",
-        kind: ProviderKind::Cli,
-        default_base_url: "",
-        auth: AuthSpec::None,
-        default_models: &[],
-        extras: ProviderExtras::DEFAULT,
-        bin: "cursor-agent",
-        auth_indicators: CURSOR_CLI_INDICATORS,
-        install_hint: "",
-        install_hints: Some(InstallHints {
-            windows: "irm 'https://cursor.com/install?win32=true' | iex",
-            macos: "curl https://cursor.com/install -fsS | bash",
-            linux: "curl https://cursor.com/install -fsS | bash",
-        }),
-        login_hint: "cursor-agent login",
-    },
     // Grok Build — xAI's ACP agent (`grok`). Auth is out-of-band: the bridge
     // injects `XAI_API_KEY` into the subprocess env (so `AuthSpec::None` here,
     // with an `EnvVar` auth indicator). Reuses the curated `GROK_MODELS` list
@@ -405,7 +382,7 @@ pub static CATALOG: &[ProviderSpec] = &[
     // Hermes Agent — Nous Research's self-improving agent, driven over ACP
     // (`hermes acp`). A meta-provider: the model is whatever the user
     // configured inside Hermes (`hermes model`), so no key is stored and the
-    // model list is sourced live from the ACP session (like OpenCode/Cursor).
+    // model list is sourced live from the ACP session (like OpenCode).
     ProviderSpec {
         id: "hermes-agent",
         display_name: "Hermes Agent",

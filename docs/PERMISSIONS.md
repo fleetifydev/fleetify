@@ -24,7 +24,7 @@ A provider's permission surface is one of three shapes:
 
 | Family | Shape | Used by |
 |---|---|---|
-| **Modes** | a single mode enum, optionally with an independent **sandbox** toggle | Claude, Cursor, Copilot, OpenCode, Kimi, Grok Build, Hermes, Antigravity, the HTTP providers |
+| **Modes** | a single mode enum, optionally with an independent **sandbox** toggle | Claude, Copilot, OpenCode, Kimi, Grok Build, Hermes, Antigravity, the HTTP providers |
 | **ApprovalSandbox** | two orthogonal axes — *approval policy* × *sandbox tier* (a true cross-product) | Codex only |
 | **None** | no tool-authorization concept | Perplexity |
 
@@ -33,7 +33,7 @@ Two overlays sit on top of the family:
 - **Sandbox axis** — an OS-sandbox control independent of the mode. The
   Antigravity SDK carries an `off`/`on` toggle; Codex's sandbox is one of its two axes (below).
 - **Tool matrix** — a per-tool allow/ask/deny override for the agents that support one
-  (OpenCode, Cursor, Copilot, Kimi). Edited via the composer's **Tools** button → persisted to
+  (OpenCode, Copilot, Kimi). Edited via the composer's **Tools** button → persisted to
   `session.tool_overrides`.
 
 ---
@@ -48,7 +48,6 @@ Two overlays sit on top of the family:
 | Codex CLI (`codex-cli`) | ApprovalSandbox | **approval:** `untrusted` · `on-request` · `never` | **sandbox:** `read-only` · `workspace-write` · `danger-full-access` |
 | GitHub Copilot CLI (`github-copilot`) | Modes | `ask` → Ask permissions · `plan` → Plan mode · `autopilot` → Autopilot | — |
 | OpenCode (`opencode`) | Modes | `build` → Build · `plan` → Plan | — |
-| Cursor CLI (`cursor-cli`) | Modes | `agent` → Agent · `plan` → Plan · `ask` → Ask (read-only) | — |
 | Kimi Code CLI (`kimi-code`) | Modes | `ask` → Ask permissions · `plan` → Plan mode · `yolo` → YOLO (bypass) | — |
 | Grok Build (`grok-build`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `plan` → Plan mode · `bypassPermissions` → Bypass permissions | — |
 | Hermes Agent (`hermes-agent`) | Modes | `default` → Ask permissions · `acceptEdits` → Accept edits · `bypassPermissions` → Bypass permissions | — |
@@ -88,15 +87,14 @@ vocabulary** (they differ per agent); a decision overrides the mode for that too
 | Agent (`id`) | Tools | Decisions | Glob patterns |
 |---|---|---|---|
 | OpenCode (`opencode`) | `read` · `edit` · `bash` · `glob` · `grep` · `webfetch` · `websearch` | allow / **ask** / deny | yes |
-| Cursor CLI (`cursor-cli`) | `Read` · `Write` · `Shell` · `WebFetch` · `Mcp` | allow / deny | yes |
 | GitHub Copilot CLI (`github-copilot`) | `shell` · `write` · `read` | allow / deny¹ | yes |
 | Kimi Code CLI (`kimi-code`) | `mcp_tool` | allow / deny | yes |
 | *(all others)* | — | — | — |
 
 ¹ Copilot has no hard `--deny-tool`; a `deny` override simply withholds the `--allow-tool`
-flag (the tool then follows Copilot's default ask/deny). `allow`/`deny` for OpenCode/Cursor/Kimi
+flag (the tool then follows Copilot's default ask/deny). `allow`/`deny` for OpenCode/Kimi
 short-circuit the ACP permission prompt at runtime (`bridges::acp_override_decision`). Each matrix
-tool stands for an ACP tool kind (`bash`/`Shell` → `execute`, `edit`/`Write` → `edit`, `read` →
+tool stands for an ACP tool kind (`bash`/`shell` → `execute`, `edit`/`write` → `edit`, `read` →
 `read`, `glob`/`grep` → `search`, `webfetch`/`websearch` → `fetch`). An `allow` applies through
 the request's kind only, never through the title or name the agent chose, so an MCP allow (no
 kind) allows nothing. A `deny` applies through the kind or a title or name equal to the tool, and
@@ -111,7 +109,7 @@ applies mid-session:
 
 | Permission applies | Effort applies | Providers |
 |---|---|---|
-| **Live** (ACP `set_config_option`) | **Live** | OpenCode, Cursor, Grok Build, Hermes |
+| **Live** (ACP `set_config_option`) | **Live** | OpenCode, Grok Build, Hermes |
 | **Spawn** (next message) | **Live** | GitHub Copilot |
 | **Spawn** | **Spawn** | everyone else (Claude, Codex, Kimi, Antigravity, all HTTP) |
 
@@ -128,16 +126,15 @@ provider offers:
 
 | Tier (words in the hint) | Mode ids, in order |
 |---|---|
-| full auto (`bypass`, `yolo`, `always`, `autopilot`, `don't ask`, `auto`, …) | `bypassPermissions` · `always-proceed` · `yolo` · `autopilot` · `agent` (Cursor) · `build` (OpenCode) · `never` (Codex) |
+| full auto (`bypass`, `yolo`, `always`, `autopilot`, `don't ask`, `auto`, …) | `bypassPermissions` · `always-proceed` · `yolo` · `autopilot` · `build` (OpenCode) · `never` (Codex) |
 | accept edits (`accept`, `edit`) | `acceptEdits` · `proceed-in-sandbox` · `on-request` (Codex) |
 | plan (`plan`, `read-only`) | `plan` |
 | ask (`ask`, `default`, `review`, `confirm`) | `default` · `request-review` · `ask` · `untrusted` (Codex) |
 
 A hint that names no tier, or a tier the provider has no mode for, starts the agent in the
 provider's default. Codex takes its approval value, the one its settings show; no approval value
-alone is read-only, so Codex has no plan tier. Cursor's `ask` is read-only, below asking, so an
-ask hint never lands on its auto-approving `agent`. The mode a
-hint resolves to is then clamped like any other (below).
+alone is read-only, so Codex has no plan tier. The mode a hint resolves to is then clamped like
+any other (below).
 
 ## Spawn and dispatch clamp
 
@@ -150,10 +147,10 @@ bridge does with it:
 
 | Rank | Meaning | Examples |
 |---|---|---|
-| read-only | reads, no edits or commands | Claude/Grok/Cursor `plan`, Codex `plan` (`never` + `read-only`) as the agent asking, Perplexity |
-| ask | asks before edits and commands | `default`, Cursor/Copilot/Kimi `ask`, Codex `untrusted`, Copilot/Kimi/Hermes/HTTP `plan` (run as ask), OpenCode `plan`, Antigravity `request-review`, Cursor/Kimi/Grok `acceptEdits` (their bridges ask for every tool) |
+| read-only | reads, no edits or commands | Claude/Grok `plan`, Codex `plan` (`never` + `read-only`) as the agent asking, Perplexity |
+| ask | asks before edits and commands | `default`, Copilot/Kimi `ask`, Codex `untrusted`, Copilot/Kimi/Hermes/HTTP `plan` (run as ask), OpenCode `plan`, Antigravity `request-review`, Kimi/Grok `acceptEdits` (their bridges ask for every tool) |
 | accept edits | edits without asking, or a middle tier | `acceptEdits` elsewhere, Codex `on-request`, Antigravity `proceed-in-sandbox` as a target (as the agent asking it ranks ask: neither bridge acts on it) |
-| auto | runs tools without asking | `bypassPermissions`, Kimi `yolo`, Copilot `autopilot`, Antigravity `always-proceed`, Cursor/Grok `agent`, OpenCode `build`, Codex `never` (and Codex `plan` as a target) |
+| auto | runs tools without asking | `bypassPermissions`, Kimi `yolo`, Copilot `autopilot`, Antigravity `always-proceed`, Grok `agent`, OpenCode `build`, Codex `never` (and Codex `plan` as a target) |
 
 - A mode a provider doesn't list ranks **auto** for the agent being started or handed work, and
   **read-only** for the agent asking. The bypass ids each bridge still honours

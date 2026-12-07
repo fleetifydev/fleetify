@@ -105,28 +105,7 @@ pub(super) fn apply_session_rules(s: &Session, rules: &str) {
     let provider = s.tool.clone();
     let slug = format!("session-{}", s.id);
 
-    // Cursor: a project-scoped standalone `.cursor/rules/<slug>.mdc`.
-    if provider == "cursor-cli" {
-        let mdc = dir
-            .join(".cursor")
-            .join("rules")
-            .join(format!("{slug}.mdc"));
-        if rules.is_empty() {
-            let _ = std::fs::remove_file(&mdc);
-        } else if mdc
-            .parent()
-            .is_some_and(|p| std::fs::create_dir_all(p).is_ok())
-        {
-            let body = format!(
-                "---\ndescription: Session rule\nalwaysApply: true\n---\n\n{}\n",
-                rules.trim_end()
-            );
-            let _ = std::fs::write(&mdc, body);
-        }
-        return;
-    }
-
-    // Everything else: a slug-fenced block merged into the project rule file.
+    // A slug-fenced block merged into the project rule file.
     let Some(file) = rule_merge::project_rule_file(&provider, &dir) else {
         return;
     };

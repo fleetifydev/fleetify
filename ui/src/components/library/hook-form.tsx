@@ -57,7 +57,11 @@ export function HookForm({ editing, onClose }: { editing?: LibraryItem; onClose:
   const update = useLibraryStore((s) => s.update);
   const init = editing?.hook_spec;
 
-  const [providers, setProviders] = useState<string[]>(editing?.providers ?? []);
+  // Only the providers hooks offer: one Fleetify no longer supports (the
+  // Cursor CLI) drops off when the hook is edited.
+  const [providers, setProviders] = useState<string[]>(
+    (editing?.providers ?? []).filter((p) => (PROVIDERS_FOR_KIND.hook as readonly string[]).includes(p)),
+  );
   const [hermesGateway, setHermesGateway] = useState(init?.mode === "gateway");
   const mode = modeForProviders(providers, hermesGateway);
 

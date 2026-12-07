@@ -126,7 +126,7 @@ format-specific emitter:
 
 | Emitter | Output shape | Consumed by |
 |---|---|---|
-| `to_acp_servers(map)` | ACP `mcpServers` **array**; `headers`/`env` dicts → `[{name,value}]`; strips the internal `builtin` marker | GitHub Copilot, OpenCode, Cursor, Hermes, **Kimi**, Grok Build (all ACP bridges; Grok Build filters it, §4) |
+| `to_acp_servers(map)` | ACP `mcpServers` **array**; `headers`/`env` dicts → `[{name,value}]`; strips the internal `builtin` marker | GitHub Copilot, OpenCode, Hermes, **Kimi**, Grok Build (all ACP bridges; Grok Build filters it, §4) |
 | `to_codex_config(map)` | `thread/start` config overrides: dotted `mcp_servers.<n>.<key>` keys (the ones `-c` takes) with JSON values | Codex (`codex app-server`) |
 | `to_antigravity_cli_json(map)` | `{ "mcpServers": { … } }`; `url` → `serverUrl` for remote | Antigravity CLI (`agy`), written to a config file |
 | `to_sdk_mcp_servers(map)` | transport-tagged list; **omits `env` for stdio**; marks Fleetify's own sidecars `"fleet": true`, and the script gives the `FLEETIFY_*` env from the request's `fleet_env` to those only | Antigravity SDK (Python) |
@@ -144,7 +144,7 @@ format-specific emitter:
 | Bridge | Mechanism |
 |---|---|
 | **Claude** (`bridges/claude.rs`) | `build_merged_map` → JSON → `claude -p --mcp-config <path>`. Adds `fleet_permission` (in-process HTTP MCP served by the backend) + `--permission-prompt-tool` whenever a permission handler is set (every session but a Fleet session). |
-| **ACP** — GitHub Copilot / OpenCode / Cursor / Hermes / **Kimi** | `build_merged_map` → `to_acp_servers` → `ensure_stdio_env` → sent in the ACP `session/new` request's `mcpServers`. |
+| **ACP** — GitHub Copilot / OpenCode / Hermes / **Kimi** | `build_merged_map` → `to_acp_servers` → `ensure_stdio_env` → sent in the ACP `session/new` request's `mcpServers`. |
 | **Codex** (`bridges/codex.rs`) | `build_merged_map` → `to_codex_config` → the `config` of the app-server's `thread/start` request, over its stdin. Never `-c` flags: the map carries the internal secret, OAuth bearers and the env and args of user servers, and a command line is readable by every local user. |
 | **Antigravity CLI** (`bridges/antigravity.rs`) | `build_merged_map` → `to_antigravity_cli_json` → writes `~/.gemini/config/mcp_config.json` private (0600) and in one step; cleans up its own keys after the turn (preserves user entries). Each change is first recorded in `~/.fleetify/agy-mcp-pending.json` (0600), and the backend undoes any left there at startup, so a crash mid-turn doesn't leave the secret and MCP tokens in agy's config. |
 | **Antigravity SDK** (`bridges/antigravity_sdk.rs`) | `build_merged_map` → `to_sdk_mcp_servers` → Python SDK `mcp_servers` list, with the fleet env in the request's `fleet_env` for the servers marked `fleet`. Before importing the SDK, the script wraps `mcp.client.stdio.stdio_client` and `_create_platform_compatible_process` to add it to those only, and it replaces the fleet values with `[redacted]` in every event it emits (the secret anywhere, all three in error text). |
@@ -254,5 +254,5 @@ POST   /api/mcp/servers/{name}/auth/signout  clear stored secret
 | OAuth token store | `crates/fleetify-backend/src/services/mcp/secrets.rs` |
 | HTTP endpoints | `crates/fleetify-backend/src/routers/mcp.rs` |
 | Built-in sidecars | `crates/{memory,dispatch,reveng,browser}-mcp/` |
-| Per-bridge mounting | `crates/fleetify-backend/src/bridges/{claude,codex,antigravity,antigravity_sdk,opencode,cursor,hermes,github_copilot,kimi,grok_cli}.rs` |
+| Per-bridge mounting | `crates/fleetify-backend/src/bridges/{claude,codex,antigravity,antigravity_sdk,opencode,hermes,github_copilot,kimi,grok_cli}.rs` |
 | Sidecar drift guard | `npm run check:sidecars` (`scripts/build-sidecars.mjs --check`) |

@@ -30,7 +30,6 @@ fn auto_approve_modes_rank_highest_on_every_provider() {
         ("claude-code", "bypassPermissions"),
         ("grok-build", "bypassPermissions"),
         ("grok-build", "agent"),
-        ("cursor-cli", "agent"),
         ("github-copilot", "autopilot"),
         ("kimi-code", "yolo"),
         ("antigravity-cli", "always-proceed"),
@@ -63,13 +62,7 @@ fn claude_dont_ask_ranks_ask_on_both_sides() {
 
 #[test]
 fn unknown_modes_rank_highest() {
-    for provider in [
-        "claude-code",
-        "codex-cli",
-        "cursor-cli",
-        "kimi-code",
-        "openai",
-    ] {
+    for provider in ["claude-code", "codex-cli", "kimi-code", "openai"] {
         for mode in [
             "",
             "nope",
@@ -97,9 +90,6 @@ fn modes_rank_by_what_their_bridge_does() {
         ("claude-code", "plan", ReadOnly),
         ("claude-code", "default", Ask),
         ("claude-code", "acceptEdits", AcceptEdits),
-        ("cursor-cli", "plan", ReadOnly),
-        ("cursor-cli", "ask", Ask),
-        ("cursor-cli", "default", Ask),
         // Copilot and Kimi run `plan` as ask; so do Hermes and the
         // agentic runner, which have no plan mode.
         ("github-copilot", "plan", Ask),
@@ -235,13 +225,7 @@ fn the_routing_sentinel_ranks_by_the_tools_it_routes_to() {
 fn an_unknown_mode_ranks_high_as_a_target_and_low_as_a_caller() {
     use PermissionRank::*;
     use RankSide::*;
-    for provider in [
-        "claude-code",
-        "codex-cli",
-        "cursor-cli",
-        "kimi-code",
-        "openai",
-    ] {
+    for provider in ["claude-code", "codex-cli", "kimi-code", "openai"] {
         assert_eq!(rank_for(Target, provider, "nope", None), Auto, "{provider}");
         assert_eq!(
             rank_for(Caller, provider, "nope", None),
@@ -259,8 +243,6 @@ fn the_bypass_aliases_each_bridge_honours_rank_auto_for_callers() {
         ("claude-code", "dangerouslySkipPermissions"),
         ("grok-build", "agent"),
         ("grok-build", "dontAsk"),
-        ("cursor-cli", "bypassPermissions"),
-        ("cursor-cli", "dangerouslySkipPermissions"),
         ("github-copilot", "bypassPermissions"),
         ("github-copilot", "dontAsk"),
         ("kimi-code", "bypassPermissions"),
@@ -281,11 +263,11 @@ fn the_bypass_aliases_each_bridge_honours_rank_auto_for_callers() {
     }
 }
 
-/// Cursor, Kimi and Grok keep `acceptEdits` behind the approval dialog
-/// for every tool, so it ranks as asking there.
+/// Kimi and Grok keep `acceptEdits` behind the approval dialog for every
+/// tool, so it ranks as asking there.
 #[test]
 fn accept_edits_ranks_ask_where_the_bridge_asks_for_everything() {
-    for provider in ["cursor-cli", "kimi-code", "grok-build"] {
+    for provider in ["kimi-code", "grok-build"] {
         for side in [RankSide::Caller, RankSide::Target] {
             assert_eq!(
                 rank_for(side, provider, "acceptEdits", None),
@@ -384,13 +366,6 @@ fn timing_serializes_snake_case() {
 fn config_timing_marks_acp_bridges_live() {
     assert_eq!(
         config_timing("opencode"),
-        ConfigTiming {
-            permission: Apply::Live,
-            effort: Apply::Live
-        }
-    );
-    assert_eq!(
-        config_timing("cursor-cli"),
         ConfigTiming {
             permission: Apply::Live,
             effort: Apply::Live

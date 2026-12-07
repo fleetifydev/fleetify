@@ -17,7 +17,7 @@ pub enum LibraryKind {
     /// Agent-Skills-style frontmatter; Codex gets a `.toml`).
     Subagent,
     /// Persistent project instructions merged into each provider's user-global
-    /// rule file (CLAUDE.md / AGENTS.md / GEMINI.md, or Cursor's `.mdc`).
+    /// rule file (CLAUDE.md / AGENTS.md / GEMINI.md, …).
     Rule,
 }
 
@@ -55,11 +55,13 @@ pub struct Materialized {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RuleFormat {
-    /// Plain markdown merged into CLAUDE.md / GEMINI.md / AGENTS.md.
+    /// Plain markdown merged into CLAUDE.md / GEMINI.md / AGENTS.md. A rule
+    /// saved in the retired Cursor format (`"cursor"`, a `.mdc` for Cursor
+    /// CLI) loads as this one, its text kept: it then goes to whichever
+    /// providers the user picks.
     #[default]
+    #[serde(alias = "cursor")]
     General,
-    /// Cursor `.mdc` with rule-type frontmatter.
-    Cursor,
     /// GitHub Copilot — `copilot-instructions.md`, or a
     /// `.github/instructions/<slug>.instructions.md` path file with `applyTo`.
     Copilot,
@@ -74,21 +76,6 @@ pub enum RuleScope {
     Folder,
 }
 
-/// Cursor rule type → `.mdc` frontmatter (per cursor.com/docs/rules).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum CursorRuleType {
-    /// `alwaysApply: true` — always included.
-    #[default]
-    Always,
-    /// `description:` + `alwaysApply: false` — agent includes when relevant.
-    Intelligent,
-    /// `globs:` + `alwaysApply: false` — auto-attached on matching files.
-    Specific,
-    /// `alwaysApply: false`, no description/globs — only on `@`-mention.
-    Manual,
-}
-
 /// Extra configuration for a `Rule` item: the format/scope and the
 /// format-specific bits. `None` on an item ⇒ a legacy global "general" rule
 /// (back-compat with rules authored before this field existed).
@@ -101,10 +88,7 @@ pub struct RuleSpec {
     /// Absolute folder path when `scope == Folder`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// Cursor rule type (only when `format == Cursor`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor_rule_type: Option<CursorRuleType>,
-    /// Glob patterns — Cursor "specific files" globs or Copilot `applyTo` (CSV).
+    /// Glob patterns — Copilot `applyTo` (CSV).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub globs: Option<String>,
 }
@@ -175,16 +159,16 @@ pub struct LibraryItem {
     pub providers: Vec<String>,
     #[serde(default)]
     pub materialized: Vec<Materialized>,
-    /// Reversal records for merge-strategy hooks (Claude/Cursor/agy/Kimi),
+    /// Reversal records for merge-strategy hooks (Claude/Codex/agy/Kimi),
     /// which merge into a shared config rather than writing a standalone file.
     #[serde(default)]
     pub hook_merge: Vec<HookMergeRecord>,
     /// Reversal records for rules merged as a marked block into a provider's
-    /// global rule file (CLAUDE.md / AGENTS.md / …). Cursor's `.mdc` is a
-    /// standalone file recorded in `materialized` instead.
+    /// global rule file (CLAUDE.md / AGENTS.md / …). Standalone rule files
+    /// (Copilot's `.instructions.md`) are recorded in `materialized` instead.
     #[serde(default)]
     pub rule_merge: Vec<RuleMergeRecord>,
-    /// Extra rule configuration (format / scope / folder / cursor-type / globs).
+    /// Extra rule configuration (format / scope / folder / globs).
     /// Only present on `Rule` items; `None` ⇒ a legacy global general rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_spec: Option<RuleSpec>,
@@ -197,8 +181,8 @@ pub struct LibraryItem {
 }
 
 /// Slug rule shared with skill/command on-disk ids: `^[a-z0-9][a-z0-9-]*$`
-/// (lowercase, digits, hyphens; no leading hyphen; no underscores — OpenCode/
-/// Cursor reject those).
+/// (lowercase, digits, hyphens; no leading hyphen; no underscores — OpenCode
+/// rejects those).
 pub fn is_valid_slug(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {

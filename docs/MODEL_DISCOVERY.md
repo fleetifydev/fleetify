@@ -64,7 +64,6 @@ for the next start:
 | id | How |
 |---|---|
 | `opencode` | runs `opencode models` (one id per line) |
-| `cursor-cli` | a short ACP `session/new` probe (`bridges::cursor::list_models`) |
 | `grok-build` | a short ACP probe (`bridges::grok_cli::list_models`) |
 | `github-copilot` | `bridges::github_copilot::list_models` |
 | `hermes-agent` | `bridges::hermes::list_provider_models` (every authenticated provider, ids `provider:model`) → falls back to a `session/new` probe (current provider only) |
@@ -130,9 +129,8 @@ The picker is fed from **both** paths, which must be reconciled:
    remote-catalog agents (`claude-code`, `codex-cli`, `kimi-code`) and the
    connected HTTP providers, a no-op after `preload`; `discoverLive` runs when
    a picker opens and refreshes the live-probe agents (`opencode`,
-   `cursor-cli`, `grok-build`, `github-copilot`, `hermes-agent`, and the
-   generic ACP agents, `antigravity-cli` among them), each a local CLI or ACP
-   probe.
+   `grok-build`, `github-copilot`, `hermes-agent`, and the generic ACP
+   agents, `antigravity-cli` among them), each a local CLI or ACP probe.
 2. **Startup** — the backend probes every installed live-probe agent at boot
    (`prewarm_agent_models`, started from `boot/warmup.rs`), each on its own.
    The renderer holds its splash for the lists before it shows the main UI

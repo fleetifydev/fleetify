@@ -194,7 +194,7 @@ export const SESSION_CMDS_BASE: SlashCmdDef[] = [
  * "Session Commands" tab. Every entry is a command the agent recognises over
  * its real transport — verified by live-probing each agent's wire protocol:
  *
- *   - ACP agents (Grok / Copilot / OpenCode / Hermes / Cursor) advertise these
+ *   - ACP agents (Grok / Copilot / OpenCode / Hermes) advertise these
  *     over `available_commands_update`; sending the `/cmd` text runs it.
  *   - Codex (app-server) has no prompt-text commands — `/review` is wired to
  *     the `review/start` method by the bridge.
@@ -267,14 +267,6 @@ export const PROVIDER_NATIVE_CMDS: Record<string, { cmd: string; desc: string }[
     { cmd: "/queue",   desc: "Queue a follow-up message" },
     { cmd: "/reset",   desc: "Start a new session" },
     { cmd: "/version", desc: "Show version info" },
-  ],
-  "cursor-cli": [
-    { cmd: "/model",     desc: "Select a model" },
-    { cmd: "/plan",      desc: "Switch to Plan mode" },
-    { cmd: "/ask",       desc: "Toggle Ask mode (read-only questions)" },
-    { cmd: "/summarize", desc: "Summarize the conversation to reduce context" },
-    { cmd: "/context",   desc: "Show what's consuming the context window" },
-    { cmd: "/rewind",    desc: "Jump back to a previous message" },
   ],
   "codex-cli": [
     { cmd: "/review", desc: "Review your uncommitted changes" },

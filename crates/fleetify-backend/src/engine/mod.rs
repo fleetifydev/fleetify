@@ -30,7 +30,7 @@ use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
 use crate::services::metrics;
-use crate::services::session_runtime::{permission_handler, request_handler};
+use crate::services::session_runtime::permission_handler;
 
 mod admission;
 mod bridge_factory;

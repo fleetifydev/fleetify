@@ -70,13 +70,14 @@ pub fn router() -> Router<AppState> {
 use crate::providers::capabilities;
 
 // ── Dynamic per-agent model discovery ──────────────────────────────────
-// OpenCode and Cursor source their model catalog at runtime, not from the
-// static `ProviderSpec::default_models`. This endpoint surfaces that catalog
-// to the composer's model picker BEFORE a chat session has cold-started, so
-// the picker isn't limited to the curated CLI_MODELS fallback. Strategy is
+// OpenCode, Grok Build and the other ACP agents source their model catalog
+// at runtime, not from the static `ProviderSpec::default_models`. This
+// endpoint surfaces that catalog to the composer's model picker BEFORE a chat
+// session has cold-started, so the picker isn't limited to the curated
+// CLI_MODELS fallback. Strategy is
 // per-agent (mirrors `scan_probe_for`): OpenCode via the cheap `opencode
-// models` CLI (no auth; ids already match the ACP session); Cursor via a
-// short ACP `session/new` probe (the only source whose ids match what the
+// models` CLI (no auth; ids already match the ACP session); the ACP agents via
+// a short ACP `session/new` probe (the only source whose ids match what the
 // bridge applies via `set_config_option`). Results are TTL-cached so opening
 // the picker repeatedly doesn't re-spawn the agent.
 

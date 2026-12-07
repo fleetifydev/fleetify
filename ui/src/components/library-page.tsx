@@ -660,7 +660,6 @@ function SearchBox({
 
 const RULE_FORMAT_LABEL: Record<string, string> = {
   general: "General",
-  cursor: "Cursor",
   copilot: "GitHub Copilot",
 };
 
@@ -865,12 +864,6 @@ function UserItemRow({ item, onEdit, onDelete }: { item: LibraryItem; onEdit: ()
                 ? `Folder: ${folderBasename(item.rule_spec.folder)}`
                 : "Global"}
             </span>
-            {item.rule_spec.cursor_rule_type && (
-              <>
-                <span style={{ color: "var(--c-ghost)" }}>·</span>
-                <span style={{ textTransform: "capitalize" }}>{item.rule_spec.cursor_rule_type}</span>
-              </>
-            )}
             {item.rule_spec.globs && (
               <span style={{ fontFamily: "var(--font-mono)", color: "var(--c-ghost)" }}>
                 {item.rule_spec.globs}

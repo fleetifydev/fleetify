@@ -135,23 +135,13 @@ describe("DockerContainerPanel agent preflight", () => {
 
   /** The bug the default hid: every session probed for `claude`, so picking
    *  a container for a Codex session reported the CLI missing even when
-   *  codex was installed. cursor is the sharpest case — its in-container
-   *  binary is `agent`, not the host's `cursor-agent`. */
+   *  codex was installed. */
   it("probes the session's own agent binary, not always claude", async () => {
     dockerProbeAgentMock.mockResolvedValue({ present: true, path: "/usr/bin/codex" });
     render(<Panel providerId="codex-cli" />);
     await expandTheContainer();
     await waitFor(() =>
       expect(dockerProbeAgentMock).toHaveBeenCalledWith("abc123", "codex")
-    );
-  });
-
-  it("maps cursor to its in-container binary rather than the host shim name", async () => {
-    dockerProbeAgentMock.mockResolvedValue({ present: true, path: "/usr/bin/agent" });
-    render(<Panel providerId="cursor-cli" />);
-    await expandTheContainer();
-    await waitFor(() =>
-      expect(dockerProbeAgentMock).toHaveBeenCalledWith("abc123", "agent")
     );
   });
 

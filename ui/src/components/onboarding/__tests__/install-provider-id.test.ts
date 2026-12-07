@@ -102,12 +102,12 @@ describe("OnboardingChat install IPC", () => {
     expect(ids).not.toContain("googleai");
     expect(ids).toContain("gemini-api");
 
-    // The full workspace catalog (30 ids — must match providers::CATALOG).
+    // The full workspace catalog (29 ids — must match providers::CATALOG).
     // ollama-cloud is the hosted sibling of the local `ollama` daemon row
     // (kind:"api", Bearer key) — see catalog.rs::ollama_cloud_in_catalog_is_api_bearer.
     const catalog = [
       "claude-code", "codex-cli", "kimi-code", "opencode", "github-copilot",
-      "cursor-cli", "grok-build", "hermes-agent", "antigravity-cli", "antigravity-sdk",
+      "grok-build", "hermes-agent", "antigravity-cli", "antigravity-sdk",
       "openai", "anthropic", "deepseek", "grok", "nvidia-nim", "kimi-api",
       "gemini-api", "perplexity", "openrouter", "cloudflare-workers-ai",
       "ollama", "ollama-cloud",
@@ -211,8 +211,8 @@ describe("OnboardingChat install IPC", () => {
     expect(onboardingSrc).toMatch(/providersApi[\s\n]*\.[\s\n]*setConnectedBulk\(/);
   });
 
-  it("gives OpenCode / Cursor / GitHub Copilot / Hermes an install+detect scanKey", () => {
-    // These four used to be probe-less ("Set up in Settings"). They now carry
+  it("gives OpenCode / GitHub Copilot / Hermes an install+detect scanKey", () => {
+    // These used to be probe-less ("Set up in Settings"). They now carry
     // a scanKey, so getInstallInfo / resolveProvider report Installed / Not
     // installed and the row renders an Install button (handleInstall →
     // installProvider) that runs the OS-appropriate installer and polls the
@@ -228,7 +228,6 @@ describe("OnboardingChat install IPC", () => {
       scanKeyById.set(idMatch[1], skMatch ? skMatch[1] : null);
     }
     expect(scanKeyById.get("opencode")).toBe("opencode");
-    expect(scanKeyById.get("cursor-cli")).toBe("cursor_cli");
     expect(scanKeyById.get("github-copilot")).toBe("github_copilot");
     expect(scanKeyById.get("hermes-agent")).toBe("hermes_agent");
     // The Install / Sign-in buttons are wired only when a row has a scanKey.
@@ -236,7 +235,7 @@ describe("OnboardingChat install IPC", () => {
   });
 
   it("surfaces the Grok Build CLI tile (grok logo, grok_build scanKey, CLI bucket)", () => {
-    // Grok Build is xAI's ACP agent — a CLI tile mirroring cursor-cli. It must
+    // Grok Build is xAI's ACP agent — a CLI tile like OpenCode's. It must
     // land in the workspace CLI section so the picker's Installed/Installable
     // split + ScanRow pick it up with no bespoke dispatch. The logo REUSES the
     // existing `grok` brand mark (provider-logo.tsx already has a `grok` case);

@@ -26,7 +26,6 @@ each one to the renderer over WebSocket. Every concrete bridge is a variant of
 | `Claude` | claude-code | subprocess `claude --output-format stream-json` |
 | `Codex` | codex-cli | `codex app-server` (JSON-RPC over stdio) |
 | `OpenCode` | opencode | **ACP** (`opencode acp`) |
-| `Cursor` | cursor-cli | **ACP** (`cursor-agent acp`) + `cursor/*` extensions |
 | `Hermes` | hermes-agent | **ACP** (`hermes acp`) |
 | `GitHubCopilot` | github-copilot | **ACP** (`copilot --acp`) |
 | `Kimi` | kimi-code | **ACP** (`kimi acp`) |
@@ -91,7 +90,6 @@ reconnects or reloads picks the turn up where it is.
 | `config_switch` | `{ session_id, config_id, value }` (effort/mode for ACP agents) |
 | `auth_code` | `{ session_id, code }` |
 | `abort` | `{ session_id }` |
-| `cursor_question_response` / `cursor_plan_response` | Cursor extension replies: `{ session_id, id, outcome, digest }` |
 | `subscribe` / `unsubscribe` | `{ session_ids }` multiplex management; `subscribe` also takes `resume: { <session_id>: { epoch, seq } }`, the last position the window has of each |
 
 Every row but `subscribe` / `unsubscribe` is a command, and also carries
@@ -112,13 +110,13 @@ scope an "Always allow" to, and `always_key`, when it is true, what one "Always
 allow" covers), plus the
 **dispatch** family for Fleet's agent-to-agent protocol (`dispatch_ack`,
 `dispatch_incoming`, `dispatch_stream`, `dispatch_progress`, `dispatch_result`),
-the **subagent** family (`subagent_start/progress/end`), and Cursor's
-`cursor_ask_question` / `cursor_create_plan`. Full union: `ui/src/types/chat.ts`.
+and the **subagent** family (`subagent_start/progress/end`). Full union:
+`ui/src/types/chat.ts`.
 
 Every frame the runtime logs for a session carries that record's `seq`, its
 position in the session's event log; the renderer drops one it already has.
 The prompt frames (`tool_permission_request`, `permission_request`,
-`ask_user_question`, `cursor_ask_question`, `cursor_create_plan`) carry the
+`ask_user_question`) carry the
 `digest` of the request. The runtime's own frames:
 
 | `type` | Meaning |
@@ -146,7 +144,7 @@ reconnects, and resumes each session from the last position it has.
 
 ### ACP (`bridges/acp.rs` — shared `AcpClient`)
 
-OpenCode, Cursor, GitHub Copilot, Kimi Code, Grok Build and **Hermes** all speak the
+OpenCode, GitHub Copilot, Kimi Code, Grok Build and **Hermes** all speak the
 [Agent Client Protocol](https://agentclientprotocol.com): JSON-RPC 2.0 over
 line-delimited stdio. `AcpClient` is transport-agnostic:
 
@@ -161,9 +159,6 @@ line-delimited stdio. `AcpClient` is transport-agnostic:
   which the bridge re-emits as `AvailableModels`.
 - Errors carry an `error.data.details` field that the client now surfaces (so
   "Internal error" becomes the agent's actionable message).
-
-Cursor adds blocking extension requests (`cursor/ask_question`,
-`cursor/create_plan`) handled via the generic-request mechanism.
 
 ### The generic ACP bridge (`bridges/acp_agent.rs`)
 

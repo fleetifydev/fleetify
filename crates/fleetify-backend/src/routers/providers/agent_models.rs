@@ -74,7 +74,7 @@ fn probe_lock(id: &'static str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 /// `GET /agents/{id}/models` — discovered model catalog for a live-model CLI
-/// agent (`opencode`, `cursor`, `github-copilot`, `hermes`, the ACP agents).
+/// agent (`opencode`, `grok-build`, `github-copilot`, `hermes`, the ACP agents).
 /// Always 200 with `{ id, models: [{id,label}] }`. A probe that finds nothing
 /// keeps the list found before; with none, the answer is the remote catalog's
 /// lineup, else (live-probe agents) the embedded snapshot's, else empty (the
@@ -335,12 +335,6 @@ fn probe_models<T>(id: &str, res: anyhow::Result<Vec<T>>) -> Vec<T> {
 pub(super) async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Option<String>) {
     match id {
         "opencode" => (discover_opencode_models().await, None),
-        "cursor-cli" => (
-            note_probe_verdict(id, crate::bridges::cursor::list_models(cwd).await)
-                .map(|ms| ms.into_iter().map(|m| (m.id, m.name)).collect())
-                .unwrap_or_default(),
-            None,
-        ),
         "grok-build" => {
             // The key Grok is given, read once, so its refusal is noted
             // against that key.
@@ -459,7 +453,6 @@ pub async fn prewarm_agent_models() {
 /// them; [`prewarm_agent_models`] probes them instead.
 const LIVE_PROBE_AGENTS: &[&str] = &[
     "opencode",
-    "cursor-cli",
     "grok-build",
     "github-copilot",
     "hermes-agent",

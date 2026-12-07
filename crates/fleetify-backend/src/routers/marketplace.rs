@@ -340,6 +340,11 @@ async fn catalog_plugins(
             let Some(m) = entry.manifest.as_ref() else {
                 continue;
             };
+            // None of this build's providers (it targets only a retired one):
+            // the install would refuse it, so it isn't offered.
+            if m.providers.is_empty() {
+                continue;
+            }
             let manifest_value = serde_json::to_value(m).unwrap_or(Value::Null);
             out.push(json!({
                 "source_id": sid,

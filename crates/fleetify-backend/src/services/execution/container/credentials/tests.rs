@@ -139,7 +139,6 @@ fn tier_b_never_copies_a_whole_folder() {
         "claude-code",
         "codex-cli",
         "kimi-code",
-        "cursor-cli",
         "grok-build",
         "opencode",
         "github-copilot",
@@ -171,23 +170,6 @@ fn tier_b_never_copies_a_whole_folder() {
             assert!(!c.source.to_string_lossy().contains(".ssh"), "{id}");
         }
     }
-}
-
-/// Cursor keeps its tokens in the XDG config dir on Linux and in
-/// AppData on Windows; inside a Linux container it reads the XDG path.
-#[test]
-fn tier_b_copies_cursors_tokens_to_where_linux_cursor_reads_them() {
-    let host = if cfg!(windows) {
-        "AppData/Roaming/Cursor/auth.json"
-    } else {
-        ".config/cursor/auth.json"
-    };
-    let home = home_with(&[host]);
-    let r = resolve("cursor-cli", true, Some(home.path()));
-    assert_eq!(
-        r.copies,
-        [copy(home.path().join(host), ".config/cursor/auth.json")]
-    );
 }
 
 /// Only files this machine has are copied. With none (Claude Code,

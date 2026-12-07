@@ -98,14 +98,6 @@ struct Handlers {
     /// `available_commands_update` (pushed right after `session/new`) isn't
     /// dropped — without this the agent's slash commands never reach the UI.
     session_update_pending: Vec<Value>,
-    /// Handlers for arbitrary inbound *requests* keyed by method name —
-    /// used for agent-specific extension methods (e.g. Cursor's blocking
-    /// `cursor/ask_question` / `cursor/create_plan`). Consulted only after
-    /// the built-in `session/request_permission` + `fs/*` arms miss.
-    generic: HashMap<String, RequestHandler>,
-    /// Same, for arbitrary inbound *notifications* (e.g. Cursor's
-    /// `cursor/update_todos`). Consulted after `session/update` misses.
-    generic_notify: HashMap<String, NotificationHandler>,
 }
 
 /// Pipe writer abstraction — any `AsyncWrite + Unpin + Send`.
@@ -227,26 +219,6 @@ impl AcpClient {
             });
         }
     }
-    /// Register a handler for an arbitrary inbound request method (e.g. an
-    /// agent extension like `cursor/ask_question`). The handler's `Ok` value
-    /// is written back as the JSON-RPC `result`; `Err` becomes a `-32000`.
-    pub async fn on_request(&self, method: &str, h: RequestHandler) {
-        self.handlers
-            .lock()
-            .await
-            .generic
-            .insert(method.to_string(), h);
-    }
-    /// Register a handler for an arbitrary inbound notification method (e.g.
-    /// `cursor/update_todos`). Fire-and-forget; errors are not propagated.
-    pub async fn on_notification(&self, method: &str, h: NotificationHandler) {
-        self.handlers
-            .lock()
-            .await
-            .generic_notify
-            .insert(method.to_string(), h);
-    }
-
     /// Send a JSON-RPC request and await the response.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -472,8 +444,8 @@ pub use fleetify_agents::event::is_sign_in_error;
 /// error") and put the *actionable* explanation in `error.data` (Hermes:
 /// "No LLM provider configured. Run `hermes model`…"). Surfacing that detail
 /// turns an opaque "ACP error -32603: Internal error" into something the user
-/// can act on, for every ACP bridge (Gemini / OpenCode / Cursor / GitHub
-/// Copilot / Hermes / Grok).
+/// can act on, for every ACP bridge (Gemini / OpenCode / GitHub Copilot /
+/// Hermes / Grok).
 fn format_acp_error(err: &Value) -> String {
     let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
     let message = err
@@ -589,7 +561,7 @@ async fn handle_inbound_request(
             "session/request_permission" => guard.permission.clone(),
             "fs/read_text_file" => guard.fs_read.clone(),
             "fs/write_text_file" => guard.fs_write.clone(),
-            other => guard.generic.get(other).cloned(),
+            _ => None,
         }
     };
     let Some(handler) = h else {
@@ -636,13 +608,6 @@ async fn handle_inbound_notification(method: String, msg: Value, handlers: Arc<M
             // the transcript: see `is_transcript_update`.
             g.session_update_pending.push(params);
         }
-        return;
-    }
-    // Agent-specific extension notifications (e.g. Cursor's
-    // `cursor/update_todos` / `cursor/task` / `cursor/generate_image`).
-    let generic = handlers.lock().await.generic_notify.get(&method).cloned();
-    if let Some(h) = generic {
-        h(params).await;
         return;
     }
     tracing::debug!(target: "acp", "notification_unhandled method={method}");

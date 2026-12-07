@@ -79,28 +79,6 @@ fn claude_merge_is_idempotent_preserves_existing_and_reverses() {
 }
 
 #[test]
-fn cursor_uses_camel_events_and_flat_entries() {
-    let tmp = tempdir().unwrap();
-    let home = tmp.path().to_path_buf();
-    with_home(&home, || {
-        let rec = materialize_hook_item("cursor-cli", &hook("PreToolUse", None, "guard.sh"))
-            .unwrap()
-            .unwrap();
-        let file = home.join(".cursor/hooks.json");
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(v["version"], 1);
-        // camelCase event key, flat {command} entry (no inner hooks array).
-        let arr = v["hooks"]["preToolUse"].as_array().unwrap();
-        assert_eq!(arr[0]["command"], "guard.sh");
-        assert!(arr[0].get("hooks").is_none());
-
-        unmaterialize_hook(&rec).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert!(v["hooks"].get("preToolUse").is_none());
-    });
-}
-
-#[test]
 fn agy_writes_named_group_under_gemini_config() {
     let tmp = tempdir().unwrap();
     let home = tmp.path().to_path_buf();

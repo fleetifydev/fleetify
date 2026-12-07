@@ -44,19 +44,6 @@ export async function sendPermissionResponse(mgr: WSManager, sessionId: string, 
   }, CONTROL_TTL_MS);
 }
 
-/** `WSManager.sendQuestionResponse`. */
-export async function sendQuestionResponse(mgr: WSManager, sessionId: string, id: string, outcome: Record<string, unknown>) {
-  useChatStore.getState().setCursorQuestion(sessionId, null);
-  useAppStore.getState().updateSession(sessionId, { status: "running" });
-  mgr.command({
-    type: "cursor_question_response",
-    session_id: sessionId,
-    id,
-    outcome,
-    ...mgr.takeDigest(id),
-  }, CONTROL_TTL_MS);
-}
-
 /** `WSManager.sendAskQuestionResponse`. */
 export async function sendAskQuestionResponse(mgr: WSManager, sessionId: string, id: string, answered: boolean, answers: { header?: string; question: string; selected: string[] }[]) {
   if (isDemo(sessionId)) { useChatStore.getState().setAskQuestion(sessionId, null); demoAct(sessionId, "answer"); return; }
@@ -68,19 +55,6 @@ export async function sendAskQuestionResponse(mgr: WSManager, sessionId: string,
     id,
     answered,
     answers,
-    ...mgr.takeDigest(id),
-  }, CONTROL_TTL_MS);
-}
-
-/** `WSManager.sendPlanResponse`. */
-export async function sendPlanResponse(mgr: WSManager, sessionId: string, id: string, outcome: Record<string, unknown>) {
-  useChatStore.getState().setCursorPlan(sessionId, null);
-  useAppStore.getState().updateSession(sessionId, { status: "running" });
-  mgr.command({
-    type: "cursor_plan_response",
-    session_id: sessionId,
-    id,
-    outcome,
     ...mgr.takeDigest(id),
   }, CONTROL_TTL_MS);
 }

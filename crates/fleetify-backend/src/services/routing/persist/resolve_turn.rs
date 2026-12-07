@@ -63,7 +63,7 @@ pub struct RoutingResolution {
 ///    emit a `routing_decision` telemetry event, return the new id.
 ///
 /// Only the tools [`str_to_agent_kind`] knows are routed. Any other
-/// `manual_tool` (opencode, cursor-cli, ollama, deepseek, …) keeps its pin or
+/// `manual_tool` (opencode, hermes-agent, ollama, deepseek, …) keeps its pin or
 /// its manual model and never reaches branch 3; `agent` is then
 /// `AgentKind::Claude` as a stand-in, since the type has no variant for it.
 pub async fn resolve_routing_for_turn(
@@ -97,7 +97,7 @@ pub async fn resolve_routing_for_turn(
     // correct identity on the way out.
     //
     // "Agrees" is by tool id first, by `AgentKind` second. Most tools
-    // have no `AgentKind` (opencode, cursor-cli, ollama, deepseek, …) and
+    // have no `AgentKind` (opencode, hermes-agent, ollama, deepseek, …) and
     // their sessions are pinned to the tool's own id, so comparing kinds
     // alone never matched them; and an unknown pin agent must not default
     // to Claude here, or another tool's model would pass for a Claude pin.

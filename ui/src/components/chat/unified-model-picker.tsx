@@ -731,7 +731,6 @@ const CLI_IDS = new Set([
   "codex-cli",
   "kimi-code",
   "opencode",
-  "cursor-cli",
   "github-copilot",
   "grok-build",
   "hermes-agent",

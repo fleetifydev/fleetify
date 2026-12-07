@@ -161,8 +161,6 @@ export const ENHANCE_TIMEOUT_MS = 30_000;
 /** The commands that answer a prompt. */
 export const ANSWER_TYPES = new Set([
   "permission_response",
-  "cursor_question_response",
-  "cursor_plan_response",
   "ask_user_question_response",
 ]);
 

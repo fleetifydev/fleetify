@@ -1,7 +1,7 @@
 //! Kimi (Moonshot) Code CLI bridge over the Agent Client Protocol (ACP).
 //!
 //! Kimi Code CLI ships a first-class ACP server: `kimi acp` speaks JSON-RPC
-//! over stdin/stdout (the same protocol OpenCode / Cursor / Hermes
+//! over stdin/stdout (the same protocol OpenCode / Hermes / Grok Build
 //! use), so this is an opencode.rs-style clone — spawn `kimi acp`, run the ACP
 //! handshake + `session/new`, then forward `session/update` notifications as
 //! the `BridgeEvent`s the renderer already understands.
@@ -343,7 +343,7 @@ impl KimiBridge {
         }
 
         // Materialize merged MCP map (user registry + fleet built-ins) for ACP
-        // session/new — same wiring as the OpenCode / Hermes / Cursor bridges.
+        // session/new — same wiring as the OpenCode / Hermes / Grok bridges.
         let mcp_map = crate::services::mcp_dispatch::build_session_map(
             &self.session_id,
             self.is_staff,

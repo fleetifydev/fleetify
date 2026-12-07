@@ -3,9 +3,8 @@
 //! Every value here comes from the vendor's own documentation (verified
 //! 2026-08-10) and none of them are guessable from the host code, so each
 //! non-obvious one carries the reason inline. A future editor who
-//! "simplifies" `--sandbox danger-full-access` away, or swaps `agent` back to
-//! the host's `cursor-agent`, breaks that provider in a container with an
-//! error that points nowhere near this file.
+//! "simplifies" `--sandbox danger-full-access` away breaks that provider in a
+//! container with an error that points nowhere near this file.
 //!
 //! Pure data: no I/O, no daemon, fully unit-testable.
 
@@ -85,19 +84,6 @@ pub struct ProviderContainerSpec {
 /// where an argv flag would simply be ignored.
 pub const CODEX_CONTAINER_SANDBOX: &str = "danger-full-access";
 
-/// Cursor's tokens: `%APPDATA%\Cursor\auth.json` on Windows and
-/// `~/.config/cursor/auth.json` on Linux. macOS keeps them in the login
-/// keychain, so there is no file to copy from a Mac. Inside a Linux
-/// container Cursor reads the Linux path.
-const CURSOR_TOKENS: CredentialFile = CredentialFile {
-    host: if cfg!(windows) {
-        "AppData/Roaming/Cursor/auth.json"
-    } else {
-        ".config/cursor/auth.json"
-    },
-    container: ".config/cursor/auth.json",
-};
-
 /// Hermes' sign-in files. Its home is `~/.hermes`, and
 /// `%LOCALAPPDATA%\hermes` on Windows.
 const HERMES_FILES: &[CredentialFile] = &[
@@ -137,7 +123,6 @@ const GROK_FILES: &[CredentialFile] = &[CredentialFile::at(".grok/auth.json")];
 const OPENCODE_FILES: &[CredentialFile] = &[CredentialFile::at(".local/share/opencode/auth.json")];
 const COPILOT_FILES: &[CredentialFile] = &[CredentialFile::at(".copilot/config.json")];
 const AGY_FILES: &[CredentialFile] = &[CredentialFile::at(".gemini/oauth_creds.json")];
-const CURSOR_FILES: &[CredentialFile] = &[CURSOR_TOKENS];
 
 /// The container profile for a canonical provider id, or `None` when the id
 /// is unknown. Callers must treat `None` as "refuse by name" rather than
@@ -189,26 +174,6 @@ pub fn spec_for(provider_id: &str) -> Option<&'static ProviderContainerSpec> {
             sandbox_args: &[],
             credential_files: KIMI_FILES,
             install_sh: Some("npm install -g @moonshot-ai/kimi-code@latest"),
-            support: ContainerSupport::Supported,
-        },
-        "cursor-cli" => &ProviderContainerSpec {
-            // Inside the container the binary on PATH is `agent`. The host
-            // resolution prefers `cursor-agent` and wraps it in a cmd.exe
-            // shim on Windows; neither may leak into the container argv.
-            binary: "agent",
-            auth_env: &["CURSOR_API_KEY"],
-            // Empty on purpose. `--force` is the *print-mode* flag that lets
-            // `agent -p` write files; Fleetify drives `agent acp`, where
-            // permissions ride the protocol (`session/request_permission`)
-            // instead. Passing a print-mode flag to ACP mode risks an
-            // unknown-option exit that closes the stream before the
-            // handshake — the same class of mistake as putting codex's
-            // sandbox in argv.
-            sandbox_args: &[],
-            // The tokens, not `~/.cursor/cli-config.json`, whose `authInfo`
-            // is a cache that outlives them.
-            credential_files: CURSOR_FILES,
-            install_sh: Some("curl https://cursor.com/install -fsS | bash"),
             support: ContainerSupport::Supported,
         },
         "grok-build" => &ProviderContainerSpec {

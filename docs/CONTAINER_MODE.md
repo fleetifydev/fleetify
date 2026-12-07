@@ -159,7 +159,6 @@ inline.
 | Claude Code | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`), else `ANTHROPIC_API_KEY` | `--dangerously-skip-permissions` is added only when the container does **not** run as root — the CLI refuses it as root |
 | Codex CLI | `codex` | `OPENAI_API_KEY` | Forced to the `danger-full-access` sandbox tier — see below |
 | Kimi Code | `kimi` | `MOONSHOT_API_KEY` | |
-| Cursor CLI | `agent` | `CURSOR_API_KEY` | The binary is `agent` inside, not the host's `cursor-agent` |
 | Grok Build | `grok` | `XAI_API_KEY` | `GROK_API_KEY` is a non-standard name and is never emitted |
 | OpenCode | `opencode` | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Credentials live in `~/.local/share/opencode/auth.json` — the XDG **data** dir, not the config home |
 | GitHub Copilot | `copilot` | `COPILOT_GITHUB_TOKEN`, else `GH_TOKEN` / `GITHUB_TOKEN` | Must be a user-scoped fine-grained PAT with the "Copilot Requests" permission. An Actions installation token (`ghs_…`) is refused with an explanation rather than forwarded |
@@ -212,8 +211,8 @@ settings, hooks and MCP config, which the agent on your machine runs
 commands from, so the container gets no way to change it.
 
 Hermes gets three files from `~/.hermes`: `auth.json`, `.env` and
-`config.yaml`. Only files your machine has are copied. Claude Code and Cursor
-keep their login in the macOS keychain, and GitHub Copilot in the OS keychain
+`config.yaml`. Only files your machine has are copied. Claude Code keeps its
+login in the macOS keychain, and GitHub Copilot in the OS keychain
 wherever one is available, so there may be no file. Then nothing is copied,
 a setup step says where Fleetify looked, and the agent runs with whatever
 sign-in the container has, such as one you made inside it. With none, the

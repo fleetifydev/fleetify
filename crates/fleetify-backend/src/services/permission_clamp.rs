@@ -193,7 +193,6 @@ mod tests {
         assert_eq!(container_rank("codex-cli", "acceptEdits", None), Auto);
         assert_eq!(container_rank("codex-cli", "nope", None), Auto);
         // The ACP agents still ask over their own protocol.
-        assert_eq!(container_rank("cursor-cli", "ask", None), Ask);
         assert_eq!(container_rank("kimi-code", "yolo", None), Auto);
     }
 
@@ -237,11 +236,6 @@ mod tests {
             granted_rank("kimi-code", "yolo", None)
                 <= granted_rank("claude-code", "bypassPermissions", None)
         );
-        // Ask reaches a plan that only reads.
-        assert!(
-            granted_rank("cursor-cli", "plan", None)
-                <= granted_rank("claude-code", "default", None)
-        );
         // Codex's ask reaches Claude's.
         assert!(
             granted_rank("claude-code", "default", None)
@@ -253,7 +247,6 @@ mod tests {
             ("github-copilot", "autopilot"),
             ("antigravity-cli", "always-proceed"),
             ("codex-cli", "never"),
-            ("cursor-cli", "agent"),
         ] {
             assert!(
                 granted_rank(tool, mode, None) > granted_rank("claude-code", "default", None),

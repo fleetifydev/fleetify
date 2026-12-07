@@ -689,12 +689,6 @@ function RulesSection() {
           <ValueText>Auto-detected</ValueText>
         </Row>
         <Row
-          title=".cursor/rules/*.mdc"
-          desc="Cursor's per-rule files — each with description / globs / alwaysApply frontmatter (the older single .cursorrules still works)."
-        >
-          <ValueText>Auto-detected</ValueText>
-        </Row>
-        <Row
           title=".github/copilot-instructions.md"
           desc="GitHub Copilot's repo-wide file. Path-specific rules go in .github/instructions/*.instructions.md with an applyTo glob."
           last

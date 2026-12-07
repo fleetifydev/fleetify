@@ -11,7 +11,7 @@ interface WelcomeScreenProps {
   onAuth: (user: AuthUser, token: string, isNew: boolean) => void | Promise<void>;
 }
 
-const PROVIDERS = ["claude-code", "codex-cli", "cursor-cli", "ollama", "kimi-code"] as const;
+const PROVIDERS = ["claude-code", "codex-cli", "ollama", "kimi-code"] as const;
 
 /** fleetify.dev's legal pages: signing in accepts the Terms of Service, and
  *  the Privacy Policy says what the app and fleetify.dev collect. */

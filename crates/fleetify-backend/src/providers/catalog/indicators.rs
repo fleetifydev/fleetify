@@ -183,61 +183,6 @@ pub(super) const HERMES_CLI_INDICATORS: &[AuthIndicator] = &[
     },
 ];
 
-// Cursor CLI counts itself signed in when it holds an access token with more
-// than five minutes left and a refresh token (its ACP server decides this once
-// at start-up, without refreshing first), or when it's given `CURSOR_API_KEY` /
-// `CURSOR_AUTH_TOKEN` (verified against Cursor Agent 2026.05.28). The tokens
-// live in `%APPDATA%\Cursor\auth.json` on Windows and
-// `$XDG_CONFIG_HOME/cursor/auth.json` (else `~/.config/cursor`) on Linux, and
-// stay there after they expire. The `authInfo` profile in `cli-config.json` is
-// a cache that outlives them, so it isn't a signal.
-pub(super) const CURSOR_CLI_INDICATORS: &[AuthIndicator] = &[
-    CURSOR_TOKENS,
-    AuthIndicator::EnvVar {
-        name: "CURSOR_API_KEY",
-    },
-    AuthIndicator::EnvVar {
-        name: "CURSOR_AUTH_TOKEN",
-    },
-];
-
-/// Cursor treats a token as expired five minutes early. (macOS reads no
-/// token, see below.)
-#[cfg(not(target_os = "macos"))]
-pub(super) const CURSOR_TOKEN_MIN_TTL_SECS: u64 = 300;
-
-#[cfg(windows)]
-pub(super) const CURSOR_TOKENS: AuthIndicator = AuthIndicator::JwtInFile {
-    env: "APPDATA",
-    env_subdir: "Cursor",
-    home_dir: "AppData/Roaming/Cursor",
-    file: "auth.json",
-    field: "accessToken",
-    with: &["refreshToken"],
-    min_ttl_secs: CURSOR_TOKEN_MIN_TTL_SECS,
-};
-
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(super) const CURSOR_TOKENS: AuthIndicator = AuthIndicator::JwtInFile {
-    env: "XDG_CONFIG_HOME",
-    env_subdir: "cursor",
-    home_dir: ".config/cursor",
-    file: "auth.json",
-    field: "accessToken",
-    with: &["refreshToken"],
-    min_ttl_secs: CURSOR_TOKEN_MIN_TTL_SECS,
-};
-
-/// On macOS the tokens are login-keychain items. Reading one (to see its
-/// expiry) could prompt, so the item's presence is the signal there, and an
-/// expired login is caught when Cursor refuses to start
-/// (`cli_auth::note_sign_in_rejected`).
-#[cfg(target_os = "macos")]
-pub(super) const CURSOR_TOKENS: AuthIndicator = AuthIndicator::OsCredential {
-    service: "cursor-access-token",
-    user: "cursor-user",
-};
-
 // Grok Build: `grok login` (browser or device OAuth) stores the session in
 // `$GROK_HOME` (else `~/.grok`) `/auth.json`, and `grok logout` clears it. An
 // xAI API key also works: from the environment, or the key the user saved in

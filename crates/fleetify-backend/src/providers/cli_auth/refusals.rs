@@ -6,12 +6,11 @@ use super::*;
 //
 // Credentials on disk can outlive the sign-in they record: Grok's refresh
 // token can be revoked server-side (`invalid_grant`) while its auth.json stays
-// put, and on macOS an expired Cursor login is still a keychain item. When the
-// agent itself refuses to work for want of a sign-in, that verdict beats the
-// files until something says otherwise: a credential file it reads is
-// rewritten (a login wrote it), a Fleetify key it uses changes, a sign-in
-// Fleetify ran finishes cleanly, or the agent works again. System account
-// only: a saved account's agent runs with its own config dir.
+// put. When the agent itself refuses to work for want of a sign-in, that
+// verdict beats the files until something says otherwise: a credential file
+// it reads is rewritten (a login wrote it), a Fleetify key it uses changes, a
+// sign-in Fleetify ran finishes cleanly, or the agent works again. System
+// account only: a saved account's agent runs with its own config dir.
 
 /// When an agent refused, and a fingerprint of the Fleetify keys it read then.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -154,22 +153,12 @@ pub(super) fn modified_after(path: &Path, t: SystemTime) -> bool {
         .is_ok_and(|modified| modified > t)
 }
 
-/// The files a sign-in writes: those the indicators read, plus the profile
-/// cache `cursor-agent login` rewrites (on macOS, where Cursor's tokens are
-/// keychain items, the only file that changes).
+/// The files a sign-in writes: those the indicators read.
 pub(super) fn sign_in_files(ctx: &AuthCtx, spec: &ProviderSpec) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = spec
-        .auth_indicators
+    spec.auth_indicators
         .iter()
         .filter_map(|ind| indicator_file(ctx, ind))
-        .collect();
-    if spec.id == "cursor-cli" {
-        files.push(
-            ctx.config_dir("CURSOR_CONFIG_DIR", "", ".cursor")
-                .join("cli-config.json"),
-        );
-    }
-    files
+        .collect()
 }
 
 /// The file an indicator reads, if it reads one.
@@ -179,13 +168,6 @@ pub(super) fn indicator_file(ctx: &AuthCtx, ind: &AuthIndicator) -> Option<PathB
             Some(ctx.home.join(path))
         }
         AuthIndicator::ConfigFile {
-            env,
-            env_subdir,
-            home_dir,
-            file,
-            ..
-        }
-        | AuthIndicator::JwtInFile {
             env,
             env_subdir,
             home_dir,

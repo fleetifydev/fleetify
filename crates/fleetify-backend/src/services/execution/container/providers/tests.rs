@@ -10,7 +10,6 @@ fn every_canonical_provider_has_a_spec() {
         "claude-code",
         "codex-cli",
         "kimi-code",
-        "cursor-cli",
         "grok-build",
         "opencode",
         "github-copilot",
@@ -47,22 +46,6 @@ fn codex_sandbox_is_not_passed_as_argv() {
     );
 }
 
-/// The host resolution prefers `cursor-agent` and wraps it in a cmd.exe
-/// shim on Windows. Inside the container the binary on PATH is `agent`.
-#[test]
-fn cursor_uses_the_in_container_binary_not_the_host_shim() {
-    assert_eq!(spec_for("cursor-cli").unwrap().binary, "agent");
-}
-
-/// `--force` belongs to `agent -p` (print mode). Fleetify drives
-/// `agent acp`, where permissions ride the protocol — passing a
-/// print-mode flag there risks an unknown-option exit that closes the
-/// stream before the handshake.
-#[test]
-fn cursor_does_not_pass_print_mode_flags_to_acp_mode() {
-    assert!(spec_for("cursor-cli").unwrap().sandbox_args.is_empty());
-}
-
 /// xAI's SDK reads XAI_API_KEY; GROK_API_KEY is a non-standard name.
 #[test]
 fn grok_forwards_the_standard_xai_key_name() {
@@ -87,7 +70,6 @@ fn every_credential_target_is_a_relative_file_path() {
         "claude-code",
         "codex-cli",
         "kimi-code",
-        "cursor-cli",
         "grok-build",
         "opencode",
         "github-copilot",
@@ -162,7 +144,6 @@ fn every_supported_binary_is_a_bare_command_name() {
         "claude-code",
         "codex-cli",
         "kimi-code",
-        "cursor-cli",
         "grok-build",
         "opencode",
         "github-copilot",
@@ -189,7 +170,6 @@ fn every_supported_provider_has_an_install_command() {
         "claude-code",
         "codex-cli",
         "kimi-code",
-        "cursor-cli",
         "grok-build",
         "opencode",
         "github-copilot",

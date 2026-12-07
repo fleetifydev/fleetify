@@ -8,7 +8,7 @@ import { onSubagentStart, onSubagentProgress, onSubagentEnd, onToolStart, onTool
 import { onEnv, onTurnStats, onLive, onRouted, onContext, onUsage, onCost } from "./ws/events/usage";
 import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from "./ws/events/fleet-dispatch";
 import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onAgentMessageInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
-import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
+import { onToolPermissionRequest, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
@@ -19,7 +19,7 @@ import { refreshMirror, waitForStreamingClear, watchSignIns, resumeSignedIn, res
 import { send, sendInternal } from "./ws/send";
 import { isDisplayOnlySession } from "@/lib/session-backends";
 import { isEnhancing, appendEnhanceDelta, finalizeEnhance, enhance } from "./ws/enhance";
-import { sendPermissionResponse, sendQuestionResponse, sendAskQuestionResponse, sendPlanResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
+import { sendPermissionResponse, sendAskQuestionResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
 export { COMPACTION_MARKER, compactionOptimisticId } from "./ws/support";
 export type { FleetTurn, SendOrigin } from "./ws/support";
 
@@ -696,12 +696,6 @@ export class WSManager {
       case "tool_permission_request":
         onToolPermissionRequest(this, sessionId, data, store);
         break;
-      case "cursor_ask_question":
-        onCursorAskQuestion(this, sessionId, data, store);
-        break;
-      case "cursor_create_plan":
-        onCursorCreatePlan(this, sessionId, data, store);
-        break;
       case "ask_user_question":
         onAskUserQuestion(this, sessionId, data, store);
         break;
@@ -899,18 +893,6 @@ export class WSManager {
     return sendPermissionResponse(this, sessionId, id, approved, always);
   }
 
-  /** Answer Cursor's blocking `cursor/ask_question`. `outcome` is the ACP
-   *  outcome object, e.g. `{outcome:"answered", answers:[{questionId,
-   *  selectedOptionIds}]}` or `{outcome:"skipped"}`. Clears the card and
-   *  unblocks the agent's parked request. */
-  async sendQuestionResponse(
-    sessionId: string,
-    id: string,
-    outcome: Record<string, unknown>,
-  ) {
-    return sendQuestionResponse(this, sessionId, id, outcome);
-  }
-
   /** Answer Claude's AskUserQuestion card. `answers` is one entry per
    *  question (`{header, question, selected:[labels]}`); pass `answered:false`
    *  to skip. Clears the card, unblocks the parked AskUserQuestion tool. */
@@ -921,16 +903,6 @@ export class WSManager {
     answers: { header?: string; question: string; selected: string[] }[],
   ) {
     return sendAskQuestionResponse(this, sessionId, id, answered, answers);
-  }
-
-  /** Answer Cursor's blocking `cursor/create_plan`. `outcome` is e.g.
-   *  `{outcome:"accepted"}` or `{outcome:"rejected", reason}`. */
-  async sendPlanResponse(
-    sessionId: string,
-    id: string,
-    outcome: Record<string, unknown>,
-  ) {
-    return sendPlanResponse(this, sessionId, id, outcome);
   }
 
   /** Switch the live model for a runtime-sourced agent (OpenCode). The
