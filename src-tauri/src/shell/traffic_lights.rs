@@ -15,6 +15,7 @@
 //! them puts them back.
 
 /// The close button's centre, in points from the window's top-left corner.
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub x: f64,
@@ -22,6 +23,7 @@ pub struct Place {
 }
 
 /// On the title row's centre line, as far in from the left as from the top.
+#[cfg(target_os = "macos")]
 pub const PLACE: Place = Place { x: 22.0, y: 22.0 };
 
 /// Places the buttons again. Main thread.
