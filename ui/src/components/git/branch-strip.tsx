@@ -35,7 +35,7 @@ import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { pushChatError, useChatStore, selectSession } from "@/stores/chat-store";
 import { sessionNextRoundWorktree } from "@/lib/api";
-import { useRepoPrs, useOpenPrs, usePrStore, type RepoPr } from "@/stores/pr-store";
+import { useRepoPrs, useOpenPrs, usePrStore, useCreatePRAsk, type RepoPr } from "@/stores/pr-store";
 import { PrSwitcherChip, prIconColor } from "@/components/git/pr-switcher-chip";
 /* ── BranchStrip ──
    The Claude-Code-style git context strip that sits ABOVE the chat
@@ -466,6 +466,24 @@ export function isAuthFailureCode(code: string | undefined | null): boolean {
   return !!code && (AUTH_FAILURE_CODES as readonly string[]).includes(code);
 }
 
+/** The session's details panel (session-details.tsx) has a Create PR button
+ *  too. It asks the strip, which owns the flow (auth, preflight, the PR text),
+ *  and the strip asks first, as its own button does: its confirm card opens.
+ *  Mounted only while the strip's Create PR can act, so the panel offers its
+ *  button only then (`useCreatePRAsk`). */
+function CreatePRAsk({ sessionId, onAsk }: { sessionId: string; onAsk: (open: boolean) => void }) {
+  const listen = useCreatePRAsk((s) => s.listen);
+  useEffect(() => {
+    const stop = listen(sessionId);
+    const ask = (e: Event) => {
+      if ((e as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) onAsk(true);
+    };
+    window.addEventListener("fleet:create-pr", ask);
+    return () => { stop(); window.removeEventListener("fleet:create-pr", ask); };
+  }, [sessionId, listen, onAsk]);
+  return null;
+}
+
 export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sessionId, sessionTitle, plannedBranch, isWorktree = false, onResolveConflicts, permissionMode, terminalLinked = false }: {
   projectPath?: string | null;
   /** True for a terminal-linked session (`isTerminalLinked`): one that runs,
@@ -624,16 +642,6 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // Mirrors the onMergeRef pattern already used for the resolve-watcher.
   const doWorktreeNextRoundRef = useRef<(base: string) => void>(() => {});
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
-  // The session's details panel (session-details.tsx) has a Create PR button too: it asks this strip, which
-  // owns the flow (auth, preflight, the PR text), to run it.
-  const createPRRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    const onAsk = (e: Event) => {
-      if ((e as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) void createPRRef.current?.();
-    };
-    window.addEventListener("fleet:create-pr", onAsk);
-    return () => window.removeEventListener("fleet:create-pr", onAsk);
-  }, [sessionId]);
   const createMenuRef = useRef<HTMLDivElement>(null);
   // Create PR pushes and opens a real PR, so a click only asks first: a
   // stray click used to publish one.
@@ -2032,7 +2040,6 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     }
     await executeCreatePR();
   };
-  createPRRef.current = submitCreatePR;
 
   // Action button — what we render at the right edge depends on PR state.
   // `showCreatePR` covers no-git, feature branches, and main+diff+no-remote
@@ -2088,6 +2095,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     // createBlocked above.
     createSlot = (
       <div ref={createMenuRef} style={{ position: "relative", flexShrink: 0 }}>
+        {sessionId && !createDisabled && <CreatePRAsk sessionId={sessionId} onAsk={setConfirmCreate} />}
         <div style={{
           // Plain inline text-link in the flat breadcrumb (matches
           // worktree · Review · Create PR). No pill, no fill — Create PR

@@ -38,6 +38,7 @@ import { exportChat, messagesToMarkdown } from "@/lib/export-chat";
 import { getSessionRules, setSessionRules } from "@/lib/api";
 import { listServers, type MCPServerRow } from "@/lib/mcp-api";
 import { git, type PRStatus } from "@/lib/git-api";
+import { useCreatePRAsk } from "@/stores/pr-store";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { SessionContextMenu } from "@/components/layout/session-context-menu";
 import { useSessionDelete } from "@/components/layout/sidebar";
@@ -472,6 +473,9 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const repo = repoOf(git_?.remoteHttpsUrl);
   const branch = git_?.branch || session.worktree_branch;
   const pr = useSessionPR(folder, !!branch && branch !== git_?.baseBranch);
+  // Create PR runs in the session's branch strip, which asks first with its confirm card: offered only while
+  // a strip can take it (none before the session is under way, or while its own Create PR can't act)
+  const canCreatePR = useCreatePRAsk(s => (s.askers[session.id] ?? 0) > 0);
   const [ready, setReady] = useState<"idle" | "busy">("idle");
   const markReady = async () => {
     if (!folder || !pr) return;
@@ -764,7 +768,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
           {changed && (
             <Row icon={<FileDiff size={15} />} title="Review the diff" onClick={() => openView("diff")}
               label={<span className="sd-dim">{session.project_path ? folderName(session.project_path) : "Changes"} <span className="sd-add">+{git_!.plus.toLocaleString()}</span> <span className="sd-del">−{git_!.minus.toLocaleString()}</span></span>}
-              end={!pr || pr.state !== "OPEN" ? (
+              end={(!pr || pr.state !== "OPEN") && canCreatePR ? (
                 <span className="sd-split" onClick={e => e.stopPropagation()}>
                   <button type="button" className="sd-split__main" onClick={() => window.dispatchEvent(new CustomEvent("fleet:create-pr", { detail: { sessionId: session.id } }))}>Create PR</button>
                   <RowMenu title="More" items={[

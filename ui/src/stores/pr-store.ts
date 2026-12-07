@@ -77,6 +77,26 @@ export const usePrStore = create<PrStoreState>((set) => ({
   remove: (num) => set((s) => ({ prs: removePr(s.prs, num) })),
 }));
 
+/**
+ * Sessions whose branch strip can take a Create PR asked for from elsewhere,
+ * the session's details panel: the strip owns the flow and asks first, with
+ * its confirm card. A count per session, for one shown in two panes. The
+ * details panel offers its Create PR only while a strip can take it.
+ */
+export const useCreatePRAsk = create<{ askers: Record<string, number>; listen: (sessionId: string) => () => void }>((set) => ({
+  askers: {},
+  listen: (sessionId) => {
+    set((s) => ({ askers: { ...s.askers, [sessionId]: (s.askers[sessionId] ?? 0) + 1 } }));
+    return () => set((s) => {
+      const askers = { ...s.askers };
+      const left = (askers[sessionId] ?? 1) - 1;
+      if (left > 0) askers[sessionId] = left;
+      else delete askers[sessionId];
+      return { askers };
+    });
+  },
+}));
+
 /** Selector hook: the open PRs (newest first) for the Merge-box switcher.
  *  Selects the STABLE `prs` reference and derives outside the selector —
  *  computing `openPrs` inside the selector returns a fresh array each call and
