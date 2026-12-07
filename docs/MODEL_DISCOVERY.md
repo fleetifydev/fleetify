@@ -24,9 +24,12 @@ dynamicModels[id]  (runtime-discovered)   ▶  highest
 - **`default_models`** — curated `ModelSpec`s in the catalog (most HTTP providers,
   GitHub Copilot, Antigravity SDK).
 - **`CLI_MODELS`** — a hardcoded fallback in `picker-groups.ts` for CLI agents
-  whose models are baked into the binary (Claude Code, Codex, Kimi) and as a
-  cold-start placeholder for live-model agents (e.g. Hermes' `"Hermes (configured
-  model)"`, the Antigravity CLI's `"Antigravity (configured model)"`).
+  whose models are baked into the binary (Claude Code, Codex, Kimi) and a
+  last-resort placeholder for live-model agents (e.g. Hermes' `"Hermes (configured
+  model)"`, the Antigravity CLI's `"Antigravity (configured model)"`). The
+  startup preload (§4) loads every list before the main UI, so the placeholder
+  shows only for an agent nothing is known about: no probe has ever found its
+  models, and neither the remote catalog nor the snapshot lists it.
 - **`dynamicModels`** — discovered at runtime; **overrides** the others when
   present. Two backend endpoints feed it (below); both fall back to the remote
   catalog when their live source comes back empty.
@@ -39,22 +42,40 @@ dynamicModels[id]  (runtime-discovered)   ▶  highest
 
 For agents whose real catalog lives in the binary, not the registry. Returns
 `{ id, models:[{id,label}] }`; an **empty list** is the documented "discovery
-unavailable" signal (agent not installed / not logged in) → the renderer keeps
-its static fallback. TTL-cached (120 s); `?refresh=1` bypasses.
+unavailable" signal (agent not installed / not logged in, nothing known) → the
+renderer keeps its static fallback. TTL-cached (120 s); `?refresh=1` bypasses.
+
+The cache (`agent_models.rs`) keeps, per live-probe agent, the list its last
+successful probe found, and writes it to `$FLEETIFY_HOME/models-cache/agents/<id>.json`
+for the next start:
+
+- A probe that finds nothing (signed out, failed, timed out) keeps the list
+  found before, from this run or an earlier one, and the answer is that list.
+  It isn't fresh, so the next request probes again.
+- One probe per agent at a time: a request that arrives while one runs waits
+  for it rather than spawning the agent again. The probe runs in its own task,
+  so a request that goes away can't cut it off before it cleans up.
+- `?cached=1` (the startup preload) answers at once with any list known, an
+  earlier start's included, and probes behind the answer. Only an agent with
+  nothing known yet is waited for.
 
 `discover_agent_models` per id:
 
 | id | How |
 |---|---|
 | `opencode` | runs `opencode models` (one id per line) |
-| `cursor-cli` | a short ACP `session/new` probe (`bridges::cursor::list_models`) |
 | `grok-build` | a short ACP probe (`bridges::grok_cli::list_models`) |
 | `github-copilot` | `bridges::github_copilot::list_models` |
 | `hermes-agent` | `bridges::hermes::list_provider_models` (every authenticated provider, ids `provider:model`) → falls back to a `session/new` probe (current provider only) |
 | the generic ACP agents (`kilo-cli`, `cline-cli`, `qwen-code`, `goose`, `kiro-cli`, `oh-my-pi`, `openclaw`, `antigravity-cli`) | a short ACP `session/new` probe (`bridges::acp_agent::list_models`); for `antigravity-cli` the probe then deletes the empty conversation agy saved |
 
-Any other agent (`claude-code`, `codex-cli`, `kimi-code`, …),
-or a live probe that comes back empty, falls through to the remote catalog.
+The Grok Build probe likewise deletes the empty session Grok saved
+(`grok sessions delete`). Any other agent (`claude-code`, `codex-cli`,
+`kimi-code`, …), or a live-probe agent with no list from a probe, now or
+before, falls through to the remote catalog. A live-probe agent then falls
+back to the embedded snapshot (`assets/models-snapshot.json`,
+`snapshot_catalog`) before its `CLI_MODELS` placeholder; the baked-lineup
+agents keep their offline `CLI_MODELS` list.
 
 Hermes is special: it fans **one agent across multiple authenticated providers**.
 `list_provider_models` shells to the Hermes venv Python
@@ -67,7 +88,11 @@ Hermes is special: it fans **one agent across multiple authenticated providers**
 Live for OpenRouter (`/api/v1/models`, hundreds of models), Cloudflare Workers
 AI, Grok (xAI) and Ollama Cloud. Returns `{ id, models:[{id,label,ctx?}] }`;
 longer TTL. Every other HTTP provider, or a live call that comes back empty,
-falls through to the remote catalog; empty there too → curated fallback.
+falls through to the remote catalog; empty there too → curated fallback. The
+last live list of each of those four is kept in
+`$FLEETIFY_HOME/models-cache/providers/<id>.json`; with `?cached=1` a list past
+its TTL, or the one kept on disk, answers at once and is refreshed behind the
+answer.
 
 Local Ollama is an exception. Its installed models come from its daemon probe,
 while Settings uses `GET /providers/ollama/suggestions` for remote pull
@@ -99,15 +124,21 @@ which becomes the WS `available_models_update` message. The renderer stores it i
 The picker is fed from **both** paths, which must be reconciled:
 
 1. **HTTP discovery** — `ui/src/stores/discovered-models-store.ts` keeps one
-   app-wide cache. `hydrate` runs once per app run for the remote-catalog
-   agents (`claude-code`, `codex-cli`, `kimi-code`) and the connected HTTP
-   providers; `discoverLive` runs when a picker opens and adds the live-probe
-   agents (`opencode`, `cursor-cli`, `grok-build`, `github-copilot`,
-   `hermes-agent`, and the generic ACP agents, `antigravity-cli` among them),
-   each a local CLI or ACP probe.
-2. **Startup pre-warm** — the backend warms the Hermes model cache at boot
-   (`prewarm_hermes_models`, called from `lib.rs`'s startup task) so the first
-   picker open is instant instead of flashing the placeholder.
+   app-wide cache. `preload` fills it at startup with every list, live-probe
+   agents included (below). `hydrate` runs once per app run for the
+   remote-catalog agents (`claude-code`, `codex-cli`, `kimi-code`) and the
+   connected HTTP providers, a no-op after `preload`; `discoverLive` runs when
+   a picker opens and refreshes the live-probe agents (`opencode`,
+   `grok-build`, `github-copilot`, `hermes-agent`, and the generic ACP
+   agents, `antigravity-cli` among them), each a local CLI or ACP probe.
+2. **Startup** — the backend probes every installed live-probe agent at boot
+   (`prewarm_agent_models`, started from `boot/warmup.rs`), each on its own.
+   The renderer holds its splash for the lists before it shows the main UI
+   (`App.tsx` → `ui/src/lib/startup-models.ts` → `preload`, with `?cached=1`),
+   for at most `STARTUP_MODELS_TIMEOUT_MS` (8 s): a request joins a probe
+   still running, and a later start is answered at once from the lists kept
+   on disk while the boot probes refresh them. So the first picker open shows
+   the real list instead of a placeholder.
 3. **Running-session WS list** — `chat-store.dynamicModels[sessionId]`.
 
 These are **unioned** (not replaced) into the `dynamicModels` map passed to
@@ -163,7 +194,8 @@ disagree.
 |---|---|
 | Picker group builder + precedence + Hermes providers | `ui/src/lib/picker-groups.ts` |
 | The 3-column picker + provider dropdown | `ui/src/components/chat/unified-model-picker.tsx` |
-| Discovery endpoints + pre-warm | `crates/fleetify-backend/src/routers/providers/`, `crates/fleetify-backend/src/lib.rs` |
+| Discovery endpoints + pre-warm | `crates/fleetify-backend/src/routers/providers/`, `crates/fleetify-backend/src/boot/warmup.rs` |
+| Startup gate (splash) | `ui/src/App.tsx`, `ui/src/lib/startup-models.ts` |
 | Hermes multi-provider inventory | `crates/fleetify-backend/src/bridges/hermes.rs` |
 | WS `available_models_update` | `crates/fleetify-backend/src/bridges/mod.rs`, `ui/src/services/ws-manager.ts` |
 | Remote catalog fetch + disk cache | `crates/fleetify-backend/src/services/model_catalog/remote.rs` (`fetch_remote_catalog`) |

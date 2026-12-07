@@ -11,8 +11,6 @@ import { CompactionPill } from "./compaction-pill";
 import { ContainerSetupPill } from "./container-setup-pill";
 import { PermissionDialog } from "./permission-dialog";
 import { PaneSessionProvider, paneOwnsInput } from "./pane-session-context";
-import { CursorQuestionCard } from "./cursor-question-card";
-import { CursorPlanCard } from "./cursor-plan-card";
 import { SessionToolbar } from "./session-toolbar";
 import { ExternalStatusLine } from "./external-status-line";
 import { fetchMessages, fetchClaudeHistory, createSession, clearSessionMessages, updateSession as apiUpdateSession, stopSession, restartSession, analyzeFleetResponse, fetchAgentModels, planFleet, delegateFleet, type PlanDispatch } from "@/lib/api";
@@ -333,7 +331,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   // migrated to the new session.
   const chatStoreKey = composerOpen ? COMPOSER_CHAT_KEY : effectiveSessionId;
   const sessionState = useChatStore(selectSession(chatStoreKey));
-  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, cursorQuestion, cursorPlan, askQuestion, compactionPill } = sessionState;
+  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, askQuestion, compactionPill } = sessionState;
   // The Fleet card the user skipped (`lib/fleet-ask.ts`): it stays closed.
   const [skippedFleetAsk, setSkippedFleetAsk] = useState<string | null>(null);
   // True while the inline compaction status owns the feedback surface.
@@ -460,14 +458,15 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
       cancelled = true;
     };
   }, []);
-  const startupDefault = useMemo(() => {
-    const { tool, model } = resolveStartupDefault(providerTiles, persistedDefaultModel);
-    return { tool: tool as import("@/types/session").AgentTool, model };
-  }, [providerTiles, persistedDefaultModel]);
-  const isLocalOnlyActive = activeSession?.local_only === true;
   // Live lineups, so the chip can check its id against what the catalog
-  // actually serves right now (see resolveChipModel).
+  // actually serves right now (see resolveChipModel), and the startup default
+  // resolves against an agent's real list rather than its placeholder.
   const discoveredModels = useDiscoveredModelsStore((s) => s.models);
+  const startupDefault = useMemo(() => {
+    const { tool, model } = resolveStartupDefault(providerTiles, persistedDefaultModel, discoveredModels);
+    return { tool: tool as import("@/types/session").AgentTool, model };
+  }, [providerTiles, persistedDefaultModel, discoveredModels]);
+  const isLocalOnlyActive = activeSession?.local_only === true;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // Per-session scroll position memory — saved from actual DOM scrollTop.
@@ -2785,7 +2784,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               onStop={handleStop}
           disabled={isStreaming}
           streaming={isStreaming}
-          locked={!!permissionRequest || !!cursorQuestion || !!cursorPlan}
+          locked={!!permissionRequest}
           askQuestion={shownAsk}
           onAnswerQuestion={effectiveSessionId ? (id, answers) => {
             // Fleet's own card: the answer is the user's reply to Fleet,
@@ -2808,11 +2807,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
           placeholder={
             shownAsk
               ? "Type a custom answer…  or pick an option above"
-              : cursorQuestion
-              ? "Answer above to continue…"
-              : cursorPlan
-                ? "Review the plan above to continue…"
-                : permissionRequest
+              : permissionRequest
               ? permissionRequest.tool_name === "AskUserQuestion"
                 ? "Respond above to continue…"
                 : permissionRequest.tool_name === "ExitPlanMode" || permissionRequest.tool_name === "EnterPlanMode"
@@ -3009,23 +3004,9 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                   onDeny={(id) => wsManager.sendPermissionResponse(effectiveSessionId, id, false, false)}
                 />
               ) : null}
-              {cursorQuestion && effectiveSessionId ? (
-                <CursorQuestionCard
-                  question={cursorQuestion}
-                  onAnswer={(id, outcome) => wsManager.sendQuestionResponse(effectiveSessionId, id, outcome)}
-                  onSkip={(id) => wsManager.sendQuestionResponse(effectiveSessionId, id, { outcome: "skipped" })}
-                />
-              ) : null}
               {/* AskUserQuestion now renders INLINE inside the composer
                   (it grows to host the options). See ChatInput's askQuestion
                   prop — no separate card above the box. */}
-              {cursorPlan && effectiveSessionId ? (
-                <CursorPlanCard
-                  plan={cursorPlan}
-                  onAccept={(id) => wsManager.sendPlanResponse(effectiveSessionId, id, { outcome: "accepted" })}
-                  onReject={(id) => wsManager.sendPlanResponse(effectiveSessionId, id, { outcome: "rejected" })}
-                />
-              ) : null}
               {/* Fleet decision card — surfaces what the co-pilot
                   thinks should happen after the last agent turn.
                   Self-gated: returns null when the session is in
@@ -3824,7 +3805,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   const inAppBar = useMemo(() => usesInAppTitleBar(), []);
   const ensureSession = useChatStore((s) => s.ensureSession);
   const setMessages = useChatStore((s) => s.setMessages);
-  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, cursorQuestion, cursorPlan, askQuestion } =
+  const { messages, streamingText, streamingThinking, isStreaming, permissionRequest, askQuestion } =
     useChatStore(selectSession(sessionId));
   const latestUserMsgRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -3929,7 +3910,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   const answerable = capabilities.answer ? permissionRequest : null;
   const prompt = readOnlyPromptText({
     permissionRequest: answerable ? null : permissionRequest,
-    cursorQuestion, cursorPlan, askQuestion,
+    askQuestion,
   });
   const title = session?.title || "Untitled session";
 
@@ -4082,10 +4063,8 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
 
 /** The prompt a backend session waits on and this view can't answer, as
  *  plain text, or null. */
-function readOnlyPromptText({ permissionRequest, cursorQuestion, cursorPlan, askQuestion }: {
+function readOnlyPromptText({ permissionRequest, askQuestion }: {
   permissionRequest: import("@/stores/chat-store").PermissionRequest | null;
-  cursorQuestion: import("@/stores/chat-store").CursorQuestion | null;
-  cursorPlan: import("@/stores/chat-store").CursorPlan | null;
   askQuestion: import("@/stores/chat-store").AskQuestion | null;
 }): string | null {
   if (permissionRequest) {
@@ -4093,10 +4072,6 @@ function readOnlyPromptText({ permissionRequest, cursorQuestion, cursorPlan, ask
     return permissionRequest.command ? `${head}\n${permissionRequest.command}` : head;
   }
   if (askQuestion) return askQuestion.questions.map((q) => q.question).join("\n");
-  if (cursorQuestion) {
-    return [cursorQuestion.title, ...cursorQuestion.questions.map((q) => q.prompt)].filter(Boolean).join("\n");
-  }
-  if (cursorPlan) return [cursorPlan.name, cursorPlan.overview, cursorPlan.plan].filter(Boolean).join("\n\n");
   return null;
 }
 

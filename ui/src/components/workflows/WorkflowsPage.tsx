@@ -96,7 +96,7 @@ interface CatalogProvider {
 /** Provider/model catalogue for routines — built from the SAME source as the
  *  Fleet chat picker (`buildPickerGroups` over the connected provider tiles),
  *  so Routines exposes every activated provider + its models (including live
- *  model lists for OpenCode / Cursor / OpenRouter) rather than a fixed trio.
+ *  model lists for OpenCode / Grok Build / OpenRouter) rather than a fixed trio.
  *  The "Auto" pseudo-provider is excluded — a routine pins a real provider. */
 function useProviderCatalog(): CatalogProvider[] {
   const { tiles } = useProvidersConfig();
@@ -1516,7 +1516,7 @@ function TemplatesPanel({ onPick, onAgentPreset }: { onPick: (t: Template) => vo
       }}>
         <span>
           Looking for more? Community-built routines and integrations
-          live in the marketplace.
+          live in Plugins.
         </span>
         <button
           onClick={() => setMainView("marketplace")}
@@ -1526,7 +1526,7 @@ function TemplatesPanel({ onPick, onAgentPreset }: { onPick: (t: Template) => vo
             background: "var(--c-srf2)",
           }}
         >
-          Browse marketplace <ArrowRight size={10} style={{ marginLeft: 4 }} />
+          Browse plugins <ArrowRight size={10} style={{ marginLeft: 4 }} />
         </button>
       </div>
     </>

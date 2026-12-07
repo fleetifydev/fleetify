@@ -10,17 +10,18 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Every provider id a manifest's `providers` array may name. The first
-/// ten are CLI agents whose components materialize to an on-disk home
+/// Every provider id a manifest's `providers` array may name. All but the
+/// last are CLI agents whose components materialize to an on-disk home
 /// (see `plugins::providers`); `antigravity-sdk` is MCP-only (no home),
-/// valid in `providers` so MCP-only plugins can target it.
+/// valid in `providers` so MCP-only plugins can target it. A manifest may
+/// name others too (a retired provider, or one a newer Fleetify knows):
+/// `manifest::parse_plugin` skips those.
 pub const KNOWN_PROVIDERS: &[&str] = &[
     "claude-code",
     "codex-cli",
     "kimi-code",
     "opencode",
     "github-copilot",
-    "cursor-cli",
     "hermes-agent",
     "antigravity-cli",
     "grok-build",
@@ -180,7 +181,7 @@ pub struct MarketplaceEntry {
     /// `manifest.name` when `path` is empty.
     #[serde(default, alias = "name")]
     pub path: String,
-    /// Inline plugin manifest. The fleetifydev/marketplace shape embeds
+    /// Inline plugin manifest. The fleetifydev/plugins shape embeds
     /// the full manifest under this key for every entry; my earlier
     /// shape only carried a thin pointer. Optional so both shapes
     /// round-trip.
@@ -188,6 +189,10 @@ pub struct MarketplaceEntry {
     pub manifest: Option<PluginManifest>,
     #[serde(default)]
     pub featured: bool,
+    /// A connector: the plugin's server is a vendor's remote one that the
+    /// user signs in to with Connect (the catalog's build works it out).
+    #[serde(default)]
+    pub connector: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

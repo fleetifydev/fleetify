@@ -7,8 +7,8 @@ import { onInit, onAvailableModelsUpdate, onSlashCommandsUpdate, onMessageDelta,
 import { onSubagentStart, onSubagentProgress, onSubagentEnd, onToolStart, onToolUpdate, onToolEnd } from "./ws/events/tools";
 import { onEnv, onTurnStats, onLive, onRouted, onContext, onUsage, onCost } from "./ws/events/usage";
 import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from "./ws/events/fleet-dispatch";
-import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
-import { onToolPermissionRequest, onCursorAskQuestion, onCursorCreatePlan, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
+import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onAgentMessageInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
+import { onToolPermissionRequest, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
 import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
@@ -19,7 +19,7 @@ import { refreshMirror, waitForStreamingClear, watchSignIns, resumeSignedIn, res
 import { send, sendInternal } from "./ws/send";
 import { isDisplayOnlySession } from "@/lib/session-backends";
 import { isEnhancing, appendEnhanceDelta, finalizeEnhance, enhance } from "./ws/enhance";
-import { sendPermissionResponse, sendQuestionResponse, sendAskQuestionResponse, sendPlanResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
+import { sendPermissionResponse, sendAskQuestionResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
 export { COMPACTION_MARKER, compactionOptimisticId } from "./ws/support";
 export type { FleetTurn, SendOrigin } from "./ws/support";
 
@@ -509,6 +509,22 @@ export class WSManager {
 
     if (this.handleRuntimeFrame(sessionId, data)) return;
 
+    // A turn another agent's message started (`agent_message_injected`) can
+    // run while an enhance waits behind it. It is not the enhance's turn: its
+    // frames stay on the chat path, and its end doesn't resolve the enhance.
+    const foreign = this.foreignTurns.has(sessionId);
+    if (foreign && (
+      data.type === "error"
+      || data.type === "external_open"
+      || (data.type === "status" && "status" in data && data.status === "done"
+        && !(data as { continues?: boolean }).continues)
+    )) {
+      this.foreignTurns.delete(sessionId);
+    }
+    if (!foreign && this.isEnhancing(sessionId) && data.type === "agent_message_injected") {
+      this.foreignTurns.add(sessionId);
+    }
+
     // While an enhance request is in flight for this session, the
     // user's CLI is rewriting their draft on our behalf. We DON'T
     // want any of those streaming events to surface in the chat
@@ -516,7 +532,7 @@ export class WSManager {
     // tool_start / tool_end / thinking get swallowed; status:done
     // resolves the promise. The frontend then drops the rewrite
     // straight into the chat-input box.
-    if (this.isEnhancing(sessionId)) {
+    if (!foreign && !this.foreignTurns.has(sessionId) && this.isEnhancing(sessionId)) {
       switch (data.type) {
         case "message_delta": {
           const text = data.delta?.text ?? "";
@@ -662,6 +678,9 @@ export class WSManager {
       case "agent_results_injected":
         onAgentResultsInjected(this, sessionId, data, store);
         break;
+      case "agent_message_injected":
+        onAgentMessageInjected(this, sessionId, data, store);
+        break;
       case "dispatch_result":
         onDispatchResult(this, sessionId, data, store);
         break;
@@ -676,12 +695,6 @@ export class WSManager {
         break;
       case "tool_permission_request":
         onToolPermissionRequest(this, sessionId, data, store);
-        break;
-      case "cursor_ask_question":
-        onCursorAskQuestion(this, sessionId, data, store);
-        break;
-      case "cursor_create_plan":
-        onCursorCreatePlan(this, sessionId, data, store);
         break;
       case "ask_user_question":
         onAskUserQuestion(this, sessionId, data, store);
@@ -809,6 +822,10 @@ export class WSManager {
     commandId?: string;
   }>();
 
+  /** Sessions running a turn another agent's message started while an
+   *  enhance waits: that turn's frames go to the chat, not the enhance. */
+  foreignTurns = new Set<string>();
+
   /** True iff there's an enhance request in flight for this session.
    *  ws-manager's onMessage handler calls this to decide whether
    *  to swallow chat-store updates. */
@@ -878,18 +895,6 @@ export class WSManager {
     return sendPermissionResponse(this, sessionId, id, approved, always, message);
   }
 
-  /** Answer Cursor's blocking `cursor/ask_question`. `outcome` is the ACP
-   *  outcome object, e.g. `{outcome:"answered", answers:[{questionId,
-   *  selectedOptionIds}]}` or `{outcome:"skipped"}`. Clears the card and
-   *  unblocks the agent's parked request. */
-  async sendQuestionResponse(
-    sessionId: string,
-    id: string,
-    outcome: Record<string, unknown>,
-  ) {
-    return sendQuestionResponse(this, sessionId, id, outcome);
-  }
-
   /** Answer Claude's AskUserQuestion card. `answers` is one entry per
    *  question (`{header, question, selected:[labels]}`); pass `answered:false`
    *  to skip. Clears the card, unblocks the parked AskUserQuestion tool. */
@@ -900,16 +905,6 @@ export class WSManager {
     answers: { header?: string; question: string; selected: string[] }[],
   ) {
     return sendAskQuestionResponse(this, sessionId, id, answered, answers);
-  }
-
-  /** Answer Cursor's blocking `cursor/create_plan`. `outcome` is e.g.
-   *  `{outcome:"accepted"}` or `{outcome:"rejected", reason}`. */
-  async sendPlanResponse(
-    sessionId: string,
-    id: string,
-    outcome: Record<string, unknown>,
-  ) {
-    return sendPlanResponse(this, sessionId, id, outcome);
   }
 
   /** Switch the live model for a runtime-sourced agent (OpenCode). The

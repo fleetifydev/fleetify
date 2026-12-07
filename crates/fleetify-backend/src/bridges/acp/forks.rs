@@ -1,5 +1,5 @@
-//! Helpers the hand-forked ACP bridges (OpenCode, Hermes, Cursor, Grok
-//! Build, and partly Kimi) carried as byte-identical copies: the
+//! Helpers the hand-forked ACP bridges (OpenCode, Hermes, Grok Build, and
+//! partly Kimi) carried as byte-identical copies: the
 //! `session/update` translation, the model list, the permission option, and
 //! the turn's tokens and cost. The profile bridge (`acp_agent`) has its own
 //! versions, which differ.

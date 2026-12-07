@@ -29,6 +29,10 @@ pub(super) async fn run_send_flow(
 ) -> (TurnEnd, Option<FollowUp>) {
     let sid = session.id.clone();
     let mut session = session;
+    // What was noted for this send when it was queued (a message from
+    // another agent, or the user's own), taken now whether or not the turn
+    // runs: a send refused below starts none.
+    let note = crate::services::agent_messages::take_note(&command_id);
 
     // A send that gets no turn stores nothing, and the status stays as it
     // is (`admit_send`).
@@ -45,12 +49,22 @@ pub(super) async fn run_send_flow(
     // persisted; compaction app-owned path is Phase 3 (we still strip it).
     // `[fleet:resume]` re-sends a prompt whose turn stopped at a sign-in card
     // (`LoginRequired`): its user row is already saved, so it isn't again.
+    // The app's own hidden turns (an auto-intro, an enhance) do no work in
+    // the project, so they get no note of the other agents. A re-send after
+    // a sign-in, also unstored, is the user's request and gets it.
+    let hidden_work =
+        user_text.starts_with(AUTO_INTRO_MARKER) || user_text.starts_with(ENHANCE_MARKER);
     let (mut text, persist_user) = unwrap_hidden_markers(user_text);
     // The follow-ups with agent histories and with the reports of the agents
     // the session gave work to are stored with their marker, for the
-    // renderer to show as one line; the agent gets them without.
+    // renderer to show as one line; the agent gets them without. So is a
+    // message from another agent, which the renderer shows as that agent's.
     let stored_text = text.clone();
-    for marker in [AGENT_HISTORY_MARKER, AGENT_RESULTS_MARKER] {
+    for marker in [
+        AGENT_HISTORY_MARKER,
+        AGENT_RESULTS_MARKER,
+        AGENT_MESSAGE_MARKER,
+    ] {
         if let Some(rest) = text.strip_prefix(marker) {
             text = rest.trim_start_matches('\n').to_string();
         }
@@ -90,6 +104,36 @@ pub(super) async fn run_send_flow(
     // A user's message is not read for directives: it carries agent-chosen
     // text (the session titles in Fleet's status block), so a directive in it
     // could be an agent's.
+
+    // The turn starts here. A message from another agent is checked again:
+    // its sender, or this session, may have changed while it waited. Refused,
+    // it stores nothing and shows nothing, as a send `admit_send` drops. A
+    // turn of the user's own message starts the agents' count over.
+    let agent_message = stored_text.starts_with(AGENT_MESSAGE_MARKER);
+    if let Err(why) =
+        crate::services::agent_messages::turn_starts(&st.auth.pool, &session, note, &stored_text)
+            .await
+    {
+        tracing::warn!(
+            target: "fleet-backend",
+            session_id = %sid,
+            "agent message refused at its turn: {why}"
+        );
+        return (TurnEnd::Completed, None);
+    }
+    if agent_message {
+        // Nobody typed it here: the chat shows it as that agent's, and
+        // replays it so to a window that attaches mid-turn.
+        replayed.push(command_id.clone());
+        ctx.emitter
+            .emit(json!({
+                "type": "agent_message_injected",
+                "session_id": sid,
+                "message_id": command_id,
+                "text": stored_text,
+            }))
+            .await;
+    }
 
     if persist_user {
         // Under the send's own ID, so a retried send stores it once.
@@ -155,6 +199,19 @@ pub(super) async fn run_send_flow(
         format!("{ctx}\n\n{text}")
     } else {
         text.clone()
+    };
+    // What the other agents of the project are doing goes first
+    // (`services::project_peers`); it counts as heard once the agent has
+    // the prompt.
+    // A slash command (Codex's `/review`) must reach the agent as typed.
+    let mut peers_note = if hidden_work || text.trim_start().starts_with('/') {
+        None
+    } else {
+        crate::services::project_peers::turn_note(&st.auth.pool, &session).await
+    };
+    let effective_text = match &peers_note {
+        Some(note) => format!("{}\n\n{effective_text}", note.text),
+        None => effective_text,
     };
 
     // ── Provider routing per turn ── (`user_turn_bridge_context`)
@@ -324,6 +381,17 @@ pub(super) async fn run_send_flow(
         }
         ctx.emitter.emit(payload).await;
 
+        // The agent answers: it had the prompt, and the note in front of it.
+        if matches!(
+            ev,
+            BridgeEvent::MessageDelta { .. }
+                | BridgeEvent::Thinking { .. }
+                | BridgeEvent::ToolStart { .. }
+        ) {
+            if let Some(note) = peers_note.take() {
+                note.delivered();
+            }
+        }
         match &ev {
             BridgeEvent::Init {
                 claude_session_id,
@@ -364,42 +432,20 @@ pub(super) async fn run_send_flow(
             } => {
                 content.push(json!({"type":"tool_result","tool_id":tool_id,
                     "output":output,"is_error":is_error}));
-                // Record one row in the activity ledger so the Activity /
-                // Files / Commands tabs reflect the tool use. Best-effort —
-                // any write failure is swallowed inside record_tool_event.
-                // Walk back to find the matching tool_use block for name + input.
-                let (tool_name, tool_input) = content
-                    .iter()
-                    .rev()
-                    .find_map(|b| {
-                        if b.get("type").and_then(|x| x.as_str()) == Some("tool_use")
-                            && b.get("tool_id").and_then(|x| x.as_str()) == Some(tool_id.as_str())
-                        {
-                            Some((
-                                b.get("tool_name")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                b.get("input").cloned(),
-                            ))
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_default();
-                if !tool_name.is_empty() {
-                    let _ = crate::services::activity_logger::record_tool_event(
-                        &st.auth.pool,
-                        &sid,
-                        Some(session.project_path.as_str()),
-                        &tool_name,
-                        tool_input.as_ref(),
-                        Some(output.as_str()),
-                        *is_error,
-                        None,
-                    )
-                    .await;
-                }
+                // One row in the activity ledger, for the Activity / Files /
+                // Commands tabs and for what other agents hear of this one
+                // (`services::project_peers`). Best-effort: a failed write is
+                // swallowed.
+                crate::services::activity_logger::record_tool_end(
+                    &st.auth.pool,
+                    &sid,
+                    &session.project_path,
+                    &content,
+                    tool_id,
+                    output,
+                    *is_error,
+                )
+                .await;
             }
             BridgeEvent::Cost {
                 usage: u,

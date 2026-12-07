@@ -96,7 +96,7 @@ pub fn path_to_reveal(path: &Path) -> Result<PathBuf, PathRefused> {
 
 /// Extensions of the files the UI may open (`shell_open_path`), compared
 /// case-insensitively: the documents and config files the Library lists
-/// (`.md` and Cursor's `.mdc` rules, `.toml`, `.json`, `.yaml`, OpenCode's
+/// (`.md` and `.mdc` rules, `.toml`, `.json`, `.yaml`, OpenCode's
 /// `.ts` plugin hooks) and a few plain-text kinds. Nothing Windows runs:
 /// ShellExecute starts executables, scripts and shortcuts.
 pub const DOCUMENT_EXTENSIONS: [&str; 11] = [

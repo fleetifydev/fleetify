@@ -95,7 +95,7 @@ function useAwaitingIds(backends: SessionBackend[]): ReadonlySet<string> {
     const ids: string[] = [];
     for (const [id, chat] of Object.entries(s.sessions)) {
       if (!isDisplayOnlySession(id)) continue;
-      if (chat.permissionRequest || chat.askQuestion || chat.cursorQuestion || chat.cursorPlan) ids.push(id);
+      if (chat.permissionRequest || chat.askQuestion) ids.push(id);
     }
     return ids.sort().join("\n");
   });

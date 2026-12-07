@@ -118,8 +118,8 @@ pub fn apply_clean_path(cmd: &mut tokio::process::Command) {
 /// End `child` and everything it started. On Windows an agent installed as a
 /// `.cmd` shim runs as cmd → powershell → node, and killing cmd (all that
 /// `kill_on_drop` does) leaves the rest running. Closing the agent's stdin
-/// should end it, and does from a console process, but inside the app Cursor's
-/// node lived on until the app quit. `taskkill /T` ends the whole tree while
+/// should end it, and does from a console process, but inside the app such an
+/// agent's node lived on until the app quit. `taskkill /T` ends the whole tree while
 /// cmd still ties it together. Elsewhere the child is the agent itself.
 pub(crate) async fn end_process_tree(child: &mut tokio::process::Child) {
     #[cfg(windows)]

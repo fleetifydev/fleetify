@@ -47,12 +47,11 @@ control (only the first two render a level picker in v1):
 | Kimi Code CLI (`kimi-code`) | `*-thinking` | Toggle | on / off | on |
 | | other | None | — | — |
 | OpenCode (`opencode`) | all | None¹ | — | — |
-| Cursor CLI (`cursor-cli`) | all | None¹ | — | — |
 | Hermes Agent (`hermes-agent`) | all | None | — | — |
 | Antigravity CLI (`antigravity-cli`) | all | None² | — | — |
 | Antigravity SDK (`antigravity-sdk`) | all | None² | — | — |
 
-¹ OpenCode / Cursor expose effort *live* over ACP, but their catalogued models carry no
+¹ OpenCode exposes effort *live* over ACP, but its catalogued models carry no
 effort lever today, so the column stays hidden.
 ² Antigravity bakes the effort into the **model id** (`gemini-3.5-flash-medium`, …) — it's
 chosen by picking the model, not a separate lever.
@@ -103,7 +102,7 @@ mid-session:
 
 | Apply | Providers |
 |---|---|
-| **Live** (mid-session, ACP `set_config_option`) | OpenCode, Cursor, Hermes, **GitHub Copilot** (effort) |
+| **Live** (mid-session, ACP `set_config_option`) | OpenCode, Grok Build, Hermes, **GitHub Copilot** (effort) |
 | **Spawn** (takes effect on the next message) | everyone else |
 
 Where the chosen effort is actually sent:
@@ -114,7 +113,7 @@ Where the chosen effort is actually sent:
 | Codex CLI | `-c model_reasoning_effort=<level>` | ✅ |
 | GitHub Copilot | `--effort=<level>` | ✅ |
 | OpenAI / Grok / Perplexity (HTTP) | `reasoning_effort` in the request — **gated to `Levels` models** so non-reasoning models never 400 | ✅ |
-| Cursor / OpenCode | ACP `set_config_option(effort)` (no catalogued effort models today) | ✅ (live) |
+| OpenCode / Grok Build | ACP `set_config_option(effort)` | ✅ (live) |
 | Kimi CLI | thinking is **model-selected** (the model id is the thinking variant); Toggle control is a follow-up | ⏳ |
 | Hermes | no effort lever | n/a |
 

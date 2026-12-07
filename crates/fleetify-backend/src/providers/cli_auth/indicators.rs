@@ -63,19 +63,5 @@ pub(super) fn indicator_fires(ctx: &AuthCtx, ind: &AuthIndicator) -> bool {
         }
         AuthIndicator::OsCredential { service, user } => os_credential_exists(service, user),
         AuthIndicator::FleetifyKey { provider } => fleetify_key_saved(provider),
-        AuthIndicator::JwtInFile {
-            env,
-            env_subdir,
-            home_dir,
-            file,
-            field,
-            with,
-            min_ttl_secs,
-        } => jwt_file_valid(
-            &ctx.config_dir(env, env_subdir, home_dir).join(file),
-            field,
-            with,
-            min_ttl_secs,
-        ),
     }
 }

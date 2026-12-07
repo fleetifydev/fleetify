@@ -51,7 +51,7 @@ in `ui/src/lib/library-api.ts`):
 | `skill` | `skill/SKILL.md` (+ assets) | yes (≥1) | each provider's `<home>/skills/<slug>/` **and** the shared `~/.agents/skills/<slug>/` |
 | `subagent` | `subagent.md` (frontmatter + system prompt) | yes (≥1) | each provider's `<home>/agents/<slug>.<ext>` (Codex → `.toml`) |
 | `hook` | `hook.json` (`{event, matcher, command}`) | yes (≥1) | merged into each provider's hook config |
-| `rule` | `rule.md` (plain text) | yes (≥1) | merged into each provider's global rule file (Cursor → `.mdc`) |
+| `rule` | `rule.md` (plain text) | yes (≥1) | merged into each provider's global rule file |
 | `template` | `system_prompt.md` | no | nothing on disk — read by the runtime-templates endpoint (NewAgentDialog) |
 
 "Provider-scoped" (`LibraryKind::is_provider_scoped`) means the create form
@@ -81,8 +81,8 @@ Create/edit happens in `ui/src/components/library/create-item-dialog.tsx`:
 
 1. **Name → slug.** The slug auto-derives from the name via `slugify()` until you
    hand-edit it. Rule (`SLUG_RE` / backend `is_valid_slug`): `^[a-z0-9][a-z0-9-]*$`
-   — lowercase, digits, hyphens; no leading hyphen, no underscores (OpenCode and
-   Cursor reject those).
+   — lowercase, digits, hyphens; no leading hyphen, no underscores (OpenCode
+   rejects those).
 2. **Description.** Optional for most kinds; **required (≤1024 chars) for skills
    and subagents** because it's injected into the materialized frontmatter and the
    consumer needs it (the Agent-Skills standard mandates it for skills; a provider
@@ -127,11 +127,10 @@ under the synthetic provider id `"agents"`):
 | `kimi-code` | `~/.kimi/skills/` |
 | `opencode` | `~/.config/opencode/skills/` |
 | `github-copilot` | `~/.copilot/skills/` |
-| `cursor-cli` | `~/.cursor/skills/` |
 | `hermes-agent` | `~/.hermes/skills/` (`%LOCALAPPDATA%\hermes\skills` on Windows) |
 | `antigravity-cli` (Antigravity) | `~/.gemini/antigravity-cli/skills/` |
 | `grok-build` (Grok Build) | `~/.grok/skills/` |
-| *(shared)* | `~/.agents/skills/` — read by Codex (its **only** USER scope), Copilot, Cursor, Kimi and Grok Build |
+| *(shared)* | `~/.agents/skills/` — read by Codex (its **only** USER scope), Copilot, Kimi and Grok Build |
 
 > **Why the shared dir matters.** **Codex's USER skill scope is `~/.agents/skills`,
 > not `~/.codex/skills`** — it never reads the latter. Writing the shared copy is
@@ -157,7 +156,6 @@ format is per-provider:
 | `codex-cli` | `~/.codex/agents/<slug>.toml` — converted to TOML (`name` / `description` / `developer_instructions`) |
 | `opencode` | `~/.config/opencode/agents/<slug>.md` |
 | `github-copilot` | `~/.copilot/agents/<slug>.agent.md` (Copilot's compound extension) |
-| `cursor-cli` | `~/.cursor/agents/<slug>.md` |
 | `antigravity-cli` (Antigravity) | `~/.gemini/antigravity-cli/agents/<slug>.md` |
 
 > **Kimi and Hermes have no on-disk per-agent file**, so they're absent from
@@ -176,11 +174,13 @@ as a standalone file — so it co-exists with the user's existing hooks and
 
 - **Claude Code** → `~/.claude/settings.json` (`hooks` object)
 - **Kimi** → `~/.kimi/config.toml` (`[[hooks]]`)
-- **Cursor / agy** → `hooks.json`
+- **agy** → `hooks.json`
 
 Each merge writes a `HookMergeRecord` onto the item (`meta.json::hook_merge`) that
-delete replays in reverse. Allowed providers for the hook kind are listed in
-`PROVIDERS_FOR_KIND.hook`.
+delete replays in reverse. Hooks are no longer merged for the retired Cursor CLI,
+but deleting an item made before still takes the entries Fleetify merged out of
+the `.cursor/hooks.json` it recorded (the rest of the file stays). Allowed
+providers for the hook kind are listed in `PROVIDERS_FOR_KIND.hook`.
 
 ## 8. Rules
 
@@ -205,12 +205,11 @@ The block looks like:
 | `claude-code` | `~/.claude/CLAUDE.md` |
 | `codex-cli` / `kimi-code` / `opencode` / `antigravity-cli` / `grok-build` | `<home>/AGENTS.md` (the dominant cross-tool standard) |
 | `github-copilot` | `~/.copilot/copilot-instructions.md` |
-| `cursor-cli` | `~/.cursor/rules/<slug>.mdc` — **standalone file**, not a merge (Cursor's per-rule format with `description` + `alwaysApply: true` frontmatter) |
 
 Each merge writes a `RuleMergeRecord` onto the item (`meta.json::rule_merge`);
-delete strips exactly that block (Cursor's `.mdc` is removed as a standalone
-path). Cursor is the outlier — its [rules](https://cursor.com/docs/rules) are
-`.mdc` files, so it's materialized by the writer, not the merger.
+delete strips exactly that block. A rule saved in the retired Cursor CLI format
+(`"format": "cursor"`) loads as a general rule with its text kept, ready for
+new providers; the `.mdc` Fleetify wrote for it stays where it is.
 
 ### 8.2 Session rules — per-session
 
@@ -227,7 +226,7 @@ no system-prompt injection.
   (`routers/sessions/rules_budget.rs::get_session_rules` / `set_session_rules`).
 - The block is keyed `fleetify:rule:session-<id>` so it coexists with the user's
   own project rule file **and** any sibling session sharing the same in-place
-  project directory. Cursor sessions get a project `.cursor/rules/session-<id>.mdc`.
+  project directory.
 - Clearing the text strips the block. The DB row is the source of truth; the next
   spawn re-applies.
 
@@ -326,7 +325,7 @@ enumerate prompts/hooks/rules.
 - **`kind` and `slug` are immutable after create** — edits change
   name/description/providers/body only.
 - **A skill's (and subagent's) frontmatter `name` is always rewritten to the
-  slug.** OpenCode and Cursor require `name` == the containing directory.
+  slug.** OpenCode requires `name` == the containing directory.
   Author-set `name` is ignored.
 - **Rules never delete the user's rule file.** Un-merge strips only the
   slug-fenced block, leaving any surrounding content (and an empty file) in place.

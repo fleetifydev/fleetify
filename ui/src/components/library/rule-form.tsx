@@ -1,11 +1,9 @@
 /**
  * RuleForm — the Library "Rules" create/edit modal. Distinct from the generic
- * CreateItemDialog because a rule has three on-disk *shapes* (tabs) plus a
+ * CreateItemDialog because a rule has two on-disk *shapes* (tabs) plus a
  * Global/Folder scope:
  *   • General — markdown merged into CLAUDE.md / GEMINI.md / AGENTS.md (a
  *     provider multi-select).
- *   • Cursor CLI — a `.mdc` whose frontmatter follows the rule type
- *     (Always / Apply Intelligently / Apply to Specific Files / Manual).
  *   • GitHub Copilot CLI — `copilot-instructions.md`, or a
  *     `.github/instructions/<slug>.instructions.md` path file when `applyTo`
  *     globs are given.
@@ -19,11 +17,9 @@ import {
   PROVIDERS_FOR_KIND,
   SLUG_RE,
   slugify,
-  CURSOR_RULE_TYPES,
   type LibraryItem,
   type RuleFormat,
   type RuleScope,
-  type CursorRuleType,
 } from "@/lib/library-api";
 import {
   Field,
@@ -35,7 +31,6 @@ import {
 
 const TABS: { id: RuleFormat; label: string }[] = [
   { id: "general", label: "General" },
-  { id: "cursor", label: "Cursor CLI" },
   { id: "copilot", label: "GitHub Copilot CLI" },
 ];
 
@@ -60,11 +55,14 @@ export function RuleForm({
   const [body, setBody] = useState("");
   const [description, setDescription] = useState(editing?.description ?? "");
 
+  // Only the providers this tab offers: a rule saved for one Fleetify no
+  // longer supports (the Cursor CLI) comes back with none, to pick anew.
   const [providers, setProviders] = useState<string[]>(
-    initSpec && initSpec.format !== "general" ? [] : (editing?.providers ?? []),
-  );
-  const [cursorRuleType, setCursorRuleType] = useState<CursorRuleType>(
-    initSpec?.cursor_rule_type ?? "always",
+    initSpec && initSpec.format !== "general"
+      ? []
+      : (editing?.providers ?? []).filter((p) =>
+          (PROVIDERS_FOR_KIND.rule as readonly string[]).includes(p),
+        ),
   );
   const [globs, setGlobs] = useState(initSpec?.globs ?? "");
 
@@ -74,22 +72,13 @@ export function RuleForm({
   const effectiveSlug = slugEdited ? slug : slugify(name);
   const slugValid = SLUG_RE.test(effectiveSlug);
 
-  const cursorMeta = CURSOR_RULE_TYPES.find((t) => t.value === cursorRuleType)!;
-  const cursorNeedsDesc = tab === "cursor" && cursorMeta.needs === "description";
-  const cursorNeedsGlobs = tab === "cursor" && cursorMeta.needs === "globs";
-
   const valid = useMemo(() => {
     if (!name.trim() || !slugValid) return false;
     if (!editing && !body.trim()) return false;
     if (scope === "folder" && !folder.trim()) return false;
     if (tab === "general" && providers.length === 0) return false;
-    if (cursorNeedsDesc && !description.trim()) return false;
-    if (cursorNeedsGlobs && !globs.trim()) return false;
     return true;
-  }, [
-    name, slugValid, editing, body, scope, folder, tab, providers,
-    cursorNeedsDesc, description, cursorNeedsGlobs, globs,
-  ]);
+  }, [name, slugValid, editing, body, scope, folder, tab, providers]);
 
   const toggleProvider = (id: string) =>
     setProviders((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
@@ -117,12 +106,8 @@ export function RuleForm({
     if (!valid || saving) return;
     setSaving(true);
     setError(null);
-    const providersForTab =
-      tab === "general" ? providers : tab === "cursor" ? ["cursor-cli"] : ["github-copilot"];
-    const sendGlobs =
-      (tab === "cursor" && cursorNeedsGlobs) || tab === "copilot"
-        ? globs.trim() || undefined
-        : undefined;
+    const providersForTab = tab === "general" ? providers : ["github-copilot"];
+    const sendGlobs = tab === "copilot" ? globs.trim() || undefined : undefined;
     try {
       const payload = {
         kind: "rule" as const,
@@ -134,7 +119,6 @@ export function RuleForm({
         rule_format: tab,
         scope,
         folder: scope === "folder" ? folder.trim() : undefined,
-        cursor_rule_type: tab === "cursor" ? cursorRuleType : undefined,
         globs: sendGlobs,
       };
       if (editing) await update(editing.id, payload);
@@ -230,44 +214,6 @@ export function RuleForm({
           <Field label="Providers" hint="CLAUDE.md / GEMINI.md / AGENTS.md">
             <ProviderMultiSelect allowed={PROVIDERS_FOR_KIND.rule} selected={providers} onToggle={toggleProvider} />
           </Field>
-        )}
-
-        {tab === "cursor" && (
-          <>
-            <Field label="Rule type" hint={cursorMeta.hint}>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {CURSOR_RULE_TYPES.map((rt) => {
-                  const on = rt.value === cursorRuleType;
-                  return (
-                    <button key={rt.value} type="button" onClick={() => setCursorRuleType(rt.value)}
-                      style={{
-                        padding: "5px 11px", fontSize: 12, fontWeight: on ? 600 : 500,
-                        borderRadius: 7, cursor: "pointer",
-                        background: on ? "var(--c-srf)" : "transparent",
-                        color: on ? "var(--c-high)" : "var(--c-med)",
-                        border: `1px solid ${on ? "var(--c-brd2)" : "var(--c-brd)"}`,
-                      }}>
-                      {rt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </Field>
-            <Field
-              label="Description"
-              hint={cursorNeedsDesc
-                ? "required · how the agent decides to apply this"
-                : "optional · written to the .mdc frontmatter"}>
-              <input value={description} onChange={(e) => setDescription(e.target.value)}
-                placeholder="e.g. Backend RPC service conventions" style={inputStyle} />
-            </Field>
-            {cursorNeedsGlobs && (
-              <Field label="Globs" hint="required · comma-separated file patterns">
-                <input value={globs} onChange={(e) => setGlobs(e.target.value)}
-                  placeholder="src/components/**/*.tsx" style={{ ...inputStyle, fontFamily: "var(--font-mono)" }} />
-              </Field>
-            )}
-          </>
         )}
 
         {tab === "copilot" && (

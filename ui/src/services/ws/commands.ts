@@ -118,14 +118,6 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
         store.setPermissionRequest(sid, null);
         closed = true;
       }
-      if (s?.cursorQuestion?.id === data.id) {
-        store.setCursorQuestion(sid, null);
-        closed = true;
-      }
-      if (s?.cursorPlan?.id === data.id) {
-        store.setCursorPlan(sid, null);
-        closed = true;
-      }
       if (s?.askQuestion?.id === data.id) {
         store.setAskQuestion(sid, null);
         closed = true;

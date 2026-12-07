@@ -26,11 +26,10 @@ export interface ProviderScan {
    *  CLI agents report so the Settings → Agents card renders identically. */
   antigravity_sdk: CliScanBucket;
   // CLI agents installed via npm (`opencode-ai`, `@github/copilot`) or a shell
-  // script (Cursor, Hermes). Detected so onboarding shows Installed / Not
-  // installed + an Install button instead of "Set up in Settings". Cursor /
+  // script (Grok Build, Hermes). Detected so onboarding shows Installed / Not
+  // installed + an Install button instead of "Set up in Settings". Grok /
   // Copilot / Hermes resolve off-PATH via their backend bridge helpers.
   opencode:        CliScanBucket;
-  cursor_cli:      CliScanBucket;
   grok_build:      CliScanBucket;
   github_copilot:  CliScanBucket;
   hermes_agent:    CliScanBucket;

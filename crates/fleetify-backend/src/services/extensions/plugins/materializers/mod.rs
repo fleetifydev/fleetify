@@ -9,11 +9,11 @@
 //!
 //! Two correctness rules this module enforces:
 //!  1. **Namespaced, regex-valid ids.** Artifacts are named `<plugin>-<name>`
-//!     (single hyphen, lowercase) — OpenCode/Cursor reject the legacy
-//!     `plugin__name` (underscores) AND require the SKILL.md frontmatter
+//!     (single hyphen, lowercase) — OpenCode rejects the legacy
+//!     `plugin__name` (underscores) AND requires the SKILL.md frontmatter
 //!     `name` to equal the directory name, so we rewrite the frontmatter.
 //!  2. **Fan-out from a canonical dir.** A plugin need not ship an identical
-//!     `.{provider}/skills/` for all nine agents; if a provider's own dir is
+//!     `.{provider}/skills/` for every agent; if a provider's own dir is
 //!     absent we materialize from the first dir the plugin DID ship (skills
 //!     are byte-identical across agents).
 
@@ -22,8 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::providers::{self, COMPONENT_PROVIDERS};
-use crate::services::extensions::library::types::CursorRuleType;
+use super::providers;
 use crate::services::fs::copy_dir_recursive;
 
 mod commands;
@@ -121,7 +120,7 @@ fn materialize_with(
     // hook files under `.{provider}/hooks/`; we copy them into the agent's
     // standalone hook surface. Hooks are NOT fan-out (each agent's format
     // differs), so we read only the provider's own dir. Merge strategies
-    // (Claude settings.json, Kimi config.toml, Cursor/agy hooks.json) write
+    // (Claude settings.json, Kimi config.toml, agy hooks.json) write
     // into a user's live config and are the documented next step — see
     // `docs/MARKETPLACE.md`; no marketplace plugin ships hooks yet.
     let vendor = format!(".{}", providers::component_basename(provider));
@@ -234,14 +233,15 @@ fn has_symlink(path: &Path) -> bool {
 
 /// The source dir for `subdir` (e.g. "skills") for `provider`: the provider's
 /// own `.{provider}/{subdir}` if present, else the first existing
-/// `.{p}/{subdir}` across the known providers (canonical fan-out). Lets a
-/// plugin ship one `.claude/skills/…` and reach every agent.
+/// `.{vendor}/{subdir}` across the source vendor folders (canonical fan-out,
+/// [`providers::source_vendor_dirs`]). Lets a plugin ship one
+/// `.claude/skills/…` and reach every agent.
 fn component_source(install_path: &Path, provider: &str, subdir: &str) -> Option<PathBuf> {
-    let vendor = |p: &str| format!(".{}", providers::component_basename(p));
-    plain_dir(install_path, &[&vendor(provider), subdir]).or_else(|| {
-        COMPONENT_PROVIDERS
-            .iter()
-            .find_map(|p| plain_dir(install_path, &[&vendor(p), subdir]))
+    let own = format!(".{}", providers::component_basename(provider));
+    plain_dir(install_path, &[&own, subdir]).or_else(|| {
+        providers::source_vendor_dirs()
+            .into_iter()
+            .find_map(|v| plain_dir(install_path, &[&format!(".{v}"), subdir]))
     })
 }
 

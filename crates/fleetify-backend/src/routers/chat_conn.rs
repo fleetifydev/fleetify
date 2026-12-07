@@ -533,6 +533,28 @@ impl Conn {
                     crate::intelligence::send_text(&*crate::intelligence::installed(), &frame)
                         .trim()
                         .to_owned();
+                // The marker says another agent wrote the message: the
+                // user's own text can't carry it, however many times typed,
+                // also behind the prefix of a re-send after a sign-in (which
+                // stays: it keeps the prompt from being stored twice). Taken
+                // off in place; the text is copied once, at the end.
+                let resume = crate::engine::RESUME_MARKER;
+                let (resumed, mut rest) = match text.strip_prefix(resume) {
+                    Some(after) => (true, after.trim_start_matches('\n')),
+                    None => (false, text.as_str()),
+                };
+                let mut stripped = false;
+                while let Some(after) = rest.strip_prefix(crate::intelligence::AGENT_MESSAGE_MARKER)
+                {
+                    rest = after.trim();
+                    stripped = true;
+                }
+                let text = match (resumed, stripped) {
+                    (true, true) if rest.is_empty() => String::new(),
+                    (true, true) => format!("{resume}\n{rest}"),
+                    (true, false) => text,
+                    (false, _) => rest.to_owned(),
+                };
                 if text.is_empty() {
                     // Nothing an agent takes: a send's images don't reach
                     // it. Refused, so the window isn't left waiting.
@@ -545,12 +567,21 @@ impl Conn {
                     self.writer.send(frame).await;
                     return;
                 }
-                self.command(&sid, &frame, Op::Send { text }).await;
+                // The user spoke here: once this send's turn starts, the
+                // agents' messages to the session count from zero again. A
+                // refused send starts no turn; a retry the runtime drops as
+                // a duplicate leaves the note to the send it repeats.
+                let cmd = Self::command_of(&frame, Op::Send { text });
+                let id = cmd.id.clone();
+                crate::services::agent_messages::user_send(&id);
+                let outcome = self.st.session_rt.command(&sid, cmd).await;
+                if matches!(outcome, CommandOutcome::Rejected(_)) {
+                    crate::services::agent_messages::user_send_refused(&id);
+                }
+                report(&self.writer, &sid, &id, outcome).await;
             }
             kind @ ("abort"
             | "permission_response"
-            | "cursor_question_response"
-            | "cursor_plan_response"
             | "ask_user_question_response"
             | "model_switch"
             | "config_switch"
@@ -595,17 +626,6 @@ impl Conn {
                 let key = str_field(frame, "always_key");
                 let always_tool = (always && approved && !key.is_empty()).then(|| key.to_owned());
                 self.answer(sid, frame, json!({ "approved": approved }), always_tool)
-                    .await;
-            }
-            // `outcome` is the ACP outcome object, e.g. {outcome:"answered",
-            // answers:[...]} | {outcome:"skipped"} | {outcome:"accepted"} |
-            // {outcome:"rejected", reason} | {outcome:"cancelled"}.
-            "cursor_question_response" | "cursor_plan_response" => {
-                let outcome = frame
-                    .get("outcome")
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "outcome": "cancelled" }));
-                self.answer(sid, frame, json!({ "outcome": outcome }), None)
                     .await;
             }
             // The raw `{answered, answers}`, which `internal.rs` formats into

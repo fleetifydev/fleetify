@@ -18,14 +18,6 @@ pub(super) fn canonical_mode_ranks(provider_id: &str) -> &'static [(&'static str
             ("dangerouslySkipPermissions", Auto),
             ("agent", Auto),
         ],
-        // The bridge keeps `acceptEdits` behind the approval dialog too.
-        "cursor-cli" => &[
-            ("default", Ask),
-            ("acceptEdits", Ask),
-            ("bypassPermissions", Auto),
-            ("dontAsk", Auto),
-            ("dangerouslySkipPermissions", Auto),
-        ],
         "kimi-code" => &[
             ("default", Ask),
             ("acceptEdits", Ask),

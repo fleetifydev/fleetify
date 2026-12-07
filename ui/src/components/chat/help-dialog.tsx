@@ -37,7 +37,6 @@ const PROVIDER_ORDER = [
   "grok-build",
   "github-copilot",
   "opencode",
-  "cursor-cli",
   "hermes-agent",
   "codex-cli",
 ] as const;

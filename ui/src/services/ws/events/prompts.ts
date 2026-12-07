@@ -1,6 +1,6 @@
 /**
  * Frames that put a question in front of the user: tool and dispatch
- * permission requests, Cursor's question and plan cards, AskUserQuestion.
+ * permission requests, AskUserQuestion.
  * Called from `WSManager.handleEvent`.
  */
 import type { WSManager } from "../../ws-manager";
@@ -22,35 +22,6 @@ export function onToolPermissionRequest(mgr: WSManager, sessionId: string, data:
     command: data.command,
     input: data.input,
     can_always_allow: typeof data.can_always_allow === "boolean" ? data.can_always_allow : undefined,
-  });
-  useAppStore.getState().updateSession(sessionId, { status: "waiting" });
-}
-
-/** `cursor_ask_question` */
-export function onCursorAskQuestion(mgr: WSManager, sessionId: string, data: Extract<WSServerMessage, { type: "cursor_ask_question" }>, store: ChatStore): void {
-  // Cursor's blocking `cursor/ask_question` — surface a multiple-choice
-  // card; `sendQuestionResponse` round-trips the chosen option ids.
-  mgr.noteDigest(sessionId, data.id, data.digest);
-  store.setCursorQuestion(sessionId, {
-    id: data.id,
-    title: data.title,
-    questions: data.questions,
-  });
-  useAppStore.getState().updateSession(sessionId, { status: "waiting" });
-}
-
-/** `cursor_create_plan` */
-export function onCursorCreatePlan(mgr: WSManager, sessionId: string, data: Extract<WSServerMessage, { type: "cursor_create_plan" }>, store: ChatStore): void {
-  // Cursor's blocking `cursor/create_plan` — surface a plan-approval
-  // card; `sendPlanResponse` round-trips accepted/rejected.
-  mgr.noteDigest(sessionId, data.id, data.digest);
-  store.setCursorPlan(sessionId, {
-    id: data.id,
-    name: data.name,
-    overview: data.overview,
-    plan: data.plan,
-    todos: data.todos,
-    phases: data.phases,
   });
   useAppStore.getState().updateSession(sessionId, { status: "waiting" });
 }

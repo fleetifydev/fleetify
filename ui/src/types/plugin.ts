@@ -9,7 +9,6 @@ export type Provider =
   | "kimi-code"
   | "opencode"
   | "github-copilot"
-  | "cursor-cli"
   | "hermes-agent"
   | "antigravity-cli"
   | "grok-build"
@@ -193,7 +192,18 @@ export interface CatalogPlugin {
   source_is_official: boolean;
   path: string;
   featured: boolean;
+  /** A connector: its server is a vendor's remote one the user signs in to
+   *  with Connect (Gmail, Notion, …). Worked out by the catalog's build. */
+  connector?: boolean;
   manifest: PluginManifest;
+}
+
+/** Plugins Fleetify installs itself and keeps (from the official catalog):
+ *  listed under Built-in, with Connect and never Get or Uninstall. */
+export const BUILT_IN_PLUGINS: readonly string[] = ["github"];
+
+export function isBuiltInPlugin(name: string, official: boolean): boolean {
+  return official && BUILT_IN_PLUGINS.includes(name);
 }
 
 export interface PluginEnablement {

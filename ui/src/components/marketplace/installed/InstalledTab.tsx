@@ -15,7 +15,7 @@ import { Loader2, Package, Plus, Settings as SettingsIcon, Trash2, X } from "luc
 import { usePluginStore, updatesFor } from "@/stores/plugin-store";
 import type { UpdateInfo } from "@/lib/plugin-update";
 import type { PluginInstall } from "@/types/plugin";
-import { PER_PROJECT_SCOPES_ENFORCED, pluginLabel, totalDeclaredComponents } from "@/types/plugin";
+import { PER_PROJECT_SCOPES_ENFORCED, isBuiltInPlugin, pluginLabel, totalDeclaredComponents } from "@/types/plugin";
 import { InstallDialog } from "../install/InstallDialog";
 import { UninstallDialog } from "../install/UninstallDialog";
 import { BackupNotices, RecentBackups, UpdateReviewDialog } from "../install/InventoryReview";
@@ -162,6 +162,8 @@ function InstalledRow({
   // We resolve source for the dialog header from the cached sources
   // list so users see consistent metadata across surfaces.
   const source = sources.find(s => s.id === install.source_id);
+  // Built in (GitHub): Fleetify keeps it installed.
+  const builtIn = isBuiltInPlugin(install.plugin_name, !!source?.is_official);
 
   return (
     <>
@@ -278,11 +280,11 @@ function InstalledRow({
         title="Open detail"
         style={iconBtn}
       ><SettingsIcon size={12} /></button>
-      <button
+      {!builtIn && <button
         onClick={(e) => { e.stopPropagation(); setUninstallOpen(true); }}
         title="Uninstall…"
         style={{ ...iconBtn, color: "#f87171" }}
-      ><Trash2 size={12} /></button>
+      ><Trash2 size={12} /></button>}
     </div>
 
     {addScopeOpen && source && (

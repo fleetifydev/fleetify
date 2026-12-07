@@ -33,6 +33,16 @@ export interface WSAgentResultsInjected {
   request?: string | null;
 }
 
+/** Another agent sent this session a message with its `send_message` tool,
+ *  and the backend starts the session's turn with it. */
+export interface WSAgentMessageInjected {
+  type: "agent_message_injected";
+  /** The id the message is stored under. */
+  message_id: string;
+  /** The message as stored, marker and sender line included. */
+  text: string;
+}
+
 export interface WSDispatchAck {
   type: "dispatch_ack";
   target_id: string;

@@ -58,7 +58,7 @@ pub fn router() -> Router<AppState> {
         .route("/agents/scan", get(scan_agents_cached))
         .route("/agents/{id}/auth", get(agent_auth_status))
         .route("/agents/{id}/models", get(list_agent_models))
-        .route("/providers/{id}/models", get(list_provider_models))
+        .route("/providers/{id}/models", get(provider_models_route))
         .route(
             "/providers/ollama/suggestions",
             get(list_ollama_suggestions),
@@ -70,13 +70,14 @@ pub fn router() -> Router<AppState> {
 use crate::providers::capabilities;
 
 // ── Dynamic per-agent model discovery ──────────────────────────────────
-// OpenCode and Cursor source their model catalog at runtime, not from the
-// static `ProviderSpec::default_models`. This endpoint surfaces that catalog
-// to the composer's model picker BEFORE a chat session has cold-started, so
-// the picker isn't limited to the curated CLI_MODELS fallback. Strategy is
+// OpenCode, Grok Build and the other ACP agents source their model catalog
+// at runtime, not from the static `ProviderSpec::default_models`. This
+// endpoint surfaces that catalog to the composer's model picker BEFORE a chat
+// session has cold-started, so the picker isn't limited to the curated
+// CLI_MODELS fallback. Strategy is
 // per-agent (mirrors `scan_probe_for`): OpenCode via the cheap `opencode
-// models` CLI (no auth; ids already match the ACP session); Cursor via a
-// short ACP `session/new` probe (the only source whose ids match what the
+// models` CLI (no auth; ids already match the ACP session); the ACP agents via
+// a short ACP `session/new` probe (the only source whose ids match what the
 // bridge applies via `set_config_option`). Results are TTL-cached so opening
 // the picker repeatedly doesn't re-spawn the agent.
 
@@ -86,6 +87,22 @@ struct ModelsQuery {
     cwd: Option<String>,
     #[serde(default)]
     refresh: Option<u8>,
+}
+
+/// `?cached=1` on the model discovery routes (the renderer's startup
+/// preload): answer at once with any list already known, one an earlier start
+/// kept on disk included, and refresh it behind the answer. An extractor of
+/// its own beside [`ModelsQuery`].
+#[derive(Deserialize)]
+struct CachedQuery {
+    #[serde(default)]
+    cached: Option<u8>,
+}
+
+impl CachedQuery {
+    fn on(&self) -> bool {
+        self.cached == Some(1)
+    }
 }
 
 #[cfg(test)]

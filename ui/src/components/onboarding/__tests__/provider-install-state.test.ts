@@ -26,7 +26,6 @@ function makeScan(overrides: Partial<ProviderScan> = {}): ProviderScan {
     antigravity_cli: { ...cli },
     antigravity_sdk: { ...cli },
     opencode: { ...cli },
-    cursor_cli: { ...cli },
     grok_build: { ...cli },
     github_copilot: { ...cli },
     hermes_agent: { ...cli },
