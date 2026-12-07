@@ -158,6 +158,11 @@ pub fn is_connected(cfg: &Value) -> bool {
 /// Have the shell read the tokens again; `rotate` renews the OAuth link's
 /// first (GitHub refused it).
 pub async fn renew(rotate: bool) {
+    // One renewal at a time: a request refused while another renews waits
+    // for that rotation, then reads its new token, instead of republishing
+    // the refused one meanwhile.
+    static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = RENEWING.lock().await;
     // At most one rotation a minute: a GitHub that keeps refusing the new
     // token too (a probe of its servers renews, and the new token checks
     // them again) would otherwise rotate it in a loop. In between the
