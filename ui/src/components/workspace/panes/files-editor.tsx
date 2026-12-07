@@ -3,8 +3,9 @@
  * IDE, with word wrap, tab size and auto save from the pane's settings. It
  * follows the file on disk while there are no unsaved edits (an agent writing
  * it shows at once), never saves over a change made there since it read the
- * file (it asks first), jumps to a line on request, and a "+" by the hovered
- * line puts a reference to it (or to the selected lines) in the composer.
+ * file (it asks first), keeps unsaved edits for when the file opens again,
+ * jumps to a line on request, and a "+" by the hovered line puts a reference
+ * to it (or to the selected lines) in the composer.
  */
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from "react";
 import type { EditorView as View } from "@codemirror/view";
@@ -70,6 +71,11 @@ async function saveOver(path: string, base: string, text: string): Promise<SaveR
   return (await apiSave(path, text)) ? "saved" : "failed";
 }
 
+/* What editors left unsaved when they closed (auto save off, or its last
+   save refused or failed), by path: the text and the disk text it was made
+   from. The file opens with it again, still unsaved. */
+const unsaved = new Map<string, { text: string; disk: string }>();
+
 /* The bar that asks what to do when the file changed on disk under unsaved edits. */
 const CONFLICT_BAR: React.CSSProperties = {
   position: "absolute", top: 8, left: 12, right: 12, zIndex: 4,
@@ -88,11 +94,14 @@ interface Cm {
   wrap: Compartment;
   tab: Compartment;
   eol: Compartment;
+  look: Compartment;
   EditorView: typeof View;
   EditorState: typeof import("@codemirror/state").EditorState;
   indentUnit: typeof import("@codemirror/language").indentUnit;
   /** the line break the editor keeps: "\r\n" is kept only when asked for */
   eolOf: (nl: string) => Extension;
+  /** the colours and chrome for a dark or light appearance */
+  lookOf: (dark: boolean) => Extension;
 }
 
 export const FilesEditor = forwardRef<FilesEditorApi, {
@@ -213,51 +222,58 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
         import("@lezer/highlight"), language(ext), apiFile(path),
       ]);
       if (gone || !host.current) return;
-      if (file.error) { setErr(file.error); setLoading(false); return; }
-      const c = isDark ? DARK : LIGHT;
-      const style = HighlightStyle.define([
-        { tag: [t.keyword, t.definitionKeyword, t.modifier, t.operatorKeyword], color: c.kw },
-        { tag: [t.controlKeyword, t.moduleKeyword], color: c.ctl },
-        { tag: [t.string, t.special(t.string), t.regexp, t.character], color: c.str },
-        { tag: [t.number, t.bool, t.null, t.atom], color: c.num },
-        { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: c.fn },
-        { tag: [t.typeName, t.className, t.namespace, t.self], color: c.type },
-        { tag: [t.propertyName, t.attributeName], color: c.prop },
-        { tag: [t.variableName, t.labelName], color: "var(--c-high)" },
-        { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: c.com },
-        { tag: [t.operator, t.punctuation, t.separator, t.bracket], color: c.punc },
-        { tag: [t.tagName, t.angleBracket], color: c.tag },
-        { tag: [t.heading], color: c.fn, fontWeight: "600" },
-        { tag: t.link, color: c.ctl, textDecoration: "underline" },
-        { tag: t.url, color: c.str },
-        { tag: t.emphasis, fontStyle: "italic" },
-        { tag: t.strong, fontWeight: "600" },
-        { tag: t.invalid, color: "#ff5f57" },
-      ]);
-      const sel = isDark ? "rgba(122,170,255,.26)" : "rgba(29,99,216,.18)";
-      const chrome = EditorView.theme({
-        "&": { height: "100%", background: "transparent", color: "var(--c-high)" },
-        "&.cm-focused": { outline: "none" },
-        ".cm-scroller": { fontFamily: MONO, fontSize: "12.5px", lineHeight: "1.7", overflow: "auto" },
-        ".cm-content": { padding: "10px 0 40vh", caretColor: "var(--c-high)" },
-        ".cm-line": { padding: "0 16px 0 6px" },
-        ".cm-gutters": { background: "transparent", border: "none", color: "var(--c-ghost)" },
-        ".cm-lineNumbers .cm-gutterElement": { minWidth: "4ch", padding: "0 10px 0 18px", fontSize: "11.5px", textAlign: "right" },
-        ".cm-foldGutter .cm-gutterElement": { width: "14px", color: "var(--c-dim)", opacity: "0", transition: "opacity .15s" },
-        ".cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
-        ".cm-activeLine": { background: "rgba(var(--fg-rgb), .035)" },
-        ".cm-activeLineGutter": { background: "transparent", color: "var(--c-med)" },
-        ".cm-cursor": { borderLeft: "1.5px solid var(--c-high)" },
-        "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { background: `${sel} !important` },
-        ".cm-selectionMatch": { background: "rgba(var(--fg-rgb), .09)" },
-        ".cm-matchingBracket": { background: "rgba(var(--fg-rgb), .1)", outline: "1px solid rgba(var(--fg-rgb), .22)", borderRadius: "2px" },
-        ".cm-searchMatch": { background: "rgba(255, 200, 80, .22)", borderRadius: "2px" },
-        ".cm-searchMatch-selected": { background: "rgba(255, 200, 80, .45)" },
-        ".cm-panels": { background: "var(--card)", color: "var(--c-high)", border: "none" },
-        ".cm-panels-top": { borderBottom: "1px solid var(--c-brd)" },
-        ".cm-foldPlaceholder": { background: "rgba(var(--fg-rgb), .08)", border: "none", color: "var(--c-dim)", padding: "0 6px", borderRadius: "4px" },
-        ".fx-flash": { background: isDark ? "rgba(255, 214, 102, .14)" : "rgba(255, 196, 0, .18)", transition: "background 1s" },
-      }, { dark: isDark });
+      const kept = unsaved.get(path);
+      if (file.error && !kept) { setErr(file.error); setLoading(false); return; }
+      unsaved.delete(path);
+      // the colours change in place with the appearance (see below)
+      const lookOf = (dark: boolean): Extension => {
+        const c = dark ? DARK : LIGHT;
+        const style = HighlightStyle.define([
+          { tag: [t.keyword, t.definitionKeyword, t.modifier, t.operatorKeyword], color: c.kw },
+          { tag: [t.controlKeyword, t.moduleKeyword], color: c.ctl },
+          { tag: [t.string, t.special(t.string), t.regexp, t.character], color: c.str },
+          { tag: [t.number, t.bool, t.null, t.atom], color: c.num },
+          { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: c.fn },
+          { tag: [t.typeName, t.className, t.namespace, t.self], color: c.type },
+          { tag: [t.propertyName, t.attributeName], color: c.prop },
+          { tag: [t.variableName, t.labelName], color: "var(--c-high)" },
+          { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: c.com },
+          { tag: [t.operator, t.punctuation, t.separator, t.bracket], color: c.punc },
+          { tag: [t.tagName, t.angleBracket], color: c.tag },
+          { tag: [t.heading], color: c.fn, fontWeight: "600" },
+          { tag: t.link, color: c.ctl, textDecoration: "underline" },
+          { tag: t.url, color: c.str },
+          { tag: t.emphasis, fontStyle: "italic" },
+          { tag: t.strong, fontWeight: "600" },
+          { tag: t.invalid, color: "#ff5f57" },
+        ]);
+        const sel = dark ? "rgba(122,170,255,.26)" : "rgba(29,99,216,.18)";
+        const chrome = EditorView.theme({
+          "&": { height: "100%", background: "transparent", color: "var(--c-high)" },
+          "&.cm-focused": { outline: "none" },
+          ".cm-scroller": { fontFamily: MONO, fontSize: "12.5px", lineHeight: "1.7", overflow: "auto" },
+          ".cm-content": { padding: "10px 0 40vh", caretColor: "var(--c-high)" },
+          ".cm-line": { padding: "0 16px 0 6px" },
+          ".cm-gutters": { background: "transparent", border: "none", color: "var(--c-ghost)" },
+          ".cm-lineNumbers .cm-gutterElement": { minWidth: "4ch", padding: "0 10px 0 18px", fontSize: "11.5px", textAlign: "right" },
+          ".cm-foldGutter .cm-gutterElement": { width: "14px", color: "var(--c-dim)", opacity: "0", transition: "opacity .15s" },
+          ".cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
+          ".cm-activeLine": { background: "rgba(var(--fg-rgb), .035)" },
+          ".cm-activeLineGutter": { background: "transparent", color: "var(--c-med)" },
+          ".cm-cursor": { borderLeft: "1.5px solid var(--c-high)" },
+          "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { background: `${sel} !important` },
+          ".cm-selectionMatch": { background: "rgba(var(--fg-rgb), .09)" },
+          ".cm-matchingBracket": { background: "rgba(var(--fg-rgb), .1)", outline: "1px solid rgba(var(--fg-rgb), .22)", borderRadius: "2px" },
+          ".cm-searchMatch": { background: "rgba(255, 200, 80, .22)", borderRadius: "2px" },
+          ".cm-searchMatch-selected": { background: "rgba(255, 200, 80, .45)" },
+          ".cm-panels": { background: "var(--card)", color: "var(--c-high)", border: "none" },
+          ".cm-panels-top": { borderBottom: "1px solid var(--c-brd)" },
+          ".cm-foldPlaceholder": { background: "rgba(var(--fg-rgb), .08)", border: "none", color: "var(--c-dim)", padding: "0 6px", borderRadius: "4px" },
+          ".fx-flash": { background: dark ? "rgba(255, 214, 102, .14)" : "rgba(255, 196, 0, .18)", transition: "background 1s" },
+        }, { dark });
+        return [chrome, syntaxHighlighting(style)];
+      };
+      const lookC = new Compartment();
       const wrapC = new Compartment();
       const tabC = new Compartment();
       const eolC = new Compartment();
@@ -266,8 +282,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
         ? [EditorState.lineSeparator.of(nl), EditorView.clipboardInputFilter.of(t => t.replace(/\r\n?|\n/g, nl))]
         : [];
       const s = useFilesSettings.getState();
-      const content = file.content ?? "";
-      disk.current = content;
+      const content = kept?.text ?? file.content ?? "";
+      disk.current = kept ? kept.disk : file.content ?? "";
       const state = EditorState.create({
         doc: content,
         extensions: [
@@ -281,7 +297,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
           ]),
           wrapC.of(s.wrap ? EditorView.lineWrapping : []),
           tabC.of([EditorState.tabSize.of(s.tab), indentUnit.of(" ".repeat(s.tab))]),
-          chrome, syntaxHighlighting(style),
+          lookC.of(lookOf(useThemeStore.getState().theme === "dark")),
           EditorView.updateListener.of(u => {
             if (!u.docChanged || remote.current) return;
             setDirty(true);
@@ -297,25 +313,45 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       host.current.innerHTML = "";
       const v = new EditorView({ state, parent: host.current });
       view.current = v;
-      comps.current = { wrap: wrapC, tab: tabC, eol: eolC, EditorView, EditorState, indentUnit, eolOf };
+      comps.current = { wrap: wrapC, tab: tabC, eol: eolC, look: lookC, EditorView, EditorState, indentUnit, eolOf, lookOf };
       v.scrollDOM.addEventListener("scroll", () => setHover(null), { passive: true });
       setLoading(false);
+      if (kept) {
+        // what was left unsaved here is back, still unsaved, and auto save tries it again
+        setDirty(true);
+        if (autosaveRef.current) void saveRef.current();
+      }
     })().catch(e => { if (!gone) { setErr(String(e)); setLoading(false); } });
     return () => {
       gone = true;
-      // an edit waiting on auto save is written before the file goes, over
-      // the text it was made from only
-      if (saveTimer.current && view.current && dirty.current) {
-        window.clearTimeout(saveTimer.current);
-        const text = view.current.state.sliceDoc();
-        if (!conflictRef.current) void queue.current.then(() => saveOver(path, disk.current, text));
-      }
+      if (saveTimer.current) window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
-      try { view.current?.destroy(); } catch { /* gone */ }
+      const v = view.current;
+      if (v && dirty.current) {
+        // unsaved edits outlive the editor: the file opens with them again,
+        // and auto save still writes them, over the text they were made from only
+        const kept = { text: v.state.sliceDoc(), disk: disk.current };
+        unsaved.set(path, kept);
+        if (autosaveRef.current && !conflictRef.current) {
+          void queue.current.then(async () => {
+            kept.disk = disk.current;
+            if (await saveOver(path, kept.disk, kept.text) === "saved" && unsaved.get(path) === kept) unsaved.delete(path);
+          });
+        }
+      }
+      try { v?.destroy(); } catch { /* gone */ }
       view.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, isDark]);
+  }, [path]);
+
+  // The appearance changes in place: building the editor anew dropped
+  // unsaved edits, the undo history, the cursor and the scroll.
+  useEffect(() => {
+    const v = view.current, c = comps.current;
+    if (!v || !c) return;
+    v.dispatch({ effects: c.look.reconfigure(c.lookOf(isDark)) });
+  }, [isDark, loading]);
 
   // Settings change live.
   useEffect(() => {
