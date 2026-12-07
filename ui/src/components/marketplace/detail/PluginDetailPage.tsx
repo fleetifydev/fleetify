@@ -381,8 +381,13 @@ function BuiltInSetup() {
   const [error, setError] = useState<string | null>(() => githubSetupError());
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    // A failure on show waits for Retry instead of starting over.
-    if (githubSetupError()) return;
+    // A failure on show waits for Retry instead of starting over (one that
+    // landed after this mounted is shown too).
+    const stored = githubSetupError();
+    if (stored) {
+      void Promise.resolve().then(() => setError(stored));
+      return;
+    }
     ensureGithubPlugin().then(
       () => {},
       (e: unknown) => setError(e instanceof Error ? e.message : String(e)),

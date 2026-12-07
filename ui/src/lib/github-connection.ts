@@ -77,11 +77,14 @@ async function addOnce(): Promise<void> {
   const store = usePluginStore.getState();
   await store.refreshInstalls();
   const catalog = await listCatalog({ q: "github" });
-  const entry = catalog.find((c) => c.source_is_official && c.manifest.name === "github");
+  // Usually one; two while a source row under the repository's old name
+  // and one under the new name both exist.
+  const official = catalog.filter((c) => c.source_is_official && c.manifest.name === "github");
+  const entry = official[0];
   if (!entry) throw new Error("GitHub isn't in the official plugin catalog yet.");
   const installs = usePluginStore.getState().installs;
-  // The official one, at any version: updates bring the rest.
-  if (installFor(installs, entry)) return;
+  // An official one, at any version: updates bring the rest.
+  if (official.some((c) => installFor(installs, c))) return;
   // Another plugin by that name holds its place: say so instead of skipping.
   if (installs.some((i) => i.plugin_name === "github")) {
     throw new Error(

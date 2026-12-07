@@ -286,7 +286,7 @@ pub fn knows(cfg: &Value) -> bool {
 pub fn is_provider_server(cfg: &Value) -> bool {
     let remote = matches!(
         cfg.get("type").and_then(Value::as_str),
-        Some("http" | "sse" | "ws")
+        Some("http" | "sse" | "ws" | "streamable_http")
     );
     remote
         && (service_of(cfg).is_some()
