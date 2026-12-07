@@ -48,7 +48,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 sha2 = "0.10"
 base64 = "0.22"
-rand = "0.8"
+rand = "0.10"
 tiny_http = "0.12"
 url = "2"
 # Decodes the request paths the embedded UI files are looked up by
@@ -59,7 +59,7 @@ portable-pty = "0.9"
 # `shell_install_provider` resolves the user's Python via PATHEXT-aware
 # lookup before piping a pip install — matches how fleetify-backend
 # locates CLI binaries so install + dispatch agree on the interpreter.
-which = "6"
+which = "8"
 uuid = { version = "1", features = ["v4"] }
 # .git/HEAD watcher for the renderer's branch strip — debouncer-mini
 # wraps `notify` and collapses the double-write that `git checkout`
@@ -93,7 +93,16 @@ tauri-plugin-macos-fps = "0.1"
 # The main window's open animation (setup() in lib.rs), and the desktop
 # picture of the window's screen (shell::wallpaper). Already in the tree
 # through tauri-runtime-wry and tao; this names the AppKit API they use.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSWindow", "NSScreen", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSWindow", "NSScreen", "NSWorkspace", "NSAnimation", "NSButton", "NSControl", "NSView"] }
+# The geometry the main window's animated resize takes (shell::ipc::window),
+# and the main dispatch queue it is queued on. Already in the tree through
+# objc2-app-kit and tao.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "block2", "NSNotification", "NSOperation", "NSString"] }
+# shell::traffic_lights: it watches the window buttons' frames
+# (NSNotificationCenter with a block). Already in the tree through tao.
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
 # The property list in the wallpaper store and in a dynamic desktop picture's
 # metadata (shell::wallpaper). Already in the tree through tauri-utils.
 plist = "1"

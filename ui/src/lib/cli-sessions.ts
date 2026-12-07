@@ -129,6 +129,20 @@ export async function setCliSessionsEnabled(on: boolean): Promise<boolean> {
   return enabledFrom(res);
 }
 
+/** Whether a new user is still to be asked if Fleet should show the sessions
+ *  open in their terminals, and how many are open (`null`: it couldn't be
+ *  read). The answer is the switch: `setCliSessionsEnabled`. */
+export interface CliSessionsFirstRun { ask: boolean; open: number | null }
+
+/** Rejects when the backend can't say. */
+export async function fetchCliSessionsFirstRun(): Promise<CliSessionsFirstRun> {
+  const res = await apiFetch("/api/cli-sessions/first-run");
+  if (!res.ok) throw new Error(`Terminal sessions question: HTTP ${res.status}`);
+  const { ask, open } = (await res.json()) as { ask?: unknown; open?: unknown };
+  if (typeof ask !== "boolean") throw new Error("Terminal sessions question: unexpected answer");
+  return { ask, open: typeof open === "number" ? open : null };
+}
+
 /** Tell the backend that the user opened this row in the chat view. Only the
  *  first time is recorded there, so repeating it is harmless. An opened row
  *  no longer counts as untouched, and the 24 h clean-up leaves it alone. */

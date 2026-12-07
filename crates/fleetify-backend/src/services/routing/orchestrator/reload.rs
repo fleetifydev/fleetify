@@ -5,6 +5,20 @@ use std::sync::Arc;
 use super::RoutingOrchestrator;
 use crate::services::routing::traits::{DecisionRouter, ProxyGateway};
 
+/// The router ids a `RoutingSetup` builds from a connected router's key. A
+/// reload replaces only these: a router the build registered itself has no
+/// key in the setup, so the reload keeps it rather than drop it for good.
+const FROM_SETUP: &[&str] = &[
+    "notdiamond",
+    "openrouter",
+    "requesty",
+    "vercel",
+    "portkey",
+    "cloudflare",
+    "weave",
+    "litellm",
+];
+
 impl RoutingOrchestrator {
     /// Live reload — wipes external registry entries and re-hydrates from
     /// a freshly-built `RoutingSetup`. Triggered by the Tauri IPC layer
@@ -13,7 +27,9 @@ impl RoutingOrchestrator {
     ///
     /// Built-in (decision) and None-Direct (proxy) survive the wipe — the
     /// registries refuse to unregister them, and `reset_to_setup` knows
-    /// not to try.
+    /// not to try. So does a router the build registered itself (any id
+    /// outside `FROM_SETUP`): the setup can't rebuild it, and selecting it
+    /// must still hold after the reload.
     pub fn reload_from_setup(&self, setup: crate::services::routing::setup::RoutingSetup) {
         use crate::services::routing::decision::notdiamond::NotDiamondRouter;
         use crate::services::routing::decision::probe::ProbeRouter;
@@ -97,7 +113,7 @@ impl RoutingOrchestrator {
             let ids_to_drop: Vec<String> = dr
                 .list()
                 .into_iter()
-                .filter_map(|(id, _name)| if id != "builtin" { Some(id) } else { None })
+                .filter_map(|(id, _name)| FROM_SETUP.contains(&id.as_str()).then_some(id))
                 .collect();
             for id in ids_to_drop {
                 dr.unregister(&id);
@@ -121,7 +137,7 @@ impl RoutingOrchestrator {
             let ids_to_drop: Vec<String> = pr
                 .list()
                 .into_iter()
-                .filter_map(|(id, _name)| if id != "none-proxy" { Some(id) } else { None })
+                .filter_map(|(id, _name)| FROM_SETUP.contains(&id.as_str()).then_some(id))
                 .collect();
             for id in ids_to_drop {
                 pr.unregister(&id);

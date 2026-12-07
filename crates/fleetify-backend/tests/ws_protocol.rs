@@ -32,7 +32,7 @@ fn now() -> i64 {
 #[tokio::test]
 async fn ws_sessions_subscribe_and_ping() {
     // RSA + mock JWKS.
-    let mut rng = rand::thread_rng();
+    let mut rng = rsa::rand_core::OsRng;
     let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
     let pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
     let pub_key = RsaPublicKey::from(&priv_key);

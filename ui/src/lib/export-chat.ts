@@ -26,7 +26,7 @@ function downloadBlob(filename: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function messagesToMarkdown(title: string, msgs: ChatMessage[]): string {
+export function messagesToMarkdown(title: string, msgs: ChatMessage[]): string {
   const out: string[] = [`# ${title}`, "", `_Exported ${new Date().toISOString()}_`, ""];
   for (const m of msgs) {
     const stamp = m.timestamp ? new Date(m.timestamp).toISOString() : "";

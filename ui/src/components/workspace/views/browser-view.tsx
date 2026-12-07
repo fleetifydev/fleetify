@@ -8,21 +8,26 @@
 
 import { useState, useEffect, useRef, useCallback, useContext } from "react";
 import {
-  ArrowLeft, ArrowRight, ChevronDown, Copy, ExternalLink, Globe, List, MoreHorizontal,
-  Maximize2, Minimize2, RefreshCw, Search, SquareMousePointer, Star,
-  Terminal as TerminalIcon, Trash2, X,
+  ArrowLeft, ArrowRight, Globe, Search, Star, ChevronDown, ChevronLeft, ChevronRight, Check, X, ExternalLink,
+  MoreHorizontal, History, MousePointer2, Server, Pencil, Square, Type, Undo2, RotateCw,
 } from "lucide-react";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
-import { SANS } from "@/components/workspace/typography";
+import { PaneEmpty, PaneSearch } from "@/components/workspace/panes/pane-kit";
 import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import {
   SELECT_MODES, copyTextSafe, parsePickPayload, parseSelectMode, pickToRefDetail,
-  selectModeLabel, selectModeMenuLabel, type SelectMode,
+  selectModeMenuLabel, type SelectMode,
 } from "@/lib/element-ref";
 import { withApiTokenQuery } from "@/lib/api-token";
 import { browserUrlAllowed } from "@/lib/browser-url";
 import { useAppStore } from "@/stores/app-store";
+import { openExternalUrl } from "@/lib/links";
+import { useBrowserPage } from "@/lib/browser-page";
+import { useDevServers } from "@/lib/dev-servers";
+import { OPEN_BROWSER_EVENT, takePendingBrowserUrl } from "@/lib/browser-open";
+import { setManualUrl } from "@/stores/dev-server-store";
+import { AnnotateLayer, exportMarked, type Mark, type MarkTool } from "./browser-annotate";
 
 /* ── Browser pane ──
    Address bar + a slot that hosts a REAL native child webview overlaid
@@ -57,6 +62,14 @@ function resolveTarget(raw: string): string {
   }
   return "https://www.google.com/search?q=" + encodeURIComponent(t);
 }
+type ViewportId = "responsive" | "desktop" | "tablet" | "mobile";
+const VIEWPORTS: { id: ViewportId; label: string; size?: string; width?: number }[] = [
+  { id: "responsive", label: "Responsive" },
+  { id: "desktop", label: "Desktop", size: "1280", width: 1280 },
+  { id: "tablet", label: "Tablet", size: "820", width: 820 },
+  { id: "mobile", label: "Mobile", size: "390", width: 390 },
+];
+
 function hostOf(url: string): string { try { return new URL(url).host; } catch { return url; } }
 
 function BrowserView() {
@@ -85,6 +98,18 @@ function BrowserView() {
   const inPane = useIsInPane();
   const paneSessionId = usePaneSessionId();
   const pickSessionRef = useRef<string | null>(null);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const servers = useDevServers(inPane ? paneSessionId : activeSessionId);
+  const addServer = () => {
+    const raw = serverDraft.trim();
+    if (!raw) return;
+    const url = resolveTarget(raw);
+    const sess = useAppStore.getState().sessions.find((x) => x.id === (inPane ? paneSessionId : activeSessionId));
+    const cwd = sess ? sess.worktree_path || sess.project_path : null;
+    if (cwd) setManualUrl(cwd, url);
+    setAddingServer(false); setServersOpen(false);
+    go(url);
+  };
   useEffect(() => { pickSessionRef.current = inPane ? paneSessionId : null; }, [inPane, paneSessionId]);
   const fullscreen = useAppStore((s) => s.rightPanelFullscreen);
   const setRightPanelFullscreen = useAppStore((s) => s.setRightPanelFullscreen);
@@ -94,6 +119,20 @@ function BrowserView() {
   const [histOpen, setHistOpen] = useState(false);
   const [histQuery, setHistQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  // marking up: the page frozen into a picture, with pen / rectangle / text drawn on it (browser-annotate.tsx)
+  const [markFrame, setMarkFrame] = useState<string | null>(null);
+  const [markTool, setMarkTool] = useState<MarkTool>("pen");
+  const [marks, setMarks] = useState<Mark[]>([]);
+  const [notice, setNotice] = useState<{ text: string; path?: string } | null>(null);
+  useEffect(() => { if (!notice) return; const t = window.setTimeout(() => setNotice(null), 5000); return () => window.clearTimeout(t); }, [notice]);
+  const [menuPage, setMenuPage] = useState<"main" | "viewport" | "settings">("main");
+  const [serversOpen, setServersOpen] = useState(false);
+  const [addingServer, setAddingServer] = useState(false);
+  const [serverDraft, setServerDraft] = useState("");
+  const [viewport, setViewportState] = useState<ViewportId>(() => {
+    try { return (localStorage.getItem("fleet:browser-viewport") as ViewportId) || "responsive"; } catch { return "responsive"; }
+  });
+  const setViewport = (v: ViewportId) => { setViewportState(v); try { localStorage.setItem("fleet:browser-viewport", v); } catch { /* ignore */ } };
   const [typing, setTyping] = useState(false);
   const [bookmarks, setBookmarks] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem("fleet:browser-bookmarks") || "[]") as string[]; } catch { return []; }
@@ -186,6 +225,14 @@ function BrowserView() {
     openOrNavigate(target);
   }, [openOrNavigate]);
 
+  // an address another pane asked to open here (the Tasks pane's dev servers)
+  useEffect(() => {
+    const take = () => { const u = takePendingBrowserUrl(); if (u) go(u); };
+    take();
+    window.addEventListener(OPEN_BROWSER_EVENT, take);
+    return () => window.removeEventListener(OPEN_BROWSER_EVENT, take);
+  }, [go]);
+
   // Track layout while open; tear the native webview down on unmount.
   useEffect(() => {
     let raf = 0;
@@ -197,6 +244,8 @@ function BrowserView() {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", onResize);
       activeRef.current = false;
+      useBrowserPage.getState().setTitle("");
+      useBrowserPage.getState().setIcon("");
       void tauriInvoke("browser_embed_close");
     };
   }, [syncBounds]);
@@ -210,6 +259,8 @@ function BrowserView() {
       if (typeof e.payload !== "string") return;
       const u = e.payload;
       setEditUrl(u);
+      useBrowserPage.getState().setTitle(hostOf(u).replace(/^www\./, ""));
+      useBrowserPage.getState().setIcon("");
       setHistory((h) => {
         const prev = h.find((en) => en.url === u);
         const rest = h.filter((en) => en.url !== u);
@@ -275,8 +326,11 @@ function BrowserView() {
       if (typeof e.payload !== "string") return;
       try {
         const m = JSON.parse(decodeURIComponent(e.payload)) as { title?: string; url?: string };
-        if (!m.url || !m.title) return;
+        if (!m.url) return;
+        if (!m.title) { useBrowserPage.getState().setIcon(typeof (m as { icon?: unknown }).icon === "string" ? (m as { icon: string }).icon : ""); return; }
         setHistory((h) => h.map((en) => (en.url === m.url ? { ...en, title: m.title as string } : en)));
+        useBrowserPage.getState().setTitle(m.title);
+        useBrowserPage.getState().setIcon(typeof (m as { icon?: unknown }).icon === "string" ? (m as { icon: string }).icon : "");
       } catch { /* ignore */ }
     }).then((f) => { un = f; });
     return () => { un?.(); };
@@ -303,22 +357,47 @@ function BrowserView() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const compact = barW < 440;   // drop the "Select" label + devtools
-  const ultra = barW < 330;     // also drop history + bookmark star
+  const ultra = barW < 360;     // a narrow panel drops history and the bookmark star from the address field
 
   // Suggestions show while the user is actively typing a query/URL.
   const showSuggest = urlFocused && typing && editUrl.trim().length > 0;
 
   // Keep the webview-hide flag in sync with any open overlay (popover or
   // suggestions) — the native webview renders above the DOM.
-  useEffect(() => { popoverOpenRef.current = histOpen || menuOpen || modeOpen || showSuggest; }, [histOpen, menuOpen, modeOpen, showSuggest]);
+  // The native webview paints above the page's DOM, so a menu over it needs it tucked away. So the page
+  // doesn't vanish while one is open, a picture of it takes its place first: the menu opens over a frozen
+  // frame of the page, and the live page comes back when the menu closes.
+  const wantOverlay = histOpen || menuOpen || modeOpen || serversOpen || showSuggest || !!markFrame;
+  const [freeze, setFreeze] = useState<string | null>(null);
+  const [freezeReady, setFreezeReady] = useState(false);
+  useEffect(() => {
+    if (!wantOverlay) {
+      popoverOpenRef.current = false;
+      setFreezeReady(false);
+      // keep the picture a moment, until the live page is back over it
+      const t = window.setTimeout(() => setFreeze(null), 160);
+      return () => window.clearTimeout(t);
+    }
+    if (!activeRef.current) { popoverOpenRef.current = true; return; }
+    if (freezeReady) { popoverOpenRef.current = true; return; }
+    let off = false;
+    void tauriInvoke("browser_embed_snapshot", { save: false })
+      .then((res) => {
+        if (off) return;
+        const r = res as { ok?: boolean; png?: string } | undefined;
+        if (r?.ok && r.png) setFreeze(`data:image/png;base64,${r.png}`);
+      })
+      .catch(() => { /* the menu opens over an empty slot instead */ })
+      .finally(() => { if (!off) { setFreezeReady(true); popoverOpenRef.current = true; } });
+    return () => { off = true; };
+  }, [wantOverlay, freezeReady]);
 
   // Close the popovers on an outside click / Escape. The Escape listener is
   // on `document`, which runs before every `window` listener, and claims the
   // key: closing a popover must not also stop the chat's stream.
   useEffect(() => {
-    if (!histOpen && !menuOpen && !modeOpen) return;
-    const close = () => { setHistOpen(false); setMenuOpen(false); setModeOpen(false); };
+    if (!histOpen && !menuOpen && !modeOpen && !serversOpen) return;
+    const close = () => { setHistOpen(false); setMenuOpen(false); setModeOpen(false); setServersOpen(false); setAddingServer(false); };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       claimEscape(e);
@@ -327,7 +406,7 @@ function BrowserView() {
     window.addEventListener("mousedown", close);
     document.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("mousedown", close); document.removeEventListener("keydown", onKey); };
-  }, [histOpen, menuOpen, modeOpen]);
+  }, [histOpen, menuOpen, modeOpen, serversOpen]);
 
   // Escape leaves full screen. Registered only while full screen is on. Like
   // the popovers above, it claims the key from `document`.
@@ -344,15 +423,43 @@ function BrowserView() {
   // back — the button that exits it lives in this toolbar.
   useEffect(() => () => { useAppStore.getState().setRightPanelFullscreen(false); }, []);
 
+  // Leave marking up: the live page back, the marks dropped.
+  const endMark = useCallback(() => { setMarkFrame(null); setMarks([]); setSelecting(false); }, []);
   // Toggle the in-page element picker (content script highlights + posts back).
   const toggleSelect = useCallback(() => {
+    if (markFrame) { endMark(); return; }
     if (!activeRef.current) return;
     setSelecting((prev) => {
       const next = !prev;
       void tauriInvoke("browser_embed_set_select", { on: next, mode: selectMode });
       return next;
     });
-  }, [selectMode]);
+  }, [selectMode, markFrame, endMark]);
+
+  // Start marking up with `tool`: freeze the page (the picker off meanwhile), or just switch tools.
+  const startMark = useCallback((tool: MarkTool) => {
+    setMarkTool(tool);
+    if (markFrame || !activeRef.current) return;
+    if (selectingRef.current) void tauriInvoke("browser_embed_set_select", { on: false, mode: selectModeRef.current });
+    void tauriInvoke("browser_embed_snapshot", { save: false }).then((res) => {
+      const r = res as { ok?: boolean; png?: string; error?: string } | undefined;
+      if (r?.ok && r.png) { setMarks([]); setMarkFrame(`data:image/png;base64,${r.png}`); setSelecting(true); }
+      else setNotice({ text: r?.error ? `Couldn't capture the page: ${r.error}` : "Couldn't capture the page" });
+    }).catch((e) => setNotice({ text: `Couldn't capture the page: ${String(e)}` }));
+  }, [markFrame]);
+  const markToChat = useCallback(async () => {
+    if (!markFrame) return;
+    const dataUrl = await exportMarked(markFrame, marks);
+    window.dispatchEvent(new CustomEvent("fleet:add-image", { detail: { dataUrl, name: `${hostOf(editUrl).replace(/^www\./, "") || "page"}.png`, sessionId: pickSessionRef.current } }));
+    endMark();
+  }, [markFrame, marks, editUrl, endMark]);
+  const savePng = useCallback(async (dataUrl?: string) => {
+    const res = dataUrl
+      ? await tauriInvoke("browser_save_png", { png: dataUrl.split(",")[1] ?? "" })
+      : await tauriInvoke("browser_embed_snapshot", { save: true });
+    const r = res as { ok?: boolean; path?: string; error?: string } | undefined;
+    setNotice(r?.ok && r.path ? { text: "Screenshot saved to Downloads", path: r.path } : { text: `Couldn't save the screenshot${r?.error ? `: ${r.error}` : ""}` });
+  }, []);
 
   // Pick a sticky mode from the ▾ popover; live-switch when already armed.
   const applyMode = useCallback((m: SelectMode) => {
@@ -419,85 +526,84 @@ function BrowserView() {
   }, []);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      {/* Toolbar — flat, panel-coloured, borderless two-tone URL (Cursor-style).
-          The whole bar is a drag handle; the URL field opts out so text
-          selection still works. */}
-      <div
-        ref={barRef}
-        data-pane-handle="true"
-        style={{
-          height: 40, flexShrink: 0, display: "flex", alignItems: "center",
-          padding: "0 6px", gap: 1, cursor: "grab", position: "relative",
-          background: "var(--sidebar)", borderBottom: "1px solid var(--sidebar-border)",
-        }}
-      >
-        {/* History / reading-list popover toggle */}
-        {!ultra && <BrowserNavBtn title="History & bookmarks" active={histOpen} onClick={() => { setHistOpen((v) => !v); setMenuOpen(false); }}><List size={14} /></BrowserNavBtn>}
-        <BrowserNavBtn title="Back" disabled={!active} onClick={() => void tauriInvoke("browser_embed_nav", { action: "back" })}><ArrowLeft size={14} /></BrowserNavBtn>
-        <BrowserNavBtn title="Forward" disabled={!active} onClick={() => void tauriInvoke("browser_embed_nav", { action: "forward" })}><ArrowRight size={14} /></BrowserNavBtn>
-        <BrowserNavBtn title="Reload" onClick={() => { if (activeRef.current) void tauriInvoke("browser_embed_nav", { action: "reload" }); else go(editUrl); }}><RefreshCw size={13} /></BrowserNavBtn>
-        {!ultra && (
-          <BrowserNavBtn title={isBookmarked ? "Remove bookmark" : "Bookmark"} disabled={!editUrl} active={isBookmarked} onClick={toggleBookmark}>
-            <Star size={13} fill={isBookmarked ? "currentColor" : "none"} />
-          </BrowserNavBtn>
-        )}
+    <div className="pk-tw-browser">
+      {/* Toolbar, as Claude's: back, forward, reload, the address in the middle (open outside at its end),
+          then Select, the dev servers and the menu. The whole bar is the pane's drag handle; its controls
+          stop mousedown so a click never starts a drag. */}
+      <div ref={barRef} data-pane-handle="true" className="pk-tw-bbar bw-bar">
+        <BrowserNavBtn title="Back" disabled={!active} onClick={() => void tauriInvoke("browser_embed_nav", { action: "back" })}><ArrowLeft size={15} strokeWidth={1.75} /></BrowserNavBtn>
+        <BrowserNavBtn title="Forward" disabled={!active} onClick={() => void tauriInvoke("browser_embed_nav", { action: "forward" })}><ArrowRight size={15} strokeWidth={1.75} /></BrowserNavBtn>
+        <BrowserNavBtn title="Reload" onClick={() => { if (activeRef.current) void tauriInvoke("browser_embed_nav", { action: "reload" }); else go(editUrl); }}><RotateCw size={14} strokeWidth={1.9} /></BrowserNavBtn>
 
-        {/* URL — borderless, same colour as the bar; two-tone (host bright,
-            scheme/path dim) until focused. Placeholder is a clear grey so the
-            field reads as an address bar without any box. */}
-        <div style={{ flex: 1, minWidth: 0, position: "relative", height: 28, display: "flex", alignItems: "center", margin: "0 4px" }}>
-          {!urlFocused && !!editUrl && (
-            <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", padding: "0 8px", fontFamily: "var(--font-mono)", fontSize: 12.5, pointerEvents: "none", overflow: "hidden", whiteSpace: "nowrap" }}>
-              <UrlText url={editUrl} />
-            </div>
+        <div className={`bw-addr${urlFocused ? " is-focused" : ""}`}>
+          {!ultra && (
+            <button type="button" className={`bw-addr__btn is-quiet${histOpen ? " is-on" : ""}`} title="History & bookmarks"
+              onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+              onClick={() => { setHistOpen((v) => !v); setMenuOpen(false); setServersOpen(false); }}>
+              <History size={14} />
+            </button>
           )}
-          <input
-            className="browser-url-input"
-            value={editUrl}
-            onChange={(e) => { setEditUrl(e.target.value); setTyping(true); }}
-            onMouseDown={(e) => e.stopPropagation()}
-            onFocus={(e) => { setUrlFocused(true); setTyping(false); e.target.select(); }}
-            onBlur={() => { setUrlFocused(false); setTyping(false); }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") { e.preventDefault(); (e.target as HTMLInputElement).blur(); go(editUrl); }
-              else if (e.key === "Escape") { setTyping(false); (e.target as HTMLInputElement).blur(); }
-            }}
-            placeholder="Search or enter URL"
-            spellCheck={false}
-            style={{
-              width: "100%", height: 28, padding: "0 8px",
-              background: "transparent", border: "none", outline: "none",
-              color: urlFocused ? "#e6e6e6" : "transparent", caretColor: "#e6e6e6",
-              fontFamily: "var(--font-mono)", fontSize: 12.5,
-            }}
-          />
+          <div className="bw-addr__field">
+            {!urlFocused && !!editUrl && <div className="bw-addr__text"><UrlText url={editUrl} /></div>}
+            <input
+              className={`browser-url-input bw-addr__input${urlFocused || !editUrl ? " is-focused" : ""}`}
+              value={editUrl}
+              onChange={(e) => { setEditUrl(e.target.value); setTyping(true); }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onFocus={(e) => { setUrlFocused(true); setTyping(false); e.target.select(); }}
+              onBlur={() => { setUrlFocused(false); setTyping(false); }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); (e.target as HTMLInputElement).blur(); go(editUrl); }
+                else if (e.key === "Escape") { setTyping(false); (e.target as HTMLInputElement).blur(); }
+              }}
+              placeholder="Search or enter URL"
+              spellCheck={false}
+            />
+          </div>
+          {!ultra && !!editUrl && (
+            <button type="button" className={`bw-addr__btn is-quiet${isBookmarked ? " is-on" : ""}`} title={isBookmarked ? "Remove bookmark" : "Bookmark"}
+              onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onClick={toggleBookmark}>
+              <Star size={13} fill={isBookmarked ? "currentColor" : "none"} />
+            </button>
+          )}
+          <button type="button" className="bw-addr__btn" title="Open in your browser" disabled={!editUrl}
+            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            onClick={() => { if (editUrl) openExternalUrl(editUrl); }}>
+            <ExternalLink size={14} strokeWidth={1.75} />
+          </button>
+
+          {showSuggest && (() => {
+            const q = editUrl.trim();
+            const isUrl = looksLikeUrl(q);
+            const ql = q.toLowerCase();
+            const matches = history
+              .filter((e) => e.url.toLowerCase().includes(ql) || e.title.toLowerCase().includes(ql))
+              .slice(-6).reverse();
+            return (
+              <BrowserPopover suggest>
+                <BrowserPopItem onClick={() => go(q)}>
+                  {isUrl ? <Globe size={14} /> : <Search size={14} />}
+                  <span className="ctx-row__label">
+                    {isUrl ? <>Go to <span className="pk-tw-q">{q}</span></> : <>Search Google for <span className="pk-tw-q">{q}</span></>}
+                  </span>
+                </BrowserPopItem>
+                {matches.map((e, i) => (
+                  <BrowserPopItem key={`sg-${i}-${e.url}`} onClick={() => go(e.url)}>
+                    <Globe size={14} />
+                    <span className="ctx-row__label">{e.title || hostOf(e.url)}</span>
+                    <span className="ctx-row__note pk-tw-host">{hostOf(e.url)}</span>
+                  </BrowserPopItem>
+                ))}
+              </BrowserPopover>
+            );
+          })()}
         </div>
 
-        {/* Fullscreen — hands the whole window to the panel. A page is worth
-            more room than a side panel gives it, and the picker in particular
-            is much easier to aim at full width. */}
-        <button
-          title={fullscreen ? "Exit full screen (Esc)" : "Full screen"}
-          onClick={() => setRightPanelFullscreen(!fullscreen)}
-          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
-          style={{
-            height: 26, width: 26, borderRadius: 7, flexShrink: 0, marginRight: 2,
-            display: "inline-flex", alignItems: "center", justifyContent: "center",
-            background: fullscreen ? "rgba(76,141,255,0.18)" : "transparent",
-            border: "none", outline: "none",
-            color: fullscreen ? "#4c8dff" : "#9a9a9a", cursor: "pointer",
-          }}
-          onMouseEnter={(e) => { if (!fullscreen) e.currentTarget.style.background = "rgba(255,255,255,0.07)"; }}
-          onMouseLeave={(e) => { if (!fullscreen) e.currentTarget.style.background = "transparent"; }}
-        >
-          {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-        </button>
-
-        {/* Element-select — right-side split pill (Cursor's "Design"). Body
-            toggles picking with the sticky mode; the ▾ picks Ask vs Copy(…). */}
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 1, flexShrink: 0, marginRight: 2 }}>
+        {/* Select: an element of the page into the chat; the chevron picks what a click does */}
+        <span className={`bw-sel${selecting ? " is-on" : ""}`}>
           <button
+            type="button"
+            className="pk-btn bw-sel__main"
             title={selecting
               ? "Cancel select"
               : selectMode === "ask"
@@ -506,205 +612,261 @@ function BrowserView() {
             disabled={!active}
             onClick={toggleSelect}
             onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
-            style={{
-              height: 26, padding: "0 7px 0 9px", borderRadius: "7px 0 0 7px",
-              display: "inline-flex", alignItems: "center", gap: 5,
-              background: selecting ? "rgba(76,141,255,0.18)" : "transparent",
-              border: "none", outline: "none",
-              color: !active ? "#4a4a4a" : selecting ? "#4c8dff" : "#9a9a9a",
-              cursor: active ? "pointer" : "default",
-              fontFamily: SANS, fontSize: 12.5, fontWeight: 500,
-            }}
-            onMouseEnter={(e) => { if (active && !selecting) e.currentTarget.style.background = "rgba(255,255,255,0.07)"; }}
-            onMouseLeave={(e) => { if (!selecting) e.currentTarget.style.background = "transparent"; }}
           >
-            <SquareMousePointer size={13} />
-            {!compact && <span>{selectModeLabel(selectMode, selecting)}</span>}
-            {selecting && <X size={12} style={{ opacity: 0.8 }} />}
+            <MousePointer2 size={15} strokeWidth={1.75} />
           </button>
           <button
+            type="button"
+            className={`bw-sel__more${modeOpen ? " is-open" : ""}`}
             title="Select mode"
             disabled={!active}
-            onClick={() => { setModeOpen((v) => !v); setHistOpen(false); setMenuOpen(false); }}
+            onClick={() => { setModeOpen((v) => !v); setHistOpen(false); setMenuOpen(false); setServersOpen(false); }}
             onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
-            style={{
-              height: 26, width: 15, borderRadius: "0 7px 7px 0",
-              display: "inline-flex", alignItems: "center", justifyContent: "center",
-              background: selecting ? "rgba(76,141,255,0.18)" : modeOpen ? "rgba(255,255,255,0.07)" : "transparent",
-              border: "none", outline: "none",
-              color: !active ? "#4a4a4a" : selecting || modeOpen ? "#4c8dff" : "#9a9a9a",
-              cursor: active ? "pointer" : "default",
-            }}
-            onMouseEnter={(e) => { if (active && !selecting && !modeOpen) e.currentTarget.style.background = "rgba(255,255,255,0.07)"; }}
-            onMouseLeave={(e) => { if (!selecting && !modeOpen) e.currentTarget.style.background = "transparent"; }}
           >
             <ChevronDown size={11} />
           </button>
-        </div>
-        {!compact && <BrowserNavBtn title="Developer tools" disabled={!active} onClick={() => void tauriInvoke("browser_embed_devtools")}><TerminalIcon size={13} /></BrowserNavBtn>}
-        <BrowserNavBtn title="More" active={menuOpen} onClick={() => { setMenuOpen((v) => !v); setHistOpen(false); }}><MoreHorizontal size={14} /></BrowserNavBtn>
+        </span>
+        <BrowserNavBtn title="Servers" active={serversOpen} onClick={() => { setServersOpen((v) => !v); setMenuOpen(false); setHistOpen(false); setModeOpen(false); }}>
+          <Server size={15} strokeWidth={1.75} />
+        </BrowserNavBtn>
+        <BrowserNavBtn title="More" active={menuOpen} onClick={() => { setMenuOpen((v) => !v); setMenuPage("main"); setHistOpen(false); setServersOpen(false); }}><MoreHorizontal size={15} strokeWidth={1.9} /></BrowserNavBtn>
 
-        {/* Address suggestions while typing (Search Google for… / history matches) */}
-        {showSuggest && (() => {
-          const q = editUrl.trim();
-          const isUrl = looksLikeUrl(q);
-          const ql = q.toLowerCase();
-          const matches = history
-            .filter((e) => e.url.toLowerCase().includes(ql) || e.title.toLowerCase().includes(ql))
-            .slice(-6).reverse();
-          return (
-            <BrowserPopover left={150} right={150}>
-              <BrowserPopItem onClick={() => go(q)}>
-                {isUrl ? <Globe size={15} style={{ color: "#9a9a9a", flexShrink: 0 }} /> : <Search size={15} style={{ color: "#9a9a9a", flexShrink: 0 }} />}
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {isUrl ? <>Go to <span style={{ color: "#4c8dff" }}>{q}</span></> : <>Search Google for <span style={{ color: "#4c8dff" }}>{q}</span></>}
-                </span>
-              </BrowserPopItem>
-              {matches.map((e, i) => (
-                <BrowserPopItem key={`sg-${i}-${e.url}`} onClick={() => go(e.url)}>
-                  <Globe size={15} style={{ color: "#9a9a9a", flexShrink: 0 }} />
-                  <span style={POP_URL}>{e.title || hostOf(e.url)}</span>
-                  <span style={{ ...POP_URL, color: "#5f5f5f", marginLeft: "auto", paddingLeft: 10 }}>{hostOf(e.url)}</span>
-                </BrowserPopItem>
-              ))}
-            </BrowserPopover>
-          );
-        })()}
-
-        {/* History + bookmarks popover (favicon · title · search · time-grouped) */}
+        {/* History + bookmarks */}
         {histOpen && (() => {
           const q = histQuery.trim().toLowerCase();
           const all = [...history].reverse().filter((e) => !q || e.title.toLowerCase().includes(q) || e.url.toLowerCase().includes(q));
           const now = Date.now();
           const recent = all.filter((e) => now - e.ts < 7 * 864e5);
           const older = all.filter((e) => now - e.ts >= 7 * 864e5);
+          const marks = bookmarks.filter((u) => !q || u.toLowerCase().includes(q));
           const row = (e: HistEntry, i: number) => (
             <BrowserPopItem key={`h-${i}-${e.url}`} onClick={() => { setHistOpen(false); go(e.url); }}>
-              <Globe size={16} style={{ color: "#9a9a9a", flexShrink: 0 }} />
-              <span style={POP_URL}>{e.title || hostOf(e.url)}</span>
+              <Globe size={14} />
+              <span className="ctx-row__label">{e.title || hostOf(e.url)}</span>
             </BrowserPopItem>
           );
           return (
-            <BrowserPopover left={6}>
-              <input
-                value={histQuery}
-                onChange={(ev) => setHistQuery(ev.target.value)}
-                onMouseDown={(ev) => ev.stopPropagation()}
-                placeholder="Search"
-                spellCheck={false}
-                style={{ width: "100%", height: 28, margin: "2px 0 6px", padding: "0 10px", background: "rgba(255,255,255,0.05)", border: "1px solid var(--sidebar-border)", borderRadius: 6, color: "#e6e6e6", outline: "none", fontFamily: SANS, fontSize: 12.5, boxSizing: "border-box" }}
-              />
-              {bookmarks.filter((u) => !q || u.toLowerCase().includes(q)).length > 0 && <div style={POP_HEADER}>Bookmarks</div>}
-              {bookmarks.filter((u) => !q || u.toLowerCase().includes(q)).map((u, i) => (
+            <BrowserPopover left={90} wide>
+              <div className="pk-tw-pop__search">
+                <PaneSearch value={histQuery} onChange={setHistQuery} placeholder="Search" />
+              </div>
+              {marks.length > 0 && <div className="pk-tw-cap">Bookmarks</div>}
+              {marks.map((u, i) => (
                 <BrowserPopItem key={`bm-${i}-${u}`} onClick={() => { setHistOpen(false); go(u); }}>
-                  <Star size={13} fill="currentColor" style={{ color: "#e0b341", flexShrink: 0 }} />
-                  <span style={POP_URL}>{u}</span>
+                  <Star size={13} fill="currentColor" />
+                  <span className="ctx-row__label">{u}</span>
                 </BrowserPopItem>
               ))}
-              {recent.length > 0 && <div style={POP_HEADER}>Last 7 days</div>}
+              {recent.length > 0 && <div className="pk-tw-cap">Last 7 days</div>}
               {recent.map(row)}
-              {older.length > 0 && <div style={POP_HEADER}>Older</div>}
+              {older.length > 0 && <div className="pk-tw-cap">Older</div>}
               {older.map(row)}
-              {all.length === 0 && <div style={{ padding: "8px 10px", color: "#6a6a6a", fontFamily: SANS, fontSize: 12 }}>No history yet</div>}
+              {all.length === 0 && <div className="ctx-note">No history yet</div>}
             </BrowserPopover>
           );
         })()}
 
-        {/* Overflow menu */}
-        {menuOpen && (
-          <BrowserPopover right={6}>
-            <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); if (activeRef.current) void tauriInvoke("browser_embed_nav", { action: "reload" }); }}>
-              <RefreshCw size={13} style={{ flexShrink: 0 }} /><span>Hard Reload</span>
-            </BrowserPopItem>
-            <BrowserPopItem disabled={!editUrl} onClick={() => { setMenuOpen(false); if (editUrl) void navigator.clipboard?.writeText(editUrl); }}>
-              <Copy size={13} style={{ flexShrink: 0 }} /><span>Copy Current URL</span>
-            </BrowserPopItem>
-            <BrowserPopItem disabled={!editUrl} onClick={() => { setMenuOpen(false); if (editUrl) void tauriInvoke("shell_open_external", { url: editUrl }); }}>
-              <ExternalLink size={13} style={{ flexShrink: 0 }} /><span>Open in System Browser</span>
-            </BrowserPopItem>
-            <div style={{ height: 1, background: "var(--sidebar-border)", margin: "4px 0" }} />
-            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", color: "#c8c8c8", fontFamily: SANS, fontSize: 12.5 }} onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}>
-              <span style={{ flex: 1 }}>Show Bookmark Bar</span>
-              <button
-                onClick={() => setShowBookmarkBar((v) => { const nv = !v; try { localStorage.setItem("fleet:browser-bookmark-bar", nv ? "1" : "0"); } catch { /* ignore */ } return nv; })}
-                style={{ width: 34, height: 18, borderRadius: 10, border: "none", cursor: "pointer", background: showBookmarkBar ? "#4c8dff" : "rgba(255,255,255,0.18)", position: "relative", transition: "background .12s", flexShrink: 0 }}
-              >
-                <span style={{ position: "absolute", top: 2, left: showBookmarkBar ? 18 : 2, width: 14, height: 14, borderRadius: "50%", background: "#fff", transition: "left .12s" }} />
-              </button>
-            </div>
-            <div style={{ height: 1, background: "var(--sidebar-border)", margin: "4px 0" }} />
-            <BrowserPopItem onClick={() => { setMenuOpen(false); setHistory([]); }}>
-              <Trash2 size={13} style={{ flexShrink: 0 }} /><span>Clear Browsing History</span>
-            </BrowserPopItem>
-            <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); void tauriInvoke("browser_embed_clear_data"); }}>
-              <Trash2 size={13} style={{ flexShrink: 0 }} /><span>Clear Cookies</span>
-            </BrowserPopItem>
-            <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); void tauriInvoke("browser_embed_clear_data"); }}>
-              <Trash2 size={13} style={{ flexShrink: 0 }} /><span>Clear Cache</span>
-            </BrowserPopItem>
-            <div style={{ height: 1, background: "var(--sidebar-border)", margin: "4px 0" }} />
-            <BrowserPopItem onClick={() => { setMenuOpen(false); requestClose?.("browser"); }}>
-              <X size={13} style={{ flexShrink: 0 }} /><span>Close Browser</span>
-            </BrowserPopItem>
+        {/* Servers: the dev servers the terminal and the agent started; a click opens one here */}
+        {serversOpen && (
+          <BrowserPopover right={40}>
+            <div className="pk-tw-cap">Servers</div>
+            {servers.length === 0 && <div className="ctx-note">No dev server found yet. Start one in the terminal, or add its address.</div>}
+            {servers.map((s) => (
+              <BrowserPopItem key={s.url} onClick={() => { setServersOpen(false); go(s.url); }}>
+                <span className={`bw-dot${editUrl.replace(/\/$/, "") === s.url.replace(/\/$/, "") ? " is-on" : ""}`} />
+                <span className="ctx-row__label">{s.label}</span>
+                <span className="ctx-row__note pk-tw-host">{hostOf(s.url)}</span>
+              </BrowserPopItem>
+            ))}
+            <div className="ctx-sep" />
+            {addingServer ? (
+              <div className="pk-tw-pop__search" onMouseDown={(e) => e.stopPropagation()}>
+                <label className="pk-search">
+                  <Server size={13} />
+                  <input autoFocus value={serverDraft} placeholder="localhost:3000" spellCheck={false}
+                    onChange={(e) => setServerDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") { e.preventDefault(); addServer(); }
+                      else if (e.key === "Escape") { claimEscape(e.nativeEvent); setAddingServer(false); }
+                    }} />
+                </label>
+              </div>
+            ) : (
+              <BrowserPopItem onClick={() => { setAddingServer(true); setServerDraft(""); }}>
+                <span className="ctx-row__label">Add server</span>
+              </BrowserPopItem>
+            )}
           </BrowserPopover>
         )}
 
-        {/* Select-mode popover (the pill's ▾) */}
+        {/* The menu, as Claude's: the page, how it is shown, the dev servers, settings, and clearing data */}
+        {menuOpen && (
+          <BrowserPopover right={6}>
+            {menuPage === "viewport" ? (
+              <>
+                <BrowserPopItem onClick={() => setMenuPage("main")}><ChevronLeft size={14} /><span className="ctx-row__label">Viewport</span></BrowserPopItem>
+                <div className="ctx-sep" />
+                {VIEWPORTS.map((v) => (
+                  <BrowserPopItem key={v.id} onClick={() => { setViewport(v.id); setMenuOpen(false); }}>
+                    <span className="ctx-row__label">{v.label}</span>
+                    {v.size && <span className="ctx-row__note">{v.size}</span>}
+                    {viewport === v.id && <Check size={14} className="ctx-row__tick" />}
+                  </BrowserPopItem>
+                ))}
+              </>
+            ) : menuPage === "settings" ? (
+              <>
+                <BrowserPopItem onClick={() => setMenuPage("main")}><ChevronLeft size={14} /><span className="ctx-row__label">More settings</span></BrowserPopItem>
+                <div className="ctx-sep" />
+                <button
+                  type="button" role="switch" aria-checked={showBookmarkBar} className="ctx-row"
+                  onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                  onClick={() => setShowBookmarkBar((v) => { const nv = !v; try { localStorage.setItem("fleet:browser-bookmark-bar", nv ? "1" : "0"); } catch { /* ignore */ } return nv; })}
+                >
+                  <span className="ctx-row__label">Show bookmark bar</span>
+                  <span className={`pk-tw-switch${showBookmarkBar ? " is-on" : ""}`} aria-hidden />
+                </button>
+                <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); void tauriInvoke("browser_embed_devtools"); }}>
+                  <span className="ctx-row__label">Developer tools</span>
+                </BrowserPopItem>
+                <BrowserPopItem onClick={() => { setMenuOpen(false); setHistory([]); }}>
+                  <span className="ctx-row__label">Clear history</span>
+                </BrowserPopItem>
+                <BrowserPopItem onClick={() => { setMenuOpen(false); requestClose?.("browser"); }}>
+                  <span className="ctx-row__label">Close browser</span>
+                </BrowserPopItem>
+              </>
+            ) : (
+              <>
+                <BrowserPopItem disabled={!editUrl} onClick={() => { setMenuOpen(false); if (editUrl) void navigator.clipboard?.writeText(editUrl); }}>
+                  <span className="ctx-row__label">Copy link</span>
+                </BrowserPopItem>
+                <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); void savePng(); }}>
+                  <span className="ctx-row__label">Save screenshot</span>
+                </BrowserPopItem>
+                <BrowserPopItem disabled={!editUrl} onClick={() => { setMenuOpen(false); if (editUrl) openExternalUrl(editUrl); }}>
+                  <span className="ctx-row__label">Open in your browser</span>
+                </BrowserPopItem>
+                <BrowserPopItem disabled={!active} onClick={() => { setMenuOpen(false); if (activeRef.current) void tauriInvoke("browser_embed_nav", { action: "reload" }); }}>
+                  <span className="ctx-row__label">Hard Reload</span>
+                </BrowserPopItem>
+                <div className="ctx-sep" />
+                <BrowserPopItem onClick={() => setMenuPage("viewport")}>
+                  <span className="ctx-row__label">Viewport</span>
+                  <span className="ctx-row__note">{VIEWPORTS.find((v) => v.id === viewport)?.label}</span>
+                  <ChevronRight size={14} className="ctx-row__chev" />
+                </BrowserPopItem>
+                <BrowserPopItem onClick={() => { setMenuOpen(false); useAppStore.getState().addWorkspaceView("terminal"); }}>
+                  <span className="ctx-row__label">Show dev server logs</span>
+                </BrowserPopItem>
+                <BrowserPopItem onClick={() => setMenuPage("settings")}>
+                  <span className="ctx-row__label">More settings</span>
+                  <ChevronRight size={14} className="ctx-row__chev" />
+                </BrowserPopItem>
+                <div className="ctx-sep" />
+                <button type="button" className="ctx-row is-danger" disabled={!active}
+                  onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                  onClick={() => { setMenuOpen(false); void tauriInvoke("browser_embed_clear_data"); }}>
+                  <span className="ctx-row__label">Clear browsing data</span>
+                </button>
+              </>
+            )}
+          </BrowserPopover>
+        )}
+
+        {/* Select mode (the chevron beside Select) */}
         {modeOpen && (
-          <BrowserPopover right={34}>
+          <BrowserPopover right={70}>
             {SELECT_MODES.map((m) => (
               <BrowserPopItem key={m} onClick={() => applyMode(m)}>
-                <span style={{ width: 14, flexShrink: 0, color: "#4c8dff" }}>{m === selectMode ? "✓" : ""}</span>
-                <span>{selectModeMenuLabel(m)}</span>
+                <span className="pk-tw-tick">{m === selectMode && <Check size={13} />}</span>
+                <span className="ctx-row__label">{selectModeMenuLabel(m)}</span>
               </BrowserPopItem>
             ))}
           </BrowserPopover>
         )}
       </div>
 
-      {/* Bookmark bar (toggle via overflow menu) */}
       {showBookmarkBar && (
-        <div style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 2, padding: "4px 8px", overflowX: "auto", background: "var(--sidebar)", borderBottom: "1px solid var(--sidebar-border)" }}>
+        <div className="pk-tw-bmbar">
           {bookmarks.length === 0
-            ? <span style={{ color: "#6a6a6a", fontSize: 11.5, fontFamily: SANS, padding: "2px 4px" }}>No bookmarks yet — click the ☆ to add this page</span>
+            ? <span className="pk-tw-bmbar__empty">No bookmarks yet — click the ☆ to add this page</span>
             : bookmarks.map((u, i) => (
-              <button
-                key={`bb-${i}-${u}`} title={u} onClick={() => go(u)} onMouseDown={(e) => e.stopPropagation()}
-                style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 8px", borderRadius: 5, border: "none", background: "transparent", color: "#b0b0b0", cursor: "pointer", fontFamily: SANS, fontSize: 11.5, whiteSpace: "nowrap", flexShrink: 0 }}
-                onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255,255,255,0.06)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-              >
-                <Globe size={13} style={{ color: "#9a9a9a", flexShrink: 0 }} />
-                <span>{hostOf(u)}</span>
+              <button type="button" key={`bb-${i}-${u}`} title={u} onClick={() => go(u)} onMouseDown={(e) => e.stopPropagation()} className="pk-tw-bm">
+                <Globe size={12} /><span>{hostOf(u)}</span>
               </button>
             ))}
         </div>
       )}
 
-      {/* While a page is open, the webview covers the slot below, so an error
-          (a refused address, a navigation the shell turned down) shows here. */}
-      {active && err && (
-        <div role="alert" style={{ flexShrink: 0, padding: "5px 10px", fontSize: 11.5, fontFamily: SANS, color: "#f87171", background: "var(--sidebar)", borderBottom: "1px solid var(--sidebar-border)" }}>
-          {err}
+      {active && err && <div role="alert" className="pk-tw-err">{err}</div>}
+      {notice && (
+        <div className="bw-notice" role="status">
+          <span>{notice.text}</span>
+          {notice.path && <button type="button" className="bw-notice__btn" onClick={() => void window.electronAPI?.showItemInFolder?.(notice.path!)}>Show in Finder</button>}
         </div>
       )}
 
-      {/* The native child webview is overlaid on top of this slot by the shell. */}
-      <div ref={slotRef} style={{ flex: 1, overflow: "hidden", background: "var(--card)", position: "relative" }}>
-        {!active && (
-          <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", gap: 12, alignItems: "center", justifyContent: "center", color: err ? "#f87171" : "#9a9a9a", fontSize: 12.5, fontFamily: SANS, textAlign: "center", padding: 24, lineHeight: 1.6 }}>
-            <Globe size={26} strokeWidth={1.5} style={{ color: "#5a5a5a" }} />
-            {err ? `Couldn't open the browser: ${err}` : "Type a URL above and press Enter — a real browser loads right here."}
-          </div>
-        )}
+      {/* The page area: the native webview is laid over the measured slot. A viewport other than Responsive
+          sets the slot's width (a phone's, a tablet's, a desktop's), centred on a quiet backdrop. */}
+      <div className={`bw-stage${viewport !== "responsive" ? " is-sized" : ""}`}>
+        <div ref={slotRef} className="bw-slot" style={{ width: VIEWPORTS.find((v) => v.id === viewport)?.width ?? "100%" }}>
+          {freeze && !markFrame && <img src={freeze} alt="" className="bw-freeze" draggable={false} />}
+          {markFrame && <AnnotateLayer frame={markFrame} tool={markTool} marks={marks} onMarks={setMarks} />}
+          {!active && (
+            <div className="pk-tw-slot-empty">
+              {err ? (
+                <PaneEmpty icon={<Globe size={18} />} title="Couldn't open the browser" text={<span className="pk-tw-slot-err">{err}</span>} />
+              ) : (
+                <PaneEmpty icon={<Globe size={18} />} title="No page open"
+                  text={servers.length ? "Open one of your dev servers, or type an address above." : "Type a URL above and press Enter — a real browser loads right here."}
+                  action={servers.length ? (
+                    <span className="bw-open-servers">
+                      {servers.slice(0, 3).map((s) => (
+                        <button key={s.url} type="button" className="sd-btn" onClick={() => go(s.url)}>
+                          <Server size={13} /> {hostOf(s.url)}
+                        </button>
+                      ))}
+                    </span>
+                  ) : undefined} />
+              )}
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* While Select is armed, as Claude's: pick an element, or mark the page up with pen, box or text */}
+      {(selecting || markFrame) && (
+        <div className="bw-selbar" role="toolbar" aria-label="Select and mark up">
+          <button type="button" className={`bw-selbar__tool${!markFrame ? " is-on" : ""}`} title="Select an element"
+            onClick={() => { if (markFrame) { endMark(); window.setTimeout(() => { if (activeRef.current) { setSelecting(true); void tauriInvoke("browser_embed_set_select", { on: true, mode: selectModeRef.current }); } }, 200); } }}>
+            <MousePointer2 size={15} />
+          </button>
+          <button type="button" className={`bw-selbar__tool${markFrame && markTool === "pen" ? " is-on" : ""}`} title="Draw" onClick={() => startMark("pen")}><Pencil size={15} /></button>
+          <button type="button" className={`bw-selbar__tool${markFrame && markTool === "rect" ? " is-on" : ""}`} title="Box" onClick={() => startMark("rect")}><Square size={15} /></button>
+          <button type="button" className={`bw-selbar__tool${markFrame && markTool === "text" ? " is-on" : ""}`} title="Text" onClick={() => startMark("text")}><Type size={15} /></button>
+          {markFrame ? (
+            <>
+              <span className="bw-selbar__sep" />
+              <button type="button" className="bw-selbar__tool" title="Undo" disabled={!marks.length} onClick={() => setMarks((m) => m.slice(0, -1))}><Undo2 size={15} /></button>
+              <button type="button" className="bw-selbar__btn" title="Save to Downloads" onClick={() => void exportMarked(markFrame, marks).then((u) => savePng(u))}>Save</button>
+              <button type="button" className="bw-selbar__btn is-primary" onClick={() => void markToChat()}>Add to chat</button>
+            </>
+          ) : (
+            <span className="bw-selbar__hint">
+              {selectMode === "ask" ? "Click an element to add it to the chat" : `Each click copies ${selectModeMenuLabel(selectMode).toLowerCase()}`}
+            </span>
+          )}
+          <button type="button" className="bw-selbar__x" title={markFrame ? "Discard" : "Stop selecting"} onClick={toggleSelect}><X size={14} /></button>
+        </div>
+      )}
     </div>
   );
 }
 
-/* Ghost icon button for the browser toolbar — flat, panel-coloured, with a
-   blue tint when `active` (the element-select toggle). Stops mousedown so a
-   click never arms the pane-drag handle on the bar behind it. */
+/* Icon button for the browser toolbar: the pane kit's (.pk-btn), lit while
+   `active` (an open popover, a bookmarked page, full screen). Stops
+   mousedown so a click never arms the pane-drag handle on the bar behind it. */
 function BrowserNavBtn({
   title, onClick, disabled, active, children,
 }: {
@@ -716,61 +878,44 @@ function BrowserNavBtn({
 }) {
   return (
     <button
+      type="button"
+      className={`pk-btn${active ? " is-on" : ""}`}
       title={title}
       disabled={disabled}
       onClick={disabled ? undefined : onClick}
       onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
-      style={{
-        width: 25, height: 25, borderRadius: 6, flexShrink: 0,
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        background: active ? "rgba(76,141,255,0.18)" : "transparent",
-        border: "none", outline: "none",
-        color: disabled ? "#4a4a4a" : active ? "#4c8dff" : "#9a9a9a",
-        cursor: disabled ? "default" : "pointer",
-      }}
-      onMouseEnter={(e) => { if (!disabled && !active) { e.currentTarget.style.background = "rgba(255,255,255,0.07)"; e.currentTarget.style.color = "#e0e0e0"; } }}
-      onMouseLeave={(e) => { if (!active) { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = disabled ? "#4a4a4a" : "#9a9a9a"; } }}
     >
       {children}
     </button>
   );
 }
 
-/* Two-tone URL display (Cursor-style): scheme + path dimmed, host bright. */
+/* The address as a person reads it, as Claude shows it: the host, then any path dimmed; no scheme, no trailing slash. */
 function UrlText({ url }: { url: string }) {
-  let scheme = "", rest = "";
-  let host: string;
+  let host: string, rest = "";
   try {
     const u = new URL(/^https?:\/\//i.test(url) ? url : "https://" + url);
-    scheme = u.protocol + "//";
     host = u.host;
-    rest = u.pathname + u.search + u.hash;
+    rest = (u.pathname === "/" ? "" : u.pathname.replace(/\/$/, "")) + u.search + u.hash;
   } catch {
     host = url;
   }
   return (
-    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-      <span style={{ color: "#5f5f5f" }}>{scheme}</span>
-      <span style={{ color: "#e6e6e6" }}>{host}</span>
-      <span style={{ color: "#5f5f5f" }}>{rest}</span>
+    <span className="pk-tw-url">
+      <span className="pk-tw-url__host">{host}</span>
+      {rest && <span className="pk-tw-url__dim">{rest}</span>}
     </span>
   );
 }
 
-/* Dropdown panel anchored under the browser toolbar (history / overflow). */
-const POP_HEADER: React.CSSProperties = { padding: "6px 10px 3px", fontSize: 10, fontWeight: 600, letterSpacing: "0.08em", textTransform: "uppercase", color: "#6a6a6a", fontFamily: SANS };
-const POP_URL: React.CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "var(--font-mono)", fontSize: 11.5 };
-
-function BrowserPopover({ left, right, children }: { left?: number; right?: number; children: React.ReactNode }) {
+/* A menu (.ctx-menu) dropping from the browser toolbar (history, overflow,
+   select mode) or from under the address field (`suggest`). */
+function BrowserPopover({ left, right, suggest, wide, children }: { left?: number; right?: number; suggest?: boolean; wide?: boolean; children: React.ReactNode }) {
   return (
     <div
       onMouseDown={(e) => e.stopPropagation()}
-      style={{
-        position: "absolute", top: 42, left, right, zIndex: 50,
-        minWidth: 248, maxWidth: 440, maxHeight: 360, overflowY: "auto",
-        background: "var(--sidebar)", border: "1px solid var(--sidebar-border)",
-        borderRadius: 8, padding: 4, boxShadow: "0 10px 30px rgba(0,0,0,0.5)",
-      }}
+      className={`ctx-menu pk-tw-pop${suggest ? " pk-tw-pop--suggest" : ""}${wide ? " pk-tw-pop--wide" : ""}`}
+      style={suggest ? undefined : { left, right }}
     >
       {children}
     </div>
@@ -780,17 +925,11 @@ function BrowserPopover({ left, right, children }: { left?: number; right?: numb
 function BrowserPopItem({ onClick, disabled, children }: { onClick?: () => void; disabled?: boolean; children: React.ReactNode }) {
   return (
     <button
+      type="button"
+      className="ctx-row"
       onClick={disabled ? undefined : onClick}
       onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
       disabled={disabled}
-      style={{
-        width: "100%", display: "flex", alignItems: "center", gap: 8,
-        padding: "6px 10px", borderRadius: 6, border: "none", background: "transparent",
-        color: disabled ? "#5a5a5a" : "#c8c8c8", cursor: disabled ? "default" : "pointer",
-        fontFamily: SANS, fontSize: 12.5, textAlign: "left",
-      }}
-      onMouseEnter={(e) => { if (!disabled) e.currentTarget.style.background = "rgba(255,255,255,0.07)"; }}
-      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
     >
       {children}
     </button>

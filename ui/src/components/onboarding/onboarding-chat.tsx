@@ -29,10 +29,10 @@ import {
   KeyRound,
   Loader2,
   X,
-  Github,
   ExternalLink,
   Terminal,
 } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { apiScanProviders, checkPythonRuntime, type CliScanBucket, type ProviderScan, type AuthUser } from "@/lib/api";
@@ -73,6 +73,10 @@ interface Props {
   /** Tests only: open at the theme step, skipping the welcome, provider
    *  setup and GitHub. */
   startAt?: "theme";
+  /** Entering Fleet: the chat goes out of view where it stands, then onLeft,
+   *  so the window can open into the main shell from a calm, empty frame. */
+  leaving?: boolean;
+  onLeft?: () => void;
 }
 
 type Sender = "assistant" | "user";
@@ -277,7 +281,7 @@ interface Selections {
   tiles?: ProviderTile[];
 }
 
-export function OnboardingChat({ user, onDone, startAt }: Props) {
+export function OnboardingChat({ user, onDone, startAt, leaving = false, onLeft }: Props) {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [show, setShow] = useState(false);
   const [done, setDone] = useState(false);
@@ -312,12 +316,25 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
   const completeTypingRef = useRef<(() => void) | null>(null);
   const firstName = (user?.name || "").trim().split(/\s+/)[0] || "there";
 
+  // Leaving for the main shell: out of view where it stands (the root's
+  // transition below), then hand over.
+  const onLeftRef = useRef(onLeft);
+  useEffect(() => { onLeftRef.current = onLeft; }, [onLeft]);
   useEffect(() => {
-    // the frame after the first paint, so the entry has a start to run from
+    if (!leaving) return;
+    const t = setTimeout(() => onLeftRef.current?.(), 320);
+    return () => clearTimeout(t);
+  }, [leaving]);
+
+  useEffect(() => {
+    // the frame after the first paint, so the entry has a start to run from;
+    // a timer too, as a window behind another one gets no frames until it
+    // comes forward, and the chat must not wait on that to be there
     let raf = requestAnimationFrame(() => {
       raf = requestAnimationFrame(() => setShow(true));
     });
-    return () => cancelAnimationFrame(raf);
+    const backstop = setTimeout(() => setShow(true), 120);
+    return () => { cancelAnimationFrame(raf); clearTimeout(backstop); };
   }, []);
 
   useEffect(() => {
@@ -829,9 +846,12 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
         alignItems: "center",
         background: "transparent",
         // comes into focus where it stands, as the welcome screen went out of it
-        opacity: show ? 1 : 0,
-        transform: show ? "none" : "scale(0.985)",
-        transition: "opacity 0.52s cubic-bezier(0.2, 0, 0, 1), transform 0.7s cubic-bezier(0.32, 0.72, 0, 1)",
+        opacity: show && !leaving ? 1 : 0,
+        transform: show && !leaving ? "none" : "scale(0.985)",
+        transition: leaving
+          ? "opacity 0.3s cubic-bezier(0.4, 0, 1, 1), transform 0.3s cubic-bezier(0.4, 0, 1, 1)"
+          : "opacity 0.52s cubic-bezier(0.2, 0, 0, 1), transform 0.7s cubic-bezier(0.32, 0.72, 0, 1)",
+        pointerEvents: leaving ? "none" : undefined,
       }}
     >
       <div
@@ -844,6 +864,8 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
           gap: 9,
           color: "var(--m-text)",
           flexShrink: 0,
+          // leaving for the app, the lockup that carries the way in takes its place (EntryLockup)
+          visibility: leaving ? "hidden" : undefined,
         }}
       >
         <LogoMark size={18} color="currentColor" />

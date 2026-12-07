@@ -23,7 +23,7 @@ fn now() -> i64 {
 #[tokio::test]
 async fn sessions_api_round_trip_with_auth() {
     // 1. RSA keypair + JWK.
-    let mut rng = rand::thread_rng();
+    let mut rng = rsa::rand_core::OsRng;
     let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
     let pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
     let pub_key = RsaPublicKey::from(&priv_key);

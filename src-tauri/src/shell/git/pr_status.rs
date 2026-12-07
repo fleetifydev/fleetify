@@ -103,7 +103,7 @@ pub async fn list_prs(folder: &Path, limit: u32) -> Value {
 /// from the pull object's numeric `comments`.
 pub(super) const PR_VIEW_FIELDS: &str =
     "number,url,state,mergeable,mergeStateStatus,isDraft,baseRefName,headRefName,\
-                              statusCheckRollup,comments";
+                              statusCheckRollup,comments,title,additions,deletions";
 
 /// Strip a trailing `?query` / `#fragment` from a URL path segment.
 fn trim_id_segment(s: &str) -> &str {
@@ -393,6 +393,10 @@ pub async fn get_pr_status(folder: &Path, pr_number: Option<u64>) -> Value {
         "headRefName": raw.get("headRefName"),
         "checks": checks,
         "commentsCount": raw.get("comments").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+        // the session's details panel shows the PR as GitHub names it, and its size
+        "title": raw.get("title"),
+        "additions": raw.get("additions"),
+        "deletions": raw.get("deletions"),
     });
     json!({ "ok": true, "pr": pr })
 }

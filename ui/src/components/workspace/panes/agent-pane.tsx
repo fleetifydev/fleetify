@@ -2,15 +2,16 @@
  * The Agent pane: the focused sub-agent's transcript, and `SubagentContent`,
  * which renders one sub-agent task's messages (also used by the chat).
  */
-import { useEffect, useRef, useMemo, useContext } from "react";
-import { Activity, X } from "lucide-react";
+import { useEffect, useRef, useMemo } from "react";
+import { Activity, Check, X } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
-import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { fetchMessages } from "@/lib/api";
 import { useChatStore, selectSession } from "@/stores/chat-store";
 import { usePinnedSession } from "@/lib/session-pins";
 import { parseStoredMessages } from "@/lib/session-messages";
 import { MessageContent, StreamingMessage } from "@/components/chat/message-content";
+import { Spinner } from "@/components/ui/spinner";
+import { PaneHeader, PaneEmpty } from "./pane-kit";
 
 /* ─── Agent Panel (focused current-task view) ───
  *
@@ -41,7 +42,6 @@ import { MessageContent, StreamingMessage } from "@/components/chat/message-cont
  * any bridge that emits subagent_start/progress/end fills it in.
  */
 export function AgentPaneView({ sessionId }: { sessionId: string | null }) {
-  const requestClose = useContext(PaneCloseContext);
   const sessionState = useChatStore(selectSession(sessionId));
   const setSelected = useChatStore(s => s.setSelectedSubagentTask);
   const { subagentTasks, selectedSubagentTaskId } = sessionState;
@@ -94,82 +94,45 @@ export function AgentPaneView({ sessionId }: { sessionId: string | null }) {
   }, [selectedSubagentTaskId, subagentTasks, sessionId, setSelected]);
 
   const isRunning = activeTask?.status === "running";
+  const failed = activeTask?.status === "failed" || activeTask?.status === "stopped";
+  const statusWord = !activeTask ? ""
+    : isRunning ? "Running"
+    : activeTask.status === "stopped" ? "Stopped"
+    : activeTask.status === "failed" ? "Failed"
+    : "Done";
 
   return (
-    <div style={{
-      flex: 1, display: "flex", flexDirection: "column",
-      minHeight: 0, height: "100%",
-      background: "var(--sidebar)",
-    }}>
-      {/* Header — task name + live status pulse */}
-      <div style={{
-        height: 40, flexShrink: 0,
-        display: "flex", alignItems: "center", justifyContent: "space-between",
-        padding: "0 12px",
-        borderBottom: `1px solid var(--c-brd)`,
-        gap: 8,
-      }}>
-        <span data-pane-handle="true" style={{
-          flex: 1, minWidth: 0,
-          fontSize: 12.5, fontWeight: 600, color: "var(--c-high)",
-          letterSpacing: 0.1, cursor: "grab",
-          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>
-          {activeTask ? activeTask.description : "Agent"}
-          {isRunning && (
-            <span style={{
-              marginLeft: 8,
-              fontSize: 10.5, fontFamily: "var(--font-mono)",
-              color: "#22c55e", fontWeight: 500,
-            }}>
-              ● live
-            </span>
-          )}
-        </span>
-        <button
-          onClick={() => requestClose?.("process")}
-          style={{
-            display: "inline-flex", alignItems: "center", justifyContent: "center",
-            width: 22, height: 22, borderRadius: 5,
-            background: "transparent", border: "none",
-            cursor: "pointer", color: "var(--c-ghost)",
-            transition: "background 0.12s, color 0.12s",
-          }}
-          onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = "var(--c-srf)"; (e.currentTarget as HTMLElement).style.color = "var(--c-med)"; }}
-          onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = "transparent"; (e.currentTarget as HTMLElement).style.color = "var(--c-ghost)"; }}
-          title="Close pane"
-        >
-          <X size={13} strokeWidth={1.8} />
-        </button>
-      </div>
+    <div className="pk-tm-pane">
+      {/* Header — task name with a live status mark and word */}
+      <PaneHeader
+        view="process"
+        title={activeTask ? activeTask.description : "Agent"}
+        note={activeTask ? <span className={`pk-tm-status${failed ? " is-fail" : ""}`}>{statusWord}</span> : undefined}
+        lead={activeTask ? (
+          <span className={`pk-tm-mark${isRunning ? " is-run" : failed ? " is-fail" : ""}`} aria-label={statusWord}>
+            {isRunning ? <Spinner size={12} stroke={1.7} />
+              : failed ? <X size={13} strokeWidth={2} />
+              : <Check size={13} strokeWidth={2} />}
+          </span>
+        ) : undefined}
+      />
 
       {/* Body */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="scroll-subtle"
-        style={{
-          flex: 1, minHeight: 0, overflowY: "auto",
-          padding: "16px 14px 12px",
-        }}
+        className="pk-tm-body scroll-subtle"
       >
         {!activeTask ? (
-          <div style={{
-            display: "flex", flexDirection: "column",
-            alignItems: "center", justifyContent: "center",
-            height: "100%", gap: 8, opacity: 0.5, textAlign: "center", padding: "0 24px",
-          }}>
-            <Activity size={22} color="var(--c-ghost)" />
-            <span style={{ fontSize: 12, color: "var(--c-dim)" }}>
-              No sub-agent activity yet
-            </span>
-            <span style={{ fontSize: 11, color: "var(--c-ghost)", lineHeight: 1.5 }}>
-              When the agent dispatches a Task, its live activity appears here.
-              Regular tools (Bash, Read, Edit…) stay inline in the chat.
-            </span>
-          </div>
+          <PaneEmpty
+            icon={<Activity size={18} />}
+            title="No sub-agent activity yet"
+            text="When the agent hands work off, the sub-agent's live output appears here. Regular tools (Bash, Read, Edit…) stay inline in the chat."
+          />
         ) : (
-          <SubagentContent task={activeTask} />
+          <div className="pk-tm-agent">
+            <SubagentContent task={activeTask} />
+          </div>
         )}
       </div>
     </div>
@@ -266,26 +229,9 @@ export function SubagentContent({ task }: { task: import("@/stores/chat-store").
           sub-agent is working on). description is the short title;
           full prompt isn't included in the SDK's TaskStartedMessage
           so the title is what we show. */}
-      <div style={{
-        background: "rgba(56,114,224,0.10)",
-        border: "1px solid rgba(56,114,224,0.20)",
-        borderRadius: 10,
-        padding: "12px 14px",
-        marginBottom: 16,
-        color: "rgba(180,200,255,0.95)",
-        fontSize: 13.5, lineHeight: 1.55, letterSpacing: -0.005,
-      }}>
+      <div className="pk-tm-prompt">
         {task.description}
-        {task.taskType && (
-          <div style={{
-            marginTop: 6,
-            fontSize: 10.5, fontFamily: "var(--font-mono)",
-            color: "rgba(180,200,255,0.55)",
-            letterSpacing: 0.04,
-          }}>
-            {task.taskType}
-          </div>
-        )}
+        {task.taskType && <div className="pk-tm-prompt__type">{task.taskType}</div>}
       </div>
 
       {/* Content stream — when the task is backed by a real session
@@ -315,20 +261,8 @@ export function SubagentContent({ task }: { task: import("@/stores/chat-store").
 
       {/* Final summary banner when the task is done */}
       {task.status !== "running" && task.summary && (
-        <div style={{
-          marginTop: 16,
-          padding: "10px 14px",
-          background: "var(--c-srf)",
-          border: "1px solid var(--c-brd)",
-          borderRadius: 8,
-          fontSize: 12, lineHeight: 1.55,
-          color: "var(--c-med)",
-        }}>
-          <div style={{
-            fontSize: 10.5, color: "var(--c-ghost)",
-            letterSpacing: 0.08, textTransform: "uppercase",
-            marginBottom: 6, fontFamily: "var(--font-mono)",
-          }}>
+        <div className="pk-tm-result">
+          <div className={`pk-tm-result__cap${task.status === "failed" || task.status === "stopped" ? " pk-tm-status is-fail" : ""}`}>
             {task.status === "failed" ? "Failed" :
              task.status === "stopped" ? "Stopped" : "Summary"}
           </div>

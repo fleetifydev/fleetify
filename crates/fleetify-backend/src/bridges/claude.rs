@@ -235,6 +235,11 @@ pub struct ClaudeBridge {
     /// (served by `fleet_permission`). Independent of `permission_handler` —
     /// staff agents ask the user too, with no per-tool approval dialog.
     pub ask_user_enabled: bool,
+    /// A side question (`engine::side_question`): one throwaway answer with
+    /// no tools at all (`--tools ""`), none of the MCP servers
+    /// (`--strict-mcp-config`), nothing saved to disk
+    /// (`--no-session-persistence`) and no `--name`. Off by default.
+    pub side_question: bool,
     child: Arc<Mutex<Option<Child>>>,
     aborted: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -257,6 +262,7 @@ impl ClaudeBridge {
             agent_template: None,
             permission_handler: None,
             ask_user_enabled: false,
+            side_question: false,
             child: Arc::new(Mutex::new(None)),
             aborted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -314,7 +320,17 @@ impl ClaudeBridge {
         // `--name` renames the CLI session to the row's title. A session
         // that mirrors one of the user's own keeps the name they gave it in
         // their terminal.
-        if let Some(t) = self.session_title.as_ref().filter(|_| !self.keep_upstream) {
+        if self.side_question {
+            c.push("--tools".to_string());
+            c.push(String::new());
+            c.push("--strict-mcp-config".to_string());
+            c.push("--no-session-persistence".to_string());
+        }
+        if let Some(t) = self
+            .session_title
+            .as_ref()
+            .filter(|_| !self.keep_upstream && !self.side_question)
+        {
             c.name(t);
         }
         if let Some(sp) = &self.system_prompt {
@@ -550,7 +566,7 @@ impl ClaudeBridge {
         // host `.exe` paths and the HTTP loopbacks point at 127.0.0.1,
         // which inside a container is the container. Writing a temp file
         // the CLI could never read is pure waste.
-        let mcp_config: Option<McpConfigFile> = if in_container {
+        let mcp_config: Option<McpConfigFile> = if in_container || self.side_question {
             None
         } else {
             match self.build_mcp_config() {
