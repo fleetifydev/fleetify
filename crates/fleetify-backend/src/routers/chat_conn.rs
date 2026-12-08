@@ -30,7 +30,7 @@ use futures_util::stream::{SplitSink, StreamExt};
 use futures_util::SinkExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex, Notify};
+use tokio::sync::{mpsc, watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 
 use crate::models::session::Session;
@@ -207,16 +207,25 @@ const BACKEND_RETRY_MAX: Duration = Duration::from_secs(30);
 /// [`BACKEND_RETRY_MAX`], for as long as the session is followed: an
 /// unsubscribe, or the connection closing, aborts this task and the wait
 /// with it. Nothing is written meanwhile, so the window keeps the session.
+///
+/// `subscribed` is set once the backend has answered the subscription, so a
+/// command waits for it ([`carry_out_backend_commands`]): what comes of the
+/// command arrives only as frames on the subscription, and one made after
+/// the command could miss them.
 async fn forward_backend(
     backends: SessionBackends,
     sid: String,
     resume: Option<LogPos>,
     writer: Writer,
+    subscribed: watch::Sender<bool>,
 ) {
     let mut wait = BACKEND_RETRY_FIRST;
     let mut frames = loop {
         match backends.subscribe(&sid, resume).await {
-            Ok(frames) => break frames,
+            Ok(frames) => {
+                subscribed.send_replace(true);
+                break frames;
+            }
             Err(BackendError::NotFound) => {
                 writer.send(refusal(&sid)).await;
                 return;
@@ -251,6 +260,14 @@ fn refusal(sid: &str) -> Value {
 /// them; past that, the connection's read loop waits too.
 const BACKEND_COMMAND_QUEUE: usize = 32;
 
+/// How long a backend session's command waits for the connection's
+/// subscription to it to be answered before it is carried out
+/// ([`carry_out_backend_commands`]): one subscribe the backend takes its
+/// whole time over, and a retry of one it failed at once. Past that, the
+/// command fails as one the backend didn't answer, and its backend never
+/// sees it.
+const BACKEND_SUBSCRIBE_WAIT: Duration = Duration::from_secs(20);
+
 /// Why a command frame for a backend session isn't handed to its backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotForBackend {
@@ -271,6 +288,9 @@ enum NotForBackend {
 struct QueuedCommand {
     command: BackendCommand,
     expires_at_ms: Option<i64>,
+    /// Whether the connection's subscription to the session, as it was when
+    /// the command came, has been answered ([`forward_backend`]).
+    subscribed: Option<watch::Receiver<bool>>,
 }
 
 /// The backend command a command frame for a backend session stands for.
@@ -342,6 +362,7 @@ fn backend_command_of(frame: &Value) -> Result<QueuedCommand, NotForBackend> {
             kind,
         },
         expires_at_ms,
+        subscribed: None,
     })
 }
 
@@ -353,9 +374,16 @@ fn backend_command_of(frame: &Value) -> Result<QueuedCommand, NotForBackend> {
 ///
 /// When a command's turn comes, it is checked as the runtime checks a local
 /// session's: one its backend took already ([`SessionBackends::took`]) is a
-/// duplicate, even past its expiry, so a retry learns that it landed; else
-/// one past its expiry is refused as `expired`, and its backend never sees
-/// it. Only then is the backend asked.
+/// duplicate, even past its expiry, so a retry learns that it landed, and
+/// needs neither the backend nor the subscription.
+///
+/// Any other first waits for the connection's subscription to the session to
+/// be answered, for up to [`BACKEND_SUBSCRIBE_WAIT`], as its
+/// `command_accepted` and the frames of the turn it starts come only on that
+/// subscription. A subscription that ended (refused, stopped, or its frames
+/// over) holds nothing up; one the backend doesn't answer in time fails the
+/// command as unreachable. Then one past its expiry is refused as `expired`,
+/// and its backend never sees it. Only then is the backend asked.
 async fn carry_out_backend_commands(
     backends: SessionBackends,
     sid: String,
@@ -365,12 +393,41 @@ async fn carry_out_backend_commands(
     while let Some(QueuedCommand {
         command,
         expires_at_ms,
+        subscribed,
     }) = commands.recv().await
     {
         if writer.is_dead() {
             return;
         }
         let command_id = command.command_id.clone();
+        // A command its backend took already needs neither the backend nor
+        // the subscription: a retry learns at once that it landed.
+        if backends.took(&sid, &command_id) {
+            report_backend(&writer, &sid, &command_id, Ok(CommandAck::Duplicate)).await;
+            continue;
+        }
+        if let Some(mut subscribed) = subscribed {
+            // Only whether the wait timed out is kept: the value's guard
+            // isn't held across the report.
+            let timed_out =
+                tokio::time::timeout(BACKEND_SUBSCRIBE_WAIT, subscribed.wait_for(|done| *done))
+                    .await
+                    .is_err();
+            if timed_out {
+                // Another connection may have had it taken meanwhile.
+                let outcome = if backends.took(&sid, &command_id) {
+                    Ok(CommandAck::Duplicate)
+                } else {
+                    Err(BackendError::Unreachable)
+                };
+                report_backend(&writer, &sid, &command_id, outcome).await;
+                continue;
+            }
+            // The connection may have closed while the command waited.
+            if writer.is_dead() {
+                return;
+            }
+        }
         let outcome = if backends.took(&sid, &command_id) {
             Ok(CommandAck::Duplicate)
         } else if expires_at_ms.is_some_and(|at| at < now_ms()) {
@@ -439,6 +496,10 @@ struct Followed {
     /// The notices of code outside the runtime (`SessionManager`). None for
     /// a backend's session, which has none.
     notices: Option<JoinHandle<()>>,
+    /// For a backend's session, set once its backend has answered the
+    /// subscription ([`forward_backend`]). None for a local session, whose
+    /// subscription is attached before the next frame is read.
+    subscribed: Option<watch::Receiver<bool>>,
 }
 
 impl Followed {
@@ -685,7 +746,7 @@ impl Conn {
     /// session's does, so what its backend streams back reaches the window;
     /// any other command is for a session it follows.
     async fn command_backend(&mut self, sid: &str, frame: &Value) {
-        let queued = match backend_command_of(frame) {
+        let mut queued = match backend_command_of(frame) {
             Ok(queued) => queued,
             Err(NotForBackend::Refused) => {
                 self.refuse(sid).await;
@@ -705,6 +766,12 @@ impl Conn {
             }
             self.follow_backend(sid, None).await;
         }
+        // The command waits for the subscription, so what comes of it, which
+        // arrives only as its frames, reaches the window.
+        queued.subscribed = self
+            .followed
+            .get(sid)
+            .and_then(|followed| followed.subscribed.clone());
         let backends = self.st.session_backends.clone();
         let writer = self.writer.clone();
         let queue = self
@@ -781,6 +848,7 @@ impl Conn {
             Followed {
                 events,
                 notices: Some(notices),
+                subscribed: None,
             },
         );
     }
@@ -791,17 +859,20 @@ impl Conn {
     /// backend has is refused from there.
     async fn follow_backend(&mut self, sid: &str, resume: Option<LogPos>) {
         self.unfollow(sid).await;
+        let (subscribed_tx, subscribed) = watch::channel(false);
         let events = tokio::spawn(forward_backend(
             self.st.session_backends.clone(),
             sid.to_owned(),
             resume,
             self.writer.clone(),
+            subscribed_tx,
         ));
         self.followed.insert(
             sid.to_owned(),
             Followed {
                 events,
                 notices: None,
+                subscribed: Some(subscribed),
             },
         );
     }
