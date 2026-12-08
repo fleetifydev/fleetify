@@ -414,7 +414,12 @@ async fn carry_out_backend_commands(
                     .await
                     .is_err();
             if timed_out {
-                let outcome = Err(BackendError::Unreachable);
+                // Another connection may have had it taken meanwhile.
+                let outcome = if backends.took(&sid, &command_id) {
+                    Ok(CommandAck::Duplicate)
+                } else {
+                    Err(BackendError::Unreachable)
+                };
                 report_backend(&writer, &sid, &command_id, outcome).await;
                 continue;
             }
