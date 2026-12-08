@@ -101,6 +101,16 @@ pub async fn prepare(
             None => server_tool(st, &connection.id).await,
         };
         check_tool(&tool).map_err(SpawnRefusal::Invalid)?;
+        if connection.policy == crate::services::remote::model::Policy::ReadOnly
+            && !crate::services::remote::policy::stays_read_only(&tool)
+        {
+            return Err(SpawnRefusal::Invalid(
+                crate::services::remote::policy::read_only_unverified(
+                    &crate::services::remote::profiles::agent_label(&tool),
+                    &connection.name,
+                ),
+            ));
+        }
         let Some(folder) = spec
             .project_path
             .as_deref()

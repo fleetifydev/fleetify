@@ -141,6 +141,14 @@ pub(crate) async fn prepare(
     let profile =
         profiles::profile_for(&session.tool).filter(|p| p.support == RemoteSupport::Supported);
     let cli = profile.map(|p| p.provider_id);
+    // A read-only server runs only the agents known to stay read only.
+    if conn.policy == crate::services::remote::model::Policy::ReadOnly
+        && !policy::stays_read_only(&session.tool)
+    {
+        let message =
+            policy::read_only_unverified(&profiles::agent_label(&session.tool), &conn.name);
+        return refuse(refusal, "read_only_unverified", message, &["settings"]);
+    }
 
     // 3. The connection.
     let lease = match lease_for(mgr, &conn, interactive, scope.as_ref()).await {

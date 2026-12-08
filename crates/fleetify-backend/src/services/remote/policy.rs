@@ -103,6 +103,31 @@ pub fn server_modes(tool: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// Whether agent `tool` is known to stay read only on a read-only server:
+/// Claude Code (plan mode), Codex (a read-only sandbox), OpenCode (every
+/// edit, command and fetch asks there, and the ACP client turns down
+/// what isn't a read), Pi (read-only tools only) and the API agents
+/// (Fleetify's own loop, read-only tools in plan mode). The other CLIs
+/// aren't checked yet: one whose plan mode runs commands without asking
+/// would get past both its mode and Fleetify, so a read-only server
+/// refuses them ([`read_only_unverified`]).
+pub fn stays_read_only(tool: &str) -> bool {
+    match tool {
+        "claude-code" | "codex-cli" | "opencode" | "pi-agent" => true,
+        _ => crate::providers::find_agent(tool).is_none(),
+    }
+}
+
+/// What a session of `agent` on read-only server `server` is told when
+/// the agent isn't known to stay read only there ([`stays_read_only`]).
+pub fn read_only_unverified(agent: &str, server: &str) -> String {
+    format!(
+        "{agent} hasn't been checked to stay read only yet, so it can't run on {server}, which \
+         is read only. Pick Claude Code, Codex, OpenCode or Pi for this session, or set the \
+         server's commands to Ask first in Settings → Remote."
+    )
+}
+
 /// The permission mode a session running on a server with `policy` must
 /// drop to, or None when `mode` is within the policy (spec §9.3):
 ///
