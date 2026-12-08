@@ -11,8 +11,9 @@ use crate::session_backends::{refuses, Sink, Taken};
 const RESUME_PREFIX: &str = "[fleet:resume]\n";
 
 /// The text a `send` frame gives the agent. A message to Fleet comes as the
-/// user typed it, with the hub's mode and the sessions Fleet may use as data
-/// (`fleet_turn`): `intelligence` composes its text from them. A re-send
+/// user typed it, with the hub's mode, the sessions Fleet may use and those
+/// open in another app as data (`fleet_turn`, [`super::FleetTurn`]):
+/// `intelligence` composes its text from them. A re-send
 /// after a sign-in (`resumed`) keeps its prefix in front of the composed
 /// text, as the first send had it. A frame without `fleet_turn`, or a build
 /// that composes nothing, gives its `message` as it is; so does one whose

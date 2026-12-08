@@ -34,7 +34,8 @@ pub use basic::BasicIntelligence;
 pub use passthrough::PassthroughRouter;
 pub use send_text::send_text;
 pub use types::{
-    BriefedTask, EnhancedPrompt, Features, FollowUp, MissionId, Persona, ResultsTurn, TeamMember,
+    BriefedTask, EnhancedPrompt, Features, FleetTurn, FollowUp, MissionId, Persona, ResultsTurn,
+    RosterEntry, TeamMember,
 };
 
 /// The agent Auto runs on without Fleet's routing, and a new session that
@@ -267,8 +268,10 @@ pub trait FleetIntelligence: Send + Sync + 'static {
     }
 
     /// The text a message to Fleet gives its agent, composed from what the
-    /// renderer sends beside it (`fleet_turn`: the hub's mode and the
-    /// sessions Fleet may use). `None`: the message goes as it was typed.
+    /// renderer sends beside it (`fleet_turn`, read with [`FleetTurn`]: the
+    /// hub's mode, the sessions Fleet may use, and those open in another app
+    /// right now, which Fleet may know about and never use). `None`: the
+    /// message goes as it was typed.
     fn fleet_turn_text(&self, _message: &str, _fleet_turn: &Value) -> Option<String> {
         None
     }

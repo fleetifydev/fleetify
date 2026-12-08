@@ -31,6 +31,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
+use super::settings;
 use super::transcript::{self, Cursor, ReadOutcome};
 use crate::services::claude_history::HistoryMessage;
 use crate::session_manager::SessionManager;
@@ -263,6 +264,12 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 /// One pass over the rows whose session is open outside Fleetify, or closed
 /// within the last half minute. Returns how many messages it stored.
 ///
+/// The rows of a provider whose switch is off in Settings are left out
+/// (`settings::providers_off`). Turning it off closes them, but their
+/// sessions may still run: the half minute after a close is for what a CLI
+/// writes on its way out, not for a session that goes on. When the
+/// switches can't be read, the pass reads nothing.
+///
 /// A row Fleetify runs a turn on is skipped, whoever else holds it: what its
 /// transcript gains meanwhile is that turn, which Fleetify stores itself.
 /// `running` in `status` says so, and only a turn of Fleetify's sets it.
@@ -281,10 +288,19 @@ pub async fn import_tick(
     failures: &Failures,
     now: DateTime<Utc>,
 ) -> usize {
+    let off = match settings::providers_off(pool).await {
+        Ok(off) => off,
+        Err(e) => {
+            tracing::warn!(
+                "could not read the provider switches, so no transcript is mirrored: {e:#}"
+            );
+            return 0;
+        }
+    };
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let final_pass_from = (now - Duration::seconds(FINAL_PASS_SECS)).to_rfc3339();
-    let rows: Vec<(String, Option<i64>, Option<String>)> = match sqlx::query_as(
-        "SELECT id, transcript_offset, transcript_leaf FROM sessions \
+    let rows: Vec<(String, String, Option<i64>, Option<String>)> = match sqlx::query_as(
+        "SELECT id, tool, transcript_offset, transcript_leaf FROM sessions \
          WHERE transcript_path IS NOT NULL AND archived_at IS NULL \
          AND (external_where IS NOT NULL OR external_closed_at >= ?) \
          AND status <> 'running'",
@@ -301,7 +317,10 @@ pub async fn import_tick(
     };
 
     let mut stored = 0;
-    for (id, offset, leaf) in rows {
+    for (id, tool, offset, leaf) in rows {
+        if off.contains(&tool.as_str()) {
+            continue;
+        }
         match import_listed(pool, sm, &id).await {
             Ok(count) => {
                 stored += count;

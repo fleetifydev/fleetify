@@ -29,7 +29,7 @@ describe("GeneralSection (composed)", () => {
     await waitFor(() => {
       expect(screen.getByText(/^Startup$/i)).toBeInTheDocument();
     });
-    expect(screen.getByText(/^Terminal sessions$/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Sessions in other apps$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Notifications$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Updates$/i)).toBeInTheDocument();
     expect(screen.getByText(/^Privacy$/i)).toBeInTheDocument();
@@ -55,7 +55,7 @@ describe("GeneralSection — terminal sessions", () => {
     apiFetch.mockImplementation(async () => new Response(JSON.stringify({ enabled: false }), { status: 200 }));
     render(<GeneralSection />);
 
-    const toggle = await screen.findByRole("switch", { name: "Show sessions from terminals" });
+    const toggle = await screen.findByRole("switch", { name: "Show sessions from other apps" });
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
     expect(apiFetch.mock.calls.map(([url]) => url)).toEqual(["/api/cli-sessions/settings"]);
 
@@ -63,7 +63,7 @@ describe("GeneralSection — terminal sessions", () => {
       (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     // The last Startup row, then the card's own header and switch, then the
     // next section.
-    const header = screen.getByText(/^Terminal sessions$/);
+    const header = screen.getByText(/^Sessions in other apps$/);
     expect(after(await screen.findByText("Default workspace folder"), header)).toBe(true);
     expect(after(header, toggle)).toBe(true);
     expect(after(toggle, screen.getByText(/^Notifications$/))).toBe(true);

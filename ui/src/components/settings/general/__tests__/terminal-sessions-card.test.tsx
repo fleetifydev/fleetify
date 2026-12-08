@@ -8,8 +8,8 @@ vi.mock("@/lib/api", () => ({ apiFetch }));
 
 import { TerminalSessionsCard } from "../terminal-sessions-card";
 
-const TITLE = "Show sessions from terminals";
-const DESC = "Claude Code sessions you start in a terminal appear in Fleet and stay in sync.";
+const TITLE = "Show sessions from other apps";
+const DESC = "Agent sessions you start in other apps, such as a terminal, appear in Fleet and stay in sync.";
 const SETTINGS = "/api/cli-sessions/settings";
 const SAVE_FAILED = "Couldn't save this setting.";
 

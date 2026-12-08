@@ -8,19 +8,29 @@ pub(super) struct ListQ {
     include_archived: bool,
 }
 
+/// Every column of a listed row, and when its newest message was written
+/// (`Session::last_message_at`), as `cli_sessions::sessions_open_elsewhere`
+/// reads it.
+const LISTED: &str = "SELECT *, (SELECT MAX(m.timestamp) FROM messages m \
+     WHERE m.session_id = sessions.id) AS last_message_at FROM sessions";
+
 pub(super) async fn list_sessions(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
     Query(q): Query<ListQ>,
 ) -> Result<Json<Vec<Session>>, ApiError> {
     let sql = if q.include_archived {
-        "SELECT * FROM sessions WHERE (user_id = ? OR user_id IS NULL) \
-         ORDER BY pinned DESC, group_path, order_idx"
+        format!(
+            "{LISTED} WHERE (user_id = ? OR user_id IS NULL) \
+             ORDER BY pinned DESC, group_path, order_idx"
+        )
     } else {
-        "SELECT * FROM sessions WHERE (user_id = ? OR user_id IS NULL) \
-         AND archived_at IS NULL ORDER BY pinned DESC, group_path, order_idx"
+        format!(
+            "{LISTED} WHERE (user_id = ? OR user_id IS NULL) \
+             AND archived_at IS NULL ORDER BY pinned DESC, group_path, order_idx"
+        )
     };
-    let mut rows = sqlx::query_as::<_, Session>(sql)
+    let mut rows = sqlx::query_as::<_, Session>(&sql)
         .bind(&user.id)
         .fetch_all(&st.auth.pool)
         .await?;

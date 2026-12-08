@@ -258,7 +258,7 @@ pub async fn running_turns(pool: &SqlitePool) -> anyhow::Result<HashSet<String>>
 }
 
 /// Close every row that is open elsewhere, then apply the 24 h rule. This is
-/// the tick while "Show sessions from terminals" is off: nothing is listed,
+/// the tick while "Show sessions from other apps" is off: nothing is listed,
 /// and the rows already surfaced stay until that rule archives them.
 pub async fn close_all_and_archive(
     pool: &SqlitePool,
@@ -273,6 +273,27 @@ pub async fn close_all_and_archive(
         archived: archive_untouched(pool, now).await?,
         ..Default::default()
     })
+}
+
+/// Close every row of provider `tool` that is open elsewhere, as of `now`,
+/// and return how many it closed. This is what a pass does for a provider
+/// whose adapter was turned off in Settings: nothing lists its sessions any
+/// more, so nothing else would close them. The 24 h rule takes the rows
+/// from there, as after the main switch is turned off.
+///
+/// A row's provider is the one it was marked open for: a row set to Auto
+/// is never marked open, and an open row can't move to another provider.
+pub async fn close_provider(
+    pool: &SqlitePool,
+    tool: &str,
+    now: DateTime<Utc>,
+) -> anyhow::Result<usize> {
+    let done = sqlx::query(&format!("{CLOSE_SQL} AND tool = ?"))
+        .bind(now.to_rfc3339())
+        .bind(tool)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() as usize)
 }
 
 /// The user's own archive or delete of a row. Unlike the 24 h rule's archive
