@@ -73,18 +73,23 @@ fn grok_home() -> PathBuf {
 }
 
 /// The sessions open under grok's `home`, from `active_sessions.json`.
-/// Nothing when grok isn't installed there, and nothing when the file isn't
-/// what this version of grok writes. An error when it is there and can't
-/// be read: what is open is unknown then.
+/// Nothing when grok isn't installed there. An error when the file is there
+/// and can't be read, or isn't the list this version of grok writes (one
+/// that grok is writing as it is read, say): what is open is unknown then.
 fn open_sessions(home: &Path) -> Result<Vec<LiveSession>, String> {
     let bytes = match std::fs::read(home.join("active_sessions.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("could not read grok's active sessions: {e}")),
     };
-    let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(&bytes) else {
-        tracing::debug!("grok's active sessions aren't a list this version reads");
-        return Ok(Vec::new());
+    let entries = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Array(entries)) => entries,
+        Ok(_) => return Err("grok's active sessions aren't a list this version reads".to_string()),
+        Err(e) => {
+            return Err(format!(
+                "grok's active sessions aren't JSON this reads: {e}"
+            ))
+        }
     };
     if entries.is_empty() {
         return Ok(Vec::new());
