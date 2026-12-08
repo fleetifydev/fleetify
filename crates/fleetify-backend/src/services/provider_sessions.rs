@@ -1,6 +1,9 @@
-//! Faithful port of `sessions.py::_list_codex_sessions_for_path`. Same
+//! The Codex sessions recorded for a folder, for the resume picker. Same
 //! row shape as the Claude variant in [`crate::services::claude_history`]
 //! so the renderer's resume picker treats both uniformly.
+
+use std::io::{BufRead, Read};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -12,19 +15,195 @@ pub struct SessionPreview {
     pub updated_at: String,
 }
 
-/// List Codex thread checkpoints persisted for `project_path`. Files
-/// in `~/.codex/sessions/*.json` whose `cwd` field matches the
-/// requested path are returned, newest-first.
+/// The most of a rollout's first line that is read: its `session_meta`
+/// record carries the model's base instructions, tens of KB.
+const META_LINE_MAX: u64 = 1024 * 1024;
+
+/// How many lines after the first are looked through for a preview. The
+/// user's first prompt comes within the first few.
+const PREVIEW_LINES: usize = 64;
+
+/// The most characters a preview keeps.
+const PREVIEW_CHARS: usize = 120;
+
+/// List the Codex sessions recorded for `project_path`, newest first.
+///
+/// Codex writes each session to
+/// `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, whose first
+/// line is a `session_meta` record with the session's id and the folder it
+/// ran in (`cwd`). Earlier versions kept one JSON file per session directly
+/// in `~/.codex/sessions/`, with its `cwd` and `messages`; those are listed
+/// too.
 pub fn list_codex_sessions(project_path: &str) -> Vec<SessionPreview> {
     let sessions_root = fleetify_core::user_home().join(".codex").join("sessions");
     if !sessions_root.is_dir() {
         return Vec::new();
     }
-    let path_norm = project_path
-        .trim_end_matches('/')
-        .trim_end_matches('\\')
-        .to_string();
-    let Ok(rd) = std::fs::read_dir(&sessions_root) else {
+    let path_norm = trimmed(project_path);
+    let mut out = list_flat_sessions(&sessions_root, path_norm);
+    out.extend(list_rollouts(&sessions_root, path_norm));
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out
+}
+
+/// A folder as the listings compare it: without the separators it ends in.
+fn trimmed(folder: &str) -> &str {
+    folder.trim_end_matches('/').trim_end_matches('\\')
+}
+
+/// When a file was last written, as RFC 3339. Now when that can't be read.
+fn modified_at(meta: std::io::Result<std::fs::Metadata>) -> String {
+    match meta.and_then(|m| m.modified()) {
+        Ok(t) => chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339(),
+        Err(_) => chrono::Utc::now().to_rfc3339(),
+    }
+}
+
+/// The sessions of the rollouts under `sessions_root/YYYY/MM/DD/` that ran
+/// in `path_norm`. A rollout whose first line isn't a session record it
+/// can read is left out.
+fn list_rollouts(sessions_root: &Path, path_norm: &str) -> Vec<SessionPreview> {
+    let subdirs = |dir: &Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for year in subdirs(sessions_root) {
+        for month in subdirs(&year) {
+            for day in subdirs(&month) {
+                let Ok(rd) = std::fs::read_dir(&day) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    let path = entry.path();
+                    let is_rollout = path.extension().and_then(|s| s.to_str()) == Some("jsonl")
+                        && path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|name| name.starts_with("rollout-"));
+                    if !is_rollout {
+                        continue;
+                    }
+                    let Some((session_id, summary)) = rollout_preview(&path, path_norm) else {
+                        continue;
+                    };
+                    out.push(SessionPreview {
+                        session_id,
+                        summary,
+                        updated_at: modified_at(entry.metadata()),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The id and the preview of the rollout at `path`, when it is a session
+/// that ran in `path_norm`. The preview is the user's first prompt, cut
+/// to [`PREVIEW_CHARS`], or "No preview" when none comes in the first
+/// [`PREVIEW_LINES`] lines.
+fn rollout_preview(path: &Path, path_norm: &str) -> Option<(String, String)> {
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut first = Vec::new();
+    reader
+        .by_ref()
+        .take(META_LINE_MAX)
+        .read_until(b'\n', &mut first)
+        .ok()?;
+    let meta: Value = serde_json::from_slice(&first).ok()?;
+    // `{"type":"session_meta","payload":{"id","cwd",…}}`; a record without
+    // the envelope is read the same way.
+    let record = match meta.get("type").and_then(Value::as_str) {
+        Some("session_meta") => meta.get("payload")?,
+        _ => &meta,
+    };
+    let session_id = record
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?;
+    let cwd = record.get("cwd").and_then(Value::as_str)?;
+    if trimmed(cwd) != path_norm {
+        return None;
+    }
+    let summary = first_prompt(reader.lines().take(PREVIEW_LINES).map_while(Result::ok))
+        .unwrap_or_else(|| "No preview".to_string());
+    Some((session_id.to_string(), summary))
+}
+
+/// The user's first prompt among a rollout's lines, cut to
+/// [`PREVIEW_CHARS`].
+///
+/// Codex records it as a `user_message` event, or as a completed
+/// `UserMessage` item. Its user `message` items also carry what Codex adds
+/// to the conversation itself (the environment, the project's
+/// instructions), each wrapped in a tag: an untagged one is the prompt,
+/// taken when no event names it.
+fn first_prompt(lines: impl Iterator<Item = String>) -> Option<String> {
+    let cut = |text: &str| -> Option<String> {
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.chars().take(PREVIEW_CHARS).collect())
+    };
+    let first_text = |content: Option<&Value>| -> Option<String> {
+        content?
+            .as_array()?
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .find(|text| !text.trim().is_empty())
+            .map(str::to_string)
+    };
+    let mut untagged = None;
+    for line in lines {
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(payload) = entry.get("payload") else {
+            continue;
+        };
+        let kind = payload.get("type").and_then(Value::as_str);
+        match (entry.get("type").and_then(Value::as_str), kind) {
+            (Some("event_msg"), Some("user_message")) => {
+                if let Some(text) = payload.get("message").and_then(Value::as_str).and_then(cut) {
+                    return Some(text);
+                }
+            }
+            (Some("event_msg"), Some("item_completed")) => {
+                let item = payload.get("item");
+                if item.and_then(|i| i.get("type")).and_then(Value::as_str) == Some("UserMessage") {
+                    if let Some(text) = first_text(item.and_then(|i| i.get("content")))
+                        .as_deref()
+                        .and_then(cut)
+                    {
+                        return Some(text);
+                    }
+                }
+            }
+            (Some("response_item"), Some("message"))
+                if untagged.is_none()
+                    && payload.get("role").and_then(Value::as_str) == Some("user") =>
+            {
+                untagged = first_text(payload.get("content"))
+                    .filter(|text| !text.trim_start().starts_with('<'))
+                    .as_deref()
+                    .and_then(cut);
+            }
+            _ => {}
+        }
+    }
+    untagged
+}
+
+/// The sessions of the JSON files directly in `sessions_root` that ran in
+/// `path_norm`: the layout of earlier Codex versions, one file per session
+/// with its `cwd` and `messages`, named after the session.
+fn list_flat_sessions(sessions_root: &Path, path_norm: &str) -> Vec<SessionPreview> {
+    let Ok(rd) = std::fs::read_dir(sessions_root) else {
         return Vec::new();
     };
     let mut out: Vec<SessionPreview> = Vec::new();
@@ -42,7 +221,7 @@ pub fn list_codex_sessions(project_path: &str) -> Vec<SessionPreview> {
         let cwd_in_file = data
             .get("cwd")
             .and_then(|x| x.as_str())
-            .map(|s| s.trim_end_matches('/').trim_end_matches('\\').to_string())
+            .map(trimmed)
             .unwrap_or_default();
         if cwd_in_file != path_norm {
             continue;
@@ -50,18 +229,13 @@ pub fn list_codex_sessions(project_path: &str) -> Vec<SessionPreview> {
         let Some(session_id) = p.file_stem().and_then(|s| s.to_str()).map(String::from) else {
             continue;
         };
-        let mtime = match entry.metadata().and_then(|m| m.modified()) {
-            Ok(t) => chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339(),
-            Err(_) => chrono::Utc::now().to_rfc3339(),
-        };
         let summary = preview_from_messages(&data).unwrap_or_else(|| "No preview".to_string());
         out.push(SessionPreview {
             session_id,
             summary,
-            updated_at: mtime,
+            updated_at: modified_at(entry.metadata()),
         });
     }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     out
 }
 
