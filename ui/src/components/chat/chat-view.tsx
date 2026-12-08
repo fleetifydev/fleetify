@@ -58,7 +58,7 @@ import { fleetAnswerText, fleetAskOf, isFleetAsk } from "@/lib/fleet-ask";
 import { capture } from "@/lib/posthog";
 import { messageSentProps } from "@/lib/product-facts";
 import { useUsageStore } from "@/stores/usage-store";
-import { isDisplayOnlySession, isLiveState, stopBackendSession, useBackendLinkStore, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
+import { isDisplayOnlySession, isLiveState, isStoppableState, stopBackendSession, useBackendLinkStore, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
 import { BackendComposer } from "./backend-composer";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
@@ -3660,6 +3660,8 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   usePaneEscapeToStop(surfaceRef, paneIdx, isStreaming && capabilities.compose, interrupt);
 
   const live = isStreaming || (session ? isLiveState(session.state) : false);
+  // Stop isn't only for a turn in flight: an idle session can be ended too.
+  const stoppable = live || (session ? isStoppableState(session.state) : false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const stop = () => {
@@ -3705,7 +3707,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
             </span>
           </div>
           <div className="no-drag" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {capabilities.compose && live && (
+            {capabilities.compose && stoppable && (
               <button
                 type="button"
                 onClick={stop}

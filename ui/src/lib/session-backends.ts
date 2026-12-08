@@ -221,6 +221,13 @@ export function isLiveState(state: string): boolean {
   return state === "running" || state === "preparing" || state === "queued" || isAwaitingAnswer(state);
 }
 
+/** A runtime state a Stop still ends: every one but stopped and archived. A
+ *  session that sits idle between turns still holds what its backend runs for
+ *  it, so it can be stopped too. */
+export function isStoppableState(state: string): boolean {
+  return state !== "stopped" && state !== "archived";
+}
+
 /** Puts `session`, which its backend just answered, in the listing at once,
  *  ahead of the next poll; that poll's answer replaces it as usual. */
 function putListed(session: BackendSession): void {
