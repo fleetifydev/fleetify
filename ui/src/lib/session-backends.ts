@@ -228,6 +228,26 @@ export function isStoppableState(state: string): boolean {
   return state !== "stopped" && state !== "archived";
 }
 
+/** A session that has stopped: it takes no more messages. A session whose
+ *  last turn failed (`failed`) still takes the next one. */
+export function isStoppedState(state: string): boolean {
+  return state === "stopped";
+}
+
+/** The backend session `id`'s state, as its stream just told it, in the
+ *  listing at once, ahead of the next poll; that poll's answer replaces it
+ *  as usual. A session the listing doesn't hold yet is left to the poll. */
+export function noteBackendState(id: string, state: string): void {
+  const backend = backendIdOf(id);
+  if (!backend) return;
+  useSessionBackendsStore.setState((s) => ({
+    backends: s.backends.map((b) => b.id !== backend ? b : {
+      ...b,
+      sessions: b.sessions.map((x) => x.id === id && x.state !== state ? { ...x, state } : x),
+    }),
+  }));
+}
+
 /** Puts `session`, which its backend just answered, in the listing at once,
  *  ahead of the next poll; that poll's answer replaces it as usual. */
 function putListed(session: BackendSession): void {
