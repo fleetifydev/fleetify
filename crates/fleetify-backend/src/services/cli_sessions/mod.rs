@@ -7,10 +7,12 @@
 
 pub mod antigravity;
 pub mod claude;
+pub mod grok;
 pub mod guard;
 pub mod importer;
 mod own;
 pub mod poller;
+mod process;
 pub mod reconcile;
 pub mod settings;
 pub mod spawned;
@@ -626,6 +628,11 @@ pub const ADAPTERS: &[Adapter] = &[
         list: list_claude,
     },
     Adapter {
+        tool: grok::TOOL,
+        label: grok::LABEL,
+        list: list_grok,
+    },
+    Adapter {
         tool: antigravity::TOOL,
         label: antigravity::LABEL,
         list: list_antigravity,
@@ -639,6 +646,10 @@ pub fn adapter(tool: &str) -> Option<&'static Adapter> {
 
 fn list_claude(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(claude::list_live(pool))
+}
+
+fn list_grok(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(grok::list_live(pool))
 }
 
 fn list_antigravity(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
