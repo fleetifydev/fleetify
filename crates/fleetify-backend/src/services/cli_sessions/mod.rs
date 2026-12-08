@@ -15,6 +15,7 @@ pub mod transcript;
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::models::session::Session;
@@ -55,8 +56,26 @@ pub const UNTOUCHED_SQL: &str = "(adopted_at IS NULL AND viewed_at IS NULL AND p
 /// The `COALESCE` keeps Fleetify's own rows in. Their `origin` is NULL, and
 /// `NULL IN (…)` is NULL, which stays NULL under `NOT`: without it the
 /// predicate would drop every one of them that nobody has sent to.
+///
+/// Fleet still knows of a row that is open elsewhere, apart from these and
+/// read-only ([`OPEN_ELSEWHERE_SQL`]).
 pub const ROSTER_ELIGIBLE_SQL: &str =
     "(external_where IS NULL AND NOT (COALESCE(origin, '') IN ('cli','claude-bg') AND adopted_at IS NULL))";
+
+/// SQL predicate over `sessions`: the row's session is open in another app
+/// right now, whatever holds it (a terminal, a background supervisor, or a
+/// holder another provider's adapter reports in `external_where`).
+///
+/// Fleet is told of such a row so that it knows what the user has open, and
+/// for nothing else ([`sessions_open_elsewhere`]). It never matches
+/// [`ROSTER_ELIGIBLE_SQL`]: another process writes the session, so nothing
+/// may dispatch to it, read it or message it, and the paths that would do
+/// so refuse it on their own.
+///
+/// A caller leaves out archived rows (`archived_at IS NULL`), as the
+/// roster's callers do: a row the user deleted stays open here until its
+/// session closes.
+pub const OPEN_ELSEWHERE_SQL: &str = "(external_where IS NOT NULL)";
 
 /// SQL predicate over `sessions`: the poller surfaced the row, and the user
 /// has not sent to it from Fleetify. [`is_unadopted`] is the same rule over
@@ -88,7 +107,8 @@ pub fn is_unadopted(s: &Session) -> bool {
 /// batch, the dispatch tool.
 ///
 /// A session that was only surfaced from a terminal is the user's own, and
-/// not Fleet's to use: Fleet is not told about it, and a dispatch that
+/// not Fleet's to use: Fleet is told about it only while it is open
+/// elsewhere, and read-only ([`OPEN_ELSEWHERE_SQL`]), and a dispatch that
 /// names it all the same is turned down. It becomes part of Fleetify when
 /// the user sends to it themselves, which is what the reason says to do.
 pub fn unadopted_reason(title: &str) -> String {
@@ -381,6 +401,146 @@ impl ExternalState {
             Self::NeedsYou => "needs_you",
         }
     }
+
+    /// The state a value of `sessions.external_state` stands for: the
+    /// opposite of [`as_str`](Self::as_str). `None` for a value no adapter
+    /// writes.
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "working" => Some(Self::Working),
+            "idle" => Some(Self::Idle),
+            "needs_you" => Some(Self::NeedsYou),
+            _ => None,
+        }
+    }
+
+    /// What the session is doing, in the word Fleet is told: `working`,
+    /// `waiting` (for an approval or an answer in the other app) or `idle`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::NeedsYou => "waiting",
+        }
+    }
+}
+
+/// [`ExternalState::label`] for a stored `sessions.external_state`. A row
+/// that says where it is open but not what it does there counts as idle, as
+/// the renderer shows it (`externalStatusCell` in
+/// `ui/src/lib/cli-sessions.ts`), and so does a value no adapter writes.
+pub fn external_state_label(stored: Option<&str>) -> &'static str {
+    stored
+        .and_then(ExternalState::from_stored)
+        .unwrap_or(ExternalState::Idle)
+        .label()
+}
+
+/// One session that is open in another app right now
+/// ([`OPEN_ELSEWHERE_SQL`]), as Fleet is told of it: by
+/// [`sessions_open_elsewhere`], and in `elsewhere` of a message to Fleet
+/// (`intelligence::FleetTurn`).
+///
+/// It is there for Fleet to know about, read-only. Another process writes
+/// the session: nothing may dispatch to it, read its conversation or
+/// message it, and it is never one of the sessions Fleet may use
+/// ([`ROSTER_ELIGIBLE_SQL`]). The dispatch, send and read paths refuse it
+/// on their own, whatever Fleet asks.
+///
+/// Nothing in it is particular to one provider: a row any adapter marks
+/// open is one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionElsewhere {
+    /// The row's ID, to tell the session apart, never to address it.
+    pub id: String,
+    /// The provider, as in `sessions.tool`.
+    pub tool: String,
+    /// The session's title. Text someone else chose, which goes into
+    /// Fleet's prompt: [`sessions_open_elsewhere`] gives it with its double
+    /// brackets neutralised (`services::brackets::neutralize`), and the
+    /// renderer sends it as it is, as it sends the roster's titles.
+    pub title: String,
+    /// The folder it runs in, as stored. Empty when it isn't known.
+    #[serde(default)]
+    pub project_path: String,
+    /// What it is doing there ([`external_state_label`]): `working`,
+    /// `waiting` or `idle`.
+    pub state: String,
+    /// What holds it, as `sessions.external_where` says: `terminal` or
+    /// `background` today, and what any other adapter writes there.
+    pub where_open: String,
+    /// When it was last active, as far as Fleetify knows (RFC 3339). `None`
+    /// when that isn't known.
+    #[serde(default)]
+    pub last_activity: Option<String>,
+}
+
+/// The most sessions [`sessions_open_elsewhere`] gives.
+const ELSEWHERE_MAX: i64 = 50;
+
+/// What [`sessions_open_elsewhere`] reads of a row.
+#[derive(sqlx::FromRow)]
+struct ElsewhereRow {
+    id: String,
+    tool: String,
+    title: String,
+    project_path: String,
+    external_state: Option<String>,
+    external_where: String,
+    last_activity: Option<String>,
+}
+
+/// The sessions that are open in another app right now ([`OPEN_ELSEWHERE_SQL`]),
+/// most recently active first, for Fleet to know about.
+///
+/// Read-only awareness: Fleet may say what the user has open elsewhere, and
+/// nothing may dispatch to, read or message any of these sessions while
+/// another process writes it. None of them is in the roster Fleet picks its
+/// agents from ([`ROSTER_ELIGIBLE_SQL`]), and the dispatch, send and read
+/// paths refuse them on their own.
+///
+/// - The rows are those of `user_id`'s own session list: theirs, and those
+///   nobody owns yet, as a row the poller makes stays until that list
+///   claims it. Without an owner (a build without sign-in), only the rows
+///   with none.
+/// - An archived row is left out, as the roster leaves it out: that is also
+///   what the user's Delete of a row from a terminal leaves.
+/// - Last activity is the row's newest message, which for a session another
+///   app writes is what the mirror copied from it; else when Fleetify last
+///   ran a turn on it, else when the row was made.
+pub async fn sessions_open_elsewhere(
+    pool: &SqlitePool,
+    user_id: Option<&str>,
+) -> Result<Vec<SessionElsewhere>, sqlx::Error> {
+    let owner = if user_id.is_some() {
+        "(user_id = ? OR user_id IS NULL)"
+    } else {
+        "user_id IS NULL"
+    };
+    let sql = format!(
+        "SELECT id, tool, title, project_path, external_state, external_where, \
+         COALESCE((SELECT MAX(m.timestamp) FROM messages m WHERE m.session_id = sessions.id), \
+                  last_accessed, created_at) AS last_activity \
+         FROM sessions WHERE {owner} AND archived_at IS NULL AND {OPEN_ELSEWHERE_SQL} \
+         ORDER BY last_activity DESC, id LIMIT {ELSEWHERE_MAX}"
+    );
+    let mut query = sqlx::query_as::<_, ElsewhereRow>(&sql);
+    if let Some(uid) = user_id {
+        query = query.bind(uid);
+    }
+    let rows = query.fetch_all(pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| SessionElsewhere {
+            id: row.id,
+            tool: row.tool,
+            title: crate::services::brackets::neutralize(&row.title),
+            project_path: row.project_path,
+            state: external_state_label(row.external_state.as_deref()).to_string(),
+            where_open: row.external_where,
+            last_activity: row.last_activity,
+        })
+        .collect())
 }
 
 /// One session open outside Fleetify, as a provider adapter reports it.
