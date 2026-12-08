@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
-import { fetchCliSessionsFirstRun, setCliSessionsEnabled } from "@/lib/cli-sessions";
+import { fetchCliSessionsFirstRun, refreshFleetSeesElsewhere, setCliSessionsEnabled } from "@/lib/cli-sessions";
 
-/** How often the question looks again for sessions open in the terminal while
+/** How often the question looks again for sessions open in other apps while
  *  it stands, ms. Each look starts a `claude` per account, in the backend. */
 const LOOK_MS = 15_000;
 
 /**
- * The one question a new user gets about the sessions already open in their
- * terminals: Fleet shows none of them until the user says so. One quiet line
- * above the composer, only while there is something to show; "Show them" turns
- * "Show sessions from terminals" on, "Not now" turns it off (Settings can turn
- * it on later). Nothing shows once it is answered, or on an install that
- * already had sessions (the backend only asks on a new one).
+ * The one question a new user gets about the sessions already open in other
+ * apps: Fleet shows none of them until the user says so. One quiet line above
+ * the composer, only while there is something to show. It says they would be
+ * listed here and that Fleet would see them read-only, never sending them
+ * work. "Show them" turns "Show sessions from other apps" on, "Not now" turns
+ * it off (Settings can turn it on later). Nothing shows once it is answered,
+ * or on an install that already had sessions (the backend only asks on a new
+ * one).
  */
 export function TerminalSessionsAsk() {
   const [open, setOpen] = useState(0);
@@ -39,15 +41,20 @@ export function TerminalSessionsAsk() {
   const answer = (show: boolean) => {
     setBusy(true);
     setCliSessionsEnabled(show)
-      .then(() => setAnswered(true))
+      .then(() => {
+        setAnswered(true);
+        void refreshFleetSeesElsewhere();
+      })
       .catch(() => setBusy(false));
   };
 
   if (answered || open < 1) return null;
   return (
-    <div className="fr-tsask" role="group" aria-label="Sessions open in your terminal">
+    <div className="fr-tsask" role="group" aria-label="Sessions open in other apps">
       <span className="fr-tsask__text">
-        {open === 1 ? "A Claude Code session is open in your terminal." : `${open} Claude Code sessions are open in your terminal.`}
+        {open === 1
+          ? "A session is open in another app. List it here? Fleet sees it read-only and never sends it work."
+          : `${open} sessions are open in other apps. List them here? Fleet sees them read-only and never sends them work.`}
       </span>
       <button type="button" className="fr-tsask__show" disabled={busy} onClick={() => answer(true)}>
         {open === 1 ? "Show it here" : "Show them here"}
