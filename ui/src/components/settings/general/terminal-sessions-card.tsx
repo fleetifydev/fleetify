@@ -13,9 +13,10 @@
  * default. A change shows at once; if the save fails, the switch flips back
  * and the row says so. The switches under it are read once the main one is
  * known to be on, and work the same way; while the main one is off they
- * can't be changed.
+ * can't be changed. When they can't be read, the card says so in their
+ * place, with a Retry that reads them again.
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CardShell, Row, Toggle } from "./_primitives";
 import { CONFIG_SAVE_FAILED } from "./_config";
 import {
@@ -33,6 +34,7 @@ const TITLE = "Show sessions from other apps";
 const DESCRIPTION = "Agent sessions you start in other apps, such as a terminal, appear in Fleet and stay in sync.";
 const AWARE_TITLE = "Fleet can see them (read-only)";
 const AWARE_DESCRIPTION = "Fleet knows which of them are open and what they are doing. It never sends them work or writes to them.";
+const UNDER_FAILED = "Couldn't load the rest of these settings.";
 
 /** The key of a row's save and error: a provider's, or the Fleet row's. */
 const AWARE = "fleet-aware";
@@ -53,6 +55,8 @@ export function TerminalSessionsCard() {
   // The switches under the main one, `null` until read.
   const [providers, setProviders] = useState<CliSessionProvider[] | null>(null);
   const [aware, setAware] = useState<boolean | null>(null);
+  // Whether the last read of them failed.
+  const [underFailed, setUnderFailed] = useState(false);
   const [rowErrors, setRowErrors] = useState<Record<string, string | null>>({});
   const savingRows = useRef(new Set<string>());
   const under = useRef<"unread" | "reading" | "read">("unread");
@@ -76,13 +80,11 @@ export function TerminalSessionsCard() {
     return () => { mounted = false; };
   }, []);
 
-  // What the window tells Fleet follows the switches, and the ones under the
-  // main switch are read once it is known to be on. A read that fails is
-  // tried again the next time it is.
-  useEffect(() => {
-    if (!known) return;
-    noteFleetSeesElsewhere(on, aware);
-    if (!on || under.current !== "unread") return;
+  /** Read the switches under the main one, unless they are read or being
+   *  read. State changes only once the answer is in, so an effect can call
+   *  it. */
+  const readUnder = useCallback(() => {
+    if (under.current !== "unread") return;
     under.current = "reading";
     Promise.all([fetchCliSessionProviders(), fetchFleetAware()])
       .then(([list, isAware]) => {
@@ -90,9 +92,27 @@ export function TerminalSessionsCard() {
         under.current = "read";
         setProviders(list);
         setAware(isAware);
+        setUnderFailed(false);
       })
-      .catch(() => { under.current = "unread"; });
-  }, [known, on, aware]);
+      .catch(() => {
+        under.current = "unread";
+        if (alive.current) setUnderFailed(true);
+      });
+  }, []);
+
+  // What the window tells Fleet follows the switches, and the ones under the
+  // main switch are read once it is known to be on. A read that fails is
+  // tried again from the card's Retry, or the next time it is on.
+  useEffect(() => {
+    if (!known) return;
+    noteFleetSeesElsewhere(on, aware);
+    if (on) readUnder();
+  }, [known, on, aware, readUnder]);
+
+  const retryUnder = () => {
+    setUnderFailed(false);
+    readUnder();
+  };
 
   const toggle = async () => {
     if (saving.current) return;
@@ -145,6 +165,7 @@ export function TerminalSessionsCard() {
       <Row title={TITLE} desc={DESCRIPTION} error={error}>
         <Toggle on={on} label={TITLE} onChange={() => void toggle()} />
       </Row>
+      {on && underFailed && <UnderFailed onRetry={retryUnder} />}
       {providers?.map(provider => (
         <Row
           key={provider.id}
@@ -160,5 +181,22 @@ export function TerminalSessionsCard() {
         <Toggle on={aware ?? true} label={AWARE_TITLE} disabled={awareLocked} onChange={toggleAware} />
       </Row>
     </CardShell>
+  );
+}
+
+/** In place of the switches under the main one when they couldn't be read:
+ *  a row that says so, with a Retry. A status, not an alert: nothing the
+ *  user did failed. */
+function UnderFailed({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div style={{
+      display: "flex", alignItems: "center", justifyContent: "space-between",
+      padding: "13px 14px", gap: 16, borderBottom: "1px solid var(--c-brd)",
+    }}>
+      <div role="status" style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--c-err)", lineHeight: 1.5 }}>
+        {UNDER_FAILED}
+      </div>
+      <button type="button" className="s-btn s-btn-outline" onClick={onRetry}>Retry</button>
+    </div>
   );
 }
