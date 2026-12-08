@@ -23,6 +23,12 @@ const META_LINE_MAX: u64 = 1024 * 1024;
 /// user's first prompt comes within the first few.
 const PREVIEW_LINES: usize = 64;
 
+/// The most of those lines that is read, all of them together. A line can
+/// hold a picture or a tool's output, megabytes of it, and every rollout of
+/// the folder is looked through: one whose prompt doesn't come within this
+/// is shown without a preview.
+const PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The most characters a preview keeps.
 const PREVIEW_CHARS: usize = 120;
 
@@ -108,7 +114,7 @@ fn list_rollouts(sessions_root: &Path, path_norm: &str) -> Vec<SessionPreview> {
 /// The id and the preview of the rollout at `path`, when it is a session
 /// that ran in `path_norm`. The preview is the user's first prompt, cut
 /// to [`PREVIEW_CHARS`], or "No preview" when none comes in the first
-/// [`PREVIEW_LINES`] lines.
+/// [`PREVIEW_LINES`] lines, or the first [`PREVIEW_BYTES`] of them.
 fn rollout_preview(path: &Path, path_norm: &str) -> Option<(String, String)> {
     let mut reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut first = Vec::new();
@@ -132,8 +138,13 @@ fn rollout_preview(path: &Path, path_norm: &str) -> Option<(String, String)> {
     if trimmed(cwd) != path_norm {
         return None;
     }
-    let summary = first_prompt(reader.lines().take(PREVIEW_LINES).map_while(Result::ok))
-        .unwrap_or_else(|| "No preview".to_string());
+    // A line the budget cuts short isn't JSON, and is passed over.
+    let lines = reader
+        .take(PREVIEW_BYTES)
+        .lines()
+        .take(PREVIEW_LINES)
+        .map_while(Result::ok);
+    let summary = first_prompt(lines).unwrap_or_else(|| "No preview".to_string());
     Some((session_id.to_string(), summary))
 }
 
