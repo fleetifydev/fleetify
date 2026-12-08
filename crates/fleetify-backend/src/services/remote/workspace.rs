@@ -418,7 +418,7 @@ impl ServerFiles {
             return Err(self.outside());
         };
         let body = match self.shell {
-            Shell::Posix => posix_create(&target, is_dir),
+            Shell::Posix => posix_create(&self.workdir, &target, is_dir),
             Shell::Windows(_) => {
                 win::files::create(&target, is_dir).ok_or_else(|| self.outside())?
             }
@@ -437,7 +437,7 @@ impl ServerFiles {
             return Err("That's this session's folder, which can't be deleted here.".into());
         }
         let body = match self.shell {
-            Shell::Posix => posix_delete(&target),
+            Shell::Posix => posix_delete(&self.workdir, &target),
             Shell::Windows(_) => win::files::delete(&target).ok_or_else(|| self.outside())?,
         };
         self.act(&body).await
@@ -457,7 +457,7 @@ impl ServerFiles {
             return Err("That's this session's folder, which can't be renamed here.".into());
         }
         let body = match self.shell {
-            Shell::Posix => posix_rename(&source, &target),
+            Shell::Posix => posix_rename(&self.workdir, &source, &target),
             Shell::Windows(_) => {
                 win::files::rename(&source, &target).ok_or_else(|| self.outside())?
             }
@@ -484,6 +484,10 @@ impl ServerFiles {
             Some(0) => Ok(()),
             Some(win::files::MISSING) => Err("No such file or directory".into()),
             Some(win::files::TAKEN) => Err("Something with that name is already there.".into()),
+            Some(LINKED_OUT) => Err(format!(
+                "That path leads outside this session's folder on {} through a link.",
+                self.server
+            )),
             _ => {
                 let tail = stderr_tail(&String::from_utf8_lossy(&out.stderr));
                 Err(if tail.is_empty() {
@@ -494,6 +498,29 @@ impl ServerFiles {
             }
         }
     }
+}
+
+/// The status a POSIX file action exits with when the folder it acts in
+/// lies outside the session's folder once links are followed.
+const LINKED_OUT: i32 = 96;
+
+/// Shell lines that exit [`LINKED_OUT`] unless the folder holding `path`
+/// (its deepest existing ancestor, for one not made yet) is inside `root`
+/// once links are followed (`pwd -P`). The entry itself isn't resolved: a
+/// link is acted on, never what it points at, as on this machine.
+fn posix_inside(root: &str, path: &str) -> String {
+    format!(
+        "fl_root=$(cd -P -- {root} 2>/dev/null && pwd -P) || exit {out}\n\
+         fl_p={parent}\n\
+         while [ ! -d \"$fl_p\" ]; do fl_p=$(dirname -- \"$fl_p\"); done\n\
+         fl_dir=$(cd -P -- \"$fl_p\" 2>/dev/null && pwd -P) || exit {out}\n\
+         if [ \"$fl_root\" != / ]; then\n\
+         case \"$fl_dir/\" in \"$fl_root\"/*) ;; *) exit {out};; esac\n\
+         fi\n",
+        root = sh_quote(root),
+        parent = sh_quote(posix_parent(path)),
+        out = LINKED_OUT,
+    )
 }
 
 /// The folder holding the absolute POSIX path `path`.
@@ -508,17 +535,18 @@ fn posix_parent(path: &str) -> &str {
 /// empty file there with the folders above it: exit 95 when anything is
 /// there already. `set -C` makes the file's `>` refuse one that appeared
 /// in between rather than empty it.
-fn posix_create(path: &str, is_dir: bool) -> String {
+fn posix_create(root: &str, path: &str, is_dir: bool) -> String {
     let p = sh_quote(path);
+    let inside = posix_inside(root, path);
     let taken = format!(
         "if [ -e {p} ] || [ -L {p} ]; then exit {}; fi\n",
         win::files::TAKEN
     );
     if is_dir {
-        format!("{taken}mkdir -p -- {p}\n")
+        format!("{inside}{taken}mkdir -p -- {p}\n")
     } else {
         format!(
-            "{taken}mkdir -p -- {} || exit 1\n(set -C; : > {p})\n",
+            "{inside}{taken}mkdir -p -- {} || exit 1\n(set -C; : > {p})\n",
             sh_quote(posix_parent(path))
         )
     }
@@ -527,10 +555,11 @@ fn posix_create(path: &str, is_dir: bool) -> String {
 /// The script that deletes the file, link or folder (with everything in
 /// it) at `path`: exit 93 when nothing is there. `rm -rf` removes a link,
 /// never what it points at.
-fn posix_delete(path: &str) -> String {
+fn posix_delete(root: &str, path: &str) -> String {
     let p = sh_quote(path);
     format!(
-        "if [ ! -e {p} ] && [ ! -L {p} ]; then exit {}; fi\nrm -rf -- {p}\n",
+        "{}if [ ! -e {p} ] && [ ! -L {p} ]; then exit {}; fi\nrm -rf -- {p}\n",
+        posix_inside(root, path),
         win::files::MISSING
     )
 }
@@ -538,12 +567,14 @@ fn posix_delete(path: &str) -> String {
 /// The script that renames `from` to `to`, making the folders above `to`:
 /// exit 93 when `from` isn't there, 95 when `to` is (so `mv` never moves
 /// into a folder of that name, or overwrites a file).
-fn posix_rename(from: &str, to: &str) -> String {
+fn posix_rename(root: &str, from: &str, to: &str) -> String {
     let (a, b) = (sh_quote(from), sh_quote(to));
     format!(
-        "if [ ! -e {a} ] && [ ! -L {a} ]; then exit {}; fi\n\
+        "{}{}if [ ! -e {a} ] && [ ! -L {a} ]; then exit {}; fi\n\
          if [ -e {b} ] || [ -L {b} ]; then exit {}; fi\n\
          mkdir -p -- {} || exit 1\nmv -- {a} {b}\n",
+        posix_inside(root, from),
+        posix_inside(root, to),
         win::files::MISSING,
         win::files::TAKEN,
         sh_quote(posix_parent(to))
