@@ -10,6 +10,7 @@ pub mod claude;
 pub mod grok;
 pub mod guard;
 pub mod importer;
+pub mod opencode;
 mod own;
 pub mod poller;
 mod process;
@@ -628,6 +629,11 @@ pub const ADAPTERS: &[Adapter] = &[
         list: list_claude,
     },
     Adapter {
+        tool: opencode::TOOL,
+        label: opencode::LABEL,
+        list: list_opencode,
+    },
+    Adapter {
         tool: grok::TOOL,
         label: grok::LABEL,
         list: list_grok,
@@ -646,6 +652,10 @@ pub fn adapter(tool: &str) -> Option<&'static Adapter> {
 
 fn list_claude(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(claude::list_live(pool))
+}
+
+fn list_opencode(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(opencode::list_live(pool))
 }
 
 fn list_grok(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
