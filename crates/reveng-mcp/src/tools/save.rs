@@ -100,10 +100,7 @@ pub(crate) fn write_asset(
     if let Some(why) = bad_asset_name(filename) {
         return Err(why.into());
     }
-    // Without the `\\?\` prefix Windows' canonicalize adds: the path goes
-    // back to the agent, and tools it hands that path to may not take it.
     let project = std::fs::canonicalize(project)
-        .map(|p| fleetify_core::strip_verbatim_prefix(&p))
         .map_err(|e| format!("project folder {}: {e}", project.display()))?;
     if !project.is_dir() {
         return Err(format!("project {} is not a folder", project.display()));
@@ -145,7 +142,24 @@ pub(crate) fn write_asset(
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("write {filename}: {e}"));
     }
-    Ok(path)
+    Ok(shown_path(path))
+}
+
+/// `path` as it goes back to the agent: without the `\\?\` prefix Windows'
+/// canonicalize adds, which tools the agent hands the path to may not take.
+/// The file itself is written through the canonical path. The prefix stays
+/// when a part of the path ends in a dot or a space: without it, Windows
+/// drops that character and the path would name another file.
+fn shown_path(path: PathBuf) -> PathBuf {
+    let changes_meaning = path.components().any(|c| match c {
+        std::path::Component::Normal(part) => part.to_string_lossy().ends_with(['.', ' ']),
+        _ => false,
+    });
+    if changes_meaning {
+        path
+    } else {
+        fleetify_core::strip_verbatim_prefix(&path)
+    }
 }
 
 // (base64 is a direct dep — pinned in Cargo.toml. No marker needed.)
