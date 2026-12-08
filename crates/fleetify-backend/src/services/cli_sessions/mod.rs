@@ -5,9 +5,11 @@
 //! routers share: what "terminal-linked" means, and the shape of one live
 //! session as an adapter reports it.
 
+pub mod antigravity;
 pub mod claude;
 pub mod guard;
 pub mod importer;
+mod own;
 pub mod poller;
 pub mod reconcile;
 pub mod settings;
@@ -612,14 +614,23 @@ impl Adapter {
 /// their switches. Another provider's adapter is one more entry: the poller
 /// lists it while its switch is on, and Settings shows the switch.
 ///
-/// The send guard doesn't go by this list or by the switches
-/// (`guard::check`): a session open elsewhere is refused a turn whatever
-/// Settings says.
-pub const ADAPTERS: &[Adapter] = &[Adapter {
-    tool: claude::TOOL,
-    label: "Claude Code",
-    list: list_claude,
-}];
+/// For Claude Code the send guard doesn't go by this list or by the
+/// switches (`guard::check`): it takes the listing afresh before each turn,
+/// and a session open elsewhere is refused a turn whatever Settings says.
+/// For the other providers it goes by what the poller last found, which
+/// their rows hold (`guard::held_elsewhere`).
+pub const ADAPTERS: &[Adapter] = &[
+    Adapter {
+        tool: claude::TOOL,
+        label: claude::LABEL,
+        list: list_claude,
+    },
+    Adapter {
+        tool: antigravity::TOOL,
+        label: antigravity::LABEL,
+        list: list_antigravity,
+    },
+];
 
 /// The adapter of provider `tool`, if the backend has one.
 pub fn adapter(tool: &str) -> Option<&'static Adapter> {
@@ -628,6 +639,22 @@ pub fn adapter(tool: &str) -> Option<&'static Adapter> {
 
 fn list_claude(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(claude::list_live(pool))
+}
+
+fn list_antigravity(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(antigravity::list_live(pool))
+}
+
+/// `work`, run on the blocking pool: it reads the disk. An error when it
+/// could not be finished (it panicked).
+async fn off_runtime<T, W>(work: W) -> Result<T, String>
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("the listing's work on the disk could not be finished: {e}"))
 }
 
 /// What one account's listing returned.
@@ -640,6 +667,78 @@ pub struct AccountListing {
     /// what the poller says when an account's listing starts to fail
     /// ([`poller`]).
     pub sessions: Result<Vec<LiveSession>, String>,
+}
+
+/// What the adapters answered in one pass of the listing loop: every
+/// account's listing, each with the provider whose adapter made it.
+///
+/// One provider's listing says nothing about another provider's sessions.
+/// So a row is closed on the word of its own provider's listings alone
+/// (`reconcile::reconcile_round`), and an adapter whose listing fails
+/// leaves the other providers' rows to theirs.
+#[derive(Debug, Clone, Default)]
+pub struct Round {
+    listings: Vec<AccountListing>,
+    providers: Vec<RoundProvider>,
+}
+
+/// Where one provider's listings are in a [`Round`].
+#[derive(Debug, Clone)]
+struct RoundProvider {
+    tool: &'static str,
+    label: &'static str,
+    listings: std::ops::Range<usize>,
+}
+
+impl Round {
+    /// Add what the adapter of provider `tool`, named `label`, listed.
+    pub fn push(&mut self, tool: &'static str, label: &'static str, listings: Vec<AccountListing>) {
+        let start = self.listings.len();
+        self.listings.extend(listings);
+        self.providers.push(RoundProvider {
+            tool,
+            label,
+            listings: start..self.listings.len(),
+        });
+    }
+
+    /// Every listing of the round, provider after provider.
+    pub fn listings(&self) -> &[AccountListing] {
+        &self.listings
+    }
+
+    /// The listings of provider `tool`. `None` when the round has none of
+    /// its own: its adapter wasn't asked, or the backend has none.
+    pub fn of(&self, tool: &str) -> Option<&[AccountListing]> {
+        self.providers
+            .iter()
+            .find(|provider| provider.tool == tool)
+            .map(|provider| &self.listings[provider.listings.clone()])
+    }
+
+    /// Each provider of the round, with its name and its listings.
+    pub fn providers(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static str, &[AccountListing])> + '_ {
+        self.providers.iter().map(|provider| {
+            (
+                provider.tool,
+                provider.label,
+                &self.listings[provider.listings.clone()],
+            )
+        })
+    }
+}
+
+/// The listings of Claude Code alone, as the poller's tests hand them to a
+/// pass of the listing loop.
+#[cfg(test)]
+impl From<Vec<AccountListing>> for Round {
+    fn from(listings: Vec<AccountListing>) -> Self {
+        let mut round = Self::default();
+        round.push(claude::TOOL, claude::LABEL, listings);
+        round
+    }
 }
 
 #[cfg(test)]

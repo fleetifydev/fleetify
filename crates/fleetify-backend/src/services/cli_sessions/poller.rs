@@ -24,7 +24,8 @@
 //!
 //! The hard off stops the poller, not the send guard. Before each turn it
 //! covers, the guard still runs `claude agents --json` to see what is open
-//! (`guard::check`).
+//! (`guard::check`). The other providers' rows are closed, and their turns
+//! go by those rows (`guard::held_elsewhere`), so none of them is refused.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -39,7 +40,7 @@ use futures_util::FutureExt;
 use sqlx::SqlitePool;
 use tokio::time::MissedTickBehavior;
 
-use super::{importer, reconcile, settings, AccountListing, ADAPTERS};
+use super::{claude, importer, reconcile, settings, AccountListing, Round, ADAPTERS};
 use crate::config::AppConfig;
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 use crate::services::accounts;
@@ -116,10 +117,10 @@ async fn ask_on_new_install(pool: &SqlitePool) {
 /// is on ([`list_enabled`]). `None` when no listing could be read. Starts a
 /// `claude` process per account.
 pub async fn open_outside(pool: &SqlitePool) -> Option<usize> {
-    let listings = list_enabled(pool).await;
+    let round = list_enabled(pool).await;
     let mut seen = false;
     let mut open = 0;
-    for listing in &listings {
+    for listing in round.listings() {
         let Ok(sessions) = &listing.sessions else {
             continue;
         };
@@ -166,7 +167,8 @@ pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
 }
 
 /// What the adapters whose switch is on list ([`ADAPTERS`],
-/// `settings::provider_enabled`), in their order.
+/// `settings::provider_enabled`), in their order. They are asked all at
+/// once: one whose listing takes its time holds up no other.
 ///
 /// An adapter whose switch is off isn't asked, and its rows that are open
 /// elsewhere are closed ([`reconcile::close_provider`]): nothing lists its
@@ -179,8 +181,8 @@ pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
 /// default: left out, its rows could be closed on the word of another
 /// provider's listings. A pass reads the main switch first, and changes
 /// nothing when that can't be read.
-async fn list_enabled(pool: &SqlitePool) -> Vec<AccountListing> {
-    let mut listings = Vec::new();
+async fn list_enabled(pool: &SqlitePool) -> Round {
+    let mut enabled = Vec::new();
     for adapter in ADAPTERS {
         let on = settings::provider_enabled(pool, adapter.tool)
             .await
@@ -192,7 +194,7 @@ async fn list_enabled(pool: &SqlitePool) -> Vec<AccountListing> {
                 true
             });
         if on {
-            listings.extend(adapter.list_live(pool).await);
+            enabled.push(adapter);
         } else if let Err(e) = reconcile::close_provider(pool, adapter.tool, Utc::now()).await {
             tracing::warn!(
                 provider = adapter.tool,
@@ -200,7 +202,13 @@ async fn list_enabled(pool: &SqlitePool) -> Vec<AccountListing> {
             );
         }
     }
-    listings
+    let listed: Vec<Vec<AccountListing>> =
+        futures_util::future::join_all(enabled.iter().map(|adapter| adapter.list_live(pool))).await;
+    let mut round = Round::default();
+    for (adapter, listings) in enabled.into_iter().zip(listed) {
+        round.push(adapter.tool, adapter.label, listings);
+    }
+    round
 }
 
 /// The listing loop's interval in milliseconds, from what
@@ -412,9 +420,9 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
 /// and not on every pass ([`Self::note`]).
 #[derive(Default)]
 struct ListingHealth {
-    /// Per account, whether its last listing failed. An account that
-    /// wasn't listed on the last pass isn't in it.
-    failing: std::sync::Mutex<HashMap<Option<String>, bool>>,
+    /// Per provider and account, whether its last listing failed. An
+    /// account that wasn't listed on the last pass isn't in it.
+    failing: std::sync::Mutex<HashMap<(&'static str, Option<String>), bool>>,
 }
 
 impl ListingHealth {
@@ -422,56 +430,84 @@ impl ListingHealth {
     /// changed: a warning, with why, the first time an account's listing
     /// fails and each time it goes from working to failing; a line when it
     /// works again. Every failed listing is also logged at debug, on every
-    /// pass, where it is made (`claude::list_live`).
+    /// pass, where it is made (`claude::list_live`, and the other adapters'
+    /// `list_live`). Each provider's accounts have their own story.
     ///
     /// An account is named by its kind, never by its id.
     ///
     /// The listing of no account in particular stands for the accounts that
     /// couldn't be read (`claude::list_live`). It is there only while they
     /// can't be, so its going away is when they can be read again.
-    fn note(&self, listings: &[AccountListing]) {
+    fn note(&self, round: &Round) {
         let mut failing = self.failing.lock().unwrap_or_else(|p| p.into_inner());
         let before = std::mem::take(&mut *failing);
-        for listing in listings {
-            failing.insert(listing.account_id.clone(), listing.sessions.is_err());
-            let id = listing.account_id.as_deref();
-            match (before.get(&listing.account_id), &listing.sessions, id) {
-                (None | Some(false), Err(why), Some(id)) => tracing::warn!(
-                    "could not list Claude Code's sessions under {}, so which of \
-                     them are open stays unknown until they can be: {why}",
-                    listing_kind(id)
-                ),
-                (None | Some(false), Err(why), None) => tracing::warn!(
-                    "could not read some of the Claude accounts, so which of their \
-                     sessions are open stays unknown until they can be: {why}"
-                ),
-                // The listing of no account in particular never succeeds:
-                // its going away is said below.
-                (Some(true), Ok(_), Some(id)) => tracing::info!(
-                    "Claude Code's sessions under {} can be listed again",
-                    listing_kind(id)
-                ),
-                _ => {}
+        for (tool, label, listings) in round.providers() {
+            for listing in listings {
+                let key = (tool, listing.account_id.clone());
+                let was_failing = before.get(&key).copied();
+                failing.insert(key, listing.sessions.is_err());
+                match (
+                    was_failing,
+                    &listing.sessions,
+                    listing.account_id.as_deref(),
+                ) {
+                    (None | Some(false), Err(why), Some(id)) => tracing::warn!(
+                        "could not list {label}'s sessions under {}, so which of \
+                         them are open stays unknown until they can be: {why}",
+                        listing_kind(tool, id)
+                    ),
+                    (None | Some(false), Err(why), None) => tracing::warn!(
+                        "could not read some of the {} accounts, so which of their \
+                         sessions are open stays unknown until they can be: {why}",
+                        accounts_of(tool, label)
+                    ),
+                    // The listing of no account in particular never
+                    // succeeds: its going away is said below.
+                    (Some(true), Ok(_), Some(id)) => tracing::info!(
+                        "{label}'s sessions under {} can be listed again",
+                        listing_kind(tool, id)
+                    ),
+                    _ => {}
+                }
             }
-        }
-        if before.get(&None) == Some(&true) && !failing.contains_key(&None) {
-            tracing::info!("the Claude accounts can be read again");
+            let unread = (tool, None);
+            if before.get(&unread) == Some(&true) && !failing.contains_key(&unread) {
+                tracing::info!(
+                    "the {} accounts can be read again",
+                    accounts_of(tool, label)
+                );
+            }
         }
     }
 }
 
-/// The account of a listing as the log names it: by its kind, never by its
-/// id.
-fn listing_kind(id: &str) -> &'static str {
+/// The account of one of provider `tool`'s listings as the log names it:
+/// by its kind, never by its id.
+fn listing_kind(tool: &str, id: &str) -> String {
     match id {
-        SYSTEM_ACCOUNT_ID => "the System account",
-        id if id.starts_with(accounts::DISCOVERED_PREFIX) => "a ~/.claude-<name> account",
-        _ => "an account added in Fleetify",
+        SYSTEM_ACCOUNT_ID => "the System account".to_string(),
+        id if id.starts_with(accounts::DISCOVERED_PREFIX) => {
+            match accounts::config_dir_spec(tool) {
+                Some((_, basename)) => format!("a ~/{basename}-<name> account"),
+                None => "an account in a folder of its own".to_string(),
+            }
+        }
+        _ => "an account added in Fleetify".to_string(),
+    }
+}
+
+/// Whose accounts provider `tool`, named `label`, lists under, as the log
+/// says it: Claude Code's are the Claude accounts.
+fn accounts_of(tool: &str, label: &'static str) -> &'static str {
+    if tool == claude::TOOL {
+        "Claude"
+    } else {
+        label
     }
 }
 
 /// One pass of the listing loop, as of `now`. `list` asks the adapters what
-/// is open.
+/// is open, each provider's listings apart ([`Round`]).
 ///
 /// - Switch on: the rows are brought in line with what `list` answers. The
 ///   rows Fleetify runs a turn on are noted before `list` starts
@@ -483,7 +519,7 @@ fn listing_kind(id: &str) -> &'static str {
 ///   closed. The rows stay until the 24 h rule archives them.
 /// - Switch unreadable: unknown, like a listing that failed. Nothing is
 ///   listed and no row changes.
-async fn listing_tick<L, F>(
+async fn listing_tick<L, F, R>(
     pool: &SqlitePool,
     sm: &SessionManager,
     cfg: &AppConfig,
@@ -493,7 +529,8 @@ async fn listing_tick<L, F>(
     list: L,
 ) where
     L: FnOnce() -> F,
-    F: Future<Output = Vec<AccountListing>>,
+    F: Future<Output = R>,
+    R: Into<Round>,
 {
     let done = match read_enabled(pool).await {
         Ok(true) => {
@@ -507,9 +544,9 @@ async fn listing_tick<L, F>(
                     return;
                 }
             };
-            let listings = list().await;
-            health.note(&listings);
-            reconcile::reconcile(pool, sm, cfg, &listings, &running, failures, now).await
+            let round: Round = list().await.into();
+            health.note(&round);
+            reconcile::reconcile_round(pool, sm, cfg, &round, &running, failures, now).await
         }
         Ok(false) => reconcile::close_all_and_archive(pool, now).await,
         Err(e) => {

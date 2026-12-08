@@ -8,6 +8,10 @@
 //! listed gets no turn. Neither does one that can't be checked while it is
 //! tied to a terminal: unknown is never read as "closed".
 //!
+//! That is Claude Code's listing. A row of another provider that has an
+//! adapter gets no turn while the poller has its session open elsewhere
+//! ([`held_elsewhere`]).
+//!
 //! [`begin_turn`] and [`end_turn`] are what a flow that runs turns calls
 //! around each one. They also keep the row and its mirror right: the row
 //! counts as adopted from its first turn on, the mirror is brought up to
@@ -33,8 +37,9 @@ use crate::session_manager::SessionManager;
 /// The rows whose turns the guard covers, by `sessions.tool`: the ones a
 /// turn of Claude Code's can run on.
 ///
-/// - Claude Code ([`claude::TOOL`]) is the only provider whose sessions are
-///   guarded so far.
+/// - Claude Code ([`claude::TOOL`]) is the only provider whose listing the
+///   guard takes afresh. Another provider's rows go by what the poller
+///   last found ([`held_elsewhere`]).
 /// - `auto` gets its provider picked turn by turn, after the guard has run.
 ///   When that is Claude Code, the turn continues what a Claude Code row's
 ///   would: the id the row keeps from an earlier Claude turn, or the newest
@@ -472,14 +477,15 @@ pub async fn check(pool: &SqlitePool, s: &Session) -> GuardOutcome {
 
 /// [`check`] for a row whose id is or isn't one Claude Code can resume,
 /// over the listings `listings` resolves to. They are never asked for (the
-/// future is dropped unpolled, so no CLI is started) when the row is one the
-/// guard has nothing to say about.
+/// future is dropped unpolled, so no CLI is started) when the row is one
+/// Claude Code's listing has nothing to say about: such a row goes by
+/// [`held_elsewhere`].
 async fn check_with<L>(s: &Session, id_is_orphaned: bool, listings: L) -> GuardOutcome
 where
     L: Future<Output = Vec<AccountListing>>,
 {
     let Some(continues) = continues(s, id_is_orphaned) else {
-        return GuardOutcome::Clear;
+        return held_elsewhere(s);
     };
     let fresh = match tokio::time::timeout(CHECK_TIMEOUT, listings).await {
         Ok(listings) => fresh_for(&listings, s.account_id.as_deref()),
@@ -492,6 +498,32 @@ where
         }
     };
     judge(s, continues, fresh.as_deref())
+}
+
+/// Whether a turn may start on a row that Claude Code's listing has nothing
+/// to say about ([`continues`]), going by what the poller last found.
+///
+/// A row of another provider that has an adapter ([`super::ADAPTERS`]) is
+/// refused while its session is open elsewhere: the row is marked so
+/// (`external_where`) from the pass that found it open to the pass that
+/// finds it gone, a few seconds apart. Those adapters read the provider's
+/// own files and sockets, not a CLI, and the guard takes no listing of its
+/// own for them. Fleetify can't make what holds such a session let go: the
+/// user closes it there.
+///
+/// Any other row is clear: nothing Fleetify watches says it is open.
+fn held_elsewhere(s: &Session) -> GuardOutcome {
+    let watched = s.tool != claude::TOOL && super::adapter(&s.tool).is_some();
+    match s.external_where.as_deref() {
+        Some(where_) if watched => GuardOutcome::Refuse(ExternalInfo {
+            open: Some(true),
+            where_: Some(where_.to_string()),
+            state: s.external_state.clone(),
+            release: "guided".to_string(),
+            can_copy: false,
+        }),
+        _ => GuardOutcome::Clear,
+    }
 }
 
 /// The user sent to a row from Fleetify, so a row the poller surfaced now
