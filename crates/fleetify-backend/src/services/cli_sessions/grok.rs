@@ -94,46 +94,62 @@ fn open_sessions(home: &Path) -> Result<Vec<LiveSession>, String> {
     if entries.is_empty() {
         return Ok(Vec::new());
     }
-    let sessions_root = home.join("sessions");
-    let folders = session_folders(&sessions_root);
-    Ok(entries
-        .iter()
-        .filter_map(Value::as_object)
-        .filter_map(|entry| live_session(entry, &folders))
-        .collect())
+    let folders = session_folders(&home.join("sessions"))?;
+    let mut open = Vec::new();
+    for entry in entries.iter().filter_map(Value::as_object) {
+        open.extend(live_session(entry, &folders)?);
+    }
+    Ok(open)
 }
 
 /// The folders grok files its sessions in, one per working folder:
-/// `sessions/<the folder, percent-encoded>/`.
-fn session_folders(sessions_root: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(sessions_root)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                .map(|entry| entry.path())
-                .collect()
-        })
-        .unwrap_or_default()
+/// `sessions/<the folder, percent-encoded>/`. None before grok has filed
+/// any. An error when they can't be read through: which sessions grok
+/// keeps is unknown then, and so is what is open.
+fn session_folders(sessions_root: &Path) -> Result<Vec<PathBuf>, String> {
+    let unreadable = |e: std::io::Error| format!("could not read grok's sessions folder: {e}");
+    let entries = match std::fs::read_dir(sessions_root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unreadable)?;
+        if entry.file_type().map_err(unreadable)?.is_dir() {
+            folders.push(entry.path());
+        }
+    }
+    Ok(folders)
 }
 
 /// One entry of `active_sessions.json` as the listing has it, when its
 /// process still runs as the one that opened the session, and it names a
-/// session grok keeps.
-fn live_session(entry: &Map<String, Value>, folders: &[PathBuf]) -> Option<LiveSession> {
-    let pid = entry.get("pid").and_then(Value::as_i64)?;
-    let opened_at = entry.get("opened_at").and_then(moment)?;
+/// session grok keeps. An error when a folder that may keep it can't be
+/// looked into ([`session_of`]).
+fn live_session(
+    entry: &Map<String, Value>,
+    folders: &[PathBuf],
+) -> Result<Option<LiveSession>, String> {
+    let (Some(pid), Some(opened_at)) = (
+        entry.get("pid").and_then(Value::as_i64),
+        entry.get("opened_at").and_then(moment),
+    ) else {
+        return Ok(None);
+    };
     if !process::started_by(pid, opened_at) {
-        return None;
+        return Ok(None);
     }
-    let (session, dir) = session_of(entry, folders)?;
+    let Some((session, dir)) = session_of(entry, folders)? else {
+        return Ok(None);
+    };
     let summary = read_summary(&dir.join("summary.json"), &session);
     let cwd = summary
         .as_ref()
         .and_then(|summary| summary.cwd.clone())
         .unwrap_or_default();
     let surfaceable = !cwd.is_empty() && summary.as_ref().is_some_and(|summary| !summary.hidden);
-    Some(LiveSession {
+    Ok(Some(LiveSession {
         tool: TOOL,
         upstream_id: session,
         cwd,
@@ -146,7 +162,7 @@ fn live_session(entry: &Map<String, Value>, folders: &[PathBuf]) -> Option<LiveS
         transcript: None,
         known_kind: true,
         surfaceable,
-    })
+    }))
 }
 
 /// A moment as grok may write it: RFC 3339 text, or a count from the Unix
@@ -171,24 +187,47 @@ fn moment(value: &Value) -> Option<SystemTime> {
 
 /// The session an entry names, with the folder grok keeps it in. The
 /// fields of [`SESSION_FIELDS`] come first; then any text field whose value
-/// names a session grok keeps.
-fn session_of(entry: &Map<String, Value>, folders: &[PathBuf]) -> Option<(String, PathBuf)> {
+/// names a session grok keeps. An error when a folder that may keep it
+/// can't be looked into: whether the entry names a session is unknown then.
+fn session_of(
+    entry: &Map<String, Value>,
+    folders: &[PathBuf],
+) -> Result<Option<(String, PathBuf)>, String> {
     let named = SESSION_FIELDS.iter().filter_map(|field| entry.get(*field));
     let others = entry
         .iter()
         .filter(|(field, _)| !SESSION_FIELDS.contains(&field.as_str()))
         .map(|(_, value)| value);
-    named
+    let ids = named
         .chain(others)
         .filter_map(Value::as_str)
-        .filter(|id| is_session_id(id))
-        .find_map(|id| {
-            let dir = folders
-                .iter()
-                .map(|folder| folder.join(id))
-                .find(|dir| dir.join("summary.json").is_file())?;
-            Some((id.to_string(), dir))
-        })
+        .filter(|id| is_session_id(id));
+    for id in ids {
+        for folder in folders {
+            let dir = folder.join(id);
+            if keeps_summary(&dir)? {
+                return Ok(Some((id.to_string(), dir)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether grok keeps a session's `summary.json` in `dir`. No when there is
+/// no such file, or no such folder. An error when that can't be told.
+fn keeps_summary(dir: &Path) -> Result<bool, String> {
+    match std::fs::metadata(dir.join("summary.json")) {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(format!("could not look for a grok session's summary: {e}")),
+    }
 }
 
 /// Whether `id` can be the id grok gives a session, and so one folder's
