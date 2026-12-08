@@ -32,6 +32,21 @@ const PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 /// The most characters a preview keeps.
 const PREVIEW_CHARS: usize = 120;
 
+/// How each message begins that Codex adds to a conversation as the user's
+/// own: the environment, the project's instructions (in the tag of earlier
+/// versions, and under the AGENTS.md heading of later ones), a skill, a
+/// shell command the user ran, the note that a turn was stopped or that a
+/// subagent finished. Matched after leading space, without regard to case.
+const INJECTED_STARTS: [&str; 7] = [
+    "<environment_context>",
+    "<user_instructions>",
+    "# AGENTS.md instructions",
+    "<skill>",
+    "<user_shell_command>",
+    "<turn_aborted>",
+    "<subagent_notification>",
+];
+
 /// List the Codex sessions recorded for `project_path`, newest first.
 ///
 /// Codex writes each session to
@@ -154,8 +169,9 @@ fn rollout_preview(path: &Path, path_norm: &str) -> Option<(String, String)> {
 /// Codex records it as a `user_message` event, or as a completed
 /// `UserMessage` item. Its user `message` items also carry what Codex adds
 /// to the conversation itself (the environment, the project's
-/// instructions), each wrapped in a tag: an untagged one is the prompt,
-/// taken when no event names it.
+/// instructions), each beginning its own way ([`INJECTED_STARTS`]): any
+/// other is the prompt, taken when no event names it, markup it may begin
+/// with included.
 fn first_prompt(lines: impl Iterator<Item = String>) -> Option<String> {
     let cut = |text: &str| -> Option<String> {
         let text = text.trim();
@@ -169,7 +185,7 @@ fn first_prompt(lines: impl Iterator<Item = String>) -> Option<String> {
             .find(|text| !text.trim().is_empty())
             .map(str::to_string)
     };
-    let mut untagged = None;
+    let mut from_items = None;
     for line in lines {
         let Ok(entry) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -196,18 +212,28 @@ fn first_prompt(lines: impl Iterator<Item = String>) -> Option<String> {
                 }
             }
             (Some("response_item"), Some("message"))
-                if untagged.is_none()
+                if from_items.is_none()
                     && payload.get("role").and_then(Value::as_str) == Some("user") =>
             {
-                untagged = first_text(payload.get("content"))
-                    .filter(|text| !text.trim_start().starts_with('<'))
+                from_items = first_text(payload.get("content"))
+                    .filter(|text| !is_injected(text))
                     .as_deref()
                     .and_then(cut);
             }
             _ => {}
         }
     }
-    untagged
+    from_items
+}
+
+/// Whether `text` is a message Codex added as the user's own
+/// ([`INJECTED_STARTS`]), not one the user wrote.
+fn is_injected(text: &str) -> bool {
+    let text = text.trim_start();
+    INJECTED_STARTS.iter().any(|start| {
+        text.get(..start.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(start))
+    })
 }
 
 /// The sessions of the JSON files directly in `sessions_root` that ran in
