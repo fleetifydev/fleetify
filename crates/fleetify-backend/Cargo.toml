@@ -108,8 +108,9 @@ dbus-secret-service = "4"
 winreg = "0.55"
 # When a process the provider CLIs write down started, so the sessions
 # listing can tell it from one that got its pid since
-# (services/cli_sessions/process.rs). Already in the tree.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+# (services/cli_sessions/process.rs), and the Unix-domain socket Codex's
+# daemon listens on (services/cli_sessions/codex.rs). Already in the tree.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading"] }
 
 [features]
 # Helpers for the tests of a crate that depends on this one, which turns this

@@ -7,6 +7,7 @@
 
 pub mod antigravity;
 pub mod claude;
+pub mod codex;
 pub mod grok;
 pub mod guard;
 pub mod importer;
@@ -629,6 +630,11 @@ pub const ADAPTERS: &[Adapter] = &[
         list: list_claude,
     },
     Adapter {
+        tool: codex::TOOL,
+        label: codex::LABEL,
+        list: list_codex,
+    },
+    Adapter {
         tool: opencode::TOOL,
         label: opencode::LABEL,
         list: list_opencode,
@@ -652,6 +658,10 @@ pub fn adapter(tool: &str) -> Option<&'static Adapter> {
 
 fn list_claude(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(claude::list_live(pool))
+}
+
+fn list_codex(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(codex::list_live(pool))
 }
 
 fn list_opencode(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
