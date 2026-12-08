@@ -93,18 +93,36 @@ export function fleetSeesElsewhere(): boolean {
   return useFleetSeesElsewhere.getState().seen !== false;
 }
 
-/** Note what this window learned of the two switches. `aware` is `null`
- *  while it isn't known: then only an off main switch says no. */
-export function noteFleetSeesElsewhere(shown: boolean, aware: boolean | null): void {
+/** Numbers what this window learns of the two switches, in the order it
+ *  starts to learn it: a refresh when it is sent, a note from Settings when
+ *  it is made. `heldTicket` is the number of what the window holds now. */
+let lastTicket = 0;
+let heldTicket = 0;
+
+/** Hold what was learned under `ticket`, unless the window holds something
+ *  newer: then this is older than what it knows, and is dropped. */
+function hold(ticket: number, shown: boolean, aware: boolean | null): void {
+  if (ticket < heldTicket) return;
+  heldTicket = ticket;
   useFleetSeesElsewhere.setState({ seen: shown ? aware : false });
 }
 
+/** Note what this window learned of the two switches. `aware` is `null`
+ *  while it isn't known: then only an off main switch says no. A refresh
+ *  sent before it can no longer overwrite it (`refreshFleetSeesElsewhere`). */
+export function noteFleetSeesElsewhere(shown: boolean, aware: boolean | null): void {
+  hold(++lastTicket, shown, aware);
+}
+
 /** Ask the backend for both switches again. When it can't say, what this
- *  window knew stays. */
+ *  window knew stays. So it does when Settings changed a switch, or a
+ *  refresh sent later answered, while this one was on its way: its answer
+ *  may be what the switches were before. */
 export async function refreshFleetSeesElsewhere(): Promise<void> {
+  const ticket = ++lastTicket;
   try {
     const [shown, aware] = await Promise.all([fetchCliSessionsEnabled(), fetchFleetAware()]);
-    noteFleetSeesElsewhere(shown, aware);
+    hold(ticket, shown, aware);
   } catch {
     /* unknown: what was known stays */
   }
