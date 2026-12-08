@@ -65,8 +65,13 @@ const IO_TIMEOUT: Duration = Duration::from_millis(1500);
 /// daemon to the end of its close included ([`Bounded`]).
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The most pages of loaded threads asked for, and the most threads read.
+/// The most pages of loaded threads asked for. The daemon gives them all on
+/// one unless it is asked for less, so a listing that would need more is
+/// unknown.
 const MAX_PAGES: usize = 8;
+
+/// The most threads read (`thread/read`). Those listed past it are open all
+/// the same, and go without what that would say of them.
 const MAX_THREADS: usize = 64;
 
 /// The most messages that may come before the answer to a request: the
@@ -267,7 +272,8 @@ fn no_listener(e: &std::io::Error) -> bool {
 
 /// The talk with the daemon on `stream`: the threads it has loaded, each
 /// with what `thread/read` answered for it (`None` when it answered with
-/// an error, or with nothing this reads).
+/// an error, or with nothing this reads, and for a thread past
+/// [`MAX_THREADS`], which isn't asked about).
 fn talk<S: Read + Write>(stream: S) -> Result<Vec<(String, Option<Value>)>, Fault> {
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE));
     let (mut ws, _) =
@@ -325,14 +331,27 @@ fn talk<S: Read + Write>(stream: S) -> Result<Vec<(String, Option<Value>)>, Faul
             break;
         }
     }
+    // The threads on the pages left are loaded too, and which they are is
+    // unknown: a row of one would be closed.
+    if cursor.is_some() {
+        return Err(Fault::Broken(format!(
+            "the Codex daemon lists its loaded threads on more than {MAX_PAGES} pages"
+        )));
+    }
 
-    let mut threads = Vec::new();
-    for id in ids.into_iter().take(MAX_THREADS) {
-        let read = rpc.call(
-            "thread/read",
-            json!({"threadId": id, "includeTurns": false}),
-        )?;
-        let thread = read.ok().and_then(|answer| answer.get("thread").cloned());
+    let mut threads = Vec::with_capacity(ids.len());
+    for (read_so_far, id) in ids.into_iter().enumerate() {
+        // A thread past the most read is kept without what `thread/read`
+        // would say: it is open, its row stays open, and none is made of it.
+        let thread = if read_so_far < MAX_THREADS {
+            let read = rpc.call(
+                "thread/read",
+                json!({"threadId": id, "includeTurns": false}),
+            )?;
+            read.ok().and_then(|answer| answer.get("thread").cloned())
+        } else {
+            None
+        };
         threads.push((id, thread));
     }
     // Wait for the daemon to answer the close, so that it sees the talk
@@ -407,10 +426,10 @@ impl<S: Read + Write> Rpc<'_, S> {
 }
 
 /// Thread `id` as the listing has it, from what `thread/read` answered
-/// (`None` when it gave nothing this reads). `None` for a thread that isn't
-/// one someone has open: a thread another one spawned, one that keeps
-/// nothing on disk, one Fleetify's own runs started, and one that was let
-/// go since it was listed.
+/// (`None` when it gave nothing this reads, or wasn't asked). `None` for a
+/// thread that isn't one someone has open: a thread another one spawned,
+/// one that keeps nothing on disk, one Fleetify's own runs started, and one
+/// that was let go since it was listed.
 fn live_thread(id: &str, thread: Option<&Value>, account_id: &str) -> Option<LiveSession> {
     let text = |key: &str| {
         thread
