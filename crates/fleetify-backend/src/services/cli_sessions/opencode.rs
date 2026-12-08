@@ -140,12 +140,15 @@ fn registered_service(path: &Path) -> Result<Option<Service>, String> {
 }
 
 /// The client for the service: no proxy, as for every service on this
-/// machine. `None` when it can't be built.
+/// machine, and no redirect followed, so that every request stays with the
+/// address the registration was checked for: a redirect is an answer that
+/// isn't the service's. `None` when it can't be built.
 fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
             fleetify_core::loopback::http_client_builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(REQUEST_TIMEOUT)
                 .build()
                 .ok()
