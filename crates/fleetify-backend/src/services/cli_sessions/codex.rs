@@ -159,7 +159,8 @@ enum Fault {
 
 /// The threads the daemon at `socket` has loaded, as `account_id`'s. Empty
 /// when no daemon runs there, or it doesn't speak the protocol this reads.
-/// An error when the talk with it broke off.
+/// An error when the socket can't be connected to for another reason, or
+/// the talk with it broke off.
 fn loaded_threads(socket: &Path, account_id: &str) -> Result<Vec<LiveSession>, String> {
     match std::fs::symlink_metadata(socket) {
         Ok(_) => {}
@@ -168,8 +169,11 @@ fn loaded_threads(socket: &Path, account_id: &str) -> Result<Vec<LiveSession>, S
     }
     let talked = match uds::connect(socket, IO_TIMEOUT) {
         Ok(stream) => talk(stream),
-        Err(e) => Err(Fault::NotThere(format!(
+        Err(e) if no_listener(&e) => Err(Fault::NotThere(format!(
             "no Codex daemon answers on its socket: {e}"
+        ))),
+        Err(e) => Err(Fault::Broken(format!(
+            "could not connect to the Codex daemon's socket: {e}"
         ))),
     };
     let threads = match talked {
@@ -184,6 +188,18 @@ fn loaded_threads(socket: &Path, account_id: &str) -> Result<Vec<LiveSession>, S
         .iter()
         .filter_map(|(id, thread)| live_thread(id, thread.as_ref(), account_id))
         .collect())
+}
+
+/// Whether a connect that failed with `e` says no daemon listens on the
+/// socket: the file went away, or nothing listens on it (a daemon that
+/// ended leaves it behind). Where no socket can be connected to at all
+/// (`uds`), no daemon ever does. Any other failure, a socket this may not
+/// connect to say, leaves a daemon that may be there and hold threads.
+fn no_listener(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::Unsupported
+    )
 }
 
 /// The talk with the daemon on `stream`: the threads it has loaded, each
