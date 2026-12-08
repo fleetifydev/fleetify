@@ -27,9 +27,11 @@
 //! Fleetify introduced itself with ([`FLEETIFY_ORIGINATOR`]) and by the id
 //! its row keeps.
 
+use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -59,7 +61,8 @@ const CLIENT_NAME: &str = "fleetify_sessions";
 /// How long one read or write on the socket may take.
 const IO_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// How long a whole listing of one Codex home may take.
+/// How long a whole listing of one Codex home may take, its talk with the
+/// daemon to the end of its close included ([`Bounded`]).
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most pages of loaded threads asked for, and the most threads read.
@@ -125,19 +128,9 @@ async fn list_home(pool: &SqlitePool, account_id: String, home: PathBuf) -> Acco
     let socket = home
         .join("app-server-control")
         .join("app-server-control.sock");
-    let account = account_id.clone();
-    let loaded = tokio::time::timeout(
-        LIST_TIMEOUT,
-        off_runtime(move || loaded_threads(&socket, &account)),
-    )
-    .await;
-    let sessions = match loaded {
-        Ok(Ok(Ok(sessions))) => own::leave_out(pool, sessions, since).await,
-        Ok(Ok(Err(why)) | Err(why)) => Err(why),
-        Err(_) => Err(format!(
-            "the Codex daemon took longer than {} s",
-            LIST_TIMEOUT.as_secs()
-        )),
+    let sessions = match loaded(socket, account_id.clone()).await {
+        Ok(sessions) => own::leave_out(pool, sessions, since).await,
+        Err(why) => Err(why),
     };
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Codex CLI's threads failed: {why}");
@@ -145,6 +138,67 @@ async fn list_home(pool: &SqlitePool, account_id: String, home: PathBuf) -> Acco
     AccountListing {
         account_id: Some(account_id),
         sessions,
+    }
+}
+
+/// [`loaded_threads`] of the daemon at `socket`, on the blocking pool,
+/// within [`LIST_TIMEOUT`].
+///
+/// Work on the blocking pool can't be stopped from here. So the talk holds
+/// itself to the deadline ([`Bounded`]), and lets go of the socket by then.
+/// The wait for it gives up at that moment all the same, for a step no
+/// deadline reaches: a connect the system holds up while the daemon accepts
+/// none, say. And no listing talks to a daemon that another listing's talk
+/// is still with ([`Talking`]): it is unknown instead.
+async fn loaded(socket: PathBuf, account_id: String) -> Result<Vec<LiveSession>, String> {
+    let Some(talking) = Talking::start(&socket) else {
+        return Err("the last listing of this Codex home hasn't ended yet".to_string());
+    };
+    let deadline = Instant::now() + LIST_TIMEOUT;
+    let work = off_runtime(move || {
+        let _talking = talking;
+        loaded_threads(&socket, &account_id, deadline)
+    });
+    match tokio::time::timeout(LIST_TIMEOUT, work).await {
+        Ok(Ok(loaded)) => loaded,
+        Ok(Err(why)) => Err(why),
+        Err(_) => Err(too_long()),
+    }
+}
+
+/// Why a listing that ran out of time ([`LIST_TIMEOUT`]) has nothing.
+fn too_long() -> String {
+    format!(
+        "the Codex daemon took longer than {} s",
+        LIST_TIMEOUT.as_secs()
+    )
+}
+
+/// The sockets of the Codex homes whose daemon a listing talks to now
+/// ([`Talking`]).
+static TALKING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// A listing's talk with the daemon at a socket, from before it starts on
+/// the blocking pool to its end there, a panic included: while it lasts,
+/// no other listing starts one with that daemon.
+struct Talking(PathBuf);
+
+impl Talking {
+    /// The talk with the daemon at `socket`. `None` while another goes on.
+    fn start(socket: &Path) -> Option<Self> {
+        let mut talking = TALKING.lock().unwrap_or_else(PoisonError::into_inner);
+        talking
+            .insert(socket.to_path_buf())
+            .then(|| Self(socket.to_path_buf()))
+    }
+}
+
+impl Drop for Talking {
+    fn drop(&mut self) {
+        TALKING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 
@@ -157,18 +211,27 @@ enum Fault {
     Broken(String),
 }
 
-/// The threads the daemon at `socket` has loaded, as `account_id`'s. Empty
-/// when no daemon runs there, or it doesn't speak the protocol this reads.
-/// An error when the socket can't be connected to for another reason, or
-/// the talk with it broke off.
-fn loaded_threads(socket: &Path, account_id: &str) -> Result<Vec<LiveSession>, String> {
+/// The threads the daemon at `socket` has loaded, as `account_id`'s, in a
+/// talk that ends by `deadline`. Empty when no daemon runs there, or it
+/// doesn't speak the protocol this reads. An error when the socket can't
+/// be connected to for another reason, or the talk with it broke off or
+/// ran out of time.
+fn loaded_threads(
+    socket: &Path,
+    account_id: &str,
+    deadline: Instant,
+) -> Result<Vec<LiveSession>, String> {
     match std::fs::symlink_metadata(socket) {
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("could not look for the Codex daemon's socket: {e}")),
     }
+    // The blocking pool may have started this late.
+    if Instant::now() >= deadline {
+        return Err(too_long());
+    }
     let talked = match uds::connect(socket, IO_TIMEOUT) {
-        Ok(stream) => talk(stream),
+        Ok(stream) => talk(Bounded { stream, deadline }),
         Err(e) if no_listener(&e) => Err(Fault::NotThere(format!(
             "no Codex daemon answers on its socket: {e}"
         ))),
@@ -273,7 +336,8 @@ fn talk<S: Read + Write>(stream: S) -> Result<Vec<(String, Option<Value>)>, Faul
         threads.push((id, thread));
     }
     // Wait for the daemon to answer the close, so that it sees the talk
-    // end rather than break off. What it sends meanwhile is dropped.
+    // end rather than break off, until the listing's time is up. What it
+    // sends meanwhile is dropped.
     if ws.close(None).is_ok() {
         for _ in 0..MAX_SKIPPED {
             match ws.read() {
@@ -416,6 +480,54 @@ pub fn map_state(status: &Value) -> ExternalState {
     }
 }
 
+/// A socket whose reads and writes give up after a time that can be set
+/// again before each of them.
+trait Timeouts {
+    fn give_up_after(&self, timeout: Duration) -> std::io::Result<()>;
+}
+
+/// The daemon's socket held to the deadline of the listing that talks on
+/// it: each read or write gives up after [`IO_TIMEOUT`], or at the deadline
+/// when that comes first, and none starts after it. So the talk lets go of
+/// the socket by the deadline, however the daemon paces its answers, its
+/// close included.
+struct Bounded<S> {
+    stream: S,
+    deadline: Instant,
+}
+
+impl<S: Timeouts> Bounded<S> {
+    /// Hold the next read or write to the time that is left.
+    fn arm(&self) -> std::io::Result<()> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "the listing's time is up",
+            ));
+        }
+        self.stream.give_up_after(left.min(IO_TIMEOUT))
+    }
+}
+
+impl<S: Read + Timeouts> Read for Bounded<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.stream.read(buf)
+    }
+}
+
+impl<S: Write + Timeouts> Write for Bounded<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// The daemon's socket, connected with reads and writes that give up after
 /// `timeout`. On Unix, std's own.
 #[cfg(unix)]
@@ -424,11 +536,19 @@ mod uds {
     use std::path::Path;
     use std::time::Duration;
 
+    use super::Timeouts;
+
     pub(super) fn connect(path: &Path, timeout: Duration) -> std::io::Result<UnixStream> {
         let stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(timeout))?;
+        stream.give_up_after(timeout)?;
         Ok(stream)
+    }
+
+    impl Timeouts for UnixStream {
+        fn give_up_after(&self, timeout: Duration) -> std::io::Result<()> {
+            self.set_read_timeout(Some(timeout))?;
+            self.set_write_timeout(Some(timeout))
+        }
     }
 }
 
@@ -447,6 +567,8 @@ mod uds {
         WSAStartup, AF_UNIX, INVALID_SOCKET, SOCKADDR, SOCKADDR_UN, SOCKET, SOCKET_ERROR,
         SOCK_STREAM, SOL_SOCKET, SO_RCVTIMEO, SO_SNDTIMEO, WSADATA,
     };
+
+    use super::Timeouts;
 
     /// A connected socket, closed when dropped.
     pub(super) struct UnixStream(SOCKET);
@@ -478,8 +600,7 @@ mod uds {
             return Err(last_error());
         }
         let stream = UnixStream(raw);
-        stream.set_timeout(SO_RCVTIMEO, timeout)?;
-        stream.set_timeout(SO_SNDTIMEO, timeout)?;
+        stream.give_up_after(timeout)?;
         let len = i32::try_from(std::mem::size_of::<SOCKADDR_UN>()).unwrap_or(i32::MAX);
         // SAFETY: `addr` is a SOCKADDR_UN of `len` bytes, which lives past
         // the call.
@@ -537,6 +658,13 @@ mod uds {
         }
     }
 
+    impl Timeouts for UnixStream {
+        fn give_up_after(&self, timeout: Duration) -> io::Result<()> {
+            self.set_timeout(SO_RCVTIMEO, timeout)?;
+            self.set_timeout(SO_SNDTIMEO, timeout)
+        }
+    }
+
     impl Read for UnixStream {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let len = i32::try_from(buf.len()).unwrap_or(i32::MAX);
@@ -575,5 +703,12 @@ mod uds {
 
     pub(super) fn connect(_path: &Path, _timeout: Duration) -> std::io::Result<std::fs::File> {
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
+    /// Never connected, so there is no talk to hold to a time.
+    impl super::Timeouts for std::fs::File {
+        fn give_up_after(&self, _timeout: Duration) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 }
