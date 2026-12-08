@@ -96,6 +96,8 @@ fn save_asset_refuses_trailing_dots_and_spaces_and_superscript_device_names() {
     for name in [
         "logo.png.",
         "logo.png ",
+        "logo.png\u{a0}",
+        "logo.png\u{3000}",
         "CON.",
         "NUL ",
         "aux. ",
@@ -120,7 +122,7 @@ fn save_asset_refuses_trailing_dots_and_spaces_and_superscript_device_names() {
 /// trailing space is refused rather than trimmed into another asset's name.
 #[tokio::test]
 async fn the_save_tool_refuses_a_name_with_a_trailing_space() {
-    for name in ["logo.png ", "NUL "] {
+    for name in ["logo.png ", "logo.png\u{a0}", "NUL "] {
         let err = save_asset(json!({ "filename": name, "content": "x" }))
             .await
             .unwrap_err();

@@ -48,14 +48,16 @@ pub(crate) async fn save_asset(args: Value) -> Result<Value, String> {
 /// Why [`write_asset`] refuses a file name, or `None` for a plain file
 /// name: no separators, no `..`, no `:` (on Windows `C:x` names a file
 /// relative to another drive, and `x:y` a stream of `x`), no control
-/// characters, no trailing dot or space (Windows drops them, so `a.js.`
+/// characters, no trailing dot or whitespace (Windows drops them, so `a.js.`
 /// would replace `a.js`), and not a Windows device name (`CON`, `NUL`,
 /// `COM1`, …).
 fn bad_asset_name(name: &str) -> Option<&'static str> {
     if name.is_empty() || name == "." || name.contains("..") {
         return Some("filename must be a leaf name (no separators or '..')");
     }
-    if name.ends_with(['.', ' ']) {
+    // Any trailing whitespace, not only ASCII space: the tool used to trim
+    // it, so a repeated request must not now make a second asset.
+    if name.ends_with(|c: char| c == '.' || c.is_whitespace()) {
         return Some("filename must not end with a dot or space");
     }
     if name.contains(['/', '\\', ':']) {
