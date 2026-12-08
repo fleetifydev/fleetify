@@ -259,6 +259,11 @@ pub struct ClaudeBridge {
     /// (`services::remote::context`), appended to the system prompt with
     /// their MCP entries; empty for none.
     pub servers_prompt: String,
+    /// A side question (`engine::side_question`): one throwaway answer with
+    /// no tools at all (`--tools ""`), none of the MCP servers
+    /// (`--strict-mcp-config`), nothing saved to disk
+    /// (`--no-session-persistence`) and no `--name`. Off by default.
+    pub side_question: bool,
     child: Arc<Mutex<Option<Child>>>,
     aborted: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -283,6 +288,7 @@ impl ClaudeBridge {
             ask_user_enabled: false,
             servers: Vec::new(),
             servers_prompt: String::new(),
+            side_question: false,
             child: Arc::new(Mutex::new(None)),
             aborted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -344,7 +350,17 @@ impl ClaudeBridge {
         // `--name` renames the CLI session to the row's title. A session
         // that mirrors one of the user's own keeps the name they gave it in
         // their terminal.
-        if let Some(t) = self.session_title.as_ref().filter(|_| !self.keep_upstream) {
+        if self.side_question {
+            c.push("--tools".to_string());
+            c.push(String::new());
+            c.push("--strict-mcp-config".to_string());
+            c.push("--no-session-persistence".to_string());
+        }
+        if let Some(t) = self
+            .session_title
+            .as_ref()
+            .filter(|_| !self.keep_upstream && !self.side_question)
+        {
             c.name(t);
         }
         if let Some(sp) = &self.system_prompt {
@@ -618,6 +634,7 @@ impl ClaudeBridge {
         // which inside a container is the container. Writing a temp file
         // the CLI could never read is pure waste. On a server the config
         // is staged there with the run, mode 0600 (`server_mcp_config`).
+        // A side question mounts none (`--strict-mcp-config`).
         let run_id = crate::services::remote::agent_run::new_run_id();
         let mut staged: Vec<(&'static str, Vec<u8>)> = Vec::new();
         let mut mcp_config: Option<McpConfigFile> = None;
@@ -626,7 +643,7 @@ impl ClaudeBridge {
                 staged.push(("mcp.json", value.to_string().into_bytes()));
                 crate::services::remote::agent_run::staged_path(&run.home, &run_id, "mcp.json")
             }),
-            None if in_container => None,
+            None if in_container || self.side_question => None,
             None => {
                 mcp_config = match self.build_mcp_config() {
                     Some(value) => match McpConfigFile::create_in(&std::env::temp_dir(), &value) {

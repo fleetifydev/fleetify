@@ -13,8 +13,10 @@ const NPM_PROVIDER_PKG: &[(&str, &str)] = &[
     ("codex-cli", "@openai/codex"),
     ("kimi-code", "@moonshot-ai/kimi-code"),
     // OpenCode and GitHub Copilot both ship cross-platform npm packages —
-    // `npm install -g` is the documented all-OS install for each.
-    ("opencode", "opencode-ai"),
+    // `npm install -g` is the documented all-OS install for each. OpenCode's
+    // (OpenCode 2; `opencode-ai` is OpenCode 1) picks its native binary in a
+    // postinstall script, so it stays out of NPM_IGNORE_SCRIPTS.
+    ("opencode", "@opencode/cli"),
     ("github-copilot", "@github/copilot"),
     ("kilo-cli", "@kilocode/cli"),
     ("cline-cli", "cline"),
@@ -63,7 +65,7 @@ fn with_pipefail(script: &str) -> String {
 
 /// Map a spawned shell-installer's `Output` into the renderer's
 /// `{success, ...}` envelope. Shared by the script-based CLI installers
-/// (Cursor, Hermes) that ship outside npm.
+/// (Hermes, Grok Build, …) that ship outside npm.
 fn shell_installer_result(
     res: std::io::Result<std::process::Output>,
     label: &str,
@@ -174,30 +176,6 @@ pub async fn shell_install_provider(tool_key: String) -> serde_json::Value {
                 "error": format!("antigravity installer spawn failed: {e}")
             }),
         };
-    }
-    // Cursor CLI ships a shell installer (no npm). Windows runs the
-    // PowerShell one-liner with the win32 flag; macOS/Linux run the
-    // curl|bash script. Commands mirror the catalog's cursor `install_hints`
-    // so the Install button and the Settings-displayed command agree.
-    if tool_key == "cursor-cli" {
-        let res = if cfg!(windows) {
-            fleetify_core::process::tokio_command("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    "irm 'https://cursor.com/install?win32=true' | iex",
-                ])
-                .output()
-                .await
-        } else {
-            fleetify_core::process::tokio_command("sh")
-                .args(["-c", "curl https://cursor.com/install -fsS | bash"])
-                .output()
-                .await
-        };
-        return shell_installer_result(res, "cursor-cli");
     }
     // Hermes Agent installs via the official scripts at
     // hermes-agent.nousresearch.com (irm|iex on Windows, curl|bash on

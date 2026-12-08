@@ -103,6 +103,15 @@ const useStore = create<InternalState>((set, get) => ({
   testConnection: (id: string, key: string) => providers.testConnection(id, key),
 }));
 
+/** Load the tiles into the shared store now, outside React, and return them:
+ *  the startup model preload (`lib/startup-models.ts`) needs them before the
+ *  main UI, and so the first render has them too. Empty when the catalog
+ *  can't be read (the store then keeps what it had). */
+export async function loadProviderTiles(): Promise<ProviderTile[]> {
+  await useStore.getState().refresh();
+  return useStore.getState().tiles;
+}
+
 export function useProvidersConfig(): ProvidersConfigState {
   const tiles = useStore((s) => s.tiles);
   const loading = useStore((s) => s.loading);

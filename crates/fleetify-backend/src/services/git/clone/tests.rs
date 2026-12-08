@@ -370,11 +370,15 @@ fn envs_of(cmd: &tokio::process::Command) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The header git sends `url` when `cmd` runs.
+/// The header git sends `url` when `cmd` runs: read in the folder `cmd`
+/// runs in, not the test's own, which may be a checkout whose config sends
+/// a header of its own (CI's checkout does, for github.com).
 fn header_git_sends(cmd: &tokio::process::Command, url: &str) -> Option<String> {
+    let empty = tempfile::tempdir().unwrap();
+    let dir = cmd.as_std().get_current_dir().unwrap_or(empty.path());
     config_under(
         &envs_of(cmd),
-        None,
+        Some(dir),
         &["--get-urlmatch", "http.extraheader", url],
     )
 }

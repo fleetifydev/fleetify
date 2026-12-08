@@ -5,7 +5,7 @@
  */
 import { useAppStore } from "@/stores/app-store";
 import { usePaneSessionId, useIsInPane } from "@/components/chat/pane-session-context";
-import { WorkspaceGrid } from "./panes/grid";
+import { WorkspaceTabs } from "./panes/tabs";
 export { apiSave } from "./panes/fs-api";
 export { buildEditorExtensions } from "./panes/editor-setup";
 export { SubagentContent } from "./panes/agent-pane";
@@ -50,7 +50,8 @@ export function WorkspacePanel({ onClose: _onClose }: { onClose: () => void }) {
       background: "transparent",
       overflow: "hidden",
     }}>
-      <WorkspaceGrid views={effectiveViews} />
+      {/* a tab per open view; with none, the list of views to open (panel-views.tsx PanelLauncher) */}
+      <WorkspaceTabs views={effectiveViews} />
     </div>
   );
 }

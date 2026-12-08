@@ -46,9 +46,9 @@ pub fn shell_secret() -> &'static str {
 }
 
 fn random_secret() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     let mut s = String::with_capacity(64);
     for b in bytes {
         use std::fmt::Write;

@@ -18,7 +18,7 @@ use futures_util::{SinkExt, StreamExt};
 use jsonwebtoken::{encode, EncodingKey, Header};
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -32,13 +32,13 @@ fn now() -> i64 {
 #[tokio::test]
 async fn ws_sessions_subscribe_and_ping() {
     // RSA + mock JWKS.
-    let mut rng = rand::thread_rng();
-    let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+    let mut rng = rand::rngs::SysRng;
+    let priv_key = PrivateKey::new(&mut rng, 2048).unwrap();
     let pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
-    let pub_key = RsaPublicKey::from(&priv_key);
+    let pub_key = PublicKey::from(&priv_key);
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let n = b64.encode(pub_key.n().to_bytes_be());
-    let e = b64.encode(pub_key.e().to_bytes_be());
+    let n = b64.encode(pub_key.n_bytes());
+    let e = b64.encode(pub_key.e_bytes());
     let doc = json!({ "keys": [{ "kty":"RSA","kid":"test","alg":"RS256","n":n,"e":e }] });
     let jwks_app = axum::Router::new().route(
         "/api/auth/jwks",

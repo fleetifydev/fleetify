@@ -27,45 +27,6 @@ export interface PermissionRequest {
   requestedAt?: number;
 }
 
-/* ── Cursor blocking extension requests ──────────────────────────────────
- * Cursor's `cursor/ask_question` + `cursor/create_plan` ACP methods block
- * the agent until the user answers. The backend ships them as
- * `cursor_ask_question` / `cursor_create_plan` WS events (keyed by `id`),
- * the renderer shows a card, and `wsManager.sendQuestionResponse` /
- * `sendPlanResponse` round-trips the outcome back. Mirrors PermissionRequest.
- */
-export interface CursorQuestionItem {
-  id: string;
-  prompt: string;
-  options: { id: string; label: string }[];
-  allowMultiple?: boolean;
-}
-export interface CursorQuestion {
-  /** req_id the WS response must echo back. */
-  id: string;
-  title?: string;
-  questions: CursorQuestionItem[];
-}
-export interface CursorPlanTodo {
-  id: string;
-  content: string;
-  status: string;
-}
-export interface CursorPlanPhase {
-  name: string;
-  todos: CursorPlanTodo[];
-}
-export interface CursorPlan {
-  /** req_id the WS response must echo back. */
-  id: string;
-  name?: string;
-  overview?: string;
-  /** Markdown plan body. */
-  plan: string;
-  todos: CursorPlanTodo[];
-  phases: CursorPlanPhase[];
-}
-
 /* ── An agent's questions ────────────────────────────────────────────────
  * An agent asking the user ships as an `ask_user_question` WS event: Claude
  * Code through Fleetify's `ask_user` tool, Codex's `request_user_input` and
@@ -132,6 +93,10 @@ export interface SubagentTask {
   /** Agent type (general-purpose / code-reviewer / custom name).
    *  Used for the "Agent" badge on the card. */
   taskType: string | null;
+  /** What kind of task the agent said it is (Claude Code: `local_bash`
+   *  for a command it left running, `local_agent`, `local_workflow`).
+   *  Null for tasks Fleetify mirrors itself (Fleet dispatch, history). */
+  kind?: string | null;
   /** Lifecycle status. "running" until TaskNotificationMessage lands. */
   status: "running" | "completed" | "failed" | "stopped";
   /** Wall-clock millis of TaskStartedMessage receipt — anchors the
@@ -224,9 +189,6 @@ export interface SessionChatState {
   activeToolCalls: Record<string, { name: string; input: Record<string, unknown> }>;
   contentSoFar: ContentBlock[];
   permissionRequest: PermissionRequest | null;
-  /** Pending Cursor blocking extension requests (one of each at most). */
-  cursorQuestion: CursorQuestion | null;
-  cursorPlan: CursorPlan | null;
   /** Pending Claude AskUserQuestion card (at most one). */
   askQuestion: AskQuestion | null;
   processLog: ProcessEvent[];
@@ -270,8 +232,6 @@ const emptySession = (): SessionChatState => ({
   activeToolCalls: {},
   contentSoFar: [],
   permissionRequest: null,
-  cursorQuestion: null,
-  cursorPlan: null,
   askQuestion: null,
   processLog: [],
   subagentTasks: {},
@@ -423,9 +383,7 @@ interface ChatState {
   clearStreaming: (sessionId: string) => void;
   clearAll: (sessionId: string) => void;
   setPermissionRequest: (sessionId: string, req: PermissionRequest | null) => void;
-  setCursorQuestion: (sessionId: string, q: CursorQuestion | null) => void;
   setAskQuestion: (sessionId: string, q: AskQuestion | null) => void;
-  setCursorPlan: (sessionId: string, p: CursorPlan | null) => void;
 
   /** Start the inline compaction pill — fired by ws-manager on the
    *  backend's `compaction_status` (state="starting") event. Sets the
@@ -500,8 +458,12 @@ interface ChatState {
       toolUseId: string | null;
       description: string;
       taskType: string | null;
+      kind?: string | null;
     },
   ) => void;
+  /** The turn ended: the tasks the agent itself reported (`kind` set)
+   *  that are still running were stopped with it (`-p` mode ends them). */
+  settleSubagents: (sessionId: string) => void;
   /** Update live metrics from a TaskProgressMessage. */
   updateSubagentProgress: (
     sessionId: string,
@@ -972,14 +934,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       })),
     ),
 
-  setCursorQuestion: (sessionId, q) =>
-    set((state) => patch(state, sessionId, () => ({ cursorQuestion: q }))),
-
   setAskQuestion: (sessionId, q) =>
     set((state) => patch(state, sessionId, () => ({ askQuestion: q }))),
-
-  setCursorPlan: (sessionId, p) =>
-    set((state) => patch(state, sessionId, () => ({ cursorPlan: p }))),
 
   setContainerSetup: (sessionId, ev) =>
     set((state) =>
@@ -1152,12 +1108,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // Idempotent: if the task already exists (duplicate
         // TaskStartedMessage), preserve its accumulated state.
         if (s.subagentTasks[task.id]) return {};
+        // One tool call is one task: the agent's own event and the card
+        // read back from the message may name it with different ids.
+        if (task.toolUseId && Object.values(s.subagentTasks).some(t => t.toolUseId === task.toolUseId)) return {};
         const now = Date.now();
         const fresh: SubagentTask = {
           id: task.id,
           toolUseId: task.toolUseId,
           description: task.description,
           taskType: task.taskType,
+          kind: task.kind ?? null,
           status: "running",
           startedAt: now,
           endedAt: null,
@@ -1175,9 +1135,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
           subagentTasks: { ...s.subagentTasks, [task.id]: fresh },
           // Auto-focus this task if no other is selected yet. Lets
           // the Agent pane snap to the newest dispatch without the
-          // user clicking.
-          selectedSubagentTaskId: s.selectedSubagentTaskId ?? task.id,
+          // user clicking. A command the agent left running is not one
+          // the Agent pane can show.
+          selectedSubagentTaskId: s.selectedSubagentTaskId ?? (task.kind === "local_bash" ? null : task.id),
         };
+      }),
+    ),
+
+  settleSubagents: (sessionId) =>
+    set((state) =>
+      patch(state, sessionId, (s) => {
+        const now = Date.now();
+        let changed = false;
+        const next = { ...s.subagentTasks };
+        for (const t of Object.values(s.subagentTasks)) {
+          if (t.status !== "running" || !t.kind) continue;
+          changed = true;
+          next[t.id] = {
+            ...t, status: "stopped", endedAt: now,
+            durationMs: Math.max(t.durationMs, now - t.startedAt),
+            activeToolCalls: {}, streamingText: "", streamingThinking: "",
+          };
+        }
+        return changed ? { subagentTasks: next } : {};
       }),
     ),
 
@@ -1212,8 +1192,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             [taskId]: {
               ...cur,
               status,
-              summary,
-              endedAt: Date.now(),
+              summary: summary ?? cur.summary,
+              // a second end (the task's update, then its notice) keeps the first one's time
+              endedAt: cur.status === "running" ? Date.now() : (cur.endedAt ?? Date.now()),
               // Prefer the terminal usage; fall back to the last
               // progress snapshot if the notification omits it.
               totalTokens: usage?.totalTokens ?? cur.totalTokens,

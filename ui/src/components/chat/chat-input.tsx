@@ -53,6 +53,7 @@ import { isTerminalLinked, PROVIDER_LOCKED, ENHANCE_UNAVAILABLE } from "@/lib/cl
 import { canAlwaysAllow } from "@/lib/always-allow";
 import { useServerFeature } from "@/lib/features/server-features";
 import { knownMentionAt, mentionNames } from "@/lib/mentions";
+import { useChatInfo } from "@/lib/chat-info";
 
 /* ─────────────────── source kinds (Fleet hub) ─────────────────── */
 
@@ -1271,6 +1272,13 @@ export function ChatInput({
   hideModel,
   sessionTitle,
 }: ChatInputProps) {
+  // the session's details panel shows how full the context is, as this reads it
+  useEffect(() => {
+    if (sessionId) useChatInfo.getState().setContext(sessionId, { percent: contextPercent, used: contextUsedTokens, max: contextMaxTokens });
+  }, [sessionId, contextPercent, contextUsedTokens, contextMaxTokens]);
+  useEffect(() => {
+    if (sessionId && _sessionUsage) useChatInfo.getState().setUsage(sessionId, _sessionUsage);
+  }, [sessionId, _sessionUsage]);
   const [value, setValue]       = useState("");
   // A session (or draft) that runs on a server: the modes its server's
   // policy allows, and why the others are off. Null for one that runs here.
@@ -1283,7 +1291,7 @@ export function ChatInput({
       ? runSession
       : composerRunServer ? { exec_mode: "ssh" as const, remote_connection_id: composerRunServer } : null;
     const server = serverOf(target, remoteConnections);
-    // Each agent's own modes: Cursor asks in `ask`, OpenCode in `plan`.
+    // Each agent's own modes: Copilot asks in `ask`, OpenCode in `build`.
     const tool = sessionId ? runSession?.tool : composerTool;
     return server ? modeCap(server.policy, server.name, tool) : null;
   }, [sessionId, runSession, composerRunServer, composerTool, remoteConnections]);
@@ -1557,6 +1565,22 @@ export function ChatInput({
     window.addEventListener("fleet:add-element-ref", handler);
     return () => window.removeEventListener("fleet:add-element-ref", handler);
   }, [sessionId, paneIdx]);
+  // A marked-up screenshot from the browser panel: it joins the attachments, and like a pick it never sends
+  // the turn on its own.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const d = (e as CustomEvent<{ name?: string; dataUrl?: string; sessionId?: string | null }>).detail;
+      if (!d?.dataUrl || !d.dataUrl.startsWith("data:image/png;base64,")) return;
+      if (!takesComposerEvent(d.sessionId, sessionId, paneIdx)) return;
+      setAttachments(prev => [...prev, {
+        id: crypto.randomUUID(), name: d.name || "screenshot.png", mimeType: "image/png",
+        data: d.dataUrl!.split(",")[1] ?? "", preview: d.dataUrl,
+      }].slice(0, 10));
+      requestAnimationFrame(() => ref.current?.focus());
+    };
+    window.addEventListener("fleet:add-image", handler);
+    return () => window.removeEventListener("fleet:add-image", handler);
+  }, [sessionId, paneIdx]);
 
   // Names the user has actually picked from a @mention popover this
   // session. Used by buildMentionHtml to decide whether a token earns
@@ -1575,7 +1599,7 @@ export function ChatInput({
   });
 
   // Refresh the discovered catalogs when the model picker opens — adds the
-  // live-probe agents (opencode/cursor/github-copilot/hermes, a local CLI/ACP
+  // live-probe agents (opencode/grok-build/github-copilot/hermes, a local CLI/ACP
   // probe each) on top of the eager mount hydrate. Same fan-out SessionToolbar
   // runs; results land in the shared store. Empty results keep the static
   // fallback; the backend caches per agent (TTL).
@@ -1961,7 +1985,7 @@ export function ChatInput({
     [tool, sessionId, controlCenter],
   );
   // ACP agents advertise their slash commands at runtime over ACP
-  // (`available_commands_update` — OpenCode, Cursor, Hermes today); ws-manager
+  // (`available_commands_update` — OpenCode, Grok, Hermes today); ws-manager
   // stores them per session. Surface them for ANY provider that advertised (the
   // store is only populated for those that do) as plain insert-the-text commands
   // (body: null) so the CLI receives `/<name>` as prompt text.
@@ -3211,10 +3235,10 @@ export function ChatInput({
         {/* ── Main box ── */}
         <div
           onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
-          className={undefined /* ultracode composer rainbow border removed (kaldırıldı) — was: effort === "ultra_code" ? "composer-ultra" : undefined */}
+          className="ci-box" /* frosted glass over the app's light (globals.css); the ultracode rainbow border was removed */
           style={{
-            // 8px corners — sharp / minimal (Cursor-style), not pill-soft.
-            borderRadius: 8,
+            // Soft, round corners like the sign-in pages' fields.
+            borderRadius: 18,
             position: "relative",
             // Four-tier border: rest / focused / dragging /
             // ENHANCING. Enhancing keeps a soft blue base ring
@@ -3859,8 +3883,8 @@ export function ChatInput({
                 y="0.5"
                 width="calc(100% - 1px)"
                 height="calc(100% - 1px)"
-                rx="9.5"
-                ry="9.5"
+                rx="17.5"
+                ry="17.5"
                 fill="none"
                 stroke="rgba(var(--fg-rgb), 0.55)"
                 strokeWidth="1"
@@ -4025,44 +4049,22 @@ export function ChatInput({
                 lives inside the model picker (click the model chip → context
                 usage shown at the bottom). Keeps the toolbar minimal. */}
 
-            {/* Send / stop — ultra-minimal: a bare ↑ glyph, no fill, no
-                border. Brightens from low→high as the prompt becomes
-                sendable; streaming shows a red ▢ stop. Subtle hover bg keeps
-                it tactile without chrome. */}
+            {/* Send / stop — the sign-in pages' primary: a white circle with a
+                dark arrow once the prompt can go (dark in the light theme), a
+                quiet grey circle while it can't, a red stop while the agent
+                works. Styles: .ci-send in globals.css. */}
             <button
               onClick={submit}
               title={streaming ? "Stop (Esc)" : "Send (Enter)"}
+              aria-label={streaming ? "Stop" : "Send"}
               disabled={!btnActive}
               onMouseDown={e => e.preventDefault()}
-              style={{
-                marginLeft: 2,
-                width: 24, height: 24, borderRadius: 5, flexShrink: 0,
-                display: "inline-flex", alignItems: "center", justifyContent: "center",
-                background: "transparent",
-                border: "none", outline: "none",
-                color: streaming
-                  ? "#f87171"
-                  : canSend
-                    ? "var(--c-high)"
-                    : "var(--c-dim)",
-                cursor: btnActive ? "pointer" : "default",
-                transition: "background 0.12s, color 0.12s",
-              }}
-              onMouseEnter={e => {
-                if (!btnActive) return;
-                e.currentTarget.style.background = streaming
-                  ? "rgba(248,113,113,0.12)"
-                  : "rgba(var(--fg-rgb),0.06)";
-                if (!streaming) e.currentTarget.style.color = "var(--c-high)";
-              }}
-              onMouseLeave={e => {
-                e.currentTarget.style.background = "transparent";
-                if (!streaming) e.currentTarget.style.color = canSend ? "var(--c-high)" : "var(--c-dim)";
-              }}
+              className="ci-send"
+              data-state={streaming ? "stop" : canSend ? "ready" : "idle"}
             >
               {streaming
-                ? <Square size={11} strokeWidth={0} style={{ fill: "currentColor" }} />
-                : <ArrowUp size={16} strokeWidth={2.2} />}
+                ? <Square size={10} strokeWidth={0} style={{ fill: "currentColor" }} />
+                : <ArrowUp size={15} strokeWidth={2.4} />}
             </button>
 
           </div>

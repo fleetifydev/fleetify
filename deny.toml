@@ -21,11 +21,12 @@ unsound = "all"
 # Each entry names its triage. Drop an entry once its crate is fixed or gone:
 # cargo-deny warns about an ignore that no longer matches anything.
 ignore = [
-  # cookie: the fixed release came out the day the advisory did.
-  { id = "RUSTSEC-2026-0594", reason = "cookie 0.18.1 via tauri, tauri-runtime and wry: the advisory covers PrivateJar, which needs cookie's private feature, and nothing in the tree enables it (cargo tree -e features -i cookie); take 0.18.3 once it is two weeks old, on 2026-12-07" },
-
-  # rsa dev-only: fleetify-backend's integration tests sign JWTs with it.
-  { id = "RUSTSEC-2023-0071", reason = "rsa dev-only: a fleetify-backend dev-dependency for signing test JWTs; no shipped binary links rsa" },
+  # rsa 0.9: everything Fleetify builds is on rsa 0.10, where the advisory is
+  # fixed. Cargo.lock still lists rsa 0.9 as a dependency of sqlx 0.8's
+  # sqlx-mysql, which the workspace never builds (it uses SQLite only), so
+  # cargo-deny reports this ignore as not encountered. It stays for OSV, which
+  # reads every package in Cargo.lock; drop both once sqlx-mysql leaves it.
+  { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 is only in Cargo.lock as a dependency of sqlx 0.8's sqlx-mysql, which nothing builds; every crate that is built uses rsa 0.10, where the advisory is fixed" },
 
   # chrono: unmaintained, every version.
   { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained with no fixed release; fleetify-app and fleetify-backend use it directly and through sqlx 0.8's chrono feature" },

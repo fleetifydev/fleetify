@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::services::agents::provider_inspector::parse_frontmatter;
 use crate::services::extensions::library::store;
 use crate::services::extensions::library::types::LibraryKind;
-use crate::services::extensions::plugins::providers::{component_basename, COMPONENT_PROVIDERS};
+use crate::services::extensions::plugins::providers::source_vendor_dirs;
 
 /// One composer slash command. `name` is `"namespace:command"`; the renderer
 /// prepends `/`, yielding `/namespace:command`. `body` is the exact text to
@@ -42,7 +42,7 @@ fn native_skills(tool: &str) -> bool {
 }
 
 /// Sanitize a namespace/command token to the shared slug shape `[a-z0-9-]`
-/// (underscores are illegal across OpenCode/Cursor; see `providers::namespaced_id`).
+/// (underscores are illegal in OpenCode's ids; see `providers::namespaced_id`).
 fn slugify(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_dash = false;
@@ -138,10 +138,7 @@ fn plugin_components(
     let mut plugin_dirs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     plugin_dirs.sort();
 
-    let mut vendors: Vec<&str> = COMPONENT_PROVIDERS
-        .iter()
-        .map(|p| component_basename(p))
-        .collect();
+    let mut vendors = source_vendor_dirs();
     vendors.sort_unstable();
     vendors.dedup();
 

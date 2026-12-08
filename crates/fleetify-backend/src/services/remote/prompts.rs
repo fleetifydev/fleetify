@@ -390,10 +390,10 @@ impl Drop for TokenGuard {
 /// 32 random bytes as 64 hex characters. The askpass route trusts the token
 /// alone, so it has to be unguessable.
 fn random_token() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     use std::fmt::Write;
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes.iter().fold(String::with_capacity(64), |mut hex, b| {
         let _ = write!(hex, "{b:02x}");
         hex

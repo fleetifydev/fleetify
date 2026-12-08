@@ -17,8 +17,6 @@ use std::net::SocketAddr;
 
 use tauri::webview::WebviewWindowBuilder;
 #[cfg(target_os = "macos")]
-use tauri::LogicalPosition;
-#[cfg(target_os = "macos")]
 use tauri::TitleBarStyle;
 use tauri::{Manager, WebviewUrl};
 
@@ -202,6 +200,8 @@ pub fn run_with(parts: AppParts) {
             shell::browser_embed::browser_embed_nav,
             shell::browser_embed::browser_embed_devtools,
             shell::browser_embed::browser_embed_clear_data,
+            shell::browser_embed::browser_embed_snapshot,
+            shell::browser_embed::browser_save_png,
             shell::browser_embed::browser_embed_close,
             shell::browser_embed::browser_url_app_ports,
             shell::ipc::window::window_start_dragging,
@@ -212,6 +212,8 @@ pub fn run_with(parts: AppParts) {
             shell::ipc::window::window_set_size,
             shell::ipc::window::window_set_taskbar_icon,
             shell::ipc::window::window_can_keep_running,
+            shell::ipc::window::window_set_appearance,
+            shell::wallpaper::wallpaper_tint,
             shell::ipc::fs::fs_get_project_root,
             shell::ipc::fs::fs_scaffold_plugin,
             shell::ipc::system::dialog_open_folder,
@@ -568,16 +570,31 @@ pub fn run_with(parts: AppParts) {
             // overlay style — hides the title bar background but leaves
             // the buttons. Other platforms: remove decorations entirely
             // (renderer ships its own Windows title bar strip).
+            // The window buttons are placed by shell::traffic_lights (tao's
+            // traffic_light_position never takes effect under the webview).
             #[cfg(target_os = "macos")]
             let builder = builder
                 .title_bar_style(TitleBarStyle::Overlay)
                 .hidden_title(true)
-                .traffic_light_position(LogicalPosition::new(14.0_f64, 24.0_f64));
+                // A see-through window over the system's sidebar material: the
+                // renderer paints its pages opaque and leaves the main shell's
+                // sidebar clear (html[data-vibrancy], globals.css), so the desktop
+                // shows through it blurred, as in Finder or Notes. The material
+                // goes flat when the window is in the background, as theirs does.
+                .transparent(true)
+                .effects(
+                    tauri::window::EffectsBuilder::new()
+                        .effect(tauri::window::Effect::Sidebar)
+                        .state(tauri::window::EffectState::FollowsWindowActiveState)
+                        .build(),
+                );
 
             #[cfg(not(target_os = "macos"))]
             let builder = builder.decorations(false);
 
             let main_window = builder.build()?;
+            #[cfg(target_os = "macos")]
+            shell::traffic_lights::reapply(&main_window.as_ref().window());
 
             // macOS: the zoom-in that AppKit plays when a document window
             // comes on screen, as new windows of native apps do. The window
@@ -592,6 +609,10 @@ pub fn run_with(parts: AppParts) {
                     objc2_app_kit::NSWindowAnimationBehavior::DocumentWindow,
                 );
             }
+
+            // The desktop picture's colour for the onboarding backdrop's light:
+            // heard from the system when the user picks another (shell::wallpaper).
+            shell::wallpaper::watch(app.handle());
 
             // macOS: set the dock icon programmatically so the transparent
             // PNG is shown as-is (floating bars) without macOS adding its
@@ -949,6 +970,17 @@ pub fn run_with(parts: AppParts) {
             // closes, and closing it quits (shell::lifecycle).
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 shell::lifecycle::on_close_requested(window, api);
+            }
+            // AppKit lays the title bar out again on these; the window
+            // buttons go back to their place (shell::traffic_lights).
+            #[cfg(target_os = "macos")]
+            if matches!(
+                event,
+                tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::Focused(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                shell::traffic_lights::reapply(window);
             }
         })
         .build(tauri::generate_context!())

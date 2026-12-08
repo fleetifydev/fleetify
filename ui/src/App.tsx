@@ -5,6 +5,7 @@ import { SplashScreen } from "@/components/onboarding/splash-screen";
 import { WelcomeScreen } from "@/components/onboarding/welcome-screen";
 import { DashboardSyncNotice } from "@/components/onboarding/dashboard-sync-notice";
 import { OnboardingBackdrop } from "@/components/onboarding/onboarding-backdrop";
+import { EntryLockup } from "@/components/onboarding/entry-lockup";
 import { UpdateBannerSlotContext, UpdateReadyBanner } from "@/components/layout/update-ready-banner";
 import { useAppStore } from "@/stores/app-store";
 import { usePluginStore } from "@/stores/plugin-store";
@@ -21,6 +22,11 @@ import { isIntroComplete } from "@/lib/onboarding-gate";
 import { showsLogoGallery } from "@/lib/dev-gallery";
 import { loadServerFeatures } from "@/lib/features/server-features";
 import { loadPersonas } from "@/lib/features/personas";
+import { preloadModelLists } from "@/lib/startup-models";
+
+/** The longest the splash waits at start for the sign-in state before it
+ *  moves on to the sign-in screen anyway, ms. */
+const STARTUP_AUTH_CAP_MS = 10_000;
 
 // Heavy routes that are rarely the first surface a user sees — pulled
 // out of the initial bundle so cold-start ships fewer KB of JS and the
@@ -103,7 +109,9 @@ type Screen = "splash" | "welcome" | "onboarding-chat" | "main";
 // vertical breathing room for the conversation. Main expands to a
 // full editor canvas.
 const ONBOARDING_SIZE = { w: 760, h: 740 };
-const ONBOARDING_CHAT_SIZE = { w: 760, h: 820 };
+// The same size as the welcome screen, so signing in moves straight on to
+// the chat without the window jumping (the chat scrolls in any height).
+const ONBOARDING_CHAT_SIZE = ONBOARDING_SIZE;
 const MAIN_SIZE = { w: 1500, h: 960 };
 
 /** Whether the system asks for reduced motion. The global reset in
@@ -115,6 +123,16 @@ function prefersReducedMotion(): boolean {
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("splash");
+  // True while the start holds the splash: from the first frame until the
+  // start knows whether the user is signed in (getState), and then for the
+  // model lists (preloadModelLists) if it goes on to the main shell. The
+  // splash neither fades out nor moves on to the sign-in screen meanwhile,
+  // so a signed-in user never sees it on a slow start.
+  const [splashHeld, setSplashHeld] = useState(() => Boolean(window.fleetify));
+  // Bumped by every sign-out and sign-in, so a start or a sign-in still
+  // loading the model lists when one comes doesn't go on to the main shell
+  // afterwards, and a start-up answer that comes after one is ignored.
+  const authGeneration = useRef(0);
   // Entering the main shell, the onboarding backdrop fades out over it
   // instead of vanishing, and goes away when its fade ends. Under reduced
   // motion it goes at once: no fade would run to end it. Set while
@@ -126,6 +144,8 @@ export function App() {
     setBackdropExiting(screen === "main" && prevScreen !== "main" && !prefersReducedMotion());
   }
   const [introReveal, setIntroReveal] = useState(false);
+  // The way into the app at the end of onboarding, carried by the lockup.
+  const [entering, setEntering] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<string>("General");
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -195,6 +215,7 @@ export function App() {
   // leaves the window as it opened: the shell opens it at the last screen's
   // size, so a launch straight into main doesn't shrink for the splash and
   // grow again.
+  const lastWindowSize = useRef<string | null>(null);
   useEffect(() => {
     if (screen === "splash") return;
     const target =
@@ -208,6 +229,11 @@ export function App() {
     // from the larger main canvas to the onboarding panel leaves the
     // smaller window anchored to the previous top-left — the user
     // sees it pinned to the side of where main used to sit.
+    // Same size as the screen before (welcome → chat): leave the window
+    // where it is, so it doesn't jump back to the middle if it was moved.
+    const key = `${target.w}x${target.h}`;
+    if (lastWindowSize.current === key) return;
+    lastWindowSize.current = key;
     window.electronAPI?.setWindowSize(target.w, target.h, { center: true, animate: true });
   }, [screen]);
 
@@ -225,9 +251,29 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
+  // Signing in moves on from the welcome screen by letting it go out of
+  // focus where it stands first (WelcomeScreen `leaving`), then the next
+  // screen comes into focus: one continuous change, no cut. A sign-out
+  // calls it off (the listeners below).
+  const [leavingTo, setLeavingTo] = useState<Screen | null>(null);
+  const leaveWelcome = useCallback((next: Screen) => {
+    if (prefersReducedMotion()) setScreen(next);
+    else setLeavingTo(next);
+  }, []);
+
 // Verify token on startup before deciding which screen to show
   useEffect(() => {
-    if (!window.fleetify) { setScreen("splash"); return; }
+    // no shell bridge: nothing to wait for, and the splash was never held
+    if (!window.fleetify) return;
+
+    // The sign-in state can take a while (a token refresh and the user's
+    // details over the network); past STARTUP_AUTH_CAP_MS the splash lets go
+    // and moves on to the sign-in screen, and the start still goes on to the
+    // main shell from there if the answer says signed in. The cap runs until
+    // the start knows where to go, the onboarding state included (`enter`).
+    let decided = false;
+    const authCap = setTimeout(() => { if (!decided) setSplashHeld(false); }, STARTUP_AUTH_CAP_MS);
+    const decide = () => { decided = true; clearTimeout(authCap); };
 
     // Product analytics: hand the wrapper the backend's device id and the
     // live opt-in. posthog-js starts only when that is on (off by default);
@@ -245,7 +291,30 @@ export function App() {
     // Navigation events; like every capture, sent only once posthog-js runs.
     startProductEvents();
 
+    // Into the main shell once every provider's model list is loaded, so the
+    // model picker is right the first time it opens; the splash stays up
+    // meanwhile, for at most STARTUP_MODELS_TIMEOUT_MS (lib/startup-models.ts).
+    // Onboarding loads the lists it shows itself.
+    // The generation the start began in: a sign-in or sign-out after it (the
+    // sign-in screen shows once the cap has let the splash go) makes the
+    // start's answer out of date, wherever it is by then.
+    const startGeneration = authGeneration.current;
+    const enter = async (introComplete: boolean) => {
+      decide();
+      try {
+        // superseded during the intro check: no model lists to wait for
+        if (introComplete && startGeneration === authGeneration.current) await preloadModelLists();
+      } finally {
+        setSplashHeld(false);
+      }
+      // Signed in or out meanwhile: stay where that sent the app.
+      if (startGeneration !== authGeneration.current) return;
+      setScreen(introComplete ? "main" : "onboarding-chat");
+    };
+
     window.fleetify.getState().then(async (state) => {
+      // A sign-in or sign-out came first: this answer is out of date.
+      if (startGeneration !== authGeneration.current) return;
       // FLEETIFY_NOAUTH=1: shell stubs a "John Doe" identity and tags
       // the payload with `noAuth: true`. Treat the welcome/sign-in
       // step as already complete so the user lands on onboarding-chat
@@ -254,7 +323,7 @@ export function App() {
         localStorage.setItem("fleet:onboarded", "1");
       }
       const onboarded = localStorage.getItem("fleet:onboarded") === "1";
-      if (!onboarded) { setScreen("splash"); return; }
+      if (!onboarded) { setSplashHeld(false); return; }
 
       if (state.signedIn && state.user) {
         const u = state.user;
@@ -272,8 +341,7 @@ export function App() {
         // Returning users who haven't completed the intro yet land in the
         // chat-style onboarding once; everyone who already finished it (on
         // any port / run mode) goes straight to main.
-        const introComplete = await resolveIntroComplete();
-        setScreen(introComplete ? "main" : "onboarding-chat");
+        await enter(await resolveIntroComplete());
       } else if (state.transient) {
         // The shell couldn't reach the sign-in server (offline at launch,
         // server down) and kept the saved sign-in. Carry on as the last
@@ -281,42 +349,62 @@ export function App() {
         const cached = readCachedUser(localStorage.getItem("fleet:user"));
         if (cached) {
           setAuthedUser(cached);
-          const introComplete = await resolveIntroComplete();
-          setScreen(introComplete ? "main" : "onboarding-chat");
+          await enter(await resolveIntroComplete());
         } else {
-          setScreen("splash");
+          setSplashHeld(false);
         }
       } else {
         clearToken();
         localStorage.removeItem("fleet:onboarded");
-        setScreen("splash");
+        setSplashHeld(false);
       }
     }).catch((err) => {
       // IPC channel down at cold-start (preload not yet wired, main
       // process slow to spawn). Don't strand the user on splash —
       // route to the auth screen so they can retry sign-in manually.
       console.error("[auth] getState() failed:", err);
-      setScreen("splash");
+      decide();
+      setSplashHeld(false);
     });
 
     const off = window.fleetify.onAuthEvent((event) =>
       handleAuthEvent(event, {
         onSignedOut: () => {
+          authGeneration.current += 1;
           clearToken();
           useRemoteStore.getState().stop();
           setAuthedUser(null);
+          // a sign-in the welcome screen was still leaving for has ended too
+          setLeavingTo(null);
           setScreen("welcome");
         },
       }),
     );
-    return off;
+    return () => { clearTimeout(authCap); off(); };
   }, []);
 
-  const handleSplashDone = useCallback(() => setScreen("welcome"), []);
+  // The welcome screen takes over the splash's lockup only when it comes straight after the splash; after
+  // a sign-out it fades in as one.
+  const [welcomeIntro, setWelcomeIntro] = useState(false);
+  // The chat's code, fetched while the welcome screen shows, so the chat is
+  // drawn the moment sign-in finishes: straight, not through Suspense, which
+  // holds back what it reveals by a few hundred ms and would leave a gap
+  // between the welcome screen going and the chat coming.
+  const [chatModule, setChatModule] = useState<typeof import("@/components/onboarding/onboarding-chat") | null>(null);
+  useEffect(() => {
+    if (screen !== "welcome" || chatModule) return;
+    let alive = true;
+    void import("@/components/onboarding/onboarding-chat").then((m) => { if (alive) setChatModule(m); });
+    return () => { alive = false; };
+  }, [screen, chatModule]);
+  const handleSplashDone = useCallback(() => { setWelcomeIntro(true); setScreen("welcome"); }, []);
 
   const [authedUser, setAuthedUser] = useState<AuthUser | null>(null);
 
   const handleAuth = useCallback(async (user: AuthUser, _token: string, isNew: boolean) => {
+    setWelcomeIntro(false);
+    authGeneration.current += 1;
+    const generation = authGeneration.current;
     localStorage.setItem("fleet:onboarded", "1");
     localStorage.setItem("fleet:user", JSON.stringify(user));
     setAuthedUser(user);
@@ -346,7 +434,8 @@ export function App() {
       } catch {
         /* best-effort */
       }
-      setScreen("onboarding-chat");
+      if (generation !== authGeneration.current) return;
+      leaveWelcome("onboarding-chat");
       return;
     }
 
@@ -362,7 +451,18 @@ export function App() {
     } catch {
       /* best-effort */
     }
-    setScreen(complete ? "main" : "onboarding-chat");
+    // The model lists first, as at a signed-in start (see `enter` above).
+    // WelcomeScreen keeps its button busy until this returns.
+    if (complete) await preloadModelLists();
+    if (generation !== authGeneration.current) return;
+    leaveWelcome(complete ? "main" : "onboarding-chat");
+  }, [leaveWelcome]);
+
+  /** The chat has gone: into the main shell. */
+  const leaveChat = useCallback(() => {
+    setLeavingTo(null);
+    setIntroReveal(true);
+    setScreen("main");
   }, []);
 
   const handleOnboardingDone = useCallback(() => {
@@ -381,8 +481,16 @@ export function App() {
         /* best-effort */
       }
     })();
-    setIntroReveal(true);
-    setScreen("main");
+    // The chat goes out of view first (OnboardingChat `leaving`), then the
+    // window opens into the main shell (setWindowSize animates on macOS).
+    if (prefersReducedMotion()) {
+      setIntroReveal(true);
+      setScreen("main");
+    } else {
+      // Fleetify's lockup carries the way in (EntryLockup).
+      setEntering(true);
+      setLeavingTo("main");
+    }
   }, []);
 
   const beginDraft = useAppStore(s => s.beginDraft);
@@ -425,11 +533,13 @@ export function App() {
         const state = await window.fleetify?.getState();
         if (state?.noAuth) return;
       } catch { /* fall through to normal logout on IPC failure */ }
+      authGeneration.current += 1;
       try { await window.fleetify?.signOut(); } catch { /* best-effort */ }
       clearToken();
       // The remote socket is the signed-out user's: the next one gets a new one.
       useRemoteStore.getState().stop();
       setAuthedUser(null);
+      setLeavingTo(null);
       setSettingsOpen(false);
       setScreen("welcome");
     };
@@ -529,15 +639,43 @@ export function App() {
           }}
         >
           <OnboardingBackdrop />
-          {screen === "splash"          && <SplashScreen onDone={handleSplashDone} />}
-          {screen === "welcome"         && <WelcomeScreen onAuth={handleAuth} />}
-          {screen === "onboarding-chat" && (
-            <Suspense fallback={<div style={{ position: "fixed", inset: 0, background: "var(--background)" }} />}>
-              <OnboardingChat user={authedUser} onDone={handleOnboardingDone} />
+          {screen === "splash"          && <SplashScreen onDone={handleSplashDone} hold={splashHeld} />}
+          {screen === "welcome"         && (
+            <WelcomeScreen
+              onAuth={handleAuth}
+              intro={welcomeIntro}
+              leaving={leavingTo !== null}
+              onLeft={() => {
+                if (leavingTo) setScreen(leavingTo);
+                setLeavingTo(null);
+              }}
+            />
+          )}
+          {/* The chat mounts as the welcome screen starts to go, under it, so
+              one comes into focus while the other goes out of it. */}
+          {(screen === "onboarding-chat" || leavingTo === "onboarding-chat") && chatModule && (
+            <chatModule.OnboardingChat
+              user={authedUser}
+              onDone={handleOnboardingDone}
+              leaving={screen === "onboarding-chat" && leavingTo === "main"}
+              onLeft={leaveChat}
+            />
+          )}
+          {(screen === "onboarding-chat" || leavingTo === "onboarding-chat") && !chatModule && (
+            // nothing of its own while the chat's code arrives: the backdrop shows through
+            <Suspense fallback={null}>
+              <OnboardingChat
+                user={authedUser}
+                onDone={handleOnboardingDone}
+                leaving={screen === "onboarding-chat" && leavingTo === "main"}
+                onLeft={leaveChat}
+              />
             </Suspense>
           )}
         </div>
       )}
+
+      {entering && <EntryLockup main={screen === "main"} onDone={() => setEntering(false)} />}
 
       {/* The dashboard sync question for an install that finished
           onboarding before onboarding asked it: the main screen is past

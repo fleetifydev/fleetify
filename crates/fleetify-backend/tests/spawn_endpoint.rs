@@ -158,7 +158,6 @@ async fn spawn_endpoints() {
         ("kimi-code", "yolo"),
         ("github-copilot", "autopilot"),
         ("antigravity-cli", "always-proceed"),
-        ("cursor-cli", "agent"),
         ("grok-build", "bypassPermissions"),
     ] {
         let res = client

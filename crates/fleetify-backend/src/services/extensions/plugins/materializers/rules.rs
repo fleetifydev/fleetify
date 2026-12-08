@@ -1,68 +1,6 @@
-//! Rules for agents that read them from a rules file (Cursor, Copilot).
+//! Rules for agents that read them from a standalone rules file (Copilot).
 
 use super::*;
-
-/// Materialize a library-authored **Cursor rule** as a standalone `.mdc` in
-/// `rules_dir` (a `<base>/.cursor/rules/` directory — home or a project folder).
-/// The frontmatter is built from the Cursor rule type per cursor.com/docs/rules:
-/// Always ⇒ `alwaysApply: true`; Apply Intelligently ⇒ `description:`; Apply to
-/// Specific Files ⇒ `globs:`; Manual ⇒ neither. `authored` is the rule body (any
-/// leading frontmatter is stripped). Recorded in `materialized`, removed on delete.
-pub fn materialize_rule_cursor(
-    rules_dir: &Path,
-    slug: &str,
-    rule_type: CursorRuleType,
-    description: Option<&str>,
-    globs: Option<&str>,
-    authored: &str,
-) -> Result<MaterializationResult> {
-    let mut r = MaterializationResult {
-        provider: "cursor-cli".to_string(),
-        ..Default::default()
-    };
-    std::fs::create_dir_all(rules_dir)?;
-    let body = strip_frontmatter(authored);
-    let mdc = format!(
-        "{}\n\n{}\n",
-        cursor_frontmatter(rule_type, description, globs),
-        body.trim_end()
-    );
-    let target = rules_dir.join(format!("{slug}.mdc"));
-    ensure_vacant(&target)?;
-    std::fs::write(&target, mdc)?;
-    r.paths.push(target.to_string_lossy().into_owned());
-    Ok(r)
-}
-
-/// Build the `--- … ---` frontmatter for a Cursor `.mdc` from its rule type.
-/// `description` is written (when provided) for **every** rule type — Cursor
-/// only consults it for "Apply Intelligently", but it documents the rule on the
-/// others. `globs`/`alwaysApply` follow the type per cursor.com/docs/rules.
-fn cursor_frontmatter(
-    rule_type: CursorRuleType,
-    description: Option<&str>,
-    globs: Option<&str>,
-) -> String {
-    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut fm = String::from("---\n");
-    if let Some(d) = description.filter(|d| !d.trim().is_empty()) {
-        fm.push_str(&format!("description: {}\n", one_line(d)));
-    }
-    match rule_type {
-        CursorRuleType::Always => fm.push_str("alwaysApply: true\n"),
-        CursorRuleType::Specific => {
-            if let Some(g) = globs.filter(|g| !g.trim().is_empty()) {
-                fm.push_str(&format!("globs: {}\n", g.trim()));
-            }
-            fm.push_str("alwaysApply: false\n");
-        }
-        CursorRuleType::Intelligent | CursorRuleType::Manual => {
-            fm.push_str("alwaysApply: false\n");
-        }
-    }
-    fm.push_str("---");
-    fm
-}
 
 /// Materialize a GitHub Copilot **path-specific** instructions file at
 /// `<github_dir>/instructions/<slug>.instructions.md` with an `applyTo` glob

@@ -2,7 +2,7 @@
 //!
 //! A library hook is authored against a *semantic* trigger (e.g. `pre_tool_use`);
 //! each provider's writer resolves it to that vendor's native event name (Claude
-//! `PreToolUse`, Cursor `preToolUse`, …). Providers absent
+//! `PreToolUse`, Copilot `preToolUse`, …). Providers absent
 //! from a trigger's `natives` don't support it. The frontend mirrors this table
 //! (`ui/src/lib/hook-triggers.ts`) to drive the picker.
 
@@ -24,7 +24,6 @@ pub const TRIGGERS: &[Trigger] = &[
         natives: &[
             ("claude-code", "PreToolUse"),
             ("codex-cli", "PreToolUse"),
-            ("cursor-cli", "preToolUse"),
             ("kimi-code", "PreToolUse"),
             ("antigravity-cli", "PreToolUse"),
             ("github-copilot", "preToolUse"),
@@ -37,7 +36,6 @@ pub const TRIGGERS: &[Trigger] = &[
         natives: &[
             ("claude-code", "PostToolUse"),
             ("codex-cli", "PostToolUse"),
-            ("cursor-cli", "postToolUse"),
             ("kimi-code", "PostToolUse"),
             ("antigravity-cli", "PostToolUse"),
             ("github-copilot", "postToolUse"),
@@ -50,7 +48,6 @@ pub const TRIGGERS: &[Trigger] = &[
         natives: &[
             ("claude-code", "UserPromptSubmit"),
             ("codex-cli", "UserPromptSubmit"),
-            ("cursor-cli", "beforeSubmitPrompt"),
             ("kimi-code", "UserPromptSubmit"),
             ("github-copilot", "userPromptSubmitted"),
         ],
@@ -62,7 +59,6 @@ pub const TRIGGERS: &[Trigger] = &[
         natives: &[
             ("claude-code", "SessionStart"),
             ("codex-cli", "SessionStart"),
-            ("cursor-cli", "sessionStart"),
             ("kimi-code", "SessionStart"),
             ("github-copilot", "sessionStart"),
         ],
@@ -73,7 +69,6 @@ pub const TRIGGERS: &[Trigger] = &[
         tool_scoped: false,
         natives: &[
             ("claude-code", "SessionEnd"),
-            ("cursor-cli", "sessionEnd"),
             ("kimi-code", "SessionEnd"),
             ("github-copilot", "sessionEnd"),
         ],
@@ -85,7 +80,6 @@ pub const TRIGGERS: &[Trigger] = &[
         natives: &[
             ("claude-code", "Stop"),
             ("codex-cli", "Stop"),
-            ("cursor-cli", "stop"),
             ("kimi-code", "Stop"),
             ("antigravity-cli", "Stop"),
             ("github-copilot", "agentStop"),
@@ -110,7 +104,6 @@ pub const TRIGGERS: &[Trigger] = &[
         natives: &[
             ("claude-code", "PreCompact"),
             ("codex-cli", "PreCompact"),
-            ("cursor-cli", "preCompact"),
             ("kimi-code", "PreCompact"),
             ("github-copilot", "preCompact"),
         ],
@@ -147,10 +140,6 @@ mod tests {
         assert_eq!(
             native_event("pre_tool_use", "claude-code"),
             Some("PreToolUse")
-        );
-        assert_eq!(
-            native_event("pre_tool_use", "cursor-cli"),
-            Some("preToolUse")
         );
         assert_eq!(native_event("stop", "github-copilot"), Some("agentStop"));
         // antigravity has no user-prompt event.

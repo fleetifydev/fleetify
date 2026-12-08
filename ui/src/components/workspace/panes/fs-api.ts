@@ -151,3 +151,32 @@ export function apiRename(from: string, to: string, session?: string): Promise<s
 export async function apiSave(path: string, content: string, session?: string): Promise<boolean> {
   return fileAction("/api/fs/file", "PUT", session ? { path, content, session } : { path, content }, session);
 }
+
+/* ─── Text search (the Files pane's "? query") ─── */
+export interface GrepHit { path: string; line: number; text: string }
+export async function apiGrep(root: string, q: string, limit = 200, session?: string): Promise<GrepHit[]> {
+  try {
+    const qs = new URLSearchParams({ root, q, limit: String(limit) });
+    if (session) qs.set("session", session);
+    const r = await fsFetch(`/api/fs/grep?${qs.toString()}`, session);
+    return r.ok ? r.json() : [];
+  } catch { return []; }
+}
+
+/* ─── Background tasks (the Tasks pane) ─── */
+export interface TaskOutput { text: string; size: number; truncated: boolean; modified: number | null }
+/** The tail of a command's output that the agent left running (its `*.output` file), null once it is gone. */
+export async function apiTaskOutput(path: string): Promise<TaskOutput | null> {
+  try {
+    const r = await backendFetch(`/api/fs/task-output?path=${encodeURIComponent(path)}`);
+    return r.ok ? r.json() : null;
+  } catch { return null; }
+}
+/** Which of these ports something listens on at 127.0.0.1; null when that could not be asked. */
+export async function apiOpenPorts(ports: number[]): Promise<number[] | null> {
+  if (!ports.length) return [];
+  try {
+    const r = await backendFetch(`/api/net/ports?ports=${ports.join(",")}`);
+    return r.ok ? r.json() : null;
+  } catch { return null; }
+}

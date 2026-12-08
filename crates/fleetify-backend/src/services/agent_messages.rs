@@ -36,6 +36,7 @@ use crate::app_state::AppState;
 use crate::intelligence::AGENT_MESSAGE_MARKER;
 use crate::models::session::Session;
 use crate::services::cli_sessions::ROSTER_ELIGIBLE_SQL;
+use crate::services::project_peers;
 
 /// The longest message, in characters.
 pub const MAX_MESSAGE_CHARS: usize = 8_000;
@@ -69,6 +70,11 @@ pub struct AgentEntry {
     pub fleet: bool,
     /// Whether the caller may message it (the permission clamp).
     pub can_message: bool,
+    /// For an agent of the caller's project that is at work now or was
+    /// lately: where it works, what it was asked last and the files it
+    /// edited (`services::project_peers`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_your_project: Option<project_peers::Activity>,
 }
 
 /// A message the target's runtime took.
@@ -285,8 +291,12 @@ fn take_rate_slot(session_id: &str) -> Result<(), MessageError> {
     Ok(())
 }
 
+/// The most files `list_agents` names for an agent of the caller's project.
+const ROSTER_FILES_MAX: usize = 20;
+
 /// The agents `caller` may name: its user's sessions that Fleet may use,
-/// the caller left out, newest first.
+/// the caller left out. The agents of its project that are at work or were
+/// lately come first, with what they do; then the others, newest first.
 pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, sqlx::Error> {
     let rows: Vec<Session> = match caller.user_id.as_deref() {
         Some(uid) => {
@@ -299,9 +309,11 @@ pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, 
             .fetch_all(&st.auth.pool)
             .await?
         }
+        // A session with no owner (a build without sign-in) names only the
+        // others with none, never a signed-in user's.
         None => {
             sqlx::query_as::<_, Session>(&format!(
-                "SELECT * FROM sessions WHERE archived_at IS NULL AND id != ? \
+                "SELECT * FROM sessions WHERE user_id IS NULL AND archived_at IS NULL AND id != ? \
                  AND {ROSTER_ELIGIBLE_SQL} ORDER BY created_at DESC LIMIT {ROSTER_MAX}"
             ))
             .bind(&caller.id)
@@ -309,19 +321,99 @@ pub async fn roster(st: &AppState, caller: &Session) -> Result<Vec<AgentEntry>, 
             .await?
         }
     };
-    Ok(rows
+    let mut peers: std::collections::HashMap<String, project_peers::Activity> =
+        project_peers::peers(&st.auth.pool, caller, ROSTER_FILES_MAX)
+            .await
+            .into_iter()
+            .map(|p| (p.id, p.activity))
+            .collect();
+    let mut entries: Vec<AgentEntry> = rows
         .into_iter()
         .map(|s| AgentEntry {
             can_message: crate::services::permission_clamp::check_dispatch(caller, &s).is_ok(),
             fleet: s.is_fleet(),
+            in_your_project: peers.remove(&s.id),
+            // A title may come from a first request: it reaches another
+            // agent, so what reads like a credential is masked.
+            title: project_peers::mask_secrets(&s.title),
             id: s.id,
-            title: s.title,
             agent: s.tool,
             model: s.model_name,
             project: s.project_path,
             status: s.status,
         })
-        .collect())
+        .collect();
+    // A stable sort: each part keeps its order.
+    entries.sort_by_key(|e| e.in_your_project.is_none());
+    Ok(entries)
+}
+
+/// The most rows of an agent's recent activity [`agent_activity`] gives.
+const ACTIVITY_MAX: i64 = 40;
+
+/// The most entries in each list of an agent's branch changes.
+const CHANGES_MAX: usize = 50;
+
+/// What `list_agents` gives about the one agent `agent_ref` names, among
+/// those [`roster`] lists for `caller`: its last requests, its recent
+/// activity (tools used, files edited, commands run), and for an agent in a
+/// worktree of its own, what its branch changed since it left the base and
+/// what it hasn't committed yet. Reading isn't acting, so no clamp applies;
+/// what reads like a credential in a request or a command is masked
+/// ([`project_peers::mask_secrets`]), since it reaches another agent.
+pub async fn agent_activity(
+    st: &AppState,
+    caller: &Session,
+    agent_ref: &str,
+) -> Result<serde_json::Value, MessageError> {
+    let pool = &st.auth.pool;
+    let target = find_agent(pool, caller, agent_ref)
+        .await
+        .ok_or_else(|| MessageError::TargetNotFound(agent_ref.to_string()))?;
+    let recent = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT ts, kind, summary FROM session_activity WHERE session_id = ? \
+         ORDER BY ts DESC LIMIT ?",
+    )
+    .bind(&target.id)
+    .bind(ACTIVITY_MAX)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let worktree = target.worktree_path.as_deref().filter(|p| !p.is_empty());
+    // Commit subjects are free text too, masked like the rest.
+    let branch_changes = match worktree {
+        Some(wt) => {
+            crate::services::git::worktree::worktree_changes(&target.project_path, wt, CHANGES_MAX)
+                .await
+        }
+        None => None,
+    }
+    .map(|mut c| {
+        c.commits = c
+            .commits
+            .iter()
+            .map(|s| project_peers::mask_secrets(s))
+            .collect();
+        c
+    });
+    Ok(serde_json::json!({
+        "id": &target.id,
+        "title": project_peers::mask_secrets(&target.title),
+        "agent": &target.tool,
+        "status": &target.status,
+        "project": &target.project_path,
+        "works_in": project_peers::work_dir(&target),
+        "same_project": project_peers::same_project(&target.project_path, &caller.project_path),
+        "branch": worktree.and(target.worktree_branch.as_deref()),
+        "last_asked": project_peers::asked(pool, &target.id, 5).await,
+        "recent_activity": recent
+            .into_iter()
+            .map(|(at, kind, what)| {
+                serde_json::json!({ "at": at, "kind": kind, "what": project_peers::mask_secrets(&what) })
+            })
+            .collect::<Vec<_>>(),
+        "branch_changes": branch_changes,
+    }))
 }
 
 /// The session `agent_ref` names among those [`roster`] lists for `caller`,
@@ -346,15 +438,17 @@ async fn find_agent(pool: &sqlx::SqlitePool, caller: &Session, agent_ref: &str) 
         .await
         .ok()
         .flatten(),
-        None => sqlx::query_as::<_, Session>(&format!("SELECT * FROM sessions WHERE {filter}"))
-            .bind(&caller.id)
-            .bind(agent_ref)
-            .bind(&lower_ref)
-            .bind(agent_ref)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten(),
+        None => sqlx::query_as::<_, Session>(&format!(
+            "SELECT * FROM sessions WHERE user_id IS NULL AND {filter}"
+        ))
+        .bind(&caller.id)
+        .bind(agent_ref)
+        .bind(&lower_ref)
+        .bind(agent_ref)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten(),
     }
 }
 

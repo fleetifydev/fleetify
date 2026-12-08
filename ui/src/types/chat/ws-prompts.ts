@@ -51,24 +51,6 @@ export interface WSAgenticPermissionRequest {
   can_always_allow?: boolean;
 }
 
-/** Cursor's blocking `cursor/ask_question` extension request. The renderer
- *  shows a multiple-choice card and round-trips a `cursor_question_response`
- *  carrying the chosen option ids; the bridge unblocks the agent with it. */
-export interface WSCursorAskQuestion {
-  type: "cursor_ask_question";
-  id: string;
-  /** The digest of the request; the answer echoes it. */
-  digest?: string;
-  session_id: string;
-  title?: string;
-  questions: Array<{
-    id: string;
-    prompt: string;
-    options: Array<{ id: string; label: string }>;
-    allowMultiple?: boolean;
-  }>;
-}
-
 /** Claude Code's built-in `AskUserQuestion` tool, routed through the
  *  fleet_permission loopback because it can't render headlessly. The
  *  renderer shows an interactive card and round-trips an
@@ -84,23 +66,5 @@ export interface WSAskUserQuestion {
     header?: string;
     multiSelect?: boolean;
     options: Array<{ label: string; description?: string }>;
-  }>;
-}
-
-/** Cursor's blocking `cursor/create_plan` extension request. The renderer
- *  shows a plan-approval card and round-trips a `cursor_plan_response`. */
-export interface WSCursorCreatePlan {
-  type: "cursor_create_plan";
-  id: string;
-  /** The digest of the request; the answer echoes it. */
-  digest?: string;
-  session_id: string;
-  name?: string;
-  overview?: string;
-  plan: string;
-  todos: Array<{ id: string; content: string; status: string }>;
-  phases: Array<{
-    name: string;
-    todos: Array<{ id: string; content: string; status: string }>;
   }>;
 }

@@ -1,12 +1,15 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import {
-  Search, ArrowRight, Square, Send,
-  Layers, StopCircle, Plus, Zap, GitBranch,
+  Search, Square, Send,
+  LayoutGrid, StopCircle, Plus, Zap, Repeat, Plug, Library,
   MessageSquareX, PanelLeft, Settings, Sun, Moon, Monitor,
-  ChevronRight,
+  ChevronRight, Network, MessageSquare,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
+import { useFleetView } from "@/lib/fleet-nav";
+import { AgentStatusIcon } from "@/components/layout/sidebar";
+import { folderName } from "@/lib/utils";
 import { wsManager } from "@/services/ws-manager";
 import { useThemeStore } from "@/stores/theme-store";
 import { formatShortcut, shortcutLabel } from "@/lib/keyboard-shortcuts";
@@ -22,6 +25,10 @@ interface BaseCommand {
   icon: React.ElementType;
   iconColor?: string;
   danger?: boolean;
+  /** a session's row: its status ring stands in for the icon */
+  status?: string;
+  /** shown only once something is typed (per-agent stop / dispatch) */
+  searchOnly?: boolean;
 }
 
 interface ActionCommand extends BaseCommand {
@@ -88,175 +95,120 @@ export function CommandPalette({ open, onClose, onAction }: Props) {
 
   // ─── Build command list ───────────────────────────────────────────────────
 
+  const staffSessionId = useAppStore(s => s.staffSessionId);
+  const fleetView = useFleetView(v => v.view);
+  const setFleetView = useFleetView(v => v.setView);
+
   const commands = useMemo((): Command[] => {
     const cmds: Command[] = [];
+    const go = (view: "fleet" | "workflows" | "marketplace") => () => { setMainView(view); setActiveSession(null); onClose(); };
 
-    // ── Agent commands (dynamic per session) ────────────────────────────────
-    for (const session of sessions) {
+    // ── Sessions: the agents you can go to, those waiting on you first.
+    // Fleet's own session is the Fleet page, and drafts aren't agents yet.
+    const agents = sessions.filter(x =>
+      x.id !== staffSessionId
+      && !(x as typeof x & { archived_at?: string | null }).archived_at
+      && (x.title || "").trim() !== "New chat");
+    const waits = (x: typeof agents[number]) => x.status === "waiting" || x.status === "error";
+    for (const session of [...agents.filter(waits), ...agents.filter(x => !waits(x))]) {
+      const where = [folderName(session.project_path), session.worktree_branch].filter(Boolean).join(" · ");
       cmds.push({
         kind: "action",
         id: `open-${session.id}`,
-        section: "Agents",
-        icon: ArrowRight,
-        title: `Open ${session.title}`,
-        description: session.status,
-        execute: () => {
-          setMainView("fleet");
-          setActiveSession(session.id);
-          onClose();
-        },
+        section: waits(session) ? "Waiting on you" : "Sessions",
+        icon: Square,
+        status: session.status,
+        title: session.title || "Session",
+        description: where,
+        execute: () => { setMainView("fleet"); setActiveSession(session.id); onClose(); },
       });
-
+    }
+    // per agent, once you search: send it a task, stop it
+    for (const session of agents) {
+      cmds.push({
+        kind: "dispatch",
+        id: `dispatch-${session.id}`,
+        section: "Agents",
+        icon: Send,
+        title: `Send a task to ${session.title}…`,
+        description: "Straight to this agent",
+        sessionId: session.id,
+        agentName: session.title,
+        searchOnly: true,
+      });
       if (session.status === "running") {
         cmds.push({
           kind: "action",
           id: `stop-${session.id}`,
           section: "Agents",
           icon: Square,
-          iconColor: "#ef4444",
           title: `Stop ${session.title}`,
-          description: "Abort the running task",
+          description: "Abort what it's running",
           danger: true,
-          execute: () => {
-            wsManager.abort(session.id);
-            onClose();
-          },
+          searchOnly: true,
+          execute: () => { wsManager.abort(session.id); onClose(); },
         });
       }
-
-      cmds.push({
-        kind: "dispatch",
-        id: `dispatch-${session.id}`,
-        section: "Agents",
-        icon: Send,
-        title: `Dispatch to ${session.title}…`,
-        description: "Send a task directly to this agent",
-        sessionId: session.id,
-        agentName: session.title,
-      });
     }
 
-    // ── Fleet commands ───────────────────────────────────────────────────────
+    // ── Go to: the sidebar's pages
+    cmds.push({ kind: "action", id: "go-fleet", section: "Go to", icon: LayoutGrid, title: "Fleet", shortcut: formatShortcut(["Mod", "1"]), execute: go("fleet") });
+    cmds.push({ kind: "action", id: "go-routines", section: "Go to", icon: Repeat, title: "Routines", shortcut: formatShortcut(["Mod", "2"]), execute: go("workflows") });
+    cmds.push({ kind: "action", id: "go-plugins", section: "Go to", icon: Plug, title: "Plugins", execute: go("marketplace") });
+    cmds.push({ kind: "action", id: "go-library", section: "Go to", icon: Library, title: "Library", execute: () => { onClose(); window.dispatchEvent(new Event("fleet:open-library")); } });
+    cmds.push({ kind: "action", id: "open-settings", section: "Go to", icon: Settings, title: "Settings", shortcut: formatShortcut(["Mod", ","]), execute: () => { onClose(); onAction("settings"); } });
+
+    // ── Create
+    cmds.push({ kind: "action", id: "fleet-new-agent", section: "Create", icon: Plus, title: "New session", shortcut: shortcutLabel("new-draft"), description: "Start an agent on a task", execute: () => { onClose(); onAction("new-agent"); } });
+
+    // ── View
     cmds.push({
-      kind: "action",
-      id: "fleet-home",
-      section: "Fleetify",
-      icon: Layers,
-      title: "Go to Fleetify",
-      shortcut: formatShortcut(["Mod", "1"]),
-      description: "Return to the agent overview",
-      execute: () => { setMainView("fleet"); onClose(); },
+      kind: "action", id: "view-switch", section: "View",
+      icon: fleetView === "map" ? MessageSquare : Network,
+      title: fleetView === "map" ? "Chat view" : "Map view",
+      description: fleetView === "map" ? "Talk to Fleet without the map" : "See the fleet as a map",
+      execute: () => { setFleetView(fleetView === "map" ? "chat" : "map"); setMainView("fleet"); setActiveSession(null); onClose(); },
+    });
+    cmds.push({ kind: "action", id: "toggle-sidebar", section: "View", icon: PanelLeft, title: "Toggle sidebar", shortcut: formatShortcut(["Mod", "B"]), execute: () => { toggleSidebar(); onClose(); } });
+    cmds.push({
+      kind: "action", id: "toggle-theme", section: "View",
+      icon: mode === "light" ? Sun : mode === "dark" ? Moon : Monitor,
+      title: "Switch theme",
+      description: `Now ${mode === "system" ? "System" : mode === "dark" ? "Dark" : "Light"} · System → Light → Dark`,
+      execute: () => { cycleMode(); onClose(); },
     });
 
+    // ── Fleet
     cmds.push({
-      kind: "action",
-      id: "fleet-workflows",
-      section: "Fleetify",
-      icon: GitBranch,
-      title: "Go to Workflows",
-      shortcut: formatShortcut(["Mod", "2"]),
-      description: "View and manage automation workflows",
-      execute: () => { setMainView("workflows"); onClose(); },
-    });
-
-    cmds.push({
-      kind: "action",
-      id: "fleet-new-agent",
-      section: "Fleetify",
-      icon: Plus,
-      title: "New Agent",
-      shortcut: shortcutLabel("new-draft"),
-      description: "Spawn a new agent session",
-      execute: () => {
-        onClose();
-        onAction("new-agent");
-      },
-    });
-
-    const runningSessions = sessions.filter(s => s.status === "running");
-    if (runningSessions.length > 0) {
-      cmds.push({
-        kind: "action",
-        id: "stop-all",
-        section: "Fleetify",
-        icon: StopCircle,
-        iconColor: "#ef4444",
-        title: "Stop All Agents",
-        description: `Abort ${runningSessions.length} running agent${runningSessions.length > 1 ? "s" : ""}`,
-        danger: true,
-        execute: () => {
-          for (const s of runningSessions) wsManager.abort(s.id);
-          onClose();
-        },
-      });
-    }
-
-    cmds.push({
-      kind: "action",
-      id: "toggle-auto-mode",
-      section: "Fleetify",
-      icon: Zap,
-      iconColor: fleetAutoMode ? "#f59e0b" : undefined,
-      title: fleetAutoMode ? "Disable Auto Mode" : "Enable Auto Mode",
-      description: "Fleetify auto-processes incoming tasks",
+      kind: "action", id: "toggle-auto-mode", section: "Fleet", icon: Zap,
+      title: fleetAutoMode ? "Turn off Auto mode" : "Turn on Auto mode",
+      description: "Fleet takes incoming tasks on its own",
       execute: () => { toggleFleetAutoMode(); onClose(); },
     });
-
-    // ── Session commands ─────────────────────────────────────────────────────
+    const runningSessions = agents.filter(x => x.status === "running");
+    if (runningSessions.length > 0) {
+      cmds.push({
+        kind: "action", id: "stop-all", section: "Fleet", icon: StopCircle,
+        title: "Stop all agents",
+        description: `${runningSessions.length} running`,
+        danger: true,
+        execute: () => { for (const x of runningSessions) wsManager.abort(x.id); onClose(); },
+      });
+    }
     cmds.push({
-      kind: "action",
-      id: "clear-chat",
-      section: "Session",
-      icon: MessageSquareX,
-      title: "Clear Chat",
-      description: "Clear the active session's chat history",
-      execute: () => {
-        window.dispatchEvent(new Event("fleet:clear-chat"));
-        onClose();
-      },
-    });
-
-    cmds.push({
-      kind: "action",
-      id: "toggle-sidebar",
-      section: "Session",
-      icon: PanelLeft,
-      title: "Toggle Sidebar",
-      shortcut: formatShortcut(["Mod", "B"]),
-      description: "Show or hide the left sidebar",
-      execute: () => { toggleSidebar(); onClose(); },
-    });
-
-    // ── App commands ─────────────────────────────────────────────────────────
-    cmds.push({
-      kind: "action",
-      id: "open-settings",
-      section: "App",
-      icon: Settings,
-      title: "Settings",
-      shortcut: formatShortcut(["Mod", ","]),
-      description: "Open app settings",
-      execute: () => { onClose(); onAction("settings"); },
-    });
-
-    cmds.push({
-      kind: "action",
-      id: "toggle-theme",
-      section: "App",
-      icon: mode === "light" ? Sun : mode === "dark" ? Moon : Monitor,
-      title: `Switch theme — now ${mode === "system" ? "System" : mode === "dark" ? "Dark" : "Light"}`,
-      description: "Cycle System → Light → Dark",
-      execute: () => { cycleMode(); onClose(); },
+      kind: "action", id: "clear-chat", section: "Fleet", icon: MessageSquareX,
+      title: "Clear chat", description: "This conversation's history",
+      execute: () => { window.dispatchEvent(new Event("fleet:clear-chat")); onClose(); },
     });
 
     return cmds;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, fleetAutoMode, mode]);
+  }, [sessions, fleetAutoMode, mode, staffSessionId, fleetView]);
 
   // ─── Filtered + sectioned list ────────────────────────────────────────────
 
   const filtered = useMemo(() => {
-    if (!query.trim()) return commands;
+    if (!query.trim()) return commands.filter(c => !c.searchOnly);
     return commands.filter(c =>
       fuzzyMatch(c.title, query) ||
       (c.description ? fuzzyMatch(c.description, query) : false)
@@ -374,320 +326,66 @@ export function CommandPalette({ open, onClose, onAction }: Props) {
   if (!open) return null;
 
   let globalIdx = -1;
+  const k = (key: string) => <kbd className="fr-kbd">{key}</kbd>;
 
+  // The map's palette (components/fleet/fleet-tools.tsx, .fr-pal in
+  // globals.css), over the whole window: one line a row, a session's status
+  // ring and where it runs, the keys at the row's end.
   return (
-    <>
-      <style>{`
-        @keyframes cp-fade-in {
-          from { opacity: 0; transform: translateX(-50%) translateY(-8px) scale(0.97); }
-          to   { opacity: 1; transform: translateX(-50%) translateY(0)    scale(1);    }
-        }
-        @keyframes cp-bg-in {
-          from { opacity: 0; }
-          to   { opacity: 1; }
-        }
-        .cp-row {
-          transition: background 80ms ease, color 80ms ease;
-        }
-        .cp-row:hover,
-        .cp-row.cp-active {
-          background: var(--c-srf2) !important;
-        }
-        .cp-row:hover .cp-title,
-        .cp-row.cp-active .cp-title {
-          color: var(--c-high) !important;
-        }
-        .cp-row.cp-danger:hover .cp-title,
-        .cp-row.cp-danger.cp-active .cp-title {
-          color: #ef4444 !important;
-        }
-        .cp-row.cp-active .cp-chevron {
-          opacity: 1 !important;
-        }
-        .cp-input-main:focus {
-          outline: none;
-        }
-        .cp-task-input:focus {
-          outline: none;
-        }
-      `}</style>
-
-      {/* Backdrop */}
-      <div
-        onClick={onClose}
-        style={{
-          position: "fixed", inset: 0, zIndex: 99998,
-          background: "rgba(0,0,0,0.6)",
-          animation: "cp-bg-in 0.12s ease",
-        }}
-      />
-
-      {/* Modal. aria-modal makes Escape-to-stop leave this Escape alone even
-          though this listener runs after the chat's: it re-registers every
-          time the palette opens. */}
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
-        style={{
-          position: "fixed",
-          top: "14vh",
-          left: "50%",
-          transform: "translateX(-50%)",
-          zIndex: 99999,
-          width: 560,
-          maxWidth: "calc(100vw - 32px)",
-          borderRadius: 12,
-          background: "var(--sidebar)",
-          border: "1px solid var(--c-brd2, var(--c-brd))",
-          boxShadow: "0 32px 80px rgba(0,0,0,0.65), 0 0 0 1px rgba(255,255,255,0.04) inset",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-          animation: "cp-fade-in 0.14s cubic-bezier(0.22,1,0.36,1)",
-        }}
-      >
-        {/* Search row */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "0 14px",
-            height: 48,
-            borderBottom: "1px solid var(--c-brd)",
-            flexShrink: 0,
-          }}
-        >
-          <Search size={15} style={{ color: "var(--c-dim)", flexShrink: 0 }} />
-          <input
-            ref={inputRef}
-            className="cp-input-main"
-            value={query}
+    <div className="cp-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      {/* aria-modal makes Escape-to-stop leave this Escape alone even though
+          this listener runs after the chat's: it re-registers every time the
+          palette opens. */}
+      <div className="fr-pal cp-pal" role="dialog" aria-modal="true" aria-label="Command palette">
+        <div className="fr-pal-in">
+          <Search size={15} />
+          <input ref={inputRef} value={query} spellCheck={false}
             onChange={e => { setQuery(e.target.value); setCursor(0); }}
-            placeholder="Type a command or search…"
-            style={{
-              flex: 1,
-              height: "100%",
-              background: "transparent",
-              border: "none",
-              outline: "none",
-              fontSize: 15,
-              color: "var(--c-high)",
-              fontFamily: "inherit",
-              caretColor: "var(--c-high)",
-            }}
-          />
-          <kbd style={{
-            fontSize: 10,
-            padding: "2px 6px",
-            borderRadius: 5,
-            flexShrink: 0,
-            background: "var(--c-srf)",
-            color: "var(--c-ghost)",
-            border: "1px solid var(--c-brd)",
-            fontFamily: "inherit",
-          }}>
-            ESC
-          </kbd>
+            placeholder="Find a session or run a command…" />
+          {k("esc")}
         </div>
 
-        {/* Dispatch sub-input — slides in below search when active */}
+        {/* sending a task to one agent: its own field under the search */}
         {dispatchCmd && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              padding: "0 14px",
-              height: 44,
-              borderBottom: "1px solid var(--c-brd)",
-              background: "rgba(59,130,246,0.06)",
-              flexShrink: 0,
-            }}
-          >
-            <Send size={13} style={{ color: "#3b82f6", flexShrink: 0 }} />
-            <span style={{ fontSize: 12, color: "#3b82f6", fontWeight: 500, flexShrink: 0, whiteSpace: "nowrap" }}>
-              → {dispatchCmd.agentName}
-            </span>
-            <div style={{ width: 1, height: 16, background: "var(--c-brd)", flexShrink: 0 }} />
-            <input
-              ref={taskInputRef}
-              className="cp-task-input"
-              value={taskText}
+          <div className="cp-dispatch">
+            <Send size={13} />
+            <span className="cp-dispatch-to">{dispatchCmd.agentName}</span>
+            <input ref={taskInputRef} value={taskText} disabled={dispatching}
               onChange={e => setTaskText(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === "Enter") { e.preventDefault(); handleDispatchSend(); }
-              }}
-              placeholder={`Task for ${dispatchCmd.agentName}…`}
-              disabled={dispatching}
-              style={{
-                flex: 1,
-                height: "100%",
-                background: "transparent",
-                border: "none",
-                outline: "none",
-                fontSize: 13.5,
-                color: "var(--c-high)",
-                fontFamily: "inherit",
-                caretColor: "var(--c-high)",
-                opacity: dispatching ? 0.5 : 1,
-              }}
-            />
-            <button
-              onClick={handleDispatchSend}
-              disabled={!taskText.trim() || dispatching}
-              style={{
-                flexShrink: 0,
-                padding: "3px 10px",
-                borderRadius: 6,
-                border: "none",
-                cursor: taskText.trim() && !dispatching ? "pointer" : "default",
-                background: taskText.trim() && !dispatching ? "#3b82f6" : "var(--c-srf)",
-                color: taskText.trim() && !dispatching ? "#fff" : "var(--c-ghost)",
-                fontSize: 11,
-                fontWeight: 600,
-                fontFamily: "inherit",
-                transition: "background 120ms, color 120ms",
-              }}
-            >
-              {dispatching ? "Sending…" : "Send ↵"}
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void handleDispatchSend(); } }}
+              placeholder={`A task for ${dispatchCmd.agentName}…`} />
+            <button type="button" onClick={() => void handleDispatchSend()} disabled={!taskText.trim() || dispatching}>
+              {dispatching ? "Sending…" : <>Send {k("↵")}</>}
             </button>
           </div>
         )}
 
-        {/* Results */}
-        <div
-          ref={listRef}
-          className="scroll-subtle"
-          style={{
-            flex: 1,
-            overflowY: "auto",
-            padding: "4px 0",
-            maxHeight: 360,
-          }}
-        >
-          {sections.length === 0 && (
-            <div style={{
-              padding: "32px 16px",
-              textAlign: "center",
-              fontSize: 13,
-              color: "var(--c-ghost)",
-            }}>
-              No results for "{query}"
-            </div>
-          )}
-
+        <div ref={listRef} className="fr-pal-list">
+          {sections.length === 0 && <div className="fr-pal-empty">Nothing matches “{query}”</div>}
           {sections.map(({ label, items }) => (
-            <div key={label}>
-              {/* Section header */}
-              <div style={{
-                padding: "8px 14px 3px",
-                fontSize: 10,
-                fontWeight: 700,
-                letterSpacing: "0.08em",
-                color: "var(--c-ghost)",
-                textTransform: "uppercase",
-              }}>
-                {label}
-              </div>
-
+            <div key={label} className="fr-pal-sec">
+              <div className="fr-pal-h">{label}</div>
               {items.map(cmd => {
                 const Icon = cmd.icon;
                 globalIdx++;
                 const idx = globalIdx;
-                const isActive = !dispatchCmd && cursor === idx;
-                const iconColor = cmd.iconColor ?? "var(--c-dim)";
-
+                const on = !dispatchCmd && cursor === idx;
                 return (
-                  <button
-                    key={cmd.id}
-                    className={[
-                      "cp-row",
-                      isActive ? "cp-active" : "",
-                      cmd.danger ? "cp-danger" : "",
-                    ].filter(Boolean).join(" ")}
-                    onMouseEnter={() => { if (!dispatchCmd) setCursor(idx); }}
-                    onClick={() => executeCommand(cmd)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 9,
-                      width: "100%",
-                      padding: "7px 14px",
-                      background: "none",
-                      border: "none",
-                      cursor: "pointer",
-                      textAlign: "left",
-                    }}
-                  >
-                    {/* Icon */}
-                    <span style={{
-                      width: 28,
-                      height: 28,
-                      borderRadius: 7,
-                      background: "var(--c-srf)",
-                      border: "1px solid var(--c-brd)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      flexShrink: 0,
-                    }}>
-                      <Icon size={13} style={{ color: iconColor }} />
+                  <button key={cmd.id} type="button"
+                    className={`fr-pal-row${on ? " is-on cp-active" : ""}${cmd.danger ? " is-danger" : ""}`}
+                    onMouseMove={() => { if (!dispatchCmd && cursor !== idx) setCursor(idx); }}
+                    onClick={() => executeCommand(cmd)}>
+                    <span className="fr-pal-ic">
+                      {cmd.status ? <AgentStatusIcon status={cmd.status} size={12} /> : <Icon size={14} strokeWidth={1.75} />}
                     </span>
-
-                    {/* Text */}
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      <span
-                        className="cp-title"
-                        style={{
-                          display: "block",
-                          fontSize: 13.5,
-                          fontWeight: 450,
-                          color: cmd.danger ? "#f87171" : "var(--c-med)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {cmd.title}
-                      </span>
-                      {cmd.description && (
-                        <span style={{
-                          display: "block",
-                          fontSize: 11,
-                          color: "var(--c-ghost)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          marginTop: 1,
-                        }}>
-                          {cmd.description}
-                        </span>
-                      )}
-                    </span>
-
-                    {/* Right side: shortcut or dispatch chevron */}
+                    <span className="fr-pal-t">{cmd.title}</span>
+                    <span className="fr-pal-sub">{cmd.description}</span>
                     {cmd.kind === "dispatch" ? (
-                      <ChevronRight
-                        size={13}
-                        className="cp-chevron"
-                        style={{ color: "var(--c-ghost)", flexShrink: 0, opacity: isActive ? 1 : 0.4 }}
-                      />
+                      <span className="fr-pal-key"><ChevronRight size={13} /></span>
+                    ) : on && cmd.status ? (
+                      <span className="fr-pal-hint">{k("↵")} open</span>
                     ) : cmd.shortcut ? (
-                      <kbd style={{
-                        fontSize: 10,
-                        padding: "2px 6px",
-                        borderRadius: 5,
-                        flexShrink: 0,
-                        background: "var(--c-srf)",
-                        color: "var(--c-dim)",
-                        border: "1px solid var(--c-brd)",
-                        fontFamily: "inherit",
-                        letterSpacing: "0.04em",
-                      }}>
-                        {cmd.shortcut}
-                      </kbd>
+                      <span className="fr-pal-key">{k(cmd.shortcut)}</span>
                     ) : null}
                   </button>
                 );
@@ -696,47 +394,18 @@ export function CommandPalette({ open, onClose, onAction }: Props) {
           ))}
         </div>
 
-        {/* Footer */}
-        <div style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 14,
-          padding: "7px 14px",
-          borderTop: "1px solid var(--c-brd)",
-          flexShrink: 0,
-        }}>
-          {[
-            { key: "↑↓", hint: "navigate" },
-            { key: "↵",  hint: dispatchCmd ? "send" : "open" },
-            { key: formatShortcut(["Mod", "K"]), hint: "close" },
-          ].map(({ key, hint }) => (
-            <span key={key} style={{ display: "flex", alignItems: "center", gap: 4 }}>
-              <kbd style={{
-                fontSize: 9.5,
-                padding: "1px 5px",
-                borderRadius: 4,
-                background: "var(--c-srf)",
-                color: "var(--c-dim)",
-                border: "1px solid var(--c-brd)",
-                fontFamily: "inherit",
-              }}>
-                {key}
-              </kbd>
-              <span style={{ fontSize: 10.5, color: "var(--c-ghost)" }}>{hint}</span>
-            </span>
-          ))}
-
-          {/* Status text right-aligned */}
-          <span style={{ marginLeft: "auto", fontSize: 10.5, color: "var(--c-ghost)" }}>
-            {dispatchCmd
-              ? `Dispatching to ${dispatchCmd.agentName}`
-              : filtered.length > 0
-                ? `${filtered.length} command${filtered.length > 1 ? "s" : ""}`
-                : ""}
+        <div className="fr-pal-foot">
+          <span>{k("↑")}{k("↓")} move</span>
+          <span>{k("↵")} {dispatchCmd ? "send" : "run"}</span>
+          <span>{k("esc")} {dispatchCmd ? "back" : "close"}</span>
+          <span className="r">
+            {dispatchCmd ? `Sending to ${dispatchCmd.agentName}`
+              : query.trim() ? `${filtered.length} result${filtered.length === 1 ? "" : "s"}`
+              : "Type to send a task to an agent or stop one"}
           </span>
         </div>
       </div>
-    </>
+    </div>
   );
 }
 

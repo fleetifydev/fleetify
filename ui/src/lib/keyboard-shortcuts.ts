@@ -31,6 +31,8 @@ export interface ShortcutDoc {
   keysByPlatform?: Partial<Record<Platform, string[]>>;
   /** One-line description. */
   label: string;
+  /** What the label leaves out, shown under it in /help: its scope, say. */
+  note?: string;
   group: ShortcutGroup;
   /** Where the binding is actually registered. */
   source: "hook" | "palette";
@@ -50,13 +52,14 @@ export const KEYBOARD_SHORTCUTS: ShortcutDoc[] = [
   { id: "panel-diff",         keys: ["Mod", "Shift", "D"], label: "Diff panel",          group: "Layout & panels", source: "hook" },
   { id: "panel-files",        keys: ["Mod", "Shift", "F"], label: "Files panel",         group: "Layout & panels", source: "hook" },
   { id: "panel-terminal",     keys: ["Ctrl", "`"],         label: "Terminal panel",      group: "Layout & panels", source: "hook" },
+  { id: "panel-side",         keys: ["Mod", ";"],          label: "Side chat",           group: "Layout & panels", source: "hook" },
   // Git & PRs
   { id: "commit-push", keys: ["Mod", "Shift", "Y"], label: "Commit & push",      group: "Git & PRs", source: "hook" },
   { id: "merge-pr",    keys: ["Mod", "Shift", "M"], label: "Merge PR (squash)",  group: "Git & PRs", source: "hook" },
   { id: "pull-latest", keys: ["Mod", "Shift", "L"], label: "Pull latest",        group: "Git & PRs", source: "hook" },
   { id: "open-pr",     keys: ["Mod", "Shift", "G"], label: "Open PR in GitHub",  group: "Git & PRs", source: "hook" },
   // Agents
-  { id: "abort-all", keys: ["Mod", "Shift", "A"], label: "Abort all running agents", group: "Agents", source: "hook" },
+  { id: "abort-all", keys: ["Mod", "Shift", "A"], label: "Abort all running agents", note: "On this machine only: a session on another backend is stopped from its own view.", group: "Agents", source: "hook" },
 ];
 
 /**

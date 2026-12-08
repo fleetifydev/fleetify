@@ -32,6 +32,7 @@ pub mod routing;
 pub mod runtime;
 pub mod session_backends;
 pub mod sessions;
+pub mod side_question;
 pub mod usage;
 pub mod user;
 pub mod workspace;

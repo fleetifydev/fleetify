@@ -200,6 +200,9 @@ interface Window {
      *  Windows, a Dock bounce on macOS, the urgency hint on Linux) until it
      *  is focused. Used when an agent waits for approval. */
     requestAttention?: () => Promise<unknown>;
+    /** The window's own light / dark look, following the app's theme, or the
+     *  system's ("system"). The macOS sidebar material follows it. */
+    setWindowAppearance?: (mode: "light" | "dark" | "system") => Promise<boolean>;
     setTrafficLightPosition: (x: number, y: number) => Promise<boolean>;
     minimizeWindow: () => Promise<boolean>;
     maximizeWindow: () => Promise<boolean>;

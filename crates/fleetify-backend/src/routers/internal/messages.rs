@@ -19,6 +19,9 @@ use crate::services::agent_messages::{self, MessageError};
 pub(super) struct AgentsQuery {
     #[serde(default)]
     caller_session_id: String,
+    /// One agent (id or title) to tell more about; empty lists them all.
+    #[serde(default)]
+    agent: String,
 }
 
 /// Body for `POST /api/internal/message`.
@@ -34,7 +37,8 @@ struct MessageBody {
     message: String,
 }
 
-/// `GET /api/internal/agents` — the agents the caller may write to.
+/// `GET /api/internal/agents` — the agents the caller may write to, or with
+/// `agent`, what that one has been doing.
 pub(super) async fn agents_list(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -42,6 +46,13 @@ pub(super) async fn agents_list(
 ) -> Result<Json<Value>, ApiError> {
     check_internal_secret(&headers, &st.internal_secret)?;
     let caller = caller_session(&st, &q.caller_session_id).await?;
+    let agent_ref = q.agent.trim();
+    if !agent_ref.is_empty() {
+        let detail = agent_messages::agent_activity(&st, &caller, agent_ref)
+            .await
+            .map_err(|e| ApiError::NotFound(e.to_string()))?;
+        return Ok(Json(json!({ "agent": detail })));
+    }
     let agents = agent_messages::roster(&st, &caller).await?;
     Ok(Json(json!({ "agents": agents })))
 }

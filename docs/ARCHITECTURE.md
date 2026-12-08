@@ -142,9 +142,8 @@ Fleetify keeps data, this folder included.
 - **[AGENTS.md](AGENTS.md)** — the 10 CLI agents (binary, transport, install/login).
 
 ### Integration specs
-- **[OPENCODE_INTEGRATION_SPEC.md](OPENCODE_INTEGRATION_SPEC.md)**,
-  **[CURSOR_INTEGRATION_SPEC.md](CURSOR_INTEGRATION_SPEC.md)** — design notes
-  written when each ACP integration was added.
+- **[OPENCODE_INTEGRATION_SPEC.md](OPENCODE_INTEGRATION_SPEC.md)** — design
+  notes written when the OpenCode ACP integration was added.
 
 ### Operations
 - **[RUNNING.md](RUNNING.md)** — running from source: dev loop, tests, release

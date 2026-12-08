@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
-import { Search, Github } from "lucide-react";
+import { Search } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 import { listReposResolved, checkRepoAccessible, type GhRepo } from "@/lib/api";
 import { normalizeCloneUrl } from "@/lib/git-url";
 import { GitHubConnectDialog } from "@/components/settings/integrations/github-connect-dialog";

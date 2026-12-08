@@ -90,9 +90,17 @@ export async function revalidateCatalog(): Promise<CatalogRevalidation> {
   }
 }
 
-/** Discovered model catalog for a live-model CLI agent (`opencode` / `cursor` /
+/** Options for the discovery fetches. `cached`: answer at once with any list
+ *  the backend already knows (one an earlier start kept on disk included) and
+ *  let it refresh that list behind the answer, instead of waiting for a live
+ *  probe. The startup preload asks this way (`lib/startup-models.ts`).
+ *  `refresh`: probe the agent now, even when the list the backend cached is
+ *  still fresh. Onboarding's sign-in check asks this way. */
+export interface DiscoveryOptions { cached?: boolean; refresh?: boolean }
+
+/** Discovered model catalog for a live-model CLI agent (`opencode` / `grok-build` /
  *  `github-copilot` / `hermes`), sourced at runtime by the backend (OpenCode via
- *  `opencode models`, Cursor via a short ACP `session/new` probe, Hermes via its
+ *  `opencode models`, Grok via a short ACP `session/new` probe, Hermes via its
  *  inventory). Returns the full real list with ids that match what the bridge
  *  applies, plus `current` — the agent's configured/active model id (Hermes
  *  only; `null` otherwise), used to resolve & self-heal the `"default"`
@@ -103,8 +111,14 @@ export async function revalidateCatalog(): Promise<CatalogRevalidation> {
 export async function fetchAgentModels(
   agentId: string,
   cwd?: string,
+  opts: DiscoveryOptions = {},
 ): Promise<{ models: DiscoveredModel[]; current: string | null }> {
-  const qs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
+  const params = new URLSearchParams();
+  if (cwd) params.set("cwd", cwd);
+  if (opts.cached) params.set("cached", "1");
+  if (opts.refresh) params.set("refresh", "1");
+  const query = params.toString();
+  const qs = query ? `?${query}` : "";
   try {
     const res = await apiFetch(`${API_BASE}/agents/${encodeURIComponent(agentId)}/models${qs}`);
     if (!res.ok) return { models: [], current: null };
@@ -131,10 +145,11 @@ export async function fetchAgentModels(
  *  throws. */
 export async function fetchProviderModels(
   providerId: string,
+  opts: DiscoveryOptions = {},
 ): Promise<DiscoveredModel[]> {
   try {
     const res = await apiFetch(
-      `${API_BASE}/providers/${encodeURIComponent(providerId)}/models`,
+      `${API_BASE}/providers/${encodeURIComponent(providerId)}/models${opts.cached ? "?cached=1" : ""}`,
     );
     if (!res.ok) return [];
     const data = (await res.json()) as { models?: DiscoveredModel[] };

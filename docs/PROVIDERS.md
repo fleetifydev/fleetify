@@ -22,8 +22,7 @@ holds the credential. Surface in Settings → Agents via `/api/agents/scan`.
 | Claude Code | `claude-code` | `claude` | Anthropic's agentic CLI; Fleetify's default agent. | `npm i -g @anthropic-ai/claude-code` · `claude login` |
 | Codex CLI | `codex-cli` | `codex` | OpenAI's coding agent (ChatGPT/Codex models). | `npm i -g @openai/codex` · `codex login` |
 | Kimi Code CLI | `kimi-code` | `kimi` | Moonshot's coding agent. | `npm i -g @moonshot-ai/kimi-code` · `kimi login` |
-| OpenCode | `opencode` | `opencode` | Open-source multi-model agent; free `opencode/*` models work with no key. **ACP.** | `npm i -g opencode-ai` · `opencode auth login` |
-| Cursor CLI | `cursor-cli` | `cursor-agent` | Cursor's terminal agent. **ACP.** | shell installer · `cursor-agent login` |
+| OpenCode | `opencode` | `opencode` | Open-source multi-model agent; free `opencode/*` models work with no key. **ACP.** | `npm i -g @opencode/cli` (an OpenCode 1 from npm goes first: `npm uninstall -g opencode-ai`) · `opencode auth login` |
 | GitHub Copilot CLI | `github-copilot` | `copilot` | GitHub Copilot subscription (GPT-5.x, Claude, Gemini). **ACP.** | `npm i -g @github/copilot` · `copilot login` |
 | Grok Build | `grok-build` | `grok` | xAI's Grok Build coding agent; auths with your xAI key (`XAI_API_KEY`, shared with `grok`) or `grok login`. **ACP.** | shell installer · `grok login` |
 | Hermes Agent | `hermes-agent` | `hermes` | Nous Research's agent; **fans one agent across every provider you've authenticated** (Copilot, Anthropic, OpenRouter, Nous, …). **ACP.** | `pip install "hermes-agent[acp]"` · `hermes model` |

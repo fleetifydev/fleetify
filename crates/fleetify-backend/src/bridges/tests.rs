@@ -366,11 +366,6 @@ async fn turn_events_per_bridge(project: &str) -> Vec<(&'static str, Vec<BridgeE
         "hermes",
         all_events(b.send_message("hi", ctx()).await.unwrap()).await,
     ));
-    let b = cursor::CursorBridge::new("s1", project, "default", None, None, false, None);
-    out.push((
-        "cursor",
-        all_events(b.send_message("hi", ctx()).await.unwrap()).await,
-    ));
     let b = grok_cli::GrokCliBridge::new("s1", project, "default", None, None, false, None);
     out.push((
         "grok",
@@ -409,7 +404,6 @@ fn refused_turn(bridge: &str, reason: &str) -> Vec<BridgeEvent> {
     let error = match bridge {
         "opencode" => format!("OpenCode start-up failed: {reason}"),
         "hermes" => format!("Hermes start-up failed: {reason}"),
-        "cursor" => format!("Cursor start-up failed: {reason}"),
         "grok" => format!("Grok start-up failed: {reason}"),
         "kimi" => format!("Kimi start-up failed: {reason}"),
         "copilot" => reason.to_string(),

@@ -47,9 +47,7 @@ pub(super) fn hint_tier(h: &str) -> Option<PermTier> {
 
 /// Each tier's mode ids across providers, the provider's own word first
 /// found in its list: Antigravity's `always-proceed`, Kimi's `yolo`,
-/// Copilot's `autopilot`, Cursor's `agent` and OpenCode's `build` all run
-/// without asking. Cursor has no mode that asks before acting; its `ask` is
-/// read-only, below asking, so an ask hint never lands on its `agent`.
+/// Copilot's `autopilot` and OpenCode's `build` all run without asking.
 pub(super) fn tier_ids(tier: PermTier) -> &'static [&'static str] {
     match tier {
         PermTier::Auto => &[
@@ -57,7 +55,6 @@ pub(super) fn tier_ids(tier: PermTier) -> &'static [&'static str] {
             "always-proceed",
             "yolo",
             "autopilot",
-            "agent",
             "build",
             "never",
         ],

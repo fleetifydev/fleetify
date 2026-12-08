@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // "Pick a folder & run here" is the user's own click with the user's own
-// goal, so the batch it fires is approved, the same as "Dispatch all".
+// goal, so the batch it fires is approved, the same as "Dispatch all". The
+// goal rides along too: the agent is told the request it serves, and Fleet
+// answers it once the batch reports back.
 
 const api = vi.hoisted(() => ({
   createSession: vi.fn(),
@@ -25,7 +27,7 @@ describe("runGoalOnFreshAgent", () => {
     expect(await runGoalOnFreshAgent("/work/api", "ship it")).toBe("b1");
     expect(api.delegateFleet).toHaveBeenCalledWith(
       [{ target_id: "agent-1", task: "ship it" }],
-      { approved: true },
+      { approved: true, goal: "ship it" },
     );
   });
 

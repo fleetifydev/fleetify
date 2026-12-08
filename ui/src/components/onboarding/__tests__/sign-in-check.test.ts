@@ -1,7 +1,7 @@
 /**
  * Onboarding's verify step asks the agent itself before calling it ready,
  * where the agent can be asked: the scan reads credential files, and an
- * expired Grok or Cursor session stays on disk. Model discovery opens a real
+ * expired Grok session stays on disk. Model discovery opens a real
  * session, which the agent refuses while signed out; the backend records the
  * refusal, so a re-read of the scan reports it.
  */
@@ -48,14 +48,13 @@ describe("scanAfterLiveSignInCheck", () => {
     expect(mocks.apiScanProviders).not.toHaveBeenCalled();
     answer();
     await expect(checked).resolves.toBe(afterRefusal);
-    expect(mocks.fetchAgentModels).toHaveBeenCalledWith("grok-build");
+    expect(mocks.fetchAgentModels).toHaveBeenCalledWith("grok-build", undefined, { refresh: true });
   });
 
-  it("checks Cursor and Copilot the same way", async () => {
+  it("checks Copilot the same way", async () => {
     mocks.fetchAgentModels.mockResolvedValue(noModels);
     const fresh = scanWithGrok(true);
     mocks.apiScanProviders.mockResolvedValue(fresh);
-    await expect(scanAfterLiveSignInCheck("cursor-cli", scanWithGrok(true))).resolves.toBe(fresh);
     await expect(scanAfterLiveSignInCheck("github-copilot", scanWithGrok(true))).resolves.toBe(fresh);
   });
 
@@ -74,7 +73,7 @@ describe("scanAfterLiveSignInCheck", () => {
     try {
       const fromFiles = scanWithGrok(true);
       mocks.fetchAgentModels.mockReturnValue(new Promise(() => {}));
-      const checked = scanAfterLiveSignInCheck("cursor-cli", fromFiles, 1_000);
+      const checked = scanAfterLiveSignInCheck("github-copilot", fromFiles, 1_000);
       await vi.advanceTimersByTimeAsync(1_000);
       await expect(checked).resolves.toBe(fromFiles);
       expect(mocks.apiScanProviders).not.toHaveBeenCalled();

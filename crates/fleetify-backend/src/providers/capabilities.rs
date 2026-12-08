@@ -81,7 +81,7 @@ pub enum PermissionCapability {
 }
 
 /// Optional per-tool allow/deny matrix overlay for agents that have one
-/// (Cursor, Copilot, OpenCode, Kimi).
+/// (Copilot, OpenCode, Kimi).
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct ToolMatrixCapability {
     pub tools: &'static [&'static str],

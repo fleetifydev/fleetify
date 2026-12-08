@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Core perms + the app's commands from local origins only (devUrl in dev mode), for the main webview only: never the browser panel's child webview. The app's own http origin gets the same at setup (src/shell/startup_window.rs); no other remote origin gets anything",
   "webviews": ["main"],
-  "permissions": ["core:default", "core:event:default", "dialog:allow-open", "app-commands"]
+  "permissions": ["core:default", "core:event:default", "core:window:allow-set-title", "dialog:allow-open", "app-commands"]
 }

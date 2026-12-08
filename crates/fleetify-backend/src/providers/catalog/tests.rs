@@ -49,14 +49,14 @@ fn catalog_has_expected_split() {
         .count();
     // 11 cloud HTTP providers (OpenAI, Anthropic, DeepSeek, Grok, NVIDIA NIM,
     // Kimi, Gemini API, Perplexity, OpenRouter, Cloudflare Workers AI, Ollama
-    // Cloud) + 1 local (ollama) + 18 CLI agents (Claude, Codex, Kimi, OpenCode,
-    // GitHub Copilot, Cursor, Grok Build, Antigravity CLI, Antigravity SDK,
-    // Hermes, Kilo, Cline, Qwen Code, Goose, Kiro, oh-my-pi, Pi, OpenClaw).
+    // Cloud) + 1 local (ollama) + 17 CLI agents (Claude, Codex, Kimi, OpenCode,
+    // GitHub Copilot, Grok Build, Antigravity CLI, Antigravity SDK, Hermes,
+    // Kilo, Cline, Qwen Code, Goose, Kiro, oh-my-pi, Pi, OpenClaw).
     // If you intentionally added/removed a provider, update these constants
     // with the catalog.
     assert_eq!(api, 11, "expected 11 Api providers, got {api}");
     assert_eq!(local, 1, "expected 1 LocalHttp provider, got {local}");
-    assert_eq!(cli, 18, "expected 18 Cli agents, got {cli}");
+    assert_eq!(cli, 17, "expected 17 Cli agents, got {cli}");
 }
 
 #[test]
@@ -119,23 +119,6 @@ fn ollama_cloud_models_are_current_and_bare() {
         !ids.contains(&"deepseek-v3.1:671b"),
         "stale cloud model deepseek-v3.1:671b should be removed"
     );
-}
-
-#[test]
-fn cursor_is_registered_cli_agent() {
-    let c = CATALOG
-        .iter()
-        .find(|p| p.id == "cursor-cli")
-        .expect("cursor in catalog");
-    assert!(matches!(c.kind, ProviderKind::Cli));
-    assert!(matches!(c.auth, AuthSpec::None));
-    assert_eq!(c.bin, "cursor-agent");
-    // Models are sourced live from the ACP session (like OpenCode).
-    assert!(c.default_models.is_empty());
-    // Sign-in detection (token expiry, not the cached `authInfo` profile)
-    // is covered by the cursor tests in `cli_auth`.
-    // Shell-installer agent: per-OS hints, empty universal hint.
-    assert!(c.install_hint.is_empty() && c.install_hints.is_some());
 }
 
 #[test]

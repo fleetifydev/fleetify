@@ -20,7 +20,6 @@ const RUN_AGENT_LABELS: Record<string, string> = {
   "claude-code": "Claude Code",
   "codex-cli": "Codex",
   opencode: "OpenCode",
-  "cursor-cli": "Cursor CLI",
   "grok-build": "Grok Build",
   "github-copilot": "GitHub Copilot CLI",
   "kimi-code": "Kimi Code",
@@ -50,7 +49,6 @@ interface ServerModes {
   askAllowed: string[];
 }
 const SERVER_MODES: Record<string, ServerModes> = {
-  "cursor-cli": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },
   "grok-build": { readOnly: "plan", asking: "default", askAllowed: ["plan", "default", "acceptEdits"] },
   "github-copilot": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },
   "kimi-code": { readOnly: "plan", asking: "ask", askAllowed: ["plan", "ask"] },

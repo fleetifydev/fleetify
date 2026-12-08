@@ -96,7 +96,7 @@ pub fn split_tool_name(name: &str) -> Option<(&str, &str)> {
 /// ACP bridge does there.
 pub fn server_modes(tool: &str) -> (&'static str, &'static str) {
     match tool {
-        "cursor-cli" | "github-copilot" | "kimi-code" => ("plan", "ask"),
+        "github-copilot" | "kimi-code" => ("plan", "ask"),
         "opencode" => ("plan", "build"),
         "hermes-agent" => ("default", "default"),
         _ => ("plan", "default"),

@@ -188,7 +188,9 @@ impl TrapRepo {
         }
         // A push to origin runs receive-pack's automatic maintenance, and
         // with an unreachable object to weigh, gc runs origin's
-        // recentObjectsHook.
+        // recentObjectsHook. Since git 2.54 that maintenance repacks
+        // geometrically by default, which runs no gc, so the `gc` strategy
+        // (git 2.52 on; older git runs gc anyway) is set.
         let dangling = dir.join("dangling");
         std::fs::write(&dangling, "unreachable\n").unwrap();
         setup(&origin, &["hash-object", "-w", &slashes(&dangling)]);
@@ -196,6 +198,7 @@ impl TrapRepo {
         let gc_hook = touch("origin-gc-hook");
         for (key, value) in [
             ("transfer.unpackLimit", "1"),
+            ("maintenance.strategy", "gc"),
             ("gc.autoPackLimit", "1"),
             ("gc.autoDetach", "false"),
             ("gc.pruneExpire", "now"),

@@ -151,10 +151,7 @@ pub(super) fn with_servers_block(prompt: Option<String>, servers_block: &str) ->
 /// Whether the agent `tool` is told about the attached servers in front of
 /// a message: it takes their MCP entries but has no system-prompt slot.
 fn announces_servers_in_message(tool: &str) -> bool {
-    matches!(
-        tool,
-        "grok-build" | "opencode" | "cursor-cli" | "github-copilot"
-    )
+    matches!(tool, "grok-build" | "opencode" | "github-copilot")
 }
 
 /// `text` with `servers_block` in front when session `sid`'s agent hasn't

@@ -21,6 +21,7 @@ pub fn router() -> Router<AppState> {
             "/cli-sessions/settings",
             get(get_settings).put(put_settings),
         )
+        .route("/cli-sessions/first-run", get(first_run))
         .route("/sessions/{id}/viewed", post(viewed))
         .route("/sessions/{id}/external", get(external))
 }
@@ -46,6 +47,22 @@ async fn put_settings(
 ) -> Result<Json<Value>, ApiError> {
     poller::set_enabled(&st.auth.pool, settings.enabled).await?;
     Ok(Json(json!({"enabled": settings.enabled})))
+}
+
+/// `GET /api/cli-sessions/first-run`: whether a new user is still to be
+/// asked if Fleet should show the sessions open in their terminals, and how
+/// many are open that Fleetify has no row for. `open` is only counted while
+/// the question stands (it starts a `claude` per account), and is `null`
+/// when it could not be read. The answer is the switch itself: the Fleet
+/// page sends it with `PUT /api/cli-sessions/settings`.
+async fn first_run(State(st): State<AppState>, AuthUser(_user): AuthUser) -> Json<Value> {
+    let ask = poller::asking(&st.auth.pool).await;
+    let open = if ask {
+        poller::open_outside(&st.auth.pool).await
+    } else {
+        Some(0)
+    };
+    Json(json!({"ask": ask, "open": open}))
 }
 
 /// `POST /api/sessions/{id}/viewed`: the user opened this row in the chat

@@ -21,11 +21,6 @@ pub fn tool_matrix(provider_id: &str) -> Option<ToolMatrixCapability> {
             decisions: &["allow", "ask", "deny"],
             supports_glob: true,
         }),
-        "cursor-cli" => Some(ToolMatrixCapability {
-            tools: &["Read", "Write", "Shell", "WebFetch", "Mcp"],
-            decisions: &["allow", "deny"],
-            supports_glob: true,
-        }),
         "github-copilot" => Some(ToolMatrixCapability {
             tools: &["shell", "write", "read"],
             decisions: &["allow", "deny"],
@@ -49,7 +44,7 @@ pub fn effort_capability(provider_id: &str, model_id: &str) -> EffortCapability 
 /// When permission/effort changes apply for a provider's bridge (§8).
 pub fn config_timing(provider_id: &str) -> ConfigTiming {
     match provider_id {
-        "opencode" | "cursor-cli" | "grok-build" | "hermes-agent" => ConfigTiming {
+        "opencode" | "grok-build" | "hermes-agent" => ConfigTiming {
             permission: Apply::Live,
             effort: Apply::Live,
         },
@@ -119,8 +114,8 @@ pub fn server_tools(spec: &ProviderSpec) -> ServerTools {
         // First: agy's generic profile takes MCP servers, but only into the
         // one list every session shares.
         "antigravity-cli" | "antigravity-sdk" => none(ANTIGRAVITY_NO_SERVERS.into()),
-        "claude-code" | "codex-cli" | "grok-build" | "opencode" | "cursor-cli"
-        | "github-copilot" | "kimi-code" | "hermes-agent" => ServerTools::Mcp,
+        "claude-code" | "codex-cli" | "grok-build" | "opencode" | "github-copilot"
+        | "kimi-code" | "hermes-agent" => ServerTools::Mcp,
         // The plain chat bridges: Ollama's models can't be trusted with
         // tool calls, and Perplexity answers searches.
         "ollama" | "ollama-cloud" | "perplexity" => none(NO_TOOLS_NO_SERVERS.into()),

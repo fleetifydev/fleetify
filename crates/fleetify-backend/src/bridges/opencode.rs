@@ -3,16 +3,23 @@
 //! Drives `opencode acp` (a JSON-RPC 2.0 / nd-JSON ACP server over stdio,
 //! `opencode.ai/docs/acp`). Shares the transport-agnostic [`AcpClient`] with
 //! the Gemini bridge; the differences from Gemini, all verified against a live
-//! `opencode acp 1.15.11` handshake, are:
+//! `opencode acp` of OpenCode 2.4.5, are:
 //!
-//!   * **No `authenticate` call.** OpenCode loads provider creds out-of-band
-//!     from `~/.local/share/opencode/auth.json`; its free `opencode/*` models
+//!   * **No `authenticate` call.** OpenCode 2 keeps provider credentials in
+//!     its own database (`~/.local/share/opencode/opencode.db`, into which it
+//!     imports OpenCode 1's `auth.json` once); its free `opencode/*` models
 //!     work with zero credentials, so `session/new` + `session/prompt` succeed
-//!     without an ACP-level auth step.
+//!     without an ACP-level auth step. A prompt that needs a credential
+//!     OpenCode lacks fails with ACP's `auth_required`.
+//!   * **A server of its own.** `opencode acp` starts a private OpenCode
+//!     server, never the background service OpenCode 2's other commands
+//!     share, and exits when its stdin closes.
 //!   * **Runtime model selection** via `session/set_config_option`
 //!     (`configId: "model"`) — OpenCode returns the available model list +
-//!     current model in the `session/new` result, and lets us switch at any
-//!     point. (Gemini cannot switch a live session's model.)
+//!     current model among the `session/new` result's `configOptions`, and
+//!     lets us switch at any point. (Gemini cannot switch a live session's
+//!     model.) `mode` (build, plan) and, for a model with variants, `effort`
+//!     are config options too.
 //!   * **`usage_update`** carries `{used, size, cost:{amount}}` (OpenCode's own
 //!     computed cost) rather than Gemini's `input_tokens`/`output_tokens`
 //!     shape; per-turn token counts come on the `session/prompt` response.
@@ -66,6 +73,15 @@ struct State {
 /// (`AcpClient::deny_writes`), nor an ask-first one, where the user
 /// answers. With it, `build` asks too, which is why an ask-first server
 /// runs OpenCode in `build` (`policy::server_modes`).
+///
+/// One shape serves OpenCode 1 and 2, so no version check is needed (the
+/// bridge has none: Fleetify tells the two apart only where a command
+/// differs, `opencode models --standalone`). OpenCode 2 still reads OpenCode 1's
+/// `permission` keys, at the top and per agent, and turns `bash` into its
+/// own `shell` action: checked against 2.4.5's `opencode debug agents`,
+/// where this config leaves `edit`, `shell` and `webfetch` at `ask` in
+/// `build`, `plan` and the sub-agents, and its plan agent runs shell
+/// commands unasked without it, as OpenCode 1's did.
 const SERVER_ASKING_CONFIG: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"},"agent":{"build":{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}},"plan":{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}}}"#;
 
 /// The env OpenCode starts with on a server with `policy`: the asking
@@ -260,14 +276,16 @@ impl OpenCodeBridge {
                 in_container,
                 preflight,
             }) => {
-                let bin = which::which("opencode")
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| "opencode".to_string());
+                // Where detection and model discovery found it too: PATH,
+                // else the dir OpenCode's installer uses, which a desktop
+                // app's PATH lacks.
+                let bin = crate::providers::cli_auth::resolve_bin("opencode", "opencode")
+                    .unwrap_or_else(|| "opencode".to_string());
                 // Multi-account isolation (no-op for the System account).
                 // OpenCode reads XDG paths, which `account_env` relocates
                 // alongside HOME — host paths all, so they stop at the
-                // container boundary. Inside, opencode reads its own
-                // `~/.local/share/opencode/auth.json`.
+                // container boundary. Inside, opencode reads its own data
+                // dir (`~/.local/share/opencode`).
                 let mut envs: Vec<(String, String)> = if *in_container {
                     Vec::new()
                 } else {
@@ -308,7 +326,7 @@ impl OpenCodeBridge {
             if on_server {
                 anyhow!("Couldn't start OpenCode on the server ({e}).")
             } else {
-                anyhow!("OpenCode CLI not found ({e}). Install: npm install -g opencode-ai")
+                anyhow!("OpenCode CLI not found ({e}). Install: npm install -g @opencode/cli")
             }
         })?;
 
@@ -432,7 +450,7 @@ impl OpenCodeBridge {
             .await;
 
         // Handshake. OpenCode needs NO `authenticate` — free models work and
-        // paid creds load from ~/.local/share/opencode/auth.json out of band.
+        // paid credentials come from OpenCode's own database, out of band.
         let client_caps = super::acp::fs_capabilities(&project);
         // A read-only server: whatever isn't a read is turned down.
         if place.read_only() {

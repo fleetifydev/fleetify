@@ -123,6 +123,66 @@ pub fn sign_in_failure(event: &Value) -> Option<String> {
     asks_to_sign_in(&text).then_some(text)
 }
 
+/// A background task event of Claude Code's (`task_started`, `task_progress`, `task_notification`,
+/// and `task_updated` when it ends a task) as the renderer's `subagent_*` frame; `None` for other
+/// subtypes and for a `task_updated` that does not end its task. A command the agent left running
+/// is a task too (`task_type: "local_bash"`); `-p` mode stops it when the turn ends.
+fn task_frame(subtype: &str, event: &Value) -> Option<Value> {
+    let id = s(event, "task_id")?;
+    let usage = event.get("usage").cloned().unwrap_or(json!({}));
+    let n = |k: &str| usage.get(k).and_then(|x| x.as_u64());
+    match subtype {
+        "task_started" => Some(json!({
+            "type": "subagent_start",
+            "task_id": id,
+            "tool_use_id": event.get("tool_use_id"),
+            "description": s(event, "description").unwrap_or_default(),
+            "task_type": event.get("subagent_type"),
+            "kind": event.get("task_type"),
+        })),
+        "task_progress" => Some(json!({
+            "type": "subagent_progress",
+            "task_id": id,
+            "description": s(event, "description").unwrap_or_default(),
+            "total_tokens": n("total_tokens").unwrap_or(0),
+            "tool_uses": n("tool_uses").unwrap_or(0),
+            "duration_ms": n("duration_ms").unwrap_or(0),
+            "last_tool_name": event.get("last_tool_name"),
+        })),
+        "task_notification" => Some(json!({
+            "type": "subagent_end",
+            "task_id": id,
+            "status": match event.get("status").and_then(|x| x.as_str()) {
+                Some("failed") => "failed",
+                Some("stopped") | Some("killed") => "stopped",
+                _ => "completed",
+            },
+            "summary": s(event, "summary").filter(|x| !x.is_empty()),
+            "total_tokens": n("total_tokens"),
+            "tool_uses": n("tool_uses"),
+            "duration_ms": n("duration_ms"),
+        })),
+        "task_updated" => {
+            let status = match event.get("patch")?.get("status")?.as_str()? {
+                "completed" => "completed",
+                "failed" => "failed",
+                "killed" | "stopped" => "stopped",
+                _ => return None,
+            };
+            Some(json!({
+                "type": "subagent_end",
+                "task_id": id,
+                "status": status,
+                "summary": null,
+                "total_tokens": null,
+                "tool_uses": null,
+                "duration_ms": null,
+            }))
+        }
+        _ => None,
+    }
+}
+
 fn s(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(|x| x.as_str()).map(String::from)
 }
@@ -239,6 +299,8 @@ pub fn parse_event(event: &Value, st: &mut ParseState) -> Vec<BridgeEvent> {
                         detail: json!({ "tokens": n }),
                     });
                 }
+            } else if let Some(frame) = task_frame(subtype, event) {
+                out.push(BridgeEvent::Task { frame });
             } else if subtype == "compact_boundary" {
                 let meta = event.get("compact_metadata").cloned().unwrap_or(json!({}));
                 out.push(BridgeEvent::CompactBoundary {

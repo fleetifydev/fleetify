@@ -13,7 +13,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey};
 use serde_json::{json, Value};
 
 const AUTH_BASE: &str = "http://localhost:3001/api/auth";
@@ -45,9 +45,9 @@ struct TestKey {
 fn keys() -> &'static [TestKey] {
     static KEYS: OnceLock<Vec<TestKey>> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let rsa = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("rsa keygen");
-        let rsa_pub = RsaPublicKey::from(&rsa);
-        let n = rsa_pub.n().to_bytes_be();
+        let rsa = PrivateKey::new(&mut rand::rngs::SysRng, 2048).expect("rsa keygen");
+        let rsa_pub = PublicKey::from(&rsa);
+        let n = rsa_pub.n_bytes().into_vec();
 
         let sys = SystemRandom::new();
         let es256 = &ECDSA_P256_SHA256_FIXED_SIGNING;
@@ -75,7 +75,7 @@ fn keys() -> &'static [TestKey] {
                 enc: EncodingKey::from_rsa_der(rsa.to_pkcs1_der().expect("pkcs1").as_bytes()),
                 jwk: json!({
                     "kty": "RSA", "kid": "rsa", "alg": "RS256", "use": "sig",
-                    "n": b64(&n), "e": b64(&rsa_pub.e().to_bytes_be())
+                    "n": b64(&n), "e": b64(&rsa_pub.e_bytes())
                 }),
                 public: n,
             },
@@ -304,7 +304,13 @@ async fn disallowed_alg_is_rejected() {
     // two RSA algorithms outside the allowlist, signed with the real key.
     let mut tokens: Vec<(&str, Algorithm, EncodingKey)> = keys()
         .iter()
-        .map(|k| (k.kid, Algorithm::HS256, EncodingKey::from_secret(&k.public)))
+        .map(|k| {
+            (
+                k.kid,
+                Algorithm::HS256,
+                EncodingKey::from_secret(&k.public).unwrap(),
+            )
+        })
         .collect();
     tokens.push(("rsa", Algorithm::RS512, key("rsa").enc.clone()));
     tokens.push(("rsa", Algorithm::PS256, key("rsa").enc.clone()));

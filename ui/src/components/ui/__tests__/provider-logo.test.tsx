@@ -29,15 +29,6 @@ describe("ProviderLogo — agent brand icons", () => {
     expect(svg.getAttribute("fill")).toBe("currentColor");
   });
 
-  it("renders the Cursor mark inline so it adapts to the theme", () => {
-    const { getByLabelText } = render(<ProviderLogo tool="cursor-cli" size={20} />);
-    const svg = getByLabelText("Cursor");
-    expect(svg.tagName.toLowerCase()).toBe("svg");
-    // The hexagon mark's path is painted with currentColor so it reads on
-    // both light and dark themes (the source ships a fixed-colour variant).
-    expect(svg.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
-  });
-
   it("renders the Auto routing sentinel as an inline sparkle svg", () => {
     const { getByLabelText } = render(<ProviderLogo tool="auto" size={18} />);
     expect(getByLabelText("Auto").tagName.toLowerCase()).toBe("svg");

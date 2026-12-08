@@ -72,15 +72,13 @@ export interface RunPayload {
 
 /** Provider id → the binary name that exists INSIDE a container.
  *
- *  Mirrors `services/container/providers.rs`. Two entries are not the
- *  identity you would guess: cursor's in-container binary is `agent` (the
- *  host prefers `cursor-agent`), and grok's routing id is `grok-build` while
- *  the binary is `grok`. */
+ *  Mirrors `services/container/providers.rs`. One entry is not the identity
+ *  you would guess: grok's routing id is `grok-build` while the binary is
+ *  `grok`. */
 const CONTAINER_BINARIES: Record<string, string> = {
   "claude-code": "claude",
   "codex-cli": "codex",
   "kimi-code": "kimi",
-  "cursor-cli": "agent",
   "grok-build": "grok",
   "opencode": "opencode",
   "github-copilot": "copilot",

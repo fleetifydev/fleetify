@@ -4,9 +4,11 @@ import { claimEscape, escapeWasClaimed } from "@/hooks/use-escape-to-stop";
 /* In-app confirm modal — replaces the OS-native window.confirm so the
    dialog matches the rest of the theme (dark surface, app font, app
    button shapes). Scrim-click and Escape both cancel; Enter confirms,
-   except on one of the dialog's own buttons, which Enter presses as the
-   browser does (Enter on a focused Cancel cancels); the primary action
-   focuses on open, unless a field inside took focus (autoFocus). `children` go under the message: a field, a detail block.
+   unless a control inside the dialog takes it (a button, a choice, a
+   list: Enter on a focused Cancel cancels); the primary action focuses
+   on open, or Cancel while it can't be pressed yet, unless a field
+   inside took focus (autoFocus). `children` go under the message: a
+   field, a detail block.
    `confirmOnEnter={false}` is for a choice that takes a click (trusting a
    server's host key): Enter doesn't confirm, and Cancel has the focus.
    `cancelOnScrimClick={false}` keeps a stray click outside from throwing
@@ -58,9 +60,10 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   hideCancel,
   destructive,
+  confirmDisabled,
+  children,
   onConfirm,
   onCancel,
-  children,
   zIndex = 200,
   confirmOnEnter = true,
   cancelOnScrimClick = true,
@@ -72,9 +75,12 @@ export function ConfirmDialog({
   /** A notice: only the confirm button. Escape and the scrim still close it. */
   hideCancel?: boolean;
   destructive?: boolean;
+  /** The confirm button can't be pressed (nor Enter confirm) yet. */
+  confirmDisabled?: boolean;
+  /** What the dialog asks for, between its message and its buttons. */
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
-  children?: ReactNode;
   /** Raised to show over another dialog. */
   zIndex?: number;
   /** False: Enter doesn't confirm, and Cancel takes the focus on open. */
@@ -91,17 +97,22 @@ export function ConfirmDialog({
   const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
   useLayoutEffect(() => {
     onKey.current = (e) => {
+      // A key that an input method is using (an Enter that commits its
+      // candidate, an Escape that dismisses it) is neither a confirm nor a
+      // cancel.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         // Claim it: cancelling must not also stop a stream or deny a card.
         if (escapeWasClaimed(e)) return;
         claimEscape(e);
         onCancel();
       } else if (e.key === "Enter" && confirmOnEnter) {
-        // A focused button of this dialog takes the key itself.
-        const target = e.target instanceof Element ? e.target : null;
-        if (target?.closest("button") && panelRef.current?.contains(target)) return;
+        // A control inside the dialog other than its primary action handles
+        // its own Enter: Cancel cancels, a choice's button picks it. A
+        // one-line text field doesn't, so Enter there confirms.
+        if (takesOwnEnter(e.target, panelRef.current, confirmRef.current)) return;
         e.preventDefault();
-        onConfirm();
+        if (!confirmDisabled) onConfirm();
       }
     };
   });
@@ -110,9 +121,18 @@ export function ConfirmDialog({
     opened(me);
     return () => closed(me);
   }, [zIndex]);
+  // Focus goes into the dialog as it opens: to its primary action, or to
+  // Cancel while that can't be pressed yet (or Enter doesn't confirm), or
+  // else to the dialog itself. A field inside that took focus keeps it.
   useEffect(() => {
     if (panelRef.current?.contains(document.activeElement)) return;
-    (confirmOnEnter ? confirmRef : cancelRef).current?.focus();
+    const target = confirmDisabled || !confirmOnEnter
+      ? cancelRef.current ?? panelRef.current
+      : confirmRef.current;
+    target?.focus();
+    // Not on `confirmDisabled`: a primary action enabled later doesn't take
+    // focus from where the person is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmOnEnter]);
 
   return (
@@ -135,6 +155,7 @@ export function ConfirmDialog({
       `}</style>
       <div
         ref={panelRef}
+        tabIndex={-1}
         onClick={e => e.stopPropagation()}
         role="alertdialog"
         aria-modal="true"
@@ -148,6 +169,7 @@ export function ConfirmDialog({
           boxShadow: "0 20px 50px rgba(0,0,0,0.45), 0 4px 12px rgba(0,0,0,0.25)",
           animation: "rt-confirm-pop 0.22s cubic-bezier(0.22, 1, 0.36, 1) both",
           color: "var(--c-high)",
+          outline: "none",
         }}
       >
         <h2
@@ -176,7 +198,10 @@ export function ConfirmDialog({
           <button
             ref={confirmRef}
             onClick={onConfirm}
-            style={destructive ? {
+            disabled={confirmDisabled}
+            style={confirmDisabled ? {
+              ...pillBtnStyle, opacity: 0.45, cursor: "default",
+            } : destructive ? {
               ...pillBtnStyle,
               background: "rgba(248,113,113,0.16)",
               borderColor: "rgba(248,113,113,0.35)",
@@ -193,6 +218,23 @@ export function ConfirmDialog({
       </div>
     </div>
   );
+}
+
+/** The controls that act on Enter themselves. */
+const OWN_ENTER = [
+  "button", "a[href]", "select", "textarea", "summary", "[contenteditable='true']",
+  "input[type='radio']", "input[type='checkbox']", "input[type='button']",
+  "input[type='submit']", "input[type='reset']",
+  "[role='button']", "[role='radio']", "[role='checkbox']", "[role='switch']",
+  "[role='option']", "[role='menuitem']", "[role='tab']", "[role='combobox']",
+].join(", ");
+
+/** Whether `target`, inside `dialog` and not its primary action `confirm`,
+ *  is a control that handles Enter itself. */
+function takesOwnEnter(target: EventTarget | null, dialog: HTMLElement | null, confirm: HTMLElement | null): boolean {
+  if (!(target instanceof Element) || !dialog || !dialog.contains(target) || target === dialog) return false;
+  const control = target.closest(OWN_ENTER);
+  return control !== null && control !== confirm && dialog.contains(control);
 }
 
 const pillBtnStyle: React.CSSProperties = {

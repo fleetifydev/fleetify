@@ -68,17 +68,28 @@ pub async fn window_set_size(
     width: f64,
     height: f64,
     center: Option<bool>,
+    animate: Option<bool>,
 ) -> serde_json::Value {
     if let Some(w) = main_window(&app) {
-        let _ = w.set_size(tauri::LogicalSize::new(width, height));
-        // Best effort: without it the next launch opens at the first size.
-        let home = fleetify_core::fleetify_home();
-        if std::fs::create_dir_all(&home).is_ok() {
-            let _ = std::fs::write(
-                home.join(window_size::WINDOW_SIZE_FILE),
-                window_size::window_size_json(width, height),
-            );
+        // macOS: grow or shrink to the new size around the middle of the
+        // screen the way the system resizes its own windows, animated
+        // (onboarding's small window opening into the main shell), rather
+        // than jumping there. Queued on the main dispatch queue, not run
+        // inside the event loop's handler: the resize redraws the window,
+        // and a redraw from inside that handler waits on the handler's own
+        // lock (a deadlock that froze the window).
+        #[cfg(target_os = "macos")]
+        if animate.unwrap_or(false) && center.unwrap_or(false) {
+            let win = w.clone();
+            dispatch2::DispatchQueue::main()
+                .exec_async(move || animate_to_centre(&win, width, height));
+            remember_size(width, height);
+            return serde_json::json!({ "ok": true });
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = animate;
+        let _ = w.set_size(tauri::LogicalSize::new(width, height));
+        remember_size(width, height);
         // Each screen mode has its own size (760×740 onboarding vs 1500×960
         // main), so the window must recenter on every resize or it stays
         // pinned to its previous top-left.
@@ -99,6 +110,48 @@ pub async fn window_set_size(
         }
     }
     serde_json::json!({ "ok": true })
+}
+
+/// Best effort: without it the next launch opens at the first size.
+fn remember_size(width: f64, height: f64) {
+    let home = fleetify_core::fleetify_home();
+    if std::fs::create_dir_all(&home).is_ok() {
+        let _ = std::fs::write(
+            home.join(window_size::WINDOW_SIZE_FILE),
+            window_size::window_size_json(width, height),
+        );
+    }
+}
+
+/// Resizes `w` to `width`×`height` (points), centred on the screen it is on,
+/// animated by AppKit (the window's animator, which runs the animation on its
+/// own timers instead of blocking until it ends). The window has no title bar
+/// of its own (the content runs under the traffic lights), so its frame is its
+/// content. Main thread only, outside the event loop's handler.
+#[cfg(target_os = "macos")]
+fn animate_to_centre(w: &tauri::Window, width: f64, height: f64) {
+    use objc2_app_kit::NSAnimatablePropertyContainer;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let Ok(ptr) = w.ns_window() else {
+        let _ = w.set_size(tauri::LogicalSize::new(width, height));
+        return;
+    };
+    // SAFETY: run on the main thread (the main dispatch queue), and the
+    // pointer is the NSWindow the window owns, alive while `w` is.
+    let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ptr.cast() };
+    let Some(screen) = ns_window.screen() else {
+        let _ = w.set_size(tauri::LogicalSize::new(width, height));
+        return;
+    };
+    let s = screen.frame();
+    // Screen coordinates run up from the bottom; centring is the same either way.
+    let origin = NSPoint::new(
+        s.origin.x + ((s.size.width - width) / 2.0).max(0.0),
+        s.origin.y + ((s.size.height - height) / 2.0).max(0.0),
+    );
+    ns_window
+        .animator()
+        .setFrame_display(NSRect::new(origin, NSSize::new(width, height)), true);
 }
 
 // ── taskbar icon (system-theme-aware swap) ───────────────────────
@@ -124,6 +177,26 @@ pub async fn window_can_keep_running() -> bool {
         crate::shell::lifecycle::PLATFORM,
         crate::shell::tray::ready(),
     )
+}
+
+/// Puts the main window in the app's own light or dark look ("light" /
+/// "dark"), or back on the system's ("system"). On macOS the window's
+/// see-through sidebar material follows the window's look, so with the app in
+/// light and the Mac in dark the sidebar would otherwise show a dark blur
+/// under light text colours. Elsewhere this changes the title bar's look, if
+/// any.
+#[tauri::command]
+pub async fn window_set_appearance(app: tauri::AppHandle, mode: String) -> bool {
+    use tauri::Manager;
+    let theme = match mode.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    match app.get_webview_window(crate::shell::startup_window::MAIN_WINDOW) {
+        Some(window) => window.set_theme(theme).is_ok(),
+        None => false,
+    }
 }
 
 #[tauri::command]

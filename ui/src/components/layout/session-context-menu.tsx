@@ -1,144 +1,161 @@
 /**
- * Right-click menu for a session row.
+ * Right-click menu for a session row (the sidebar's, the Fleet panel's).
  *
- * Lived inside sidebar.tsx as a module-private `CtxMenu` until the Fleet
- * panel's session list needed the same menu. Extracted rather than copied:
- * two context menus for the same entity drift apart, and the destructive rows
- * (reset, delete) are exactly where drift hurts.
+ * The account menu's rows on the chat input's surface: 30pt rows in words
+ * with the key that does the same at
+ * their end, hairline separators, the destructive row last in red. Submenus
+ * (Open in, Export) open in place, as the account menu's Appearance does.
+ * While it is open the letters work: P pins, R renames, F forks, A archives,
+ * D deletes, S stops.
  *
  * Every action prop is optional. A surface wires the ones it can drive
- * correctly and omits the rest — the Fleet panel has no pin/fork/restart/reset
- * plumbing, so those rows simply do not appear there.
+ * correctly and omits the rest; those rows simply do not appear.
  */
+import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, Check } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { exportChat } from "@/lib/export-chat";
 import { apiFetch } from "@/lib/api";
-import {
-  Pin, PinOff, Type, GitFork, Download, Square, RotateCcw, RefreshCw, Trash2,
-  MessageSquare,
-} from "lucide-react";
 import type { Session } from "@/types/session";
 
-/* Hoisted out of the component body: defining these inline re-created the
-   component type on every render, which React flags and which throws away
-   the subtree between renders. Both are pure functions of their props. */
-const Row = ({ icon: Icon, label, danger = false, iconColor, onClick }: {
-  icon: React.ElementType; label: string; danger?: boolean;
-  iconColor?: string; onClick: () => void;
-}) => (
-  <button
-    onClick={onClick}
-    style={{
-      display: "flex", alignItems: "center", gap: 8, width: "100%",
-      padding: "5px 8px", background: "none", border: "none",
-      borderRadius: 6, cursor: "pointer", fontSize: 12, textAlign: "left",
-      color: danger ? "#f87171" : "var(--c-med)",
-      transition: "none",
-      fontFamily: "inherit",
-    }}
-    onMouseEnter={e => {
-      e.currentTarget.style.background = danger ? "rgba(248,113,113,0.09)" : "var(--c-srf)";
-      if (!danger) e.currentTarget.style.color = "var(--c-high)";
-    }}
-    onMouseLeave={e => {
-      e.currentTarget.style.background = "none";
-      e.currentTarget.style.color = danger ? "#f87171" : "var(--c-med)";
-    }}
-  >
-    <Icon size={13} style={{ color: iconColor ?? (danger ? "#f87171" : "var(--c-ghost)"), flexShrink: 0 }} />
-    <span>{label}</span>
-  </button>
-);
+interface DetectedEditor { id: string; label: string }
 
-const Sep = () => <div style={{ height: 1, background: "var(--c-brd)", margin: "3px 0" }} />;
-
-export function SessionContextMenu({ x, y, menuRef, session, onClose, onOpen, onPin, onFork, onStop, onRestart, onReset, onDelete }: {
+export function SessionContextMenu({ x, y, menuRef, session, onClose, onOpen, onPin, onFork, onStop, onRestart, onReset, onDelete, onArchive, nested, onRename, onOpenPR, onFeedback, onClear }: {
   x: number; y: number; menuRef: React.RefObject<HTMLDivElement | null>;
   session: Session; onClose: () => void;
-  /** Every action is optional: a surface that cannot wire one correctly omits
-   *  it and the row simply does not render. Better a shorter menu than a
-   *  second copy of this one with subtly different semantics. */
   onOpen?: () => void;
   onPin?: () => void; onFork?: () => void;
   onStop?: () => void; onRestart?: () => void; onReset?: () => void; onDelete?: () => void;
+  onArchive?: () => void;
+  /** the session's nested sessions and sub-agents: how many, whether they
+   *  show, and the switch */
+  nested?: { count: number; hidden: boolean; toggle: () => void };
+  /** rename in place (the chat header's title) instead of asking in a prompt */
+  onRename?: () => void;
+  /** the session's pull request, when it has one */
+  onOpenPR?: () => void;
+  onFeedback?: () => void;
+  /** clear the chat's messages (not offered on a conversation mirrored from a terminal) */
+  onClear?: () => void;
 }) {
-  // Per-field selectors — full-state useAppStore() subscribed the menu
-  // to every store mutation, even though it only needs two action
-  // refs that never change identity.
   const updateSession = useAppStore(s => s.updateSession);
+  const [page, setPage] = useState<"main" | "open" | "export">("main");
+  const [editors, setEditors] = useState<DetectedEditor[] | null>(null);
 
-  const doRename = () => {
+  // A session that runs on a server has its folder there: nothing here
+  // opens it.
+  const folder = session.exec_mode === "ssh" ? null : session.worktree_path || session.project_path;
+  useEffect(() => {
+    if (page !== "open" || editors) return;
+    window.fleetify?.detectEditors?.()
+      .then(r => setEditors(r.editors ?? []))
+      .catch(() => setEditors([]));
+  }, [page, editors]);
+
+  const doRename = onRename ?? (() => {
     const n = prompt("Rename:", session.title);
     if (n) {
       apiFetch(`/api/sessions/${session.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: n }) })
         .then(() => updateSession(session.id, { title: n }));
     }
+  });
+  const doExport = (format: "md" | "json") => {
+    const msgs = useChatStore.getState().sessions[session.id]?.messages ?? [];
+    exportChat({ title: session.title, sessionId: session.id, messages: msgs, format });
   };
-
   const isActive = ["running", "waiting", "starting"].includes(session.status);
+  const run = (fn?: () => void) => () => { onClose(); fn?.(); };
 
+  // the letters, while the menu is open
+  useEffect(() => {
+    const keys: Record<string, (() => void) | undefined> = {
+      p: onPin, r: doRename, f: onFork, a: onArchive, d: onDelete, s: isActive ? onStop : undefined, g: onOpenPR,
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Escape") { e.preventDefault(); if (page !== "main") setPage("main"); else onClose(); return; }
+      const fn = page === "main" ? keys[e.key.toLowerCase()] : undefined;
+      if (fn) { e.preventDefault(); onClose(); fn(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, onPin, onFork, onArchive, onDelete, onStop, isActive, onClose, onOpenPR, onRename]);
 
-
-  /* Smart positioning — flip up if too close to bottom edge */
+  // flip up near the window's bottom, left near its right edge
   const winH = typeof window !== "undefined" ? window.innerHeight : 800;
-  const menuH = isActive ? 230 : 200;
-  const top = y + menuH > winH - 16 ? y - menuH : y;
+  const winW = typeof window !== "undefined" ? window.innerWidth : 1200;
+  const menuH = 330;
+  const top = Math.max(8, y + menuH > winH - 12 ? y - menuH : y);
+  const left = Math.min(x, winW - 248);
+
+  const row = (label: string, onClick: () => void, key?: string, extra?: { danger?: boolean; sub?: boolean; end?: React.ReactNode }) => (
+    <button type="button" role="menuitem" className={`ctx-row${extra?.danger ? " is-danger" : ""}`} onClick={onClick}>
+      <span className="ctx-row__label">{label}</span>
+      {extra?.end}
+      {key && <kbd className="ctx-row__key">{key}</kbd>}
+      {extra?.sub && <ChevronRight size={14} className="ctx-row__chev" />}
+    </button>
+  );
+  const sep = <div className="ctx-sep" role="separator" />;
+  const back = (label: string) => (
+    <button type="button" className="ctx-row ctx-row--back" onClick={() => setPage("main")}>
+      <ChevronLeft size={15} /><span className="ctx-row__label">{label}</span>
+    </button>
+  );
 
   return (
-    <div ref={menuRef} style={{
-      position: "fixed", left: x, top,
-      zIndex: 9999, minWidth: 180,
-      borderRadius: 10, padding: "4px",
-      background: "var(--popover)",
-      border: "1px solid var(--c-brd2)",
-      boxShadow: "0 8px 24px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.10), 0 0 0 0.5px rgba(0,0,0,0.06)",
-    }}>
-      {/* Session title header */}
-      <div style={{
-        padding: "5px 8px 6px", borderBottom: "1px solid var(--c-brd)", marginBottom: 3,
-      }}>
-        <div style={{
-          fontSize: 11, fontWeight: 500, color: "var(--c-ghost)",
-          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>
-          {session.title}
+    <div ref={menuRef} role="menu" className="ctx-menu" style={{ left, top }} onContextMenu={e => e.preventDefault()}>
+      {page === "open" ? (
+        <div className="ctx-page" key="open">
+          {back("Open in")}
+          {sep}
+          {row("Finder", run(() => { if (folder) void window.electronAPI?.openPath?.(folder); }))}
+          {editors === null
+            ? <div className="ctx-note">Looking for editors…</div>
+            : editors.map(ed => <span key={ed.id}>{row(ed.label, run(() => { if (folder) void window.fleetify?.openInEditor?.(ed.id, folder); }))}</span>)}
         </div>
-      </div>
-
-      {onOpen && <Row icon={MessageSquare} label="Open chat" onClick={() => { onClose(); onOpen(); }} />}
-      {onPin && <Row icon={session.pinned ? PinOff : Pin} label={session.pinned ? "Unpin" : "Pin to top"} onClick={() => { onClose(); onPin(); }} />}
-      <Row icon={Type}    label="Rename"       onClick={() => { onClose(); doRename(); }} />
-      {onFork && <Row icon={GitFork} label="Fork session" onClick={() => { onClose(); onFork(); }} />}
-
-      <Sep />
-
-      {/* Export — was the chat-header "..." popover; relocated
-          here per the user's spec. Reads messages live from the
-          chat-store at click time so we don't have to keep them
-          in sync as a prop. */}
-      <Row icon={Download} label="Export as Markdown" onClick={() => {
-        onClose();
-        const msgs = useChatStore.getState().sessions[session.id]?.messages ?? [];
-        exportChat({ title: session.title, sessionId: session.id, messages: msgs, format: "md" });
-      }} />
-      <Row icon={Download} label="Export as JSON" onClick={() => {
-        onClose();
-        const msgs = useChatStore.getState().sessions[session.id]?.messages ?? [];
-        exportChat({ title: session.title, sessionId: session.id, messages: msgs, format: "json" });
-      }} />
-
-      <Sep />
-
-      {isActive && onStop && (
-        <Row icon={Square} label="Stop agent" iconColor="#fb923c" onClick={() => { onClose(); onStop(); }} />
+      ) : page === "export" ? (
+        <div className="ctx-page" key="export">
+          {back("Export")}
+          {sep}
+          {row("Markdown", run(() => doExport("md")))}
+          {row("JSON", run(() => doExport("json")))}
+        </div>
+      ) : (
+        <div className="ctx-page" key="main">
+          {onOpenPR && row("Open PR", run(onOpenPR), "G")}
+          {onOpen && row("Open chat", run(onOpen))}
+          {folder && row("Open in", () => setPage("open"), undefined, { sub: true })}
+          {(onOpen || folder || onOpenPR) && sep}
+          {onPin && row(session.pinned ? "Unpin" : "Pin", run(onPin), "P")}
+          {row("Rename", run(doRename), "R")}
+          {onFork && row("Fork", run(onFork), "F")}
+          {nested && nested.count > 0 && row(nested.hidden ? "Show nested sessions" : "Hide nested sessions", run(nested.toggle), undefined,
+            { end: <span className="ctx-row__note">{nested.count}</span> })}
+          {row("Export", () => setPage("export"), undefined, { sub: true })}
+          {onFeedback && row("Send feedback", run(onFeedback))}
+          {(onStop || onRestart || onReset || onClear) && sep}
+          {onClear && row("Clear chat", run(onClear))}
+          {isActive && onStop && row("Stop agent", run(onStop), "S")}
+          {onRestart && row("Restart agent", run(onRestart))}
+          {onReset && row("Reset session", run(onReset))}
+          {(onArchive || onDelete) && sep}
+          {onArchive && row("Archive", run(onArchive), "A")}
+          {onDelete && row("Delete", run(onDelete), "D", { danger: true })}
+        </div>
       )}
-      {onRestart && <Row icon={RotateCcw} label="Restart agent" onClick={() => { onClose(); onRestart(); }} />}
-      {onReset && <Row icon={RefreshCw} label="Reset session" onClick={() => { onClose(); onReset(); }} />}
-
-      <Sep />
-
-      {onDelete && <Row icon={Trash2} label="Delete" danger onClick={() => { onClose(); onDelete(); }} />}
     </div>
+  );
+}
+
+/** A radio row for the list menu's pages: the label and a tick on the chosen one. */
+export function CtxRadio({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }) {
+  return (
+    <button type="button" role="menuitemradio" aria-checked={on} className="ctx-row" onClick={onClick}>
+      <span className="ctx-row__label">{label}</span>
+      {on && <Check size={14} className="ctx-row__tick" />}
+    </button>
   );
 }

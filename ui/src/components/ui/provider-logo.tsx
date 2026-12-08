@@ -239,24 +239,6 @@ export function AgyLogo({ size = 18 }: { size?: number }) {
   );
 }
 
-/* ── Cursor: official brand mark from cursor.com favicon ── */
-export function CursorLogo({ size = 18 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 512 512" fill="none" role="img" aria-label="Cursor">
-      {/* Hexagonal silhouette with an inner cursor-pointer cutout —
-          the actual Cursor brand mark, sourced from cursor.com/favicon.svg.
-          Uses currentColor + evenodd so the cutout reads as a true
-          hollow against any background. */}
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        fill="currentColor"
-        d="m415.035 156.35-151.503-87.4695c-4.865-2.8094-10.868-2.8094-15.733 0l-151.4969 87.4695c-4.0897 2.362-6.6146 6.729-6.6146 11.459v176.383c0 4.73 2.5249 9.097 6.6146 11.458l151.5039 87.47c4.865 2.809 10.868 2.809 15.733 0l151.504-87.47c4.089-2.361 6.614-6.728 6.614-11.458v-176.383c0-4.73-2.525-9.097-6.614-11.459zm-9.516 18.528-146.255 253.32c-.988 1.707-3.599 1.01-3.599-.967v-165.872c0-3.314-1.771-6.379-4.644-8.044l-143.645-82.932c-1.707-.988-1.01-3.599.968-3.599h292.509c4.154 0 6.75 4.503 4.673 8.101h-.007z"
-      />
-    </svg>
-  );
-}
-
 /* ── DeepSeek: stylized whale mark in their brand blue ── */
 export function DeepSeekLogo({ size = 18 }: { size?: number }) {
   return (
@@ -429,7 +411,6 @@ export function ProviderLogo({ tool, size = 18 }: { tool: string; size?: number 
     case "claude":     return <ImgIcon src={claudeIcon} size={size} label="Claude Code" />;
     case "anthropic":  return <ImgIcon src={claudeIcon} size={size} label="Claude Code" />;
     case "codex-cli":  return <ThemedImgIcon light={codexLightIcon} dark={codexDarkIcon} size={size} label="Codex" />;
-    case "cursor-cli": return <CursorLogo size={size} />;
     // Ollama + Ollama Cloud (hosted sibling) share the Ollama brand mark.
     case "ollama":
     case "ollama-cloud": return <MaskIcon src={ollamaIcon} size={size} label="Ollama" />;
@@ -477,7 +458,7 @@ export function ProviderLogo({ tool, size = 18 }: { tool: string; size?: number 
 
 export function providerName(tool: string): string {
   const names: Record<string, string> = {
-    "claude-code": "Claude Code", "codex-cli": "Codex", "cursor-cli": "Cursor",
+    "claude-code": "Claude Code", "codex-cli": "Codex",
     "grok-build": "Grok Build",
     ollama: "Ollama", "ollama-cloud": "Ollama Cloud",
     "kimi-code": "Kimi Code", "antigravity-cli": "Antigravity CLI",

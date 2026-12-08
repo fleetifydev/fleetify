@@ -53,10 +53,12 @@ export function RightPanelWrapper({ sessions, onSelectAgent }: Props) {
     }}>
       {dived
         // it slides in once the dive has landed, a transform and a fade only: the page beside it is not laid out again
-        ? <div key={dived.id} className="fr-ws-in"><PaneSessionProvider sessionId={dived.id}><WorkspacePanel onClose={() => {}} /></PaneSessionProvider></div>
+        ? <div key={dived.id} className="ws-panel fr-ws-in"><PaneSessionProvider sessionId={dived.id}><WorkspacePanel onClose={() => {}} /></PaneSessionProvider></div>
         : isIndividualAgent
-        ? <WorkspacePanel onClose={() => {}} />
-        : <FleetPanel sessions={sessions} onSelectAgent={onSelectAgent} />
+        // flush beside the chat, one hairline between them, as Claude's panel
+        ? <div className="ws-panel"><WorkspacePanel onClose={() => {}} /></div>
+        // the hub draws its own card, held in from the window's edges
+        : <div style={{ height: "100%", padding: "8px 0 8px 8px", boxSizing: "border-box" }}><FleetPanel sessions={sessions} onSelectAgent={onSelectAgent} /></div>
       }
     </div>
   );

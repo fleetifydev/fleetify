@@ -17,7 +17,6 @@ export type AgentTool =
   | "codex-cli"
   | "aider"
   | "opencode"
-  | "cursor-cli"
   | "custom"
   // ── Cloud HTTP providers from the registry (Settings → Models) ──
   // These map to the same `session.tool` column the CLI agents use;

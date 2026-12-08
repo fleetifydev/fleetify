@@ -34,8 +34,9 @@ use super::store;
 use super::win;
 use crate::models::session::Session;
 use crate::routers::workspace::{
-    parse_oneline_log, parse_porcelain_z, score_hit, search_should_skip_top_level, should_skip,
-    take_ranked, untracked_diff, GitStatusLists, Ranked, MAX_EDIT_FILE_BYTES, SEARCH_SKIP_DIRS,
+    parse_grep, parse_oneline_log, parse_porcelain_z, score_hit, search_should_skip_top_level,
+    should_skip, take_ranked, untracked_diff, GitStatusLists, Ranked, MAX_EDIT_FILE_BYTES,
+    SEARCH_SKIP_DIRS,
 };
 use crate::routers::{list_dir_script, parse_dir_listing};
 use crate::services::exec_target::{ExecTarget, SSH_UNTIED};
@@ -755,6 +756,45 @@ impl ServerFiles {
                 )
             }
         }
+    }
+
+    /// The Files pane's text search (`? query`) for `q` in the folder
+    /// `root`, as the local `/fs/grep` answers it: `git grep` there, so
+    /// .gitignore holds and binaries are skipped, as `{path, line, text}`
+    /// hits, at most `limit`. Nothing outside a repository, or on any
+    /// failure.
+    pub async fn grep(&self, root: &str, q: &str, limit: usize) -> Vec<Value> {
+        let Some(dir) = self.within(&self.workdir, root) else {
+            return Vec::new();
+        };
+        let Ok(overrides) = self.repo_overrides(&dir).await else {
+            return Vec::new();
+        };
+        let Ok(line) = self.git_in(
+            &dir,
+            &[
+                "grep",
+                "-n",
+                "-I",
+                "-i",
+                "-F",
+                "--no-color",
+                "-e",
+                q,
+                "--",
+                ".",
+            ],
+            &overrides,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(sections) = self.run_sections(&dir, &[("grep", line)]).await else {
+            return Vec::new();
+        };
+        if status(&sections, "grep") != 0 {
+            return Vec::new();
+        }
+        parse_grep(&text(&sections, "grep"), limit)
     }
 
     /// The git call for `args` run in `dir` (absolute) with `overrides`:

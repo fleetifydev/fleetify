@@ -112,7 +112,7 @@ fn translate_session_update(notif: &Value) -> Option<BridgeEvent> {
             // Copilot CLI advertises its native slash commands over ACP
             // (verified live: ~33 — compact / plan / review / model / research /
             // skills / security-review / …). Surface them like OpenCode/Grok/
-            // Hermes/Cursor do, so the composer's slash menu offers the live,
+            // Hermes do, so the composer's slash menu offers the live,
             // provider-native set instead of dropping it.
             let commands = update
                 .get("availableCommands")
@@ -242,8 +242,8 @@ fn parse_copilot_models(result: &Value) -> Vec<CopilotModel> {
 }
 
 /// Serialize discovered Copilot models into the `[{id,label}]` array shape the
-/// renderer's `available_models_update` handler expects (mirror of Cursor's
-/// `models_to_json`). `CopilotModel` is `(modelId, name)`.
+/// renderer's `available_models_update` handler expects (mirror of
+/// `acp::forks::models_to_json`). `CopilotModel` is `(modelId, name)`.
 fn copilot_models_to_json(models: &[CopilotModel]) -> Value {
     Value::Array(
         models
@@ -368,7 +368,7 @@ impl GitHubCopilotBridge {
     /// the ACP `session/new.mcpServers` array shape.
     ///
     /// Delegates to the shared [`mcp_dispatch::to_acp_servers`] so the wire
-    /// shape is identical to what the gemini/opencode/cursor ACP bridges
+    /// shape is identical to what the gemini/opencode/grok ACP bridges
     /// send: `env`/`headers` objects become `[{name,value}]` arrays, http/sse
     /// entries are typed via their `url`, and the internal `builtin` marker is
     /// stripped. The previous bespoke mapping emitted `env` as a JSON *object*,

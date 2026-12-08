@@ -3,25 +3,25 @@
  * handle, close and exit animation, and the router from a pane's view to
  * its component.
  */
-import { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext, type CSSProperties, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { useState, useEffect, useRef, useCallback, useMemo, createContext, type ReactNode } from "react";
+import { Hourglass, Server } from "lucide-react";
 import { useAppStore, type WorkspaceView } from "@/stores/app-store";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
-import { PreviewView } from "@/components/workspace/views/preview-view";
+import { PanelLauncher } from "@/components/workspace/panel-views";
+import { PaneHeader, PaneEmpty } from "./pane-kit";
 import { BrowserView } from "@/components/workspace/views/browser-view";
-import { SANS } from "@/components/workspace/typography";
-import { useRunServer, useServerConnState, useSessionServer, type RunServer } from "@/components/workspace/use-run-server";
+import { useRunServer, useServerConnState, type RunServer } from "@/components/workspace/use-run-server";
 import { paneGateCopy, retryNote } from "@/components/remote/status";
 import { connectServer } from "@/lib/remote-api";
 import { useRemoteStore } from "@/stores/remote-store";
-import { TermActionBtn, TerminalView } from "./terminal-view";
+import { TerminalView } from "./terminal-view";
 import { DiffView } from "./diff-view";
 import { FilesView } from "./files-view";
-import { FileView } from "./file-view";
 import { MemoriesView } from "./memories-view";
 import { AgentPaneView } from "./agent-pane";
 import { TaskCardsWorkspace } from "./tasks-pane";
+import { SideChatView } from "./side-chat-view";
 
 /* ══════════════════════════════════════════════════════════
    WorkspaceGrid — tiles 1-4 workspace views in a CSS grid.
@@ -118,29 +118,8 @@ export function WorkspaceGrid({ views }: { views: WorkspaceView[] }) {
   }, []);
 
   if (views.length === 0) {
-    // Friendly placeholder. Previously returned null → opening the
-    // right sidebar with no view selected painted a totally blank
-    // pane and looked broken. The chat header's panel-picker menu
-    // (Files / Terminal / Diff / …) is the way back.
-    return (
-      <div style={{
-        height: "100%",
-        display: "flex", flexDirection: "column",
-        alignItems: "center", justifyContent: "center",
-        gap: 8, padding: "40px 24px",
-        color: "var(--c-dim)",
-        textAlign: "center",
-      }}>
-        <span style={{
-          fontSize: 12.5, fontWeight: 600, color: "var(--c-med)",
-        }}>
-          Nothing open
-        </span>
-        <span style={{ fontSize: 11.5, color: "var(--c-ghost)", maxWidth: 260 }}>
-          Use the panel menu in the chat header to open Files, Terminal, Diff, or another view.
-        </span>
-      </div>
-    );
+    // Nothing open: every view, ready to open, as Claude's side pane shows them (panel-views.tsx).
+    return <PanelLauncher />;
   }
   const narrow = width > 0 && width < NARROW_BREAKPOINT;
   const effectiveCols = narrow ? [views.slice()] : columns;
@@ -221,26 +200,14 @@ export function WorkspaceGrid({ views }: { views: WorkspaceView[] }) {
   };
   // ─────────────────────────────────────────────────────────────────────────
 
-  const handleStyle = (axis: "col" | "row"): React.CSSProperties => ({
-    flexShrink: 0,
-    ...(axis === "col" ? { width: 8 } : { height: 8 }),
-    cursor: axis === "col" ? "col-resize" : "row-resize",
-    background: "transparent",
-    borderRadius: 4,
-    zIndex: 5,
-    transition: "background 0.1s",
-  });
-
   const items: React.ReactNode[] = [];
   effectiveCols.forEach((col, ci) => {
     if (ci > 0 && !narrow) {
       items.push(
         <div
           key={`ch-${ci}`}
-          style={handleStyle("col")}
+          className="ws-split ws-split--col"
           onMouseDown={(e) => startColResize(ci - 1, e)}
-          onMouseEnter={e => { e.currentTarget.style.background = "rgba(167,139,250,0.18)"; }}
-          onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
         />
       );
     }
@@ -253,10 +220,8 @@ export function WorkspaceGrid({ views }: { views: WorkspaceView[] }) {
         colRows.push(
           <div
             key={`rh-${ci}-${ri}`}
-            style={handleStyle("row")}
+            className="ws-split ws-split--row"
             onMouseDown={(e) => startRowResize(ci, ri, col.length, e)}
-            onMouseEnter={e => { e.currentTarget.style.background = "rgba(167,139,250,0.18)"; }}
-            onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
           />
         );
       }
@@ -273,19 +238,14 @@ export function WorkspaceGrid({ views }: { views: WorkspaceView[] }) {
             position: "relative",
             flex: flexVal,
             minHeight: 0, minWidth: 0,
-            background: "var(--sidebar)",
-            border: dragOver === v
-              ? "1px solid rgba(167,139,250,0.65)"
-              : "1px solid var(--c-brd)",
-            borderRadius: 10,
+            background: "var(--card)",
             display: "flex", flexDirection: "column",
             overflow: "hidden",
             animation: closing.has(v)
               ? `fleet-pane-out ${PANE_EXIT_DURATION_MS}ms cubic-bezier(0.4, 0, 1, 1) forwards`
               : "fleet-pane-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both",
-            boxShadow: dragOver === v
-              ? "0 0 0 3px rgba(167,139,250,0.18), 0 4px 14px rgba(0,0,0,0.20)"
-              : "0 1px 2px rgba(0,0,0,0.30), 0 4px 12px rgba(0,0,0,0.18)",
+            // a pane dragged over another rings it, in the text colour
+            boxShadow: dragOver === v ? "inset 0 0 0 1.5px rgba(var(--fg-rgb), 0.35)" : "none",
             opacity: dragging === v ? 0.4 : 1,
             transition: "border-color 0.12s, box-shadow 0.12s, opacity 0.12s",
             pointerEvents: closing.has(v) ? "none" : "auto",
@@ -413,26 +373,28 @@ function DraggableHandleScope({
    responsible for its own header (TerminalView / DiffView already
    have one); placeholder views get a tiny empty-card with a close
    button so the user can still remove them from the grid. A session
-   that runs on a server has its files there: the Files and Diff panes
-   read them through its connection, and the File pane reads on the
-   machine of the session that opened the file. Each is gated on that
-   connection being up. */
-function WorkspacePane({ view }: { view: WorkspaceView }) {
+   that runs on a server has its files there: the Files and Changes
+   panes read them through its connection, each gated on that
+   connection being up (the Files pane's editor reads the open file on
+   the machine of the session that opened it). */
+export function WorkspacePane({ view }: { view: WorkspaceView }) {
   const runServer = useRunServer();
-  const fileServer = useSessionServer(useAppStore(s => s.openFileSessionId));
   const openFilePath = useAppStore(s => s.openFilePath);
-  if (runServer && view === "diff")  return <ServerPaneGate view={view} server={runServer}><DiffView /></ServerPaneGate>;
-  if (runServer && view === "files") return <ServerPaneGate view={view} server={runServer}><FilesView /></ServerPaneGate>;
-  if (fileServer && view === "file") return <ServerPaneGate view={view} server={fileServer} holdKey={openFilePath}><FileView /></ServerPaneGate>;
+  if (runServer && view === "diff") return <ServerPaneGate view={view} server={runServer}><DiffView /></ServerPaneGate>;
+  if (runServer && (view === "files" || view === "file")) {
+    return <ServerPaneGate view={view} server={runServer} holdKey={openFilePath}><FilesView /></ServerPaneGate>;
+  }
   if (view === "terminal")  return <TerminalView />;
   if (view === "browser")   return <BrowserView />;
   if (view === "diff")      return <DiffView />;
   if (view === "files")     return <FilesView />;
-  if (view === "file")      return <FileView />;
+  if (view === "file")      return <FilesView />;
   if (view === "tasks")     return <TasksPaneRouter />;
   if (view === "memories")  return <MemoriesView />;
+  if (view === "side")      return <SideChatRouter />;
   if (view === "process")   return <ProcessPaneRouter />;
-  if (view === "preview")   return <PreviewView />;
+  // Preview became the browser's: its dev servers are the browser's Servers menu
+  if (view === "preview")   return <BrowserView />;
   // editor — placeholder until it has a real implementation. We still
   // render the chrome so the user can close the slot.
   return <PlaceholderView view={view} />;
@@ -447,6 +409,10 @@ function ProcessPaneRouter() {
   const sid = usePaneSessionId();
   return <AgentPaneView sessionId={sid} />;
 }
+function SideChatRouter() {
+  const sid = usePaneSessionId();
+  return <SideChatView sessionId={sid} />;
+}
 function TasksPaneRouter() {
   // Tasks pane = card list of dispatched sub-agent tasks.
   const sid = usePaneSessionId();
@@ -459,10 +425,10 @@ function TasksPaneRouter() {
    fixes it. It never connects on its own. When the connection comes
    back, the pane mounts again and reads fresh.
 
-   `holdKey` is the File pane's file: once the pane has shown that file
-   while connected, it stays mounted through a drop so the editor keeps
-   unsaved edits, and FileView says the connection is down and holds
-   saves until it's back. */
+   `holdKey` is the Files pane's open file: once the pane has shown that
+   file while connected, it stays mounted through a drop so the editor
+   keeps unsaved edits; the pane then says the connection is down, and
+   holds saves of a server file until it's back. */
 function ServerPaneGate({ view, server, holdKey, children }: {
   view: WorkspaceView;
   server: RunServer;
@@ -478,6 +444,7 @@ function ServerPaneGate({ view, server, holdKey, children }: {
 
   if (connected || (holdKey != null && held === holdKey)) return <>{children}</>;
 
+  const label = PANE_LABELS[view] ?? view;
   const copy = paneGateCopy(state, server.name);
   const note = state.kind === "disconnected" ? "Its files show here once it's connected." : retryNote(state);
   const act = () => {
@@ -485,59 +452,34 @@ function ServerPaneGate({ view, server, holdKey, children }: {
     else connectServer(id).catch(() => {});
   };
   return (
-    <PlaceholderView view={view}>
-      {copy && <span style={{ color: "var(--c-med)" }}>{copy.line}</span>}
-      {note && <span>{note}</span>}
-      {copy?.action && <button type="button" style={gateBtn} onClick={act}>{copy.action}</button>}
-    </PlaceholderView>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      <PaneHeader title={label} view={view} />
+      <PaneEmpty
+        icon={<Server size={18} />}
+        title={copy?.line ?? server.name}
+        text={note ?? undefined}
+        action={copy?.action ? <button type="button" className="sd-btn" onClick={act}>{copy.action}</button> : undefined}
+      />
+    </div>
   );
 }
 
-/* The gate's button: the remote cards' secondary button. */
-const gateBtn: CSSProperties = {
-  marginTop: 6,
-  background: "transparent",
-  color: "var(--c-med)",
-  border: "1px solid var(--c-brd2, var(--c-brd))",
-  borderRadius: 6,
-  padding: "5px 11px",
-  cursor: "pointer",
-  fontSize: 12,
-  fontWeight: 500,
-  fontFamily: "inherit",
+/* Each view's name, as its pane's header shows it. */
+const PANE_LABELS: Record<WorkspaceView, string> = {
+  preview: "Preview", browser: "Browser", diff: "Changes", terminal: "Terminal",
+  files: "Files", file: "File", tasks: "Tasks",
+  memories: "Memories",
+  side: "Side chat",
+  process: "Agent",
+  editor: "Editor",
 };
 
-function PlaceholderView({ view, children }: { view: WorkspaceView; children?: ReactNode }) {
-  const requestClose = useContext(PaneCloseContext);
-  const labels: Record<WorkspaceView, string> = {
-    preview: "Preview", browser: "Browser", diff: "Diff", terminal: "Terminal",
-    files: "Files", file: "File", tasks: "Tasks",
-    memories: "Memories",
-    process: "Agent",
-    editor: "Editor",
-  };
+function PlaceholderView({ view }: { view: WorkspaceView }) {
+  const label = PANE_LABELS[view] ?? view;
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      <div style={{
-        height: 44, flexShrink: 0,
-        display: "flex", alignItems: "center",
-        padding: "0 8px 2px 8px", gap: 4,
-      }}>
-        <span data-pane-handle="true" style={{ flex: 1, fontSize: 12.5, fontWeight: 600, color: "#e6e6e6", letterSpacing: 0.1, cursor: "grab" }}>
-          {labels[view] ?? view}
-        </span>
-        <TermActionBtn title="Close pane" onClick={() => requestClose?.(view)}>
-          <X size={13} />
-        </TermActionBtn>
-      </div>
-      <div style={{
-        flex: 1, display: "flex", flexDirection: "column", gap: 4,
-        alignItems: "center", justifyContent: "center",
-        padding: "0 16px", textAlign: "center",
-        color: "#7a7a7a", fontSize: 12, fontFamily: SANS,
-      }}>
-        {children ?? `${labels[view]} — coming soon`}
-      </div>
+      <PaneHeader title={label} view={view} />
+      <PaneEmpty icon={<Hourglass size={18} />} title={`${label} is coming soon`} />
     </div>
   );
 }

@@ -15,7 +15,7 @@ import { CONTROL_TTL_MS } from "@/services/ws-resume";
 import type { WSManager } from "../ws-manager";
 
 /** `WSManager.sendPermissionResponse`. */
-export async function sendPermissionResponse(mgr: WSManager, sessionId: string, id: string, approved: boolean, always: boolean) {
+export async function sendPermissionResponse(mgr: WSManager, sessionId: string, id: string, approved: boolean, always: boolean, message?: string) {
   if (isDemo(sessionId)) { useChatStore.getState().setPermissionRequest(sessionId, null); demoAct(sessionId, approved ? "answer" : "stop"); return; }
   // How long the agent waited on the user, and the answer: read before
   // the card is cleared. The tool's kind only, never its command or path.
@@ -45,19 +45,8 @@ export async function sendPermissionResponse(mgr: WSManager, sessionId: string, 
     session_id: sessionId,
     id, approved, always,
     ...answerFields,
-  }, CONTROL_TTL_MS);
-}
-
-/** `WSManager.sendQuestionResponse`. */
-export async function sendQuestionResponse(mgr: WSManager, sessionId: string, id: string, outcome: Record<string, unknown>) {
-  useChatStore.getState().setCursorQuestion(sessionId, null);
-  useAppStore.getState().updateSession(sessionId, { status: "running" });
-  mgr.command({
-    type: "cursor_question_response",
-    session_id: sessionId,
-    id,
-    outcome,
-    ...mgr.takeDigest(id),
+    // A denial's reason, which only another backend's session takes.
+    ...(!approved && message?.trim() && isDisplayOnlySession(sessionId) ? { message: message.trim() } : {}),
   }, CONTROL_TTL_MS);
 }
 
@@ -72,19 +61,6 @@ export async function sendAskQuestionResponse(mgr: WSManager, sessionId: string,
     id,
     answered,
     answers,
-    ...mgr.takeDigest(id),
-  }, CONTROL_TTL_MS);
-}
-
-/** `WSManager.sendPlanResponse`. */
-export async function sendPlanResponse(mgr: WSManager, sessionId: string, id: string, outcome: Record<string, unknown>) {
-  useChatStore.getState().setCursorPlan(sessionId, null);
-  useAppStore.getState().updateSession(sessionId, { status: "running" });
-  mgr.command({
-    type: "cursor_plan_response",
-    session_id: sessionId,
-    id,
-    outcome,
     ...mgr.takeDigest(id),
   }, CONTROL_TTL_MS);
 }

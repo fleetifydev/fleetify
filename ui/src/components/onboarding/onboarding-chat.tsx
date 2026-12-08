@@ -29,10 +29,10 @@ import {
   KeyRound,
   Loader2,
   X,
-  Github,
   ExternalLink,
   Terminal,
 } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { apiScanProviders, checkPythonRuntime, type CliScanBucket, type ProviderScan, type AuthUser } from "@/lib/api";
@@ -73,6 +73,10 @@ interface Props {
   /** Tests only: open at the theme step, skipping the welcome, provider
    *  setup and GitHub. */
   startAt?: "theme";
+  /** Entering Fleet: the chat goes out of view where it stands, then onLeft,
+   *  so the window can open into the main shell from a calm, empty frame. */
+  leaving?: boolean;
+  onLeft?: () => void;
 }
 
 type Sender = "assistant" | "user";
@@ -177,13 +181,11 @@ const PROVIDERS: ProviderDef[] = [
   // (`iex (irm https://antigravity.google/cli/install.ps1)` on Windows,
   // `curl … | bash` elsewhere). Same explicit-click contract as above.
   { id: "antigravity-cli",            label: "Antigravity CLI",   logo: "antigravity-cli",    kind: "cli", scanKey: "antigravity_cli",                       hint: "Google's terminal agent (OAuth)" },
-  // OpenCode / Cursor / GitHub Copilot — detected via the scan probe like the
-  // CLIs above. A not-installed row shows an Install button that runs the
-  // OS-appropriate installer in the background (npm for OpenCode/Copilot, the
-  // curl|bash / irm script for Cursor) and waits for the binary to land before
-  // flipping to Sign-in / Ready.
+  // OpenCode / GitHub Copilot — detected via the scan probe like the CLIs
+  // above. A not-installed row shows an Install button that runs the
+  // OS-appropriate installer in the background (npm for OpenCode/Copilot)
+  // and waits for the binary to land before flipping to Sign-in / Ready.
   { id: "opencode",       label: "OpenCode",          logo: "opencode", kind: "cli", scanKey: "opencode",                 hint: "CLI agent" },
-  { id: "cursor-cli",         label: "Cursor CLI",        logo: "cursor-cli", kind: "cli", scanKey: "cursor_cli",                     hint: "CLI agent" },
   // Grok Build — xAI's ACP agent (`grok`). Auth is out-of-band (the bridge
   // injects XAI_API_KEY); detected via the scan probe like the CLIs above.
   // Reuses the existing `grok` brand mark.
@@ -279,7 +281,7 @@ interface Selections {
   tiles?: ProviderTile[];
 }
 
-export function OnboardingChat({ user, onDone, startAt }: Props) {
+export function OnboardingChat({ user, onDone, startAt, leaving = false, onLeft }: Props) {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [show, setShow] = useState(false);
   const [done, setDone] = useState(false);
@@ -314,9 +316,25 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
   const completeTypingRef = useRef<(() => void) | null>(null);
   const firstName = (user?.name || "").trim().split(/\s+/)[0] || "there";
 
+  // Leaving for the main shell: out of view where it stands (the root's
+  // transition below), then hand over.
+  const onLeftRef = useRef(onLeft);
+  useEffect(() => { onLeftRef.current = onLeft; }, [onLeft]);
   useEffect(() => {
-    const t = setTimeout(() => setShow(true), 60);
+    if (!leaving) return;
+    const t = setTimeout(() => onLeftRef.current?.(), 320);
     return () => clearTimeout(t);
+  }, [leaving]);
+
+  useEffect(() => {
+    // the frame after the first paint, so the entry has a start to run from;
+    // a timer too, as a window behind another one gets no frames until it
+    // comes forward, and the chat must not wait on that to be there
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => setShow(true));
+    });
+    const backstop = setTimeout(() => setShow(true), 120);
+    return () => { cancelAnimationFrame(raf); clearTimeout(backstop); };
   }, []);
 
   useEffect(() => {
@@ -806,7 +824,7 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
       }
       await pushAssistant(`Welcome aboard, ${firstName}.`);
       await pushAssistant(
-        "Fleet is a single cockpit for every AI coding agent — Claude Code, Codex, Gemini, Cursor, Kimi, OpenCode, GitHub Copilot, Antigravity, Ollama — plus 10+ API providers (OpenAI, Anthropic, Gemini, DeepSeek, Grok, and more). Shared memory, real cost control, one sidebar.",
+        "Fleet is a single cockpit for every AI coding agent — Claude Code, Codex, Gemini, Grok Build, Kimi, OpenCode, GitHub Copilot, Antigravity, Ollama — plus 10+ API providers (OpenAI, Anthropic, Gemini, DeepSeek, Grok, and more). Shared memory, real cost control, one sidebar.",
       );
       await pushAssistant(
         "Let's set you up — start with your **workspace** agents and API providers. Pick one or more and I'll verify each is installed and signed in. You can edit any of this later from **Settings**.",
@@ -827,9 +845,13 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
         flexDirection: "column",
         alignItems: "center",
         background: "transparent",
-        opacity: show ? 1 : 0,
-        transform: show ? "translateY(0)" : "translateY(8px)",
-        transition: "all 0.5s cubic-bezier(0.16, 1, 0.3, 1)",
+        // comes into focus where it stands, as the welcome screen went out of it
+        opacity: show && !leaving ? 1 : 0,
+        transform: show && !leaving ? "none" : "scale(0.985)",
+        transition: leaving
+          ? "opacity 0.3s cubic-bezier(0.4, 0, 1, 1), transform 0.3s cubic-bezier(0.4, 0, 1, 1)"
+          : "opacity 0.52s cubic-bezier(0.2, 0, 0, 1), transform 0.7s cubic-bezier(0.32, 0.72, 0, 1)",
+        pointerEvents: leaving ? "none" : undefined,
       }}
     >
       <div
@@ -842,6 +864,8 @@ export function OnboardingChat({ user, onDone, startAt }: Props) {
           gap: 9,
           color: "var(--m-text)",
           flexShrink: 0,
+          // leaving for the app, the lockup that carries the way in takes its place (EntryLockup)
+          visibility: leaving ? "hidden" : undefined,
         }}
       >
         <LogoMark size={18} color="currentColor" />
@@ -1639,7 +1663,7 @@ function ScanWidget({
         let result = resolveProvider(p, scan);
 
         // The scan reads credential files, which can outlive a sign-in (an
-        // expired Grok or Cursor session stays on disk). Where the agent can
+        // expired Grok session stays on disk). Where the agent can
         // be asked, ask it before calling the row ready.
         if (result.status === "ok" && scan) {
           const checked = await scanAfterLiveSignInCheck(p.id, scan);

@@ -25,11 +25,9 @@ export interface Materialized {
 }
 
 /** Which rule "shape" (modal tab) a `rule` item uses. Mirrors backend `RuleFormat`. */
-export type RuleFormat = "general" | "cursor" | "copilot";
+export type RuleFormat = "general" | "copilot";
 /** Where a rule is written. Mirrors backend `RuleScope`. */
 export type RuleScope = "global" | "folder";
-/** Cursor rule type → `.mdc` frontmatter. Mirrors backend `CursorRuleType`. */
-export type CursorRuleType = "always" | "intelligent" | "specific" | "manual";
 
 /** Extra config persisted on a `rule` item (format/scope/folder + the
  *  format-specific bits). Mirrors backend `RuleSpec`. */
@@ -37,7 +35,6 @@ export interface RuleSpec {
   format: RuleFormat;
   scope: RuleScope;
   folder?: string;
-  cursor_rule_type?: CursorRuleType;
   globs?: string;
 }
 
@@ -58,20 +55,6 @@ export interface HookSpec {
   scope: HookScope;
   folder?: string;
 }
-
-/** Cursor rule types with their labels + which extra field each requires
- *  (per cursor.com/docs/rules). Drives the Cursor tab's selector. */
-export const CURSOR_RULE_TYPES: ReadonlyArray<{
-  value: CursorRuleType;
-  label: string;
-  hint: string;
-  needs: "none" | "description" | "globs";
-}> = [
-  { value: "always", label: "Always", hint: "Always included in context.", needs: "none" },
-  { value: "intelligent", label: "Apply Intelligently", hint: "Agent includes it when the description is relevant.", needs: "description" },
-  { value: "specific", label: "Apply to Specific Files", hint: "Auto-attached when a matching file is in context.", needs: "globs" },
-  { value: "manual", label: "Manual", hint: "Only when you @-mention the rule.", needs: "none" },
-];
 
 /** A single authored library item as returned by the backend. `providers`
  *  is the set of agent ids the item targets (empty for provider-agnostic
@@ -115,7 +98,6 @@ export interface CreateLibraryItem {
   rule_format?: RuleFormat;
   scope?: RuleScope;
   folder?: string;
-  cursor_rule_type?: CursorRuleType;
   globs?: string;
   // ── Hook-only (ignored for other kinds; scope/folder shared above) ──
   hook_mode?: HookMode;
@@ -132,17 +114,17 @@ export interface CreateLibraryItem {
  *  it carries no picker. Kept here (next to the types) so the dialog and any
  *  validation read the same source of truth. */
 export const PROVIDERS_FOR_KIND: Record<LibraryKind, Provider[]> = {
-  skill: ["claude-code", "codex-cli", "kimi-code", "opencode", "github-copilot", "cursor-cli", "hermes-agent", "antigravity-cli", "grok-build"],
+  skill: ["claude-code", "codex-cli", "kimi-code", "opencode", "github-copilot", "hermes-agent", "antigravity-cli", "grok-build"],
   // Grok Build's native hook DEFINITION format (`~/.grok/hooks/`) is documented
   // in-app only, so it's omitted here pending schema confirmation — Grok already
   // reads Claude Code hooks via its zero-config compatibility in the meantime.
-  hook: ["claude-code", "codex-cli", "cursor-cli", "kimi-code", "antigravity-cli", "github-copilot", "opencode", "hermes-agent"],
+  hook: ["claude-code", "codex-cli", "kimi-code", "antigravity-cli", "github-copilot", "opencode", "hermes-agent"],
   // Sub-agents need an on-disk `agents/` surface — Kimi/Hermes have none, and
   // Grok's native subagent dir/format isn't publicly documented yet.
-  subagent: ["claude-code", "codex-cli", "opencode", "github-copilot", "cursor-cli", "antigravity-cli"],
+  subagent: ["claude-code", "codex-cli", "opencode", "github-copilot", "antigravity-cli"],
   // The Rule modal's *General* tab — the plain-markdown providers
-  // (CLAUDE.md / GEMINI.md / AGENTS.md). Cursor + GitHub Copilot have their own
-  // tabs (distinct on-disk formats), so they're not in this multi-select. Grok
+  // (CLAUDE.md / GEMINI.md / AGENTS.md). GitHub Copilot has its own tab
+  // (a distinct on-disk format), so it's not in this multi-select. Grok
   // Build reads the AGENTS.md family (`~/.grok/AGENTS.md`).
   rule: ["claude-code", "codex-cli", "kimi-code", "opencode", "antigravity-cli", "grok-build"],
   prompt: [],

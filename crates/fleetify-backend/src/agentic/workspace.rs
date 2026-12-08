@@ -27,8 +27,9 @@ use anyhow::{anyhow, Result};
 /// fsmonitor, filters), which Fleetify and the user's own git calls then
 /// run. The others hold the hooks, MCP servers, plugins and settings agent
 /// CLIs load from the project: Claude Code (`.claude/`, `.mcp.json`), Codex,
-/// Gemini, Cursor, OpenCode, Grok and Kimi. The folder of the repo's
-/// `core.hooksPath` is protected too ([`Workspace::hooks_folders`]).
+/// Gemini, OpenCode, Grok and Kimi, and the Cursor editor (`.cursor/`). The
+/// folder of the repo's `core.hooksPath` is protected too
+/// ([`Workspace::hooks_folders`]).
 pub const PROTECTED_NAMES: &[&str] = &[
     ".git",
     ".claude",

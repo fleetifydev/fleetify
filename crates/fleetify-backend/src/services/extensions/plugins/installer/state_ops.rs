@@ -65,8 +65,8 @@ pub fn set_enabled(install_id: &str, enabled: bool) -> Result<Option<PathBuf>, I
     }
     if was != enabled {
         if enabled {
-            let m =
-                manifest::parse_plugin(&dir).map_err(|e| InstallError::Manifest(e.to_string()))?;
+            let m = manifest::parse_installed(&dir)
+                .map_err(|e| InstallError::Manifest(e.to_string()))?;
             let (_, written) = materialize_providers(&m.name, &dir, &m.providers);
             let left = super::super::state::get(install_id)
                 .materialized
@@ -97,7 +97,7 @@ pub fn record_legacy_installs() {
         if id.starts_with('.') || !dir.is_dir() {
             continue;
         }
-        let Ok(m) = manifest::parse_plugin(&dir) else {
+        let Ok(m) = manifest::parse_installed(&dir) else {
             continue;
         };
         owned_mcp(&id, &dir);
@@ -117,6 +117,69 @@ pub fn record_legacy_installs() {
         } else {
             let out = remove_materialized(&id, &dir);
             record_materialized(&id, Vec::new(), out.left);
+        }
+    }
+}
+
+/// A plugin's OpenCode sub-agents written before OpenCode 2 have no `mode`,
+/// so OpenCode 2 takes them for primary agents. Mark each one a sub-agent,
+/// as installing does now, and record the new digest; a file changed since
+/// the install wrote it is the user's and is left alone. If the new digests
+/// can't be recorded, the files get their old text back, so the record
+/// still matches them and the next start tries again. Run at startup.
+pub fn mark_opencode_subagents() {
+    let Ok(rd) = std::fs::read_dir(plugins_dir()) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let id = ent.file_name().to_string_lossy().into_owned();
+        let dir = ent.path();
+        if id.starts_with('.') || !dir.is_dir() {
+            continue;
+        }
+        let st = super::super::state::get(&id);
+        let Some(mut written) = st.materialized.filter(|_| st.master_enabled) else {
+            continue;
+        };
+        let Ok(m) = manifest::parse_installed(&dir) else {
+            continue;
+        };
+        if !m.providers.iter().any(|p| p == "opencode") {
+            continue;
+        }
+        let mut rewritten: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+        for path in materializers::opencode_subagent_paths(&m.name, &dir) {
+            let key = path.to_string_lossy();
+            let Some(w) = written.iter_mut().find(|w| w.path == key) else {
+                continue;
+            };
+            let untouched = w
+                .digest
+                .as_ref()
+                .is_some_and(|d| inventory::file_digest(&path).ok().as_ref() == Some(d));
+            if !untouched {
+                continue;
+            }
+            let Ok(before) = std::fs::read(&path) else {
+                continue;
+            };
+            if materializers::ensure_opencode_subagent(&path).unwrap_or(false) {
+                w.digest = inventory::file_digest(&path).ok();
+                rewritten.push((path, before));
+            }
+        }
+        if rewritten.is_empty() {
+            continue;
+        }
+        if let Err(e) = super::super::state::set_materialized(&id, written) {
+            tracing::warn!(target: "plugins.installer", "recording {id}'s files failed: {e}");
+            for (path, before) in rewritten {
+                let _ = crate::services::fs::atomic_file::write(
+                    &path,
+                    &before,
+                    crate::services::fs::atomic_file::Access::Inherit,
+                );
+            }
         }
     }
 }

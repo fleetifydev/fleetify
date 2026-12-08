@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, act, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, act, waitFor, cleanup, fireEvent } from "@testing-library/react";
 
 // The chat view mounts here, around a stand-in for its two heaviest parts:
 // the composer and the session toolbar. What is under test is the view's own
@@ -249,7 +249,15 @@ describe("ChatView — Clear chat on a terminal-linked session", () => {
     id: "m1", session_id: "row-1", role: "user", timestamp: "2026-11-27T10:00:00Z",
     content: JSON.stringify([{ type: "text", text: "run the tests" }]),
   }];
-  const clearButton = () => screen.queryByTitle("Clear chat");
+  /** Opens the session menu under the chat's title, where Clear chat lives
+   *  beside the session's other actions, and returns its Clear chat row. The
+   *  menu must have opened (its Rename row is always there), so a missing
+   *  Clear chat row means the menu left it out. */
+  const clearButton = () => {
+    fireEvent.click(screen.getByTitle("Session menu"));
+    expect(screen.getByRole("menuitem", { name: /^Rename/ })).toBeInTheDocument();
+    return screen.queryByRole("menuitem", { name: /^Clear chat/ });
+  };
 
   it("isn't offered: the backend refuses to clear a mirrored conversation", async () => {
     vi.mocked(api.fetchMessages).mockResolvedValueOnce(STORED);

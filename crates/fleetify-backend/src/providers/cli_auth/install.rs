@@ -26,68 +26,13 @@ pub fn resolve_agy_bin() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Resolve the Cursor CLI binary path. Tries PATH (`cursor-agent`, then the
-/// generic `agent` alias), then the off-PATH locations the installer writes:
-/// `%LOCALAPPDATA%\cursor-agent\cursor-agent.cmd` on Windows (the installer
-/// does NOT add this dir to PATH — verified), `~/.local/bin/{cursor-agent,agent}`
-/// on Unix. Returns an absolute path, or `None` when not installed (the caller
-/// surfaces an install hint). Shared with `routers::providers` scan detection.
-pub fn resolve_cursor_bin() -> Option<String> {
-    if let Ok(p) = which::which("cursor-agent") {
-        return Some(p.to_string_lossy().into_owned());
-    }
-    // `agent` is a generic name other CLIs claim too (Grok's installer links
-    // `~/.local/bin/agent` to the Grok binary), so it only counts when it
-    // resolves into Cursor's own install.
-    if let Ok(p) = which::which("agent") {
-        if is_cursor_install(&p) {
-            return Some(p.to_string_lossy().into_owned());
-        }
-    }
-    #[cfg(windows)]
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let p = std::path::Path::new(&local)
-            .join("cursor-agent")
-            .join("cursor-agent.cmd");
-        if p.exists() {
-            return Some(p.to_string_lossy().into_owned());
-        }
-    }
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .ok()?;
-    for name in ["cursor-agent", "agent"] {
-        let p = std::path::Path::new(&home)
-            .join(".local")
-            .join("bin")
-            .join(name);
-        if p.exists() && (name == "cursor-agent" || is_cursor_install(&p)) {
-            return Some(p.to_string_lossy().into_owned());
-        }
-    }
-    None
-}
-
-/// Does `path` (after following symlinks) live in Cursor's install, e.g.
-/// `~/.local/share/cursor-agent/versions/<v>/cursor-agent` or
-/// `%LOCALAPPDATA%\cursor-agent\agent.cmd`?
-fn is_cursor_install(path: &std::path::Path) -> bool {
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    real.components().any(|c| {
-        c.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case("cursor-agent")
-    })
-}
-
 /// Resolve the standalone GitHub Copilot CLI binary (`copilot`, installed via
 /// `npm install -g @github/copilot`). Tries PATH first — the `which` crate
 /// honours Windows PATHEXT, so it finds the `.cmd`/`.ps1` shims npm writes —
 /// then the common install dirs a GUI-launched process's minimal PATH
 /// frequently misses (npm global bin, Homebrew, `~/.local/bin`, and the winget
 /// shim dir). Returns an absolute path, or `None` when not installed. Shared by
-/// the bridge spawn and `routers::providers` scan detection so they agree
-/// (mirrors `cursor::resolve_cursor_bin`).
+/// the bridge spawn and `routers::providers` scan detection so they agree.
 pub fn resolve_copilot_bin() -> Option<String> {
     // 1. PATH (PATHEXT-aware on Windows via the `which` crate).
     if let Ok(p) = which::which("copilot") {
@@ -235,7 +180,6 @@ pub fn resolve_hermes_bin() -> Option<String> {
 pub fn resolve_bin(id: &str, bin: &str) -> Option<String> {
     match id {
         "antigravity-cli" => resolve_agy_bin(),
-        "cursor-cli" => resolve_cursor_bin(),
         "github-copilot" => resolve_copilot_bin(),
         "hermes-agent" => resolve_hermes_bin(),
         "grok-build" => resolve_grok_bin(),
@@ -315,7 +259,9 @@ pub(super) fn is_runnable(path: &Path) -> bool {
 
 /// Where an agent's own installer puts its binary, for when that dir isn't
 /// on the PATH a desktop app inherits (a GUI login session often lacks
-/// `~/.local/bin`, and Kilo's installer uses `~/.kilo/bin`).
+/// `~/.local/bin`, and Kilo's installer uses `~/.kilo/bin`). OpenCode's
+/// install script puts it in `~/.opencode/bin` and adds that only to the
+/// shell's rc files, which a desktop app never reads.
 pub(super) fn installer_paths(id: &str, home: &Path) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -323,6 +269,7 @@ pub(super) fn installer_paths(id: &str, home: &Path) -> Vec<PathBuf> {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("AppData").join("Local"));
         match id {
+            "opencode" => vec![home.join(".opencode").join("bin").join("opencode.exe")],
             "oh-my-pi" => vec![local.join("omp").join("omp.exe")],
             "qwen-code" => vec![local.join("qwen-code").join("bin").join("qwen.cmd")],
             "goose" => vec![home.join(".local").join("bin").join("goose.exe")],
@@ -335,6 +282,7 @@ pub(super) fn installer_paths(id: &str, home: &Path) -> Vec<PathBuf> {
     {
         let local_bin = home.join(".local").join("bin");
         match id {
+            "opencode" => vec![home.join(".opencode/bin/opencode")],
             "kilo-cli" => vec![home.join(".kilo/bin/kilo"), local_bin.join("kilo")],
             "kiro-cli" => vec![local_bin.join("kiro-cli")],
             "oh-my-pi" => vec![local_bin.join("omp")],
@@ -466,31 +414,4 @@ pub(super) fn module_probe_command(py: &str, module: &str, cwd: &Path) -> tokio:
         // Without it a timed-out import kept running in the background.
         .kill_on_drop(true);
     cmd
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    /// Grok's installer links `~/.local/bin/agent` to the Grok binary; that
-    /// must not read as Cursor being installed.
-    #[test]
-    fn agent_alias_counts_only_inside_cursors_install() {
-        let t = tempfile::tempdir().unwrap();
-        let grok = t.path().join(".grok/downloads/grok-linux-x86_64");
-        std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
-        std::fs::write(&grok, "").unwrap();
-        let grok_alias = t.path().join("grok-agent");
-        std::os::unix::fs::symlink(&grok, &grok_alias).unwrap();
-        assert!(!is_cursor_install(&grok_alias));
-
-        let cursor = t
-            .path()
-            .join(".local/share/cursor-agent/versions/2026.05.28/cursor-agent");
-        std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
-        std::fs::write(&cursor, "").unwrap();
-        let cursor_alias = t.path().join("cursor-alias");
-        std::os::unix::fs::symlink(&cursor, &cursor_alias).unwrap();
-        assert!(is_cursor_install(&cursor_alias));
-    }
 }

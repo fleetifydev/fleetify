@@ -43,7 +43,11 @@ fn assets(project: &std::path::Path) -> PathBuf {
 fn save_asset_writes_into_the_project_and_replaces_an_earlier_copy() {
     let project = Scratch::new();
     let path = write_asset(project.path(), "app.js", b"one").unwrap();
-    assert_eq!(path, assets(project.path()).join("app.js"));
+    // The project as resolved, which may not be the temp folder as named
+    // (a short name such as `RUNNER~1` on Windows), and with no `\\?\`.
+    let resolved =
+        fleetify_core::strip_verbatim_prefix(&std::fs::canonicalize(project.path()).unwrap());
+    assert_eq!(path, assets(&resolved).join("app.js"));
     write_asset(project.path(), "app.js", b"two").unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"two");
     // Nothing but the asset is left behind in the folder.
@@ -81,6 +85,64 @@ fn save_asset_refuses_names_that_are_not_a_plain_file_name() {
         );
     }
     assert!(!project.path().join(".fleetify").exists());
+}
+
+/// Windows drops a trailing dot or space (`logo.png.` opens `logo.png`) and
+/// reserves `COM¹`–`COM³` and `LPT¹`–`LPT³` like `COM1`, with or without an
+/// extension: each is refused before anything is made.
+#[test]
+fn save_asset_refuses_trailing_dots_and_spaces_and_superscript_device_names() {
+    let project = Scratch::new();
+    for name in [
+        "logo.png.",
+        "logo.png ",
+        "logo.png\u{a0}",
+        "logo.png\u{3000}",
+        "CON.",
+        "NUL ",
+        "aux. ",
+        "COM\u{b9}",
+        "COM\u{b2}",
+        "COM\u{b3}",
+        "LPT\u{b9}",
+        "LPT\u{b2}",
+        "LPT\u{b3}",
+        "com\u{b9}.txt",
+        "Lpt\u{b2}.js",
+    ] {
+        assert!(
+            write_asset(project.path(), name, b"x").is_err(),
+            "{name:?} must be refused"
+        );
+    }
+    assert!(!project.path().join(".fleetify").exists());
+}
+
+/// The tool trims only leading blanks from the name it is given, so a
+/// trailing space is refused rather than trimmed into another asset's name.
+#[tokio::test]
+async fn the_save_tool_refuses_a_name_with_a_trailing_space() {
+    for name in ["logo.png ", "logo.png\u{a0}", "NUL "] {
+        let err = save_asset(json!({ "filename": name, "content": "x" }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("dot or space"), "{name:?}: {err}");
+    }
+}
+
+/// A superscript digit after `COM` or `LPT` other than `¹`, `²` or `³` is not
+/// a device name, and neither is a longer name that starts like one.
+#[test]
+fn save_asset_takes_names_that_only_look_like_devices() {
+    let project = Scratch::new();
+    for name in [
+        "COM\u{2074}.txt",
+        "LPT\u{b9}0",
+        "COM\u{b9}x.js",
+        "console.log",
+    ] {
+        write_asset(project.path(), name, b"x").unwrap_or_else(|e| panic!("{name:?}: {e}"));
+    }
 }
 
 #[test]

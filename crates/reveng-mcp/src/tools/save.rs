@@ -12,8 +12,13 @@ pub(crate) async fn save_asset(args: Value) -> Result<Value, String> {
         .get("filename")
         .and_then(|v| v.as_str())
         .unwrap_or("")
-        .trim()
+        // Only leading blanks go: a trailing space must reach the name check,
+        // or `logo.png ` would be saved over `logo.png`.
+        .trim_start()
         .to_string();
+    if let Some(why) = bad_asset_name(&filename) {
+        return Err(why.into());
+    }
     let content = args
         .get("content")
         .and_then(|v| v.as_str())
@@ -43,10 +48,17 @@ pub(crate) async fn save_asset(args: Value) -> Result<Value, String> {
 /// Why [`write_asset`] refuses a file name, or `None` for a plain file
 /// name: no separators, no `..`, no `:` (on Windows `C:x` names a file
 /// relative to another drive, and `x:y` a stream of `x`), no control
-/// characters, and not a Windows device name (`CON`, `NUL`, `COM1`, …).
+/// characters, no trailing dot or whitespace (Windows drops them, so `a.js.`
+/// would replace `a.js`), and not a Windows device name (`CON`, `NUL`,
+/// `COM1`, …).
 fn bad_asset_name(name: &str) -> Option<&'static str> {
     if name.is_empty() || name == "." || name.contains("..") {
         return Some("filename must be a leaf name (no separators or '..')");
+    }
+    // Any trailing whitespace, not only ASCII space: the tool used to trim
+    // it, so a repeated request must not now make a second asset.
+    if name.ends_with(|c: char| c == '.' || c.is_whitespace()) {
+        return Some("filename must not end with a dot or space");
     }
     if name.contains(['/', '\\', ':']) {
         return Some("filename must be a leaf name (no separators or ':')");
@@ -56,9 +68,17 @@ fn bad_asset_name(name: &str) -> Option<&'static str> {
     }
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                // Windows reserves the superscript forms too (`COM¹`).
+                let mut chars = n.chars();
+                chars
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+                    && chars.next().is_none()
+            });
     if device {
         return Some("filename must not be a device name");
     }
@@ -137,7 +157,24 @@ pub(crate) fn write_asset(
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("write {filename}: {e}"));
     }
-    Ok(path)
+    Ok(shown_path(path))
+}
+
+/// `path` as it goes back to the agent: without the `\\?\` prefix Windows'
+/// canonicalize adds, which tools the agent hands the path to may not take.
+/// The file itself is written through the canonical path. The prefix stays
+/// when a part of the path ends in a dot or a space: without it, Windows
+/// drops that character and the path would name another file.
+fn shown_path(path: PathBuf) -> PathBuf {
+    let changes_meaning = path.components().any(|c| match c {
+        std::path::Component::Normal(part) => part.to_string_lossy().ends_with(['.', ' ']),
+        _ => false,
+    });
+    if changes_meaning {
+        path
+    } else {
+        fleetify_core::strip_verbatim_prefix(&path)
+    }
 }
 
 // (base64 is a direct dep — pinned in Cargo.toml. No marker needed.)

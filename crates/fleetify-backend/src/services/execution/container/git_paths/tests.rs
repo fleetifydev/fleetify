@@ -633,3 +633,26 @@ fn a_workdir_behind_a_symlink_still_resolves() {
     };
     assert_eq!(paths(dir.path(), &facts), [".git", ".husky/_"]);
 }
+
+/// The workspace named by a short (8.3) name, resolved with the `\\?\`
+/// prefix, and a path git reports as resolved but without the prefix: the
+/// path is still found relative to the workspace.
+#[cfg(windows)]
+#[test]
+fn a_git_path_matches_a_short_named_workdir_through_its_resolved_root() {
+    let workdir = Path::new(r"C:\PROGRA~1\proj");
+    let root = Path::new(r"\\?\C:\Program Files\proj");
+    let rel = |p: &str| lexical_rel(workdir, root, Path::new(p));
+    assert_eq!(
+        rel(r"C:\Program Files\proj\.husky\_").as_deref(),
+        Some(".husky/_")
+    );
+    assert_eq!(
+        rel(r"C:\Program Files\proj\.git\..\cfg\extra").as_deref(),
+        Some("cfg/extra")
+    );
+    assert_eq!(rel(r"C:\Program Files\proj").as_deref(), Some(""));
+    assert_eq!(rel(r"C:\Program Files\other\x"), None);
+    // The short name itself still matches as the workspace is named.
+    assert_eq!(rel(r"C:\PROGRA~1\proj\.git").as_deref(), Some(".git"));
+}

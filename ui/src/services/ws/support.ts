@@ -158,10 +158,16 @@ export const SEND_EXPIRED = "Not sent: the connection was down for too long. Sen
 export const SEND_REFUSED = "Not sent: Fleetify wasn't ready. Send it again.";
 export const SEND_CANCELLED = "Not sent: the session was stopped first.";
 export const SEND_EMPTY = "Not sent: the agent can't take images yet. Send it as text.";
+/** A send whose socket never opened. */
+export const SEND_NOT_CONNECTED = "Not sent: Fleetify couldn't connect. Send it again.";
+/** Another backend's session that doesn't take messages from here (now). */
+export const SEND_UNSUPPORTED = "Not sent: the session doesn't take messages right now.";
 
 /** What the chat says about a Stop that never reached the session. */
 export const STOP_EXPIRED = "Not stopped: the connection was down for too long. Stop it again.";
 export const STOP_REFUSED = "Not stopped: Fleetify wasn't ready. Stop it again.";
+/** Another backend's session that can't be stopped from here (now). */
+export const STOP_UNSUPPORTED = "Not stopped: the session can't be stopped from here right now.";
 
 /** How long Enhance waits for its rewrite. */
 export const ENHANCE_TIMEOUT_MS = 30_000;
@@ -169,8 +175,6 @@ export const ENHANCE_TIMEOUT_MS = 30_000;
 /** The commands that answer a prompt. */
 export const ANSWER_TYPES = new Set([
   "permission_response",
-  "cursor_question_response",
-  "cursor_plan_response",
   "ask_user_question_response",
 ]);
 

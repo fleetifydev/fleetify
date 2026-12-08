@@ -137,9 +137,9 @@ async fn delete_link() {
 // ── Device id (stable per machine) ────────────────────────────────
 static DEVICE_ID: OnceLock<String> = OnceLock::new();
 fn random_hex16() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut buf = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     buf.iter().map(|b| format!("{b:02x}")).collect::<String>()
 }
 fn get_device_id(app: &AppHandle) -> String {

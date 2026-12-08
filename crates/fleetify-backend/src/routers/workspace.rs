@@ -34,6 +34,9 @@ pub fn router() -> Router<AppState> {
         .route("/fs/git", get(git_status_route))
         .route("/fs/git/diff", get(git_diff_route))
         .route("/fs/search", get(search_route))
+        .route("/fs/grep", get(grep_route))
+        .route("/fs/task-output", get(task_output))
+        .route("/net/ports", get(open_ports))
 }
 
 // ── Which machine a request is for ───────────────────────────────
@@ -183,6 +186,28 @@ async fn search_route(
             let limit = q.limit.unwrap_or(50).clamp(1, 200);
             let query = q.q.as_deref().unwrap_or("").trim().to_lowercase();
             let hits = files.search(&q.root, &query, limit).await;
+            Json(Value::Array(hits)).into_response()
+        }
+    }
+}
+
+async fn grep_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<SearchQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => grep_files(q).await.into_response(),
+        Ok(Place::Server(files)) => {
+            // As `grep_files` reads them.
+            let limit = q.limit.unwrap_or(200).clamp(1, 500);
+            let query = q.q.as_deref().unwrap_or("").trim();
+            if query.is_empty() {
+                return Json(json!([])).into_response();
+            }
+            let hits = files.grep(&q.root, query, limit).await;
             Json(Value::Array(hits)).into_response()
         }
     }
@@ -905,6 +930,52 @@ pub(crate) fn search_should_skip_top_level(name: &str) -> bool {
     should_skip(name) || SEARCH_SKIP_DIRS.contains(&name)
 }
 
+/// Text search for the Files pane's "? query" filter: `git grep`, so it
+/// honours .gitignore and skips binaries. Outside a repository, or with
+/// no query, it answers an empty list.
+async fn grep_files(Query(q): Query<SearchQ>) -> Json<Value> {
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+    let query = q.q.as_deref().unwrap_or("").trim().to_string();
+    if query.is_empty() || !std::path::Path::new(&q.root).is_dir() {
+        return Json(json!([]));
+    }
+    let (out, rc) = run_git(
+        &[
+            "grep",
+            "-n",
+            "-I",
+            "-i",
+            "-F",
+            "--no-color",
+            "-e",
+            &query,
+            "--",
+            ".",
+        ],
+        &q.root,
+    )
+    .await;
+    if rc != 0 {
+        return Json(json!([]));
+    }
+    Json(Value::Array(parse_grep(&out, limit)))
+}
+
+/// Parse `git grep -n` lines (`path:line:text`) into `{ path, line, text }`,
+/// keeping at most `limit` and cutting long lines.
+pub(crate) fn parse_grep(out: &str, limit: usize) -> Vec<Value> {
+    out.lines()
+        .filter_map(|l| {
+            let (path, rest) = l.split_once(':')?;
+            let (line, text) = rest.split_once(':')?;
+            let line: u64 = line.parse().ok()?;
+            let text: String = text.trim().chars().take(240).collect();
+            Some(json!({ "path": path, "line": line, "text": text }))
+        })
+        .take(limit)
+        .collect()
+}
+
 async fn search_files(Query(q): Query<SearchQ>) -> Json<Value> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let root = std::path::PathBuf::from(&q.root);
@@ -1185,4 +1256,101 @@ mod tests {
         let names: Vec<&str> = v.iter().map(|e| e["name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["foo.rs"]);
     }
+}
+
+#[derive(Deserialize)]
+struct TaskOutputQ {
+    path: String,
+}
+
+/// The most of a task's output the Tasks pane reads at once: its tail.
+const TASK_OUTPUT_TAIL: u64 = 64 * 1024;
+
+/// Whether `path` is an agent's task output: a `*.output` file in a `tasks`
+/// folder under the system's temporary folder (where Claude Code writes what
+/// a command it left running prints). Nothing else is read.
+fn is_task_output(path: &Path) -> bool {
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    let in_tmp = [std::env::temp_dir(), PathBuf::from("/tmp")]
+        .iter()
+        .filter_map(|d| d.canonicalize().ok())
+        .any(|d| real.starts_with(d));
+    in_tmp
+        && real.extension().is_some_and(|e| e == "output")
+        && real
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == "tasks")
+        && real.is_file()
+}
+
+/// `GET /api/fs/task-output?path=` → `{ text, size, modified }`: the last
+/// 64 KB of a background task's output file, `null` when it is gone or is not
+/// one (see `is_task_output`).
+async fn task_output(Query(q): Query<TaskOutputQ>) -> Json<Value> {
+    let path = PathBuf::from(&q.path);
+    if !is_task_output(&path) {
+        return Json(Value::Null);
+    }
+    let read = tokio::task::spawn_blocking(move || -> std::io::Result<Value> {
+        use std::io::{Seek, SeekFrom};
+        let mut f = std::fs::File::open(&path)?;
+        let meta = f.metadata()?;
+        let size = meta.len();
+        let from = size.saturating_sub(TASK_OUTPUT_TAIL);
+        f.seek(SeekFrom::Start(from))?;
+        let mut buf = Vec::with_capacity((size - from) as usize);
+        f.take(TASK_OUTPUT_TAIL).read_to_end(&mut buf)?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        Ok(json!({
+            "text": String::from_utf8_lossy(&buf),
+            "size": size,
+            "truncated": from > 0,
+            "modified": modified,
+        }))
+    })
+    .await;
+    Json(match read {
+        Ok(Ok(v)) => v,
+        _ => Value::Null,
+    })
+}
+
+#[derive(Deserialize)]
+struct PortsQ {
+    ports: String,
+}
+
+/// `GET /api/net/ports?ports=3000,5173` → the ports (at most 32) something
+/// listens on at 127.0.0.1: whether a dev server is still up. Loopback only.
+async fn open_ports(Query(q): Query<PortsQ>) -> Json<Value> {
+    let ports: Vec<u16> = q
+        .ports
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .filter(|p| *p > 0)
+        .take(32)
+        .collect();
+    let checks = ports.into_iter().map(|port| async move {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let up = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        up.then_some(port)
+    });
+    let open: Vec<u16> = futures_util::future::join_all(checks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    Json(json!(open))
 }

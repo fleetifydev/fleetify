@@ -174,9 +174,9 @@ pub fn generate_feature_branch_name(title: &str) -> String {
     } else {
         capped
     };
-    use rand::RngCore;
+    use rand::Rng;
     let mut buf = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     let id: String = buf.iter().map(|b| format!("{b:02x}")).collect();
     format!("fleet/{slug}-{id}")
 }
@@ -824,6 +824,9 @@ pub fn map_pr_status(pull: &Value, checks: &Value) -> Value {
         "headRefName": pull.get("head").and_then(|h| h.get("ref")).cloned().unwrap_or(Value::Null),
         "checks": checks_obj,
         "commentsCount": pull.get("comments").cloned().unwrap_or(json!(0)),
+        "title": pull.get("title").cloned().unwrap_or(Value::Null),
+        "additions": pull.get("additions").cloned().unwrap_or(Value::Null),
+        "deletions": pull.get("deletions").cloned().unwrap_or(Value::Null),
     })
 }
 

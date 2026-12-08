@@ -366,54 +366,6 @@ async fn inbound_request_invokes_handler_and_writes_result() {
     client.shutdown().await;
 }
 
-/// A generic inbound request (an agent extension method like
-/// `cursor/create_plan`) registered via `on_request` is dispatched to
-/// that handler and its result is written back as the JSON-RPC response.
-#[tokio::test]
-async fn generic_inbound_request_invokes_registered_handler() {
-    let (client_to_agent_r, client_to_agent_w) = duplex(4096);
-    let (mut agent_to_client_w, agent_to_client_r) = duplex(4096);
-    let client = Arc::new(AcpClient::new());
-    client
-        .attach(agent_to_client_r, client_to_agent_w)
-        .await
-        .unwrap();
-
-    client
-        .on_request(
-            "cursor/create_plan",
-            Arc::new(|_params: Value| {
-                Box::pin(async move { Ok(json!({ "outcome": { "outcome": "accepted" } })) })
-            }),
-        )
-        .await;
-
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 7,
-        "method": "cursor/create_plan",
-        "params": { "plan": "1. do the thing" }
-    });
-    let mut req_bytes = serde_json::to_vec(&request).unwrap();
-    req_bytes.push(b'\n');
-    agent_to_client_w.write_all(&req_bytes).await.unwrap();
-    agent_to_client_w.flush().await.unwrap();
-
-    let mut reader = BufReader::new(client_to_agent_r);
-    let mut line = String::new();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        reader.read_line(&mut line),
-    )
-    .await
-    .expect("timed out waiting for response")
-    .unwrap();
-    let resp: Value = serde_json::from_str(line.trim()).unwrap();
-    assert_eq!(resp["id"], 7);
-    assert_eq!(resp["result"]["outcome"]["outcome"], "accepted");
-    client.shutdown().await;
-}
-
 /// Model discovery spawns the agent just for this probe. When the agent
 /// refuses the session (signed out), the probe must still hang up, or
 /// every discovery of a signed-out agent leaves one running.

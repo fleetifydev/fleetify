@@ -9,7 +9,8 @@
  * we'd need to share it across two surfaces with different chrome.
  */
 import { useEffect, useRef, useState } from "react";
-import { Github, Terminal, Loader2, ExternalLink, Copy, Plus } from "lucide-react";
+import { Terminal, Loader2, ExternalLink, Copy, Plus } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 import { useGitHubIdentity, type GhAuthEvent } from "@/hooks/use-github-identity";
 import type { GitHubInstallation } from "@/lib/github-link-api";
 import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";

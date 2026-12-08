@@ -2,22 +2,19 @@
  * The File pane: the open file in CodeMirror, with save, copy and a
  * markdown preview toggle.
  */
-import { useState, useEffect, useRef, useCallback, useContext } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
-import { Code2, X, Search, Pencil, FileText, Copy, FolderOpen, AlertCircle, Eye } from "lucide-react";
+import { Code2, Search, Pencil, FileText, Copy, FolderOpen, AlertCircle, Eye, Save } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
-import { PaneCloseContext } from "@/components/workspace/pane-close-context";
-import { MONO, SANS } from "@/components/workspace/typography";
-import { useServerConnState, useSessionServer, type RunServer } from "@/components/workspace/use-run-server";
-import { paneGateCopy, retryNote } from "@/components/remote/status";
-import { connectServer, type ConnState } from "@/lib/remote-api";
-import { useRemoteStore } from "@/stores/remote-store";
+import { useActiveCwd } from "@/components/workspace/use-active-cwd";
+import { useServerConnState, useSessionServer } from "@/components/workspace/use-run-server";
 import { useThemeStore } from "@/stores/theme-store";
 import { apiFile, apiSave } from "./fs-api";
 import { buildEditorExtensions } from "./editor-setup";
-import { TermActionBtn } from "./terminal-view";
+import { PaneHeader, PaneBtn, PaneEmpty } from "./pane-kit";
 import { MarkdownPreview } from "./markdown-preview";
+import { ServerFileBanner } from "./files-editor";
 
 /* ══════════════════════════════════════════════════════════
    FileView — singleton CodeMirror editor pane.
@@ -34,15 +31,16 @@ import { MarkdownPreview } from "./markdown-preview";
      - Drag-handle on the "File" label so the pane participates in
        the workspace grid's reorder/resize like any other pane.
 
-   The visual ramp matches Diff / Files: same header height, same
-   action-button styling, same picker-on-toggle behaviour. CodeMirror
+   The header (pane-kit's PaneHeader) carries the file's name, its
+   folder as a dim note, an unsaved dot and the file's actions, as
+   Changes / Files do. Styles: globals.css, "pane:changes-files". CodeMirror
    itself is themed via the user's active Fleet theme + oneDark
    highlights, so the pane never looks alien dropped next to the
    terminal or diff card.
    ══════════════════════════════════════════════════════════ */
 export function FileView() {
-  const requestClose = useContext(PaneCloseContext);
   const openPath = useAppStore(s => s.openFilePath);
+  const activeCwd = useActiveCwd();
   // The file is read and saved on the machine of the session that opened
   // it: through that session on its server, else here. Once that session
   // is gone or runs somewhere else, the pane shows no file rather than
@@ -213,131 +211,86 @@ export function FileView() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode]);
 
-  const displayPath = path
-    ? (path.length > 60 ? "…" + path.slice(path.length - 60) : path)
-    : null;
+  // The header: the file's name, then its folder (relative to the
+  // session's folder when it is inside it) as the dim note.
+  const fileName = path ? (path.split(/[\\/]/).pop() || path) : "File";
+  let folder = "";
+  if (path) {
+    // A server file's folder is shown from its session's folder there.
+    const root = (fileServer ? fileServer.workdir : activeCwd)?.replace(/[\\/]+$/, "");
+    const rel = root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+    const cut = Math.max(rel.lastIndexOf("/"), rel.lastIndexOf("\\"));
+    folder = cut > 0 ? rel.slice(0, cut) : "";
+  }
 
   const showPreview = isMarkdown && viewMode === "preview";
   const showEditor  = !isMarkdown || viewMode === "code";
 
   return (
-    <div style={{
-      display: "flex", flexDirection: "column",
-      height: "100%", minHeight: 0,
-      background: "var(--sidebar)",
-    }}>
-      {/* Header */}
-      <div style={{
-        height: 38, flexShrink: 0,
-        display: "flex", alignItems: "center",
-        padding: "0 6px 0 12px", gap: 6,
-        borderBottom: "1px solid rgba(255,255,255,0.05)",
-      }}>
-        <span data-pane-handle="true" style={{ flex: 1, fontSize: 12.5, fontWeight: 600, color: "#e6e6e6", letterSpacing: 0.1, cursor: "grab" }}>File</span>
-        {!saved && path && (
-          <div title="Unsaved changes" style={{
-            width: 6, height: 6, borderRadius: "50%",
-            background: "#fbbf24", flexShrink: 0,
-          }} />
+    <div className="pk-cf-pane">
+      <PaneHeader
+        view="file"
+        title={
+          <span className="pk-cf-ftitle" title={path ?? undefined}>
+            <span className="pk-cf-ftitle__name">{fileName}</span>
+            {!saved && path && <span className="pk-cf-dot" title="Unsaved changes" aria-label="Unsaved changes" />}
+          </span>
+        }
+        note={folder && <span className="pk-cf-path" title={path ?? undefined}><bdi>{folder}</bdi></span>}
+      >
+        {path && !saved && (
+          <PaneBtn title={`Save (${formatShortcut(["Mod", "S"])})`} onClick={save}>
+            <Save size={13} />
+          </PaneBtn>
         )}
-        <TermActionBtn title="Close file pane" onClick={() => requestClose?.("file")}>
-          <X size={13} />
-        </TermActionBtn>
-      </div>
+        {path && isMarkdown && (
+          <PaneBtn
+            title={viewMode === "preview" ? `Edit source (${formatShortcut(["Mod", "E"])})` : `Preview (${formatShortcut(["Mod", "E"])})`}
+            onClick={() => setViewMode(v => v === "preview" ? "code" : "preview")}
+          >
+            {viewMode === "preview" ? <Code2 size={14} /> : <Eye size={14} />}
+          </PaneBtn>
+        )}
+        {path && !showPreview && (
+          <PaneBtn title={`Search in file (${formatShortcut(["Mod", "F"])})`} onClick={openSearch}>
+            <Search size={13} />
+          </PaneBtn>
+        )}
+        {path && !showPreview && (
+          <PaneBtn title={isEditing ? "Lock file (stop editing)" : "Edit file"} onClick={toggleEdit} active={isEditing}>
+            <Pencil size={13} />
+          </PaneBtn>
+        )}
+        {path && !fileSession && (
+          <PaneBtn title="Reveal in Finder" onClick={revealInFolder}>
+            <FolderOpen size={13} />
+          </PaneBtn>
+        )}
+        {path && (
+          <PaneBtn title="Copy path" onClick={copyPath}>
+            <Copy size={13} />
+          </PaneBtn>
+        )}
+      </PaneHeader>
 
-      {/* Sub-header — flat strip, no box */}
-      {path && (
-        <div style={{
-          flexShrink: 0,
-          display: "flex", alignItems: "center", gap: 2,
-          padding: "3px 6px 3px 12px",
-          background: "#252525",
-          borderBottom: "1px solid rgba(255,255,255,0.06)",
-        }}>
-          <span
-            onClick={copyPath}
-            title={path}
-            style={{
-              flex: 1, minWidth: 0, fontSize: 10.5, fontFamily: MONO,
-              color: "#888",
-              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-              cursor: "pointer", direction: "rtl", textAlign: "left",
-            }}
-          >{displayPath}</span>
-          {isMarkdown && (
-            <FileActionChip
-              title={viewMode === "preview" ? `Edit source (${formatShortcut(["Mod", "E"])})` : `Preview (${formatShortcut(["Mod", "E"])})`}
-              onClick={() => setViewMode(v => v === "preview" ? "code" : "preview")}
-            >
-              {viewMode === "preview" ? <Code2 size={11} /> : <Eye size={11} />}
-            </FileActionChip>
-          )}
-          {!showPreview && (
-            <FileActionChip title={`Search in file (${formatShortcut(["Mod", "F"])})`} onClick={openSearch}>
-              <Search size={11} />
-            </FileActionChip>
-          )}
-          {!showPreview && (
-            <FileActionChip
-              title={isEditing ? "Lock file (stop editing)" : "Edit file"}
-              onClick={toggleEdit}
-              accent={isEditing}
-            >
-              <Pencil size={11} />
-            </FileActionChip>
-          )}
-          {!fileSession && (
-            <FileActionChip title="Reveal in Finder" onClick={revealInFolder}>
-              <FolderOpen size={11} />
-            </FileActionChip>
-          )}
-          <FileActionChip title="Copy path" onClick={copyPath}>
-            <Copy size={11} />
-          </FileActionChip>
-        </div>
-      )}
-
-      {path && fileServer && !connected && <ConnectionBanner server={fileServer} state={connState} />}
+      {path && fileServer && !connected && <ServerFileBanner server={fileServer} state={connState} />}
 
       {/* Body */}
       {!path ? (
-        <div style={{
-          flex: 1, display: "flex", flexDirection: "column",
-          alignItems: "center", justifyContent: "center",
-          gap: 8, padding: "60px 20px", color: "#9a9a9a", textAlign: "center",
-        }}>
-          <FileText size={20} color="#5a5a5a" />
-          <span style={{ fontSize: 12.5, fontWeight: 600, color: "#c8c8c8", fontFamily: SANS }}>
-            No file open
-          </span>
-          <span style={{ fontSize: 11.5, color: "#7a7a7a", fontFamily: SANS, maxWidth: 280, lineHeight: 1.5 }}>
-            Click a file in the Files pane to view it here.
-          </span>
-        </div>
+        <PaneEmpty
+          icon={<FileText size={18} />}
+          title="No file open"
+          text="Click a file in the Files pane to view it here."
+        />
       ) : err ? (
-        <div style={{
-          flex: 1, display: "flex", flexDirection: "column",
-          alignItems: "center", justifyContent: "center",
-          gap: 8, padding: "60px 20px", color: "#fca5a5", textAlign: "center",
-        }}>
-          <AlertCircle size={20} color="#ff8888" />
-          <span style={{ fontSize: 12.5, fontWeight: 600, color: "#fca5a5", fontFamily: SANS }}>
-            Couldn't open file
-          </span>
-          <span style={{ fontSize: 11.5, color: "#9a9a9a", fontFamily: SANS, maxWidth: 320, lineHeight: 1.5 }}>
-            {err}
-          </span>
-        </div>
+        <PaneEmpty
+          icon={<AlertCircle size={18} />}
+          title="Couldn't open file"
+          text={err}
+        />
       ) : (
-        <div style={{ flex: 1, minHeight: 0, position: "relative", display: "flex", flexDirection: "column" }}>
-          {loading && (
-            <div style={{
-              position: "absolute", inset: 0,
-              display: "flex", alignItems: "center", justifyContent: "center",
-              color: "#7a7a7a", fontSize: 12, fontFamily: SANS, pointerEvents: "none",
-              zIndex: 2,
-            }}>Loading…</div>
-          )}
+        <div className="pk-cf-editor">
+          {loading && <div className="pk-cf-loading pk-cf-loading--over">Loading…</div>}
           {showPreview && !loading && mdSource !== null && (
             <MarkdownPreview source={mdSource} />
           )}
@@ -347,86 +300,6 @@ export function FileView() {
             height: "100%",
           }} />
         </div>
-      )}
-    </div>
-  );
-}
-
-/* Compact 22x22 chip used in the FileView sub-header. Smaller +
-   tighter than TermActionBtn (which is sized for the 44px primary
-   header) so the path row reads as a quieter strip. */
-function FileActionChip({
-  title, onClick, disabled, accent, children,
-}: {
-  title: string;
-  onClick?: () => void;
-  disabled?: boolean;
-  accent?: boolean;
-  children: React.ReactNode;
-}) {
-  const accentColor = "#FFC799";
-  return (
-    <button
-      onClick={disabled ? undefined : onClick}
-      title={title}
-      onMouseDown={e => e.preventDefault()}
-      style={{
-        width: 22, height: 22, borderRadius: 5,
-        display: "inline-flex", alignItems: "center", justifyContent: "center",
-        background: accent ? "rgba(255,199,153,0.12)" : "none",
-        border: "none", outline: "none",
-        color: accent ? accentColor : "#9a9a9a",
-        cursor: disabled ? "default" : "pointer",
-        opacity: disabled ? 0.4 : 1,
-        flexShrink: 0,
-        transition: "background 0.1s, color 0.1s",
-      }}
-      onMouseEnter={e => { if (!disabled) { e.currentTarget.style.background = accent ? "rgba(255,199,153,0.20)" : "rgba(255,255,255,0.08)"; e.currentTarget.style.color = accent ? accentColor : "#e0e0e0"; } }}
-      onMouseLeave={e => { e.currentTarget.style.background = accent ? "rgba(255,199,153,0.12)" : "none"; e.currentTarget.style.color = accent ? accentColor : "#9a9a9a"; }}
-    >
-      {children}
-    </button>
-  );
-}
-
-/* Above a server file while its connection is down: what's wrong, that the
-   edits are kept, and the button that brings the connection back. */
-function ConnectionBanner({ server, state }: { server: RunServer; state: ConnState }) {
-  const focusPrompt = useRemoteStore(s => s.focusPrompt);
-  const copy = paneGateCopy(state, server.name);
-  if (!copy) return null;
-  const note = retryNote(state);
-  const act = () => {
-    if (state.kind === "needs_you") focusPrompt(state.prompt_id);
-    else connectServer(server.connectionId).catch(() => {});
-  };
-  return (
-    <div role="status" style={{
-      flexShrink: 0,
-      display: "flex", alignItems: "center", gap: 10,
-      padding: "6px 12px",
-      borderBottom: "1px solid var(--c-brd)",
-      background: "var(--c-srf2)",
-      fontSize: 11.5, fontFamily: SANS, color: "var(--c-dim)",
-    }}>
-      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-        <span style={{ color: "var(--c-med)" }}>{copy.line}</span>
-        {note && <span>{note}</span>}
-        <span>Your edits are kept. Saving works again once it's connected.</span>
-      </div>
-      {copy.action && (
-        <button type="button" onClick={act} style={{
-          flexShrink: 0,
-          background: "transparent",
-          color: "var(--c-med)",
-          border: "1px solid var(--c-brd2, var(--c-brd))",
-          borderRadius: 6,
-          padding: "3px 9px",
-          cursor: "pointer",
-          fontSize: 11.5,
-          fontWeight: 500,
-          fontFamily: "inherit",
-        }}>{copy.action}</button>
       )}
     </div>
   );

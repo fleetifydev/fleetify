@@ -1,7 +1,7 @@
 //! Which agents may run on a server, and how each signs in there (spec
-//! §9.3). Claude Code, Codex, the ACP agents (OpenCode, Cursor, Grok Build,
-//! GitHub Copilot, Kimi Code, Hermes and the generic ACP ones), Pi, and API
-//! agents with tools run on a server; Antigravity is refused by name.
+//! §9.3). Claude Code, Codex, the ACP agents (OpenCode, Grok Build, GitHub
+//! Copilot, Kimi Code, Hermes and the generic ACP ones), Pi, and API agents
+//! with tools run on a server; Antigravity is refused by name.
 //!
 //! The binary is the one the server's probe found. The API-key env comes
 //! from the agent's container profile (`container::spec_for`), where it has
@@ -142,7 +142,6 @@ const PROFILES: &[RemoteProfile] = &[
     // visible sign-in terminal (`cli_auth::login_spec`, the catalog's
     // login hints); an interactive one (Hermes' `model`) works there too.
     stdio_agent("opencode", "OpenCode", &["auth", "login"]),
-    stdio_agent("cursor-cli", "Cursor CLI", &["login"]),
     stdio_agent("grok-build", "Grok Build", &["login", "--device-auth"]),
     stdio_agent("github-copilot", "GitHub Copilot CLI", &["login"]),
     stdio_agent("kimi-code", "Kimi Code", &["login"]),

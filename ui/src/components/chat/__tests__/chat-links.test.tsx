@@ -75,7 +75,9 @@ describe("chat links", () => {
   it("still open a project file in the app", () => {
     render(<MarkdownBody text={MARKDOWN} />);
     expect(followedInPlace("main")).toBe(false);
-    expect(openFile).toHaveBeenCalledWith("/repo/src/main.rs");
+    // The session whose chat named the file comes along, so a session of
+    // another backend (whose paths aren't this machine's) opens none.
+    expect(openFile).toHaveBeenCalledWith("/repo/src/main.rs", "s1");
     expect(openExternal).not.toHaveBeenCalled();
   });
 });

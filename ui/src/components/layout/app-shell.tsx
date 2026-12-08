@@ -8,6 +8,7 @@ import { FirstLaunchTour } from "@/components/onboarding/first-launch-tour";
 import { WindowsTitleBar } from "./windows-title-bar";
 import { KeychainWarningBanner } from "./keychain-warning-banner";
 import { UpdateBannerSlot } from "./update-ready-banner";
+import { SessionBackendsWatch } from "./session-backends-section";
 import { StudioSession } from "@/components/studio/StudioSession";
 import { StudioComposer } from "@/components/studio/StudioComposer";
 import { isStudioTool } from "@/lib/studio-tools";
@@ -25,6 +26,7 @@ const WorkflowsPage = lazy(() =>
   import("@/components/workflows/WorkflowsPage").then(m => ({ default: m.WorkflowsPage })),
 );
 import { useAppStore } from "@/stores/app-store";
+import { usesInAppTitleBar } from "@/lib/utils";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { providers } from "@/lib/providers-api";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
@@ -32,6 +34,7 @@ import { useSessionCapabilities } from "@/lib/session-backends";
 import { fetchSessions, deleteEmptyDrafts, updateSession as apiUpdateSession } from "@/lib/api";
 import { withApiTokenQuery } from "@/lib/api-token";
 import type { Session, SessionStatus } from "@/types/session";
+import { followWallpaperTint } from "@/lib/wallpaper-tint";
 
 // Clamp bounds for the shared sidebar width (the value itself lives in
 // the app-store; default 224 there mirrors SIDEBAR_DEFAULT_WIDTH).
@@ -113,6 +116,10 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
     refetchIntervalInBackground: false,
   });
   const [revealSafety, setRevealSafety] = useState(false);
+  // The accent (--m-tint) follows the desktop picture while the shell is open:
+  // the shell hears when the user picks another one; nothing polls.
+  useEffect(() => followWallpaperTint(), []);
+
   useEffect(() => {
     if (!introReveal) return;
     const t = setTimeout(() => setRevealSafety(true), 4000);
@@ -270,7 +277,7 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
   // this PR makes those transitions `none` (snap, no animation), so the
   // values are no longer read — keep the setters, drop the value bindings.
   const [, setLeftDragging] = useState(false);
-  const [, setRightDragging] = useState(false);
+  const [rightDragging, setRightDragging] = useState(false);
 
   // Pause polling when the window isn't focused. React Query supports
   // a function for refetchInterval — return false to skip the tick.
@@ -435,6 +442,21 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
   // override rather than a separate layout branch so the resize transitions
   // and the panel's own chrome keep working unchanged.
   const sidebarWidth = !sidebarCollapsed && !rightPanelFullscreen ? leftWidth : 0;
+  // The right panel slides when it opens, closes or goes full size: the transition is always on, except while
+  // it is dragged wider (it follows the pointer) and on the render where the user left for another page,
+  // whose close of the panel snaps so the page change isn't held up.
+  const lastView = useRef(mainView);
+  const viewChanged = lastView.current !== mainView;
+  useEffect(() => { lastView.current = mainView; }, [mainView]);
+  const panelAnim = !rightDragging && !viewChanged;
+  // macOS app: the window is see-through over the system's sidebar material
+  // (lib.rs), and only the shell's sidebar lets it show (globals.css).
+  useEffect(() => {
+    if (usesInAppTitleBar() || !("__TAURI_INTERNALS__" in window)) return;
+    const root = document.documentElement;
+    root.setAttribute("data-vibrancy", "");
+    return () => root.removeAttribute("data-vibrancy");
+  }, []);
 
   // A studio (Higgsfield) session renders the generation surface in EITHER
   // mode — the session list is shared, so a studio session can be opened from
@@ -445,13 +467,18 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
   const panelsAllowed = useSessionCapabilities(activeSessionId).files;
 
   return (
-    <div ref={shellRef} style={{
+    // The sign-in pages' light, carried into the app, is this root's own
+    // background, under everything: the surfaces over it are clear or frosted
+    // glass (globals.css .app-shell).
+    <div ref={shellRef} className="app-shell" style={{
       display: "flex",
       flexDirection: "column",
       height: "100vh",
       overflow: "hidden",
       background: "var(--card)",
-    }}>
+      // how much of the window's left edge is the clear sidebar (globals.css)
+      ["--sb-w" as string]: `${sidebarWidth}px`,
+    } as React.CSSProperties}>
       {/* Windows-only custom title bar — full width, sits above the
           sidebar/chat/right-panel grid. macOS renders nothing here. */}
       <WindowsTitleBar />
@@ -465,7 +492,12 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
           here while this shell shows. */}
       <UpdateBannerSlot />
 
-      <div style={{
+      {/* The session backends' listing and the window title's approval
+          prefix: kept here, so collapsing the sidebar doesn't stop them.
+          Renders nothing. */}
+      <SessionBackendsWatch />
+
+      <div className="app-shell__grid" style={{
         display: "flex",
         flex: 1,
         minHeight: 0,
@@ -487,7 +519,8 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
            the top chrome, so the inner grid simply starts beneath it.
            Inset spacing for the sidebar / right-panel cards is moved
            to those cards' own marginTop instead. */
-        padding: sidebarCollapsed ? "0 8px 0 0" : "0 8px 0 8px",
+        // The sidebar runs flush to the window's left, top and bottom edges.
+        padding: "0 8px 0 0",
         transition: "none",
       }}>
 
@@ -511,15 +544,15 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
           the window edge and align with the macOS traffic lights). It is
           unveiled together with the content when the reveal overlay
           lifts — no separate slide-in. */}
-      <div style={{
+      <div className="shell-sidebar" style={{
         width: sidebarWidth,
         flexShrink: 0,
         overflow: "hidden",
         background: sidebarCollapsed ? "transparent" : "var(--sidebar)",
-        borderRadius: sidebarCollapsed ? 0 : 8,
-        border: sidebarCollapsed ? "none" : "1px solid var(--c-brd)",
-        marginTop: sidebarCollapsed ? 0 : 8,
-        marginBottom: sidebarCollapsed ? 0 : 8,
+        // Flush to the window's edges (the window's own corners round it), with
+        // one hairline toward the content: the lights then sit as far in from
+        // its top as from its left, and the top row shares their line.
+        borderRight: sidebarCollapsed ? "none" : "1px solid var(--c-brd)",
         // #43: sidebar width no longer animates (native/FPS feel).
         transition: "none",
         position: "relative",
@@ -541,7 +574,7 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
       </div>
 
       {/* Main content — fills the page surface, no card chrome */}
-      <div style={{
+      <div className="app-shell__main" style={{
         flex: 1, overflow: "hidden",
         display: "flex", flexDirection: "column",
         background: "var(--card)",
@@ -588,15 +621,13 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
         // container carries now is the resize transition + margins
         // that hold content away from the window edges.
         background: "transparent",
-        marginLeft: rightPanelOpen ? 8 : 0,
-        marginTop: rightPanelOpen ? 8 : 0,
-        marginBottom: rightPanelOpen ? 8 : 0,
-        // Animate only when the panel is being toggled inside the fleet
-        // surface. On Routines / Marketplace the panel is auto-closed
-        // by setMainView, and animating that close drags the page-load
-        // for a quarter second — feels laggy when the user just wants
-        // to jump to the other surface. Snap instantly there.
-        transition: "none",
+        // Flush to the window's edge, as the sidebar is: the panel draws its
+        // own hairline toward the chat (right-panel-wrapper.tsx).
+        // Slides when the user opens or closes it (or takes it full size),
+        // and only then: a drag-resize follows the pointer with no lag, and a
+        // close that comes with leaving for Routines / Marketplace snaps, so
+        // the page change isn't held up a quarter second.
+        transition: panelAnim ? "width .3s cubic-bezier(.2, .8, .2, 1)" : "none",
         position: "relative",
       }}>
         {/* Right resize handle — lives in the 8px margin gap to the LEFT of the
@@ -608,20 +639,29 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
           <div
             onMouseDown={onRightDrag}
             style={{
-              position: "absolute", top: 0, left: -9, bottom: 0,
-              width: 12, cursor: "col-resize", zIndex: 30,
+              // most of the grab zone over the chat: a native webview in a pane
+              // (the in-panel browser) paints above the DOM on the panel's side
+              position: "absolute", top: 0, left: 0, bottom: 0,
+              width: 6, cursor: "col-resize", zIndex: 30,
             }}
             onMouseEnter={e => (e.currentTarget.style.background = "var(--c-brd)")}
             onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
           />
         )}
 
-        <RightPanelWrapper
-          sessions={sessions}
-          onSelectAgent={id => setActiveSession(id)}
-          onNewAgent={() => setShowNewAgent(true)}
-          onClose={toggleRightPanel}
-        />
+        {/* held at the panel's full width against the right edge, so as the box widens the panel slides in
+            whole instead of squeezing, and fades a little with it */}
+        <div className={`panel-slide${rightPanelOpen ? " is-open" : ""}`} style={{
+          position: "absolute", top: 0, right: 0, bottom: 0,
+          width: rightPanelFullscreen ? "100%" : rightWidth,
+        }}>
+          <RightPanelWrapper
+            sessions={sessions}
+            onSelectAgent={id => setActiveSession(id)}
+            onNewAgent={() => setShowNewAgent(true)}
+            onClose={toggleRightPanel}
+          />
+        </div>
       </div>
       )}
 

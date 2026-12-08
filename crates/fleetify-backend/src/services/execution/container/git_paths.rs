@@ -205,11 +205,17 @@ fn place(workdir: &Path, root: &Path, path: &Path) -> Place {
 /// `path`, with `.` and `..` worked out on the text alone, relative to the
 /// workspace as named (`workdir`) or as resolved (`root`). `Some("")` for
 /// the workspace itself.
+///
+/// On Windows `root` carries the `\\?\` prefix `canonicalize` adds, which a
+/// path git reports never has, so it is also tried without it: git names
+/// the checkout by its resolved path, which differs from the folder as
+/// named when that is a short (8.3) name such as `C:\Users\RUNNER~1`.
 fn lexical_rel(workdir: &Path, root: &Path, path: &Path) -> Option<String> {
     let path = lexical(path);
     let rel = path
         .strip_prefix(lexical(workdir))
         .or_else(|_| path.strip_prefix(root))
+        .or_else(|_| path.strip_prefix(fleetify_core::strip_verbatim_prefix(root)))
         .ok()?;
     slash_path(rel)
 }

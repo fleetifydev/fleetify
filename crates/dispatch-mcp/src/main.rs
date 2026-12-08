@@ -17,7 +17,7 @@
 //! Tools exposed:
 //!   dispatch_to_agent(agent: <uuid|name>, task: <string>)
 //!   spawn_agent(project_path, …)
-//!   list_agents()
+//!   list_agents(agent?: <uuid|name>)
 //!   send_message(agent: <uuid|name>, message: <string>)
 //!
 //! A dispatch hands over a task and its report comes back; a message is a
@@ -70,7 +70,7 @@ async fn call(name: String, args: Value) -> Result<Value, String> {
     match name.as_str() {
         "dispatch_to_agent" => dispatch_to_agent(args).await,
         "spawn_agent" => spawn_agent(args).await,
-        "list_agents" => list_agents().await,
+        "list_agents" => list_agents(args).await,
         "send_message" => send_message(args).await,
         other => Err(format!("unknown tool: {other}")),
     }
@@ -112,8 +112,13 @@ fn tools_list() -> Value {
         },
         {
             "name": "list_agents",
-            "description": "List the user's other agents (sessions) you can write to with send_message or give work to with dispatch_to_agent: each one's id, title, provider, model, project folder and status. A `running` agent reads a message once its current turn ends. `can_message` is false for an agent that runs with more permissions than you, which you can't write to.",
-            "inputSchema": { "type": "object", "properties": {} }
+            "description": "List the user's other agents (sessions) you can write to with send_message or give work to with dispatch_to_agent: each one's id, title, provider, model, project folder and status. A `running` agent reads a message once its current turn ends. `can_message` is false for an agent that runs with more permissions than you, which you can't write to. The agents working in your project come first, each with `in_your_project`: whether it works in your folder or in a worktree of its own (and its branch), what it was asked last, and the files it edited in the last day. With `agent`, you get that one agent's last requests, its recent activity (files edited, commands run, other tools) and, for an agent in its own worktree, what its branch changed and what it hasn't committed yet: check it before you edit files another agent works on.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent": { "type": "string", "description": "Optional: exact id or case-insensitive title of one agent to see what it has been doing. Omit to list them all." }
+                }
+            }
         },
         {
             "name": "send_message",
@@ -277,18 +282,28 @@ async fn spawn_agent(args: Value) -> Result<Value, String> {
         .map_err(|e| format!("decode spawn response failed: {e}"))
 }
 
-/// The user's other agents, from the loopback `/api/internal/agents`.
-async fn list_agents() -> Result<Value, String> {
+/// The user's other agents, or with `agent` what that one has been doing,
+/// from the loopback `/api/internal/agents`.
+async fn list_agents(args: Value) -> Result<Value, String> {
     let Backend {
         url: backend,
         secret,
         session_id: caller,
     } = Backend::from_env()?;
+    let agent_ref = args
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let url = format!("{backend}/api/internal/agents");
     let r = backend_client()?
         .get(&url)
         .header(SECRET_HEADER, &secret)
-        .query(&[("caller_session_id", caller.as_str())])
+        .query(&[
+            ("caller_session_id", caller.as_str()),
+            ("agent", agent_ref.as_str()),
+        ])
         .send()
         .await
         .map_err(|e| format!("GET /api/internal/agents failed: {e}"))?;

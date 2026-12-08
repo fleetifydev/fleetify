@@ -13,6 +13,7 @@
  * went wrong, which is shown as it is. `onExit` hears the PTY's exit code.
  */
 import { useEffect, useRef } from "react";
+
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -22,6 +23,33 @@ import { feedPtyChunk } from "@/stores/dev-server-store";
 
 /** What starting a PTY answers. */
 export type PtySpawnResult = { ok: true; id: string } | { ok: false; error: string };
+
+/** The terminal's colours, on the panel's own surface (--card), in the app's theme: calm IDE tones with a blue cursor, as Claude's terminal. */
+function termTheme() {
+  const root = document.documentElement;
+  const bg = getComputedStyle(root).getPropertyValue("--card").trim() || (root.classList.contains("dark") ? "#0c0c0c" : "#f7f7f8");
+  if (!root.classList.contains("dark")) {
+    return {
+      background: bg, foreground: "#1f2328", cursor: "#1f6feb", cursorAccent: "#ffffff", selectionBackground: "rgba(31,111,235,0.18)",
+      black: "#24292f", red: "#cf222e", green: "#1a7f37", yellow: "#9a6700", blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
+      brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#116329", brightYellow: "#7d4e00", brightBlue: "#218bff", brightMagenta: "#a475f9", brightCyan: "#3192aa", brightWhite: "#8c959f",
+    };
+  }
+  return {
+    background: bg, foreground: "#e4e4e4", cursor: "#4f8ff7", cursorAccent: "#ffffff", selectionBackground: "rgba(90,150,255,0.28)",
+    black: "#2e2e2e", red: "#f47c7c", green: "#8fcf62", yellow: "#e6c06a", blue: "#5ea2ff", magenta: "#c49bff", cyan: "#5ccfe0", white: "#d4d4d4",
+    brightBlack: "#6b6b6b", brightRed: "#ff9a9a", brightGreen: "#a9e07f", brightYellow: "#f2d48a", brightBlue: "#86baff", brightMagenta: "#d6b8ff", brightCyan: "#86e1ee", brightWhite: "#ffffff",
+  };
+}
+
+/** What the pane around a shell can ask of it (its menu's actions). */
+export interface XtermApi {
+  clear: () => void;
+  selectAll: () => void;
+  /** the whole scrollback as text */
+  text: () => string;
+  focus: () => void;
+}
 
 interface Props {
   cwd?: string;
@@ -33,75 +61,116 @@ interface Props {
   onExit?: (code: number | null) => void;
   /** Takes the keyboard when it mounts (a terminal in a dialog). */
   autoFocus?: boolean;
+  /** the font size, live (the pane's "Font size" setting) */
+  fontSize?: number;
+  /** The pane's handle on the shell, for its menu's actions. A shell
+   *  without one has no such menu, so its exit line offers no restart. */
+  apiRef?: React.MutableRefObject<XtermApi | null>;
 }
 
-export function XtermShell({ cwd, shell, spawn, onExit, autoFocus }: Props) {
+export function XtermShell({ cwd, shell, spawn, onExit, autoFocus, fontSize = 13, apiRef }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const fontRef = useRef(fontSize);
+  fontRef.current = fontSize;
   // The latest callbacks, read by the effect below without restarting the
   // PTY.
   const spawnRef = useRef(spawn);
+  useEffect(() => { spawnRef.current = spawn; });
   const onExitRef = useRef(onExit);
-  useEffect(() => {
-    spawnRef.current = spawn;
-    onExitRef.current = onExit;
-  });
+  onExitRef.current = onExit;
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const thumbRef = useRef<HTMLDivElement | null>(null);
+  const scrollToRef = useRef<((ratio: number) => void) | null>(null);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     // ── 1. Build the xterm instance ──
-    // Font + cursor tuned to Cursor's integrated terminal look:
-    //  - 11px is the same density Cursor / VS Code default to on mac
-    //  - 1.25 line-height keeps rows tight (matches reference image)
-    //  - block cursor with blink, ~0.4px letter spacing reads sharp
-    //    on retina without blurring glyph edges
+    // SF Mono at 13 with room between rows, as Claude's and Terminal.app's
+    // read; a blue block cursor that turns to an outline when unfocused.
     const term = new Terminal({
       fontFamily: '"SF Mono", "SFMono-Regular", ui-monospace, "Menlo", "Monaco", "Consolas", monospace',
-      fontSize: 11,
+      fontSize: fontRef.current,
       fontWeight: "400",
       fontWeightBold: "600",
-      lineHeight: 1.25,
-      letterSpacing: 0.4,
+      lineHeight: 1.32,
+      letterSpacing: 0,
       cursorBlink: true,
       cursorStyle: "block",
       cursorInactiveStyle: "outline",
       scrollback: 10000,
       allowProposedApi: true,
       macOptionIsMeta: true,
-      theme: {
-        background: "#121212",
-        foreground: "#e8e8e8",
-        cursor: "#e8e8e8",
-        cursorAccent: "#121212",
-        selectionBackground: "rgba(255,255,255,0.16)",
-        black:        "#1a1a1a",
-        red:          "#ff6b6b",
-        green:        "#4ade80",
-        yellow:       "#fbbf24",
-        blue:         "#60a5fa",
-        magenta:      "#c084fc",
-        cyan:         "#22d3ee",
-        white:        "#e8e8e8",
-        brightBlack:  "#5a5a5a",
-        brightRed:    "#ff8888",
-        brightGreen:  "#86efac",
-        brightYellow: "#fde68a",
-        brightBlue:   "#93c5fd",
-        brightMagenta:"#d8b4fe",
-        brightCyan:   "#67e8f9",
-        brightWhite:  "#ffffff",
-      },
+      macOptionClickForcesSelection: true,
+      drawBoldTextInBrightColors: false,
+      minimumContrastRatio: 1,
+      theme: termTheme(),
     });
+    termRef.current = term;
 
     const fitAddon = new FitAddon();
+    fitRef.current = fitAddon;
     term.loadAddon(fitAddon);
+    // ⌘K clears, as in Terminal.app
+    term.attachCustomKeyEventHandler(e => {
+      if (e.type === "keydown" && e.metaKey && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) { term.clear(); return false; }
+      return true;
+    });
+    if (apiRef) {
+      apiRef.current = {
+        clear: () => term.clear(),
+        selectAll: () => term.selectAll(),
+        focus: () => term.focus(),
+        text: () => {
+          const buf = term.buffer.active;
+          const out: string[] = [];
+          for (let i = 0; i < buf.length; i++) out.push(buf.getLine(i)?.translateToString(true) ?? "");
+          while (out.length && !out[out.length - 1]) out.pop();
+          return out.join("\n");
+        },
+      };
+    }
     // The addon's own handler opens a link with window.open, which the
     // webview refuses: links go to the system browser instead.
     term.loadAddon(new WebLinksAddon((_event, uri) => openLink(uri)));
 
     term.open(container);
     if (autoFocus) term.focus();
+
+    // ── The scrollbar: a thin overlay that shows while scrolling or under the pointer (the native one is hidden) ──
+    let fade: number | null = null;
+    const syncBar = () => {
+      const track = barRef.current, thumb = thumbRef.current;
+      if (!track || !thumb) return;
+      const buf = term.buffer.active;
+      const total = buf.length, rows = term.rows, max = total - rows;
+      if (max <= 0) { track.classList.remove("is-scrollable"); return; }
+      track.classList.add("is-scrollable");
+      const H = track.clientHeight;
+      const th = Math.max(28, Math.round((H * rows) / total));
+      thumb.style.height = `${th}px`;
+      thumb.style.transform = `translateY(${Math.round((buf.viewportY / max) * (H - th))}px)`;
+    };
+    const flash = () => {
+      const track = barRef.current;
+      if (!track) return;
+      track.classList.add("is-active");
+      if (fade) window.clearTimeout(fade);
+      fade = window.setTimeout(() => track.classList.remove("is-active"), 900);
+    };
+    const onScrollDisposable = term.onScroll(() => { syncBar(); flash(); });
+    const onWriteDisposable = term.onWriteParsed(() => syncBar());
+    scrollToRef.current = (ratio: number) => {
+      const buf = term.buffer.active;
+      term.scrollToLine(Math.round(Math.max(0, Math.min(1, ratio)) * Math.max(0, buf.length - term.rows)));
+    };
+
+    // the terminal follows the app's light / dark theme as it changes
+    const themeWatch = new MutationObserver(() => { term.options.theme = termTheme(); });
+    themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     // (Previously printed an "xterm mounted · requested cwd: …" line
     // for debugging. Removed — the shell prompt itself shows the cwd,
     // so the banner only added noise on every terminal open.)
@@ -116,8 +185,18 @@ export function XtermShell({ cwd, shell, spawn, onExit, autoFocus }: Props) {
       if (ptyId) window.electronAPI?.ptyWrite(ptyId, d);
     });
 
+    // Tell the shell its new size once a resize has settled, and only when it changed:
+    // every SIGWINCH makes zsh redraw its prompt, and a burst of them mid-drag garbles it.
+    let sent = "";
+    let resizeTimer: number | null = null;
     const onResizeDisposable = term.onResize(({ cols: c, rows: r }) => {
-      if (ptyId) window.electronAPI?.ptyResize(ptyId, c, r);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        const key = `${c}x${r}`;
+        if (ptyId && key !== sent) { sent = key; window.electronAPI?.ptyResize(ptyId, c, r); }
+      }, 80);
+      syncBar();
     });
 
     // Wait one rAF + microtask cycle so xterm's renderer has measured
@@ -126,18 +205,25 @@ export function XtermShell({ cwd, shell, spawn, onExit, autoFocus }: Props) {
     // defaults); the later resize only nudges the shell — long zsh /
     // starship prompts that overflow 80 cols had already wrapped, so
     // the redraw left visual garbage like overlapping path segments.
+    // Spawn once the pane has settled at its size: the panel slides open
+    // over ~300 ms, and a shell started mid-slide drew its prompt at a width
+    // it then had to redraw, which leaves wrapped prompts garbled. Measure
+    // each frame until two frames agree (at most ~500 ms).
     const waitForFit = (): Promise<{ cols: number; rows: number }> =>
       new Promise((resolve) => {
-        requestAnimationFrame(() => {
-          try {
-            fitAddon.fit();
-          } catch { /* container measured 0 — fall back to 80×24 */ }
-          // Clamp to xterm's minimum (1×1) but keep a sane floor so
-          // a momentarily-collapsed panel doesn't spawn a 0-col shell.
-          const c = Math.max(20, term.cols || 80);
-          const r = Math.max(5,  term.rows || 24);
-          resolve({ cols: c, rows: r });
-        });
+        let last = "", same = 0, frames = 0;
+        const step = () => {
+          try { fitAddon.fit(); } catch { /* not measured yet */ }
+          const key = `${term.cols}x${term.rows}`;
+          same = key === last ? same + 1 : 0;
+          last = key;
+          if ((same >= 2 && container.clientWidth > 0) || ++frames > 30) {
+            resolve({ cols: Math.max(20, term.cols || 80), rows: Math.max(5, term.rows || 24) });
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
       });
 
     (async () => {
@@ -171,6 +257,9 @@ export function XtermShell({ cwd, shell, spawn, onExit, autoFocus }: Props) {
           return;
         }
         ptyId = res.id;
+        sent = `${cols}x${rows}`;
+        // a size that changed while the shell was starting
+        if (term.cols !== cols || term.rows !== rows) { sent = `${term.cols}x${term.rows}`; api.ptyResize(ptyId, term.cols, term.rows); }
         // (Previously echoed "shell cwd: …" — silenced for the same
         // reason as the mount banner. The prompt + main.cjs logs are
         // the source of truth if cwd resolution ever needs debugging.)
@@ -184,7 +273,8 @@ export function XtermShell({ cwd, shell, spawn, onExit, autoFocus }: Props) {
           if (cwd) feedPtyChunk(cwd, chunk);
         });
         unsubExit = api.onPtyExit(ptyId, ({ exitCode, signal }) => {
-          term.write(`\r\n\x1b[2m[process exited — code ${exitCode}${signal ? ` signal ${signal}` : ""}]\x1b[0m\r\n`);
+          const restartHint = apiRef ? " Restart it from the terminal’s menu." : "";
+          term.write(`\r\n\x1b[2mProcess exited${exitCode ? ` with code ${exitCode}` : ""}${signal ? ` (${signal})` : ""}.${restartHint}\x1b[0m\r\n`);
           onExitRef.current?.(typeof exitCode === "number" ? exitCode : null);
         });
       } catch (e: unknown) {
@@ -197,32 +287,87 @@ export function XtermShell({ cwd, shell, spawn, onExit, autoFocus }: Props) {
 
     // ── 3. Resize observer ──
     const ro = new ResizeObserver(() => {
+      // a hidden terminal (another one in front) measures 0: keep its size
+      if (!container.clientWidth || !container.clientHeight) return;
       try { fitAddon.fit(); } catch { /* ignore transient zero-sized states */ }
+      syncBar();
     });
     ro.observe(container);
 
     // ── 4. Cleanup ──
     return () => {
       disposed = true;
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      if (fade) window.clearTimeout(fade);
+      onScrollDisposable.dispose();
+      onWriteDisposable.dispose();
+      scrollToRef.current = null;
+      themeWatch.disconnect();
       ro.disconnect();
       unsubData?.();
       unsubExit?.();
       onDataDisposable.dispose();
       onResizeDisposable.dispose();
       if (ptyId) window.electronAPI?.ptyKill(ptyId);
+      if (apiRef) apiRef.current = null;
+      termRef.current = null;
+      fitRef.current = null;
       try { term.dispose(); } catch { /* already disposed */ }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, shell, autoFocus]);
 
+  // The font size changes live.
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term || term.options.fontSize === fontSize) return;
+    term.options.fontSize = fontSize;
+    try { fitRef.current?.fit(); } catch { /* not measured yet */ }
+  }, [fontSize]);
+
+  // Drag the thumb, or press the track to jump there.
+  const onTrackDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const track = barRef.current, thumb = thumbRef.current;
+    if (!track || !thumb || !scrollToRef.current) return;
+    e.preventDefault();
+    const r = track.getBoundingClientRect();
+    const th = thumb.offsetHeight;
+    const span = Math.max(1, r.height - th);
+    let grab = th / 2;
+    if (e.target === thumb) {
+      grab = e.clientY - thumb.getBoundingClientRect().top;
+    }
+    const go = (y: number) => scrollToRef.current?.((y - r.top - grab) / span);
+    go(e.clientY);
+    track.classList.add("is-drag");
+    track.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => go(ev.clientY);
+    const up = () => {
+      track.classList.remove("is-drag");
+      track.removeEventListener("pointermove", move);
+      track.removeEventListener("pointerup", up);
+      track.removeEventListener("pointercancel", up);
+      termRef.current?.focus();
+    };
+    track.addEventListener("pointermove", move);
+    track.addEventListener("pointerup", up);
+    track.addEventListener("pointercancel", up);
+  };
+
   return (
-    <div
-      ref={containerRef}
-      style={{
-        width: "100%", height: "100%",
-        background: "#121212",
-        padding: "8px 0 0 10px",
-        boxSizing: "border-box",
-      }}
-    />
+    <div className="xt" style={{ position: "relative", width: "100%", height: "100%", background: "var(--card)" }}>
+      <div
+        ref={containerRef}
+        className="xt__host"
+        style={{
+          width: "100%", height: "100%",
+          padding: "12px 16px 6px 18px",
+          boxSizing: "border-box",
+        }}
+      />
+      <div ref={barRef} className="xt__bar" onPointerDown={onTrackDown} aria-hidden>
+        <div ref={thumbRef} className="xt__thumb" />
+      </div>
+    </div>
   );
 }

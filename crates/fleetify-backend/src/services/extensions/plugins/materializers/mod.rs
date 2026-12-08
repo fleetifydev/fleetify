@@ -9,11 +9,11 @@
 //!
 //! Two correctness rules this module enforces:
 //!  1. **Namespaced, regex-valid ids.** Artifacts are named `<plugin>-<name>`
-//!     (single hyphen, lowercase) — OpenCode/Cursor reject the legacy
-//!     `plugin__name` (underscores) AND require the SKILL.md frontmatter
+//!     (single hyphen, lowercase) — OpenCode rejects the legacy
+//!     `plugin__name` (underscores) AND requires the SKILL.md frontmatter
 //!     `name` to equal the directory name, so we rewrite the frontmatter.
 //!  2. **Fan-out from a canonical dir.** A plugin need not ship an identical
-//!     `.{provider}/skills/` for all nine agents; if a provider's own dir is
+//!     `.{provider}/skills/` for every agent; if a provider's own dir is
 //!     absent we materialize from the first dir the plugin DID ship (skills
 //!     are byte-identical across agents).
 
@@ -22,8 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::providers::{self, COMPONENT_PROVIDERS};
-use crate::services::extensions::library::types::CursorRuleType;
+use super::providers;
 use crate::services::fs::copy_dir_recursive;
 
 mod commands;
@@ -113,7 +112,16 @@ fn materialize_with(
     // ── Sub-agents ── (markdown agent file per agent)
     if let Some((dst, ext)) = providers::agents_dir(provider) {
         if let Some(src) = component_source(install_path, provider, "agents") {
+            let first = r.paths.len();
             materialize_flat(plugin_name, &src, &dst, ext, write, &mut r)?;
+            if provider == "opencode"
+                && write == Write::Files
+                && makes_opencode_subagents(install_path, &src)
+            {
+                for p in &r.paths[first..] {
+                    let _ = ensure_opencode_subagent(Path::new(p));
+                }
+            }
         }
     }
 
@@ -121,7 +129,7 @@ fn materialize_with(
     // hook files under `.{provider}/hooks/`; we copy them into the agent's
     // standalone hook surface. Hooks are NOT fan-out (each agent's format
     // differs), so we read only the provider's own dir. Merge strategies
-    // (Claude settings.json, Kimi config.toml, Cursor/agy hooks.json) write
+    // (Claude settings.json, Kimi config.toml, agy hooks.json) write
     // into a user's live config and are the documented next step — see
     // `docs/MARKETPLACE.md`; no marketplace plugin ships hooks yet.
     let vendor = format!(".{}", providers::component_basename(provider));
@@ -208,6 +216,33 @@ fn skip_occupied(target: &Path, r: &mut MaterializationResult) -> bool {
     taken
 }
 
+/// Whether the agents an install takes from `src` become OpenCode
+/// sub-agents. Agents written for another agent are sub-agents, which
+/// OpenCode 2 takes for primary agents unless they say otherwise. An OpenCode
+/// plugin's own agents say what they are.
+fn makes_opencode_subagents(install_path: &Path, src: &Path) -> bool {
+    plain_dir(install_path, &[".opencode", "agents"]).as_deref() != Some(src)
+}
+
+/// The OpenCode agent files this install writes as sub-agents
+/// ([`ensure_opencode_subagent`]), without writing any.
+pub fn opencode_subagent_paths(plugin_name: &str, install_path: &Path) -> Vec<PathBuf> {
+    let Some((dst, ext)) = providers::agents_dir("opencode") else {
+        return Vec::new();
+    };
+    let Some(src) = component_source(install_path, "opencode", "agents") else {
+        return Vec::new();
+    };
+    if !makes_opencode_subagents(install_path, &src) {
+        return Vec::new();
+    }
+    let mut r = MaterializationResult::default();
+    if materialize_flat(plugin_name, &src, &dst, ext, Write::Nothing, &mut r).is_err() {
+        return Vec::new();
+    }
+    r.paths.into_iter().map(PathBuf::from).collect()
+}
+
 // ── component resolution ──────────────────────────────────────────────────
 
 /// `base` joined with `parts` when every step is a real directory, not a
@@ -234,14 +269,15 @@ fn has_symlink(path: &Path) -> bool {
 
 /// The source dir for `subdir` (e.g. "skills") for `provider`: the provider's
 /// own `.{provider}/{subdir}` if present, else the first existing
-/// `.{p}/{subdir}` across the known providers (canonical fan-out). Lets a
-/// plugin ship one `.claude/skills/…` and reach every agent.
+/// `.{vendor}/{subdir}` across the source vendor folders (canonical fan-out,
+/// [`providers::source_vendor_dirs`]). Lets a plugin ship one
+/// `.claude/skills/…` and reach every agent.
 fn component_source(install_path: &Path, provider: &str, subdir: &str) -> Option<PathBuf> {
-    let vendor = |p: &str| format!(".{}", providers::component_basename(p));
-    plain_dir(install_path, &[&vendor(provider), subdir]).or_else(|| {
-        COMPONENT_PROVIDERS
-            .iter()
-            .find_map(|p| plain_dir(install_path, &[&vendor(p), subdir]))
+    let own = format!(".{}", providers::component_basename(provider));
+    plain_dir(install_path, &[&own, subdir]).or_else(|| {
+        providers::source_vendor_dirs()
+            .into_iter()
+            .find_map(|v| plain_dir(install_path, &[&format!(".{v}"), subdir]))
     })
 }
 

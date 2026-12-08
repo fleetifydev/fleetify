@@ -156,7 +156,7 @@ async fn list_installed() -> Json<Value> {
         .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter(|entry| entry.path().is_dir())
         .map(|entry| {
-            let result = manifest::parse_plugin(&entry.path());
+            let result = manifest::parse_installed(&entry.path());
             (entry, result)
         })
         .collect();
@@ -500,7 +500,7 @@ fn install_dir(id: &str) -> Result<std::path::PathBuf, ApiError> {
 fn secret_status_list(id: &str) -> Result<Value, ApiError> {
     use crate::services::extensions::plugins::{manifest, plugin_secrets};
     let dir = install_dir(id)?;
-    let m = manifest::parse_plugin(&dir).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let m = manifest::parse_installed(&dir).map_err(|e| ApiError::Internal(e.to_string()))?;
     let keys: Vec<String> = m.requires_secrets.iter().map(|s| s.key.clone()).collect();
     let home = fleetify_core::fleetify_home();
     let set: std::collections::BTreeMap<String, bool> = plugin_secrets::status(&home, id, &keys)

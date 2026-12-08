@@ -30,7 +30,7 @@ use crate::routers::AppState;
 use crate::services::cli_sessions::guard::{self, GuardOutcome};
 use crate::services::cli_sessions::{self, should_auto_compact};
 use crate::services::metrics;
-use crate::services::session_runtime::{permission_handler, request_handler};
+use crate::services::session_runtime::permission_handler;
 
 mod admission;
 mod attached_servers;
@@ -48,6 +48,7 @@ mod read_agent;
 mod remote_turn;
 mod routing_ctx;
 mod send_flow;
+mod side_question;
 mod stream_util;
 mod turn_cwd;
 
@@ -79,6 +80,9 @@ pub(crate) use read_agent::asks_user;
 pub use read_agent::staff_text;
 pub use read_agent::MAX_HISTORY_ROUNDS;
 pub use send_flow::unwrap_hidden_markers;
+pub(crate) use side_question::{
+    side_context, side_cwd, side_prompt, side_question_bridge, side_transcript,
+};
 
 /// The hidden marker the renderer's prompt rewrite (Enhance) starts its
 /// send with: the rest asks the session's agent to rewrite the user's draft.
