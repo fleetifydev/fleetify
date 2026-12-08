@@ -439,7 +439,7 @@ pub fn external_state_label(stored: Option<&str>) -> &'static str {
 /// One session that is open in another app right now
 /// ([`OPEN_ELSEWHERE_SQL`]), as Fleet is told of it: by
 /// [`sessions_open_elsewhere`], and in `elsewhere` of a message to Fleet
-/// (`intelligence::FleetTurn`).
+/// ([`crate::intelligence::FleetTurn`]).
 ///
 /// It is there for Fleet to know about, read-only. Another process writes
 /// the session: nothing may dispatch to it, read its conversation or
