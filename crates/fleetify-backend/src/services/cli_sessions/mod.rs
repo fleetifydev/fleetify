@@ -622,7 +622,7 @@ impl Adapter {
 /// switches (`guard::check`): it takes the listing afresh before each turn,
 /// and a session open elsewhere is refused a turn whatever Settings says.
 /// For the other providers it goes by what the poller last found, which
-/// their rows hold (`guard::held_elsewhere`).
+/// their rows hold, while their switches are on (`guard::held_elsewhere`).
 pub const ADAPTERS: &[Adapter] = &[
     Adapter {
         tool: claude::TOOL,

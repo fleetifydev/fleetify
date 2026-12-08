@@ -9,7 +9,8 @@
 //! tied to a terminal: unknown is never read as "closed".
 //!
 //! That is Claude Code's listing. A row of another provider that has an
-//! adapter gets no turn while the poller has its session open elsewhere
+//! adapter gets no turn while the poller, watching that provider, has its
+//! session open elsewhere: as the row says right before the turn
 //! ([`held_elsewhere`]).
 //!
 //! [`begin_turn`] and [`end_turn`] are what a flow that runs turns calls
@@ -17,6 +18,7 @@
 //! counts as adopted from its first turn on, the mirror is brought up to
 //! date before the turn, and its cursor moves past the turn afterwards.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::time::Duration;
 
@@ -26,8 +28,8 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::{
-    claude, importer, is_terminal_linked, is_unadopted, reconcile, AccountListing, ExternalWhere,
-    LiveSession,
+    claude, importer, is_terminal_linked, is_unadopted, poller, reconcile, settings,
+    AccountListing, ExternalWhere, LiveSession,
 };
 use crate::models::session::Session;
 use crate::services::exec_target::ExecTarget;
@@ -469,10 +471,12 @@ fn fresh_for(listings: &[AccountListing], account_id: Option<&str>) -> Option<Ve
 /// Whether a turn may start on `s` right now, from a fresh listing of what
 /// is open under every Claude account, which the checks at about the same
 /// time share (`shared_listing`). The listing gets `CHECK_TIMEOUT`;
-/// past that, what is open is unknown.
+/// past that, what is open is unknown. A row of another provider goes by
+/// what the poller found, as the row stands now ([`as_it_stands`]).
 pub async fn check(pool: &SqlitePool, s: &Session) -> GuardOutcome {
     let id_is_orphaned = id_is_orphaned(pool, s).await;
-    check_with(s, id_is_orphaned, shared_listing(pool)).await
+    let s = as_it_stands(pool, s).await;
+    check_with(&s, id_is_orphaned, shared_listing(pool)).await
 }
 
 /// [`check`] for a row whose id is or isn't one Claude Code can resume,
@@ -503,19 +507,19 @@ where
 /// Whether a turn may start on a row that Claude Code's listing has nothing
 /// to say about ([`continues`]), going by what the poller last found.
 ///
-/// A row of another provider that has an adapter ([`super::ADAPTERS`]) is
-/// refused while its session is open elsewhere: the row is marked so
+/// A row of another provider that has an adapter ([`watched`]) is refused
+/// while its session is open elsewhere: the row is marked so
 /// (`external_where`) from the pass that found it open to the pass that
 /// finds it gone, a few seconds apart. Those adapters read the provider's
 /// own files and sockets, not a CLI, and the guard takes no listing of its
-/// own for them. Fleetify can't make what holds such a session let go: the
-/// user closes it there.
+/// own for them: it reads the marker afresh instead, and goes by it only
+/// while the poller watches the provider ([`as_it_stands`]). Fleetify can't
+/// make what holds such a session let go: the user closes it there.
 ///
 /// Any other row is clear: nothing Fleetify watches says it is open.
 fn held_elsewhere(s: &Session) -> GuardOutcome {
-    let watched = s.tool != claude::TOOL && super::adapter(&s.tool).is_some();
     match s.external_where.as_deref() {
-        Some(where_) if watched => GuardOutcome::Refuse(ExternalInfo {
+        Some(where_) if watched(s) => GuardOutcome::Refuse(ExternalInfo {
             open: Some(true),
             where_: Some(where_.to_string()),
             state: s.external_state.clone(),
@@ -524,6 +528,84 @@ fn held_elsewhere(s: &Session) -> GuardOutcome {
         }),
         _ => GuardOutcome::Clear,
     }
+}
+
+/// Whether `s` is a row of another provider than Claude Code that has an
+/// adapter ([`super::ADAPTERS`]), whose turns go by what the poller found
+/// ([`held_elsewhere`]).
+fn watched(s: &Session) -> bool {
+    s.tool != claude::TOOL && super::adapter(&s.tool).is_some()
+}
+
+/// `s` as the guard is to judge it right before a turn. A row of another
+/// provider that has an adapter ([`watched`]) gets the marker that says it
+/// is open elsewhere as the database holds it now. Any other row is judged
+/// as it came: Claude Code's listing is taken afresh for it.
+///
+/// - The copy a sender holds was read before it waited for the turn to
+///   start (a turn's driver reads its row, then waits for a registry), and
+///   a pass of the poller may have marked the session open since, or found
+///   it gone. A marker that can't be read leaves the copy's.
+/// - The marker counts only while the poller watches the provider: the
+///   main switch and the provider's own are on ([`watching`]). With either
+///   turned off, the poller's next pass closes the provider's rows, which
+///   may come late behind a slow pass, and until then nothing that watches
+///   the session says it is open.
+async fn as_it_stands<'s>(pool: &SqlitePool, s: &'s Session) -> Cow<'s, Session> {
+    if !watched(s) {
+        return Cow::Borrowed(s);
+    }
+    let mut current = s.clone();
+    if !watching(pool, &s.tool).await {
+        current.external_where = None;
+        current.external_state = None;
+        return Cow::Owned(current);
+    }
+    let marker: sqlx::Result<Option<(Option<String>, Option<String>)>> =
+        sqlx::query_as("SELECT external_where, external_state FROM sessions WHERE id = ?")
+            .bind(&s.id)
+            .fetch_optional(pool)
+            .await;
+    match marker {
+        Ok(Some((where_, state))) => {
+            current.external_where = where_;
+            current.external_state = state;
+        }
+        // The row is gone: what that does to the turn isn't the guard's to
+        // say.
+        Ok(None) => {}
+        Err(e) => tracing::warn!(
+            session = %s.id,
+            "could not read whether a session is open elsewhere now, \
+             so it goes by the row as it was read: {e}"
+        ),
+    }
+    Cow::Owned(current)
+}
+
+/// Whether the poller watches provider `tool` now: "Sessions in other apps"
+/// and the provider's own switch are both on. A switch that can't be read
+/// counts as on, as for the poller, which changes no row on a main switch it
+/// can't read, and lists a provider whose switch it can't read.
+async fn watching(pool: &SqlitePool, tool: &str) -> bool {
+    match poller::read_enabled(pool).await {
+        Ok(false) => return false,
+        Ok(true) => {}
+        Err(e) => tracing::warn!(
+            "could not read the terminal sessions switch, so the rows open \
+             elsewhere count as watched: {e}"
+        ),
+    }
+    settings::provider_enabled(pool, tool)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(
+                provider = tool,
+                "could not read a provider's switch, so its rows open elsewhere \
+                 count as watched: {e}"
+            );
+            true
+        })
 }
 
 /// The user sent to a row from Fleetify, so a row the poller surfaced now
@@ -663,7 +745,8 @@ async fn begin_turn_with<L>(
 where
     L: Future<Output = Vec<AccountListing>>,
 {
-    let outcome = check_with(s, id_is_orphaned, listings).await;
+    let current = as_it_stands(pool, s).await;
+    let outcome = check_with(&current, id_is_orphaned, listings).await;
     if outcome != GuardOutcome::Clear {
         return outcome;
     }
