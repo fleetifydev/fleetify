@@ -1989,7 +1989,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "ring",
- "rsa 0.9.10",
+ "rsa 0.10.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
