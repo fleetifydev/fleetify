@@ -20,8 +20,9 @@
 //! The registration counts only while its process runs and started no
 //! later than the file was written ([`process::started_by`]): a service
 //! that ended leaves the file behind, and the password then goes to no
-//! process that took the port since. Each request has a short timeout. No
-//! message of a session is asked for, and the password is never logged.
+//! process that took the port since. Each request has a short timeout, and
+//! the whole listing a deadline ([`LIST_TIMEOUT`]). No message of a session
+//! is asked for, and the password is never logged.
 //!
 //! Fleetify's own sessions (`opencode acp`) run in a server of their own,
 //! which this service doesn't see. One it did see would be left out by the
@@ -50,19 +51,32 @@ pub(super) const LABEL: &str = "OpenCode";
 /// How long one request to the service may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// How long a whole listing may take. Its requests go one after another, a
+/// few per session at work, and a pass of the poller waits for every
+/// provider's listing before it brings any row in line: a service that
+/// answers each request slowly, but in time, would hold up the closing of
+/// every other provider's rows. A listing that runs past it is unknown.
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The user name the service takes its password with.
 const USER: &str = "opencode";
 
 /// What is open under the System account, the one listing: the service of
 /// the user's own OpenCode registers in the home folder. An account added
 /// in Fleetify is a home of Fleetify's own, which only Fleetify's runs
-/// use. A listing that fails says why, at debug level: the poller says it
-/// louder when it starts to fail.
+/// use. A listing that fails, or takes longer than [`LIST_TIMEOUT`], says
+/// why, at debug level: the poller says it louder when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match open_sessions(&registration_path()).await {
-        Ok(sessions) => own::leave_out(pool, sessions, since).await,
-        Err(why) => Err(why),
+    // On the deadline the requests in flight are dropped with the listing.
+    let listed = tokio::time::timeout(LIST_TIMEOUT, open_sessions(&registration_path())).await;
+    let sessions = match listed {
+        Ok(Ok(sessions)) => own::leave_out(pool, sessions, since).await,
+        Ok(Err(why)) => Err(why),
+        Err(_) => Err(format!(
+            "OpenCode's service took longer than {} s to list its sessions",
+            LIST_TIMEOUT.as_secs()
+        )),
     };
     if let Err(why) = &sessions {
         tracing::debug!("a listing of OpenCode's sessions failed: {why}");

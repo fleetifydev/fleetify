@@ -168,7 +168,10 @@ pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
 
 /// What the adapters whose switch is on list ([`ADAPTERS`],
 /// `settings::provider_enabled`), in their order. They are asked all at
-/// once: one whose listing takes its time holds up no other.
+/// once, and the round is over when the last has answered. So an adapter
+/// that asks another process (a CLI, a daemon, a service) holds its whole
+/// listing to a few seconds, and one that takes longer is unknown: it
+/// holds up the closing of the other providers' rows no longer than that.
 ///
 /// An adapter whose switch is off isn't asked, and its rows that are open
 /// elsewhere are closed ([`reconcile::close_provider`]): nothing lists its
