@@ -12,8 +12,13 @@ pub(crate) async fn save_asset(args: Value) -> Result<Value, String> {
         .get("filename")
         .and_then(|v| v.as_str())
         .unwrap_or("")
-        .trim()
+        // Only leading blanks go: a trailing space must reach the name check,
+        // or `logo.png ` would be saved over `logo.png`.
+        .trim_start()
         .to_string();
+    if let Some(why) = bad_asset_name(&filename) {
+        return Err(why.into());
+    }
     let content = args
         .get("content")
         .and_then(|v| v.as_str())
