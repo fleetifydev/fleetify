@@ -1,3 +1,5 @@
+import { create } from "zustand";
+
 import { apiFetch } from "@/lib/api";
 import type { Session } from "@/types/session";
 
@@ -78,12 +80,44 @@ export function externalStateLabel(state: Session["external_state"]): SessionEls
   return EXTERNAL_STATE_LABEL[state ?? "idle"] ?? "idle";
 }
 
+/** Whether Fleet may be told of the sessions open in other apps, as far as
+ *  this window knows: "Show sessions from other apps" and "Fleet can see
+ *  them" both on. `null` until the backend has said. */
+export const useFleetSeesElsewhere = create<{ seen: boolean | null }>(() => ({ seen: null }));
+
+/** Should what goes to Fleet carry the sessions open in other apps? Yes
+ *  unless the backend has said one of the two switches is off: it leaves
+ *  them out of what Fleet gets on its own while one is, so a window that
+ *  doesn't know yet can't put them in front of Fleet. */
+export function fleetSeesElsewhere(): boolean {
+  return useFleetSeesElsewhere.getState().seen !== false;
+}
+
+/** Note what this window learned of the two switches. `aware` is `null`
+ *  while it isn't known: then only an off main switch says no. */
+export function noteFleetSeesElsewhere(shown: boolean, aware: boolean | null): void {
+  useFleetSeesElsewhere.setState({ seen: shown ? aware : false });
+}
+
+/** Ask the backend for both switches again. When it can't say, what this
+ *  window knew stays. */
+export async function refreshFleetSeesElsewhere(): Promise<void> {
+  try {
+    const [shown, aware] = await Promise.all([fetchCliSessionsEnabled(), fetchFleetAware()]);
+    noteFleetSeesElsewhere(shown, aware);
+  } catch {
+    /* unknown: what was known stays */
+  }
+}
+
 /** The sessions of `sessions` that are open in another app right now, as
  *  Fleet is told of them: apart from the roster of sessions it may use, and
  *  read-only. Their state is what they do there (`external_state`), not the
  *  row's own `status`, which stays idle while another app has them. An
- *  archived row is left out. */
+ *  archived row is left out, and all of them are while the user doesn't let
+ *  Fleet see them (`fleetSeesElsewhere`). */
 export function sessionsElsewhere(sessions: readonly Session[]): SessionElsewhere[] {
+  if (!fleetSeesElsewhere()) return [];
   return sessions
     .filter(s => isOpenElsewhere(s) && !s.archived_at)
     .map(s => ({
@@ -175,26 +209,82 @@ const SETTINGS_URL = "/api/cli-sessions/settings";
 /** The switch, from an answer of the settings route. Rejects when the request
  *  failed or the answer doesn't say on or off. */
 async function enabledFrom(res: Response): Promise<boolean> {
-  if (!res.ok) throw new Error(`Terminal sessions setting: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Sessions in other apps setting: HTTP ${res.status}`);
   const { enabled } = (await res.json()) as { enabled?: unknown };
-  if (typeof enabled !== "boolean") throw new Error("Terminal sessions setting: unexpected answer");
+  if (typeof enabled !== "boolean") throw new Error("Sessions in other apps setting: unexpected answer");
   return enabled;
 }
 
-/** Is "Show sessions from terminals" on? Rejects when the backend can't say. */
+/** Is "Show sessions from other apps" on? Rejects when the backend can't say. */
 export async function fetchCliSessionsEnabled(): Promise<boolean> {
   return enabledFrom(await apiFetch(SETTINGS_URL));
 }
 
-/** Turn "Show sessions from terminals" on or off. Resolves to what the
+/** Turn "Show sessions from other apps" on or off. Resolves to what the
  *  backend now holds, and rejects when it wasn't saved. */
 export async function setCliSessionsEnabled(on: boolean): Promise<boolean> {
-  const res = await apiFetch(SETTINGS_URL, {
+  return enabledFrom(await putSwitch(SETTINGS_URL, on));
+}
+
+/** A switch's PUT, as the settings routes take it. */
+function putSwitch(url: string, on: boolean): Promise<Response> {
+  return apiFetch(url, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled: on }),
   });
-  return enabledFrom(res);
+}
+
+const FLEET_AWARE_URL = "/api/cli-sessions/fleet-aware";
+
+/** Is "Fleet can see them (read-only)" on? Rejects when the backend can't
+ *  say. */
+export async function fetchFleetAware(): Promise<boolean> {
+  return enabledFrom(await apiFetch(FLEET_AWARE_URL));
+}
+
+/** Turn "Fleet can see them (read-only)" on or off. Resolves to what the
+ *  backend now holds, and rejects when it wasn't saved. */
+export async function setFleetAware(on: boolean): Promise<boolean> {
+  return enabledFrom(await putSwitch(FLEET_AWARE_URL, on));
+}
+
+/** The switch of one provider whose sessions open elsewhere the backend can
+ *  list, under "Show sessions from other apps". */
+export interface CliSessionProvider {
+  /** The provider, as in `Session.tool`. */
+  id: string;
+  label: string;
+  enabled: boolean;
+}
+
+const PROVIDERS_URL = "/api/cli-sessions/providers";
+
+/** One provider's switch from an answer of the providers routes. */
+function providerFrom(value: unknown): CliSessionProvider {
+  const { id, label, enabled } = (value ?? {}) as Partial<Record<keyof CliSessionProvider, unknown>>;
+  if (typeof id !== "string" || typeof label !== "string" || typeof enabled !== "boolean") {
+    throw new Error("Provider switch: unexpected answer");
+  }
+  return { id, label, enabled };
+}
+
+/** The providers the backend has an adapter for, each with its switch, in
+ *  the order Settings lists them. Rejects when the backend can't say. */
+export async function fetchCliSessionProviders(): Promise<CliSessionProvider[]> {
+  const res = await apiFetch(PROVIDERS_URL);
+  if (!res.ok) throw new Error(`Provider switches: HTTP ${res.status}`);
+  const { providers } = (await res.json()) as { providers?: unknown };
+  if (!Array.isArray(providers)) throw new Error("Provider switches: unexpected answer");
+  return providers.map(providerFrom);
+}
+
+/** Turn one provider's switch on or off. Resolves to the switch as the
+ *  backend now holds it, and rejects when it wasn't saved. */
+export async function setCliSessionProviderEnabled(id: string, on: boolean): Promise<CliSessionProvider> {
+  const res = await putSwitch(`${PROVIDERS_URL}/${encodeURIComponent(id)}`, on);
+  if (!res.ok) throw new Error(`Provider switch: HTTP ${res.status}`);
+  return providerFrom(await res.json());
 }
 
 /** Whether a new user is still to be asked if Fleet should show the sessions
@@ -205,9 +295,9 @@ export interface CliSessionsFirstRun { ask: boolean; open: number | null }
 /** Rejects when the backend can't say. */
 export async function fetchCliSessionsFirstRun(): Promise<CliSessionsFirstRun> {
   const res = await apiFetch("/api/cli-sessions/first-run");
-  if (!res.ok) throw new Error(`Terminal sessions question: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Sessions in other apps question: HTTP ${res.status}`);
   const { ask, open } = (await res.json()) as { ask?: unknown; open?: unknown };
-  if (typeof ask !== "boolean") throw new Error("Terminal sessions question: unexpected answer");
+  if (typeof ask !== "boolean") throw new Error("Sessions in other apps question: unexpected answer");
   return { ask, open: typeof open === "number" ? open : null };
 }
 

@@ -25,7 +25,7 @@ import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
 import { useMarkViewed } from "@/hooks/use-mark-viewed";
-import { isTerminalLinked, isRosterEligible, sessionsElsewhere } from "@/lib/cli-sessions";
+import { isTerminalLinked, isRosterEligible, refreshFleetSeesElsewhere, sessionsElsewhere } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
 import { lineupUnverified, useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -548,6 +548,10 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   const closeChatCtxMenu = useCallback(() => setChatCtxMenu(null), []);
 
   useEffect(() => { staffIdRef.current = staffSessionId; }, [staffSessionId]);
+
+  // Whether what goes to Fleet may carry the sessions open in other apps
+  // (`sessionsElsewhere`): read once here, kept current by Settings.
+  useEffect(() => { void refreshFleetSeesElsewhere(); }, []);
 
   // ── Prune the per-session ref Sets when sessions go away ──
   // Without this, autoIntroFiredRef / autoIntroTitleParsedRef /
@@ -1444,7 +1448,8 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
     // (`sessionsElsewhere`), with what they do there: Fleet knows what the
     // user has open, and is told it may not give them work, read them or
     // message them. They are never merged into the roster, and the backend
-    // refuses a dispatch to one on its own.
+    // refuses a dispatch to one on its own. None go while the user keeps
+    // them from Fleet in Settings, and the backend drops them then anyway.
     // The message goes as typed, with the mode and the lists as data: the
     // backend writes them into the text Fleet gets, and the block stays in
     // the stored message, which the chat leaves out when it shows it.
