@@ -61,9 +61,17 @@ fn bad_asset_name(name: &str) -> Option<&'static str> {
     }
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                // Windows reserves the superscript forms too (`COM¹`).
+                let mut chars = n.chars();
+                chars
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+                    && chars.next().is_none()
+            });
     if device {
         return Some("filename must not be a device name");
     }
