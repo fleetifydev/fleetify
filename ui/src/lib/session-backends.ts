@@ -235,11 +235,18 @@ export function isStoppedState(state: string): boolean {
 }
 
 /** The backend session `id`'s state, as its stream just told it, in the
- *  listing at once, ahead of the next poll; that poll's answer replaces it
- *  as usual. A session the listing doesn't hold yet is left to the poll. */
+ *  listing at once, ahead of the next poll. A listing asked for before the
+ *  change can't undo it; the next one asked for after replaces it as usual.
+ *  A session the listing doesn't hold yet is left to the poll. */
 export function noteBackendState(id: string, state: string): void {
   const backend = backendIdOf(id);
   if (!backend) return;
+  const listed = useSessionBackendsStore.getState().backends
+    .find((b) => b.id === backend)?.sessions.find((x) => x.id === id);
+  if (!listed || listed.state === state) return;
+  // A listing asked for before this frame may still hold the old state:
+  // only one asked for after it may write.
+  latest++;
   useSessionBackendsStore.setState((s) => ({
     backends: s.backends.map((b) => b.id !== backend ? b : {
       ...b,
