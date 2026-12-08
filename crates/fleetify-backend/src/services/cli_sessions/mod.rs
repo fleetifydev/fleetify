@@ -509,7 +509,9 @@ struct ElsewhereRow {
 ///   what the user's Delete of a row from a terminal leaves.
 /// - Last activity is the row's newest message, which for a session another
 ///   app writes is what the mirror copied from it; else when Fleetify last
-///   ran a turn on it, else when the row was made.
+///   ran a turn on it, else when the row was made. The renderer reckons it
+///   the same way from the session list's `last_message_at`
+///   (`sessionsElsewhere` in `ui/src/lib/cli-sessions.ts`); keep them equal.
 /// - None at all while "Sessions in other apps" or "Fleet can see them" is
 ///   off, or can't be read ([`settings::fleet_sees_elsewhere`]).
 pub async fn sessions_open_elsewhere(

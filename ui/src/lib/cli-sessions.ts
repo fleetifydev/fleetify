@@ -60,7 +60,9 @@ export interface SessionElsewhere {
   /** What holds it (`Session.external_where`): a terminal, the background
    *  supervisor, or whatever another provider reports. */
   where_open: string;
-  /** When it was last active, as the session list shows it. */
+  /** When it was last active: its newest message, else when Fleetify last
+   *  ran a turn on it, else when the row was made, as the backend reckons it
+   *  (`sessions_open_elsewhere`). */
   last_activity: string | null;
 }
 
@@ -145,7 +147,7 @@ export function sessionsElsewhere(sessions: readonly Session[]): SessionElsewher
       project_path: s.project_path ?? "",
       state: externalStateLabel(s.external_state),
       where_open: s.external_where ?? "",
-      last_activity: s.last_accessed ?? s.created_at ?? null,
+      last_activity: s.last_message_at ?? s.last_accessed ?? s.created_at ?? null,
     }));
 }
 
