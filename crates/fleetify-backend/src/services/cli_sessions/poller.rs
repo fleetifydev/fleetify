@@ -171,7 +171,9 @@ pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
 /// An adapter whose switch is off isn't asked, and its rows that are open
 /// elsewhere are closed ([`reconcile::close_provider`]): nothing lists its
 /// sessions any more, so nothing else would close them. The 24 h rule takes
-/// the rows from there, as when the main switch is off.
+/// the rows from there, as when the main switch is off. Nor does the import
+/// loop read them, the final pass after a close included
+/// (`importer::import_tick`): their sessions may still run.
 ///
 /// An adapter whose switch can't be read is asked as if it were on, its
 /// default: left out, its rows could be closed on the word of another
@@ -531,8 +533,9 @@ async fn listing_tick<L, F>(
 
 /// One pass of the import loop, as of `now`: how many messages it stored.
 /// Nothing is read while the switch is off. Nor while it can't be read,
-/// which the listing loop reports. `failures` is what the loop's passes
-/// have warned about ([`importer::Failures`]).
+/// which the listing loop reports. The rows of a provider whose switch is
+/// off aren't read either ([`importer::import_tick`]). `failures` is what
+/// the loop's passes have warned about ([`importer::Failures`]).
 async fn import_pass(
     pool: &SqlitePool,
     sm: &SessionManager,

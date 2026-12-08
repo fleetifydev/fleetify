@@ -97,8 +97,8 @@ pub async fn provider_switches(pool: &SqlitePool) -> Vec<ProviderSwitch> {
 
 /// Turn the adapter of provider `tool` on or off. `None` when the backend
 /// has no adapter for it, and nothing is stored. The poller reads the switch
-/// on its next pass: off, the provider's sessions are no longer listed, and
-/// its rows that are open elsewhere are closed.
+/// on its next pass: off, the provider's sessions are no longer listed or
+/// mirrored, and its rows that are open elsewhere are closed.
 pub async fn set_provider_enabled(
     pool: &SqlitePool,
     tool: &str,
@@ -122,6 +122,19 @@ pub(super) async fn provider_enabled(pool: &SqlitePool, tool: &str) -> sqlx::Res
     Ok(is_on(
         stored(pool, &provider_flag_key(tool)).await?.as_deref(),
     ))
+}
+
+/// The providers whose adapter is turned off ([`provider_enabled`]), in
+/// [`ADAPTERS`]' order, for the import loop: it reads none of their rows
+/// (`importer::import_tick`). An error when a switch can't be read.
+pub(super) async fn providers_off(pool: &SqlitePool) -> sqlx::Result<Vec<&'static str>> {
+    let mut off = Vec::new();
+    for adapter in ADAPTERS {
+        if !provider_enabled(pool, adapter.tool).await? {
+            off.push(adapter.tool);
+        }
+    }
+    Ok(off)
 }
 
 /// Whether "Fleet can see them (read-only)" is on, as Settings shows it: it
