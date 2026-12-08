@@ -209,18 +209,19 @@ impl Drop for Talking {
 
 /// Why a talk with the daemon ended early.
 enum Fault {
-    /// No daemon answers there, or what answers isn't a daemon this reads:
-    /// nothing is open in it, as far as this can know.
+    /// No daemon answers there, or what answers doesn't take the WebSocket
+    /// this talks on: nothing is open in it, as far as this can know.
     NotThere(String),
-    /// The daemon is there and the talk broke off: what is open is unknown.
+    /// The daemon is there, and the talk with it broke off, or it didn't
+    /// say which threads it has loaded: what is open is unknown.
     Broken(String),
 }
 
 /// The threads the daemon at `socket` has loaded, as `account_id`'s, in a
-/// talk that ends by `deadline`. Empty when no daemon runs there, or it
-/// doesn't speak the protocol this reads. An error when the socket can't
-/// be connected to for another reason, or the talk with it broke off or
-/// ran out of time.
+/// talk that ends by `deadline`. Empty when no daemon runs there, or what
+/// runs there doesn't take a WebSocket. An error when the socket can't be
+/// connected to for another reason, or the talk with it broke off, ran out
+/// of time, or didn't come to which threads are loaded.
 fn loaded_threads(
     socket: &Path,
     account_id: &str,
@@ -292,6 +293,8 @@ fn talk<S: Read + Write>(stream: S) -> Result<Vec<(String, Option<Value>)>, Faul
                 }
             },
         )?;
+    // A daemon took the WebSocket. One that won't say which threads it has
+    // loaded may hold any: what is open is unknown then.
     let mut rpc = Rpc {
         ws: &mut ws,
         next: 0,
@@ -301,7 +304,7 @@ fn talk<S: Read + Write>(stream: S) -> Result<Vec<(String, Option<Value>)>, Faul
         json!({"clientInfo": {"name": CLIENT_NAME, "title": "Fleetify", "version": env!("CARGO_PKG_VERSION")}}),
     )?;
     if hello.is_err() {
-        return Err(Fault::NotThere(
+        return Err(Fault::Broken(
             "the Codex daemon refused to be introduced".to_string(),
         ));
     }
@@ -315,10 +318,10 @@ fn talk<S: Read + Write>(stream: S) -> Result<Vec<(String, Option<Value>)>, Faul
             None => json!({}),
         };
         let page = rpc.call("thread/loaded/list", params)?.map_err(|_| {
-            Fault::NotThere("the Codex daemon doesn't list its loaded threads".to_string())
+            Fault::Broken("the Codex daemon refused to list its loaded threads".to_string())
         })?;
         let Some(data) = page.get("data").and_then(Value::as_array) else {
-            return Err(Fault::NotThere(
+            return Err(Fault::Broken(
                 "the Codex daemon's loaded threads aren't a list this reads".to_string(),
             ));
         };
