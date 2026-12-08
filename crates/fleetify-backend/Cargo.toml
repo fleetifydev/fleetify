@@ -122,9 +122,9 @@ fleetify-session-runtime = { workspace = true, features = ["test-util"] }
 # developer's own Fleetify home (`fleetify_core::helper_cwd`).
 fleetify-core = { workspace = true, features = ["tokio", "tls", "test-support", "test-pinned-home"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-# RSA test keys; getrandom gives rsa its own OsRng, since rand 0.10 implements
-# a newer rand_core than rsa 0.9 takes.
-rsa = { version = "0.9", features = ["pem", "getrandom"] }
+# RSA test keys, generated with rand 0.10's SysRng: rsa 0.10 takes the same
+# rand_core (0.10) as rand 0.10. Its default features carry the PEM encoding.
+rsa = "0.10"
 # ES256 and EdDSA test keys for tests/auth_jwt.rs: the ring that jsonwebtoken
 # already signs and verifies with.
 ring = "0.17.14"

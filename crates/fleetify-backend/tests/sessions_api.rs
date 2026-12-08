@@ -11,7 +11,7 @@ use common::TestServer;
 use jsonwebtoken::{encode, EncodingKey, Header};
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey};
 
 fn now() -> i64 {
     SystemTime::now()
@@ -23,13 +23,13 @@ fn now() -> i64 {
 #[tokio::test]
 async fn sessions_api_round_trip_with_auth() {
     // 1. RSA keypair + JWK.
-    let mut rng = rsa::rand_core::OsRng;
-    let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+    let mut rng = rand::rngs::SysRng;
+    let priv_key = PrivateKey::new(&mut rng, 2048).unwrap();
     let pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
-    let pub_key = RsaPublicKey::from(&priv_key);
+    let pub_key = PublicKey::from(&priv_key);
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let n = b64.encode(pub_key.n().to_bytes_be());
-    let e = b64.encode(pub_key.e().to_bytes_be());
+    let n = b64.encode(pub_key.n_bytes());
+    let e = b64.encode(pub_key.e_bytes());
     let doc = serde_json::json!({
         "keys": [{ "kty": "RSA", "kid": "test", "alg": "RS256", "n": n, "e": e }]
     });

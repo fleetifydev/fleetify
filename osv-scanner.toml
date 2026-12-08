@@ -10,7 +10,7 @@
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2023-0071"
-reason = "rsa is a fleetify-backend dev-dependency for signing test JWTs; no shipped binary links it"
+reason = "rsa 0.9 is only in Cargo.lock as a dependency of sqlx 0.8's sqlx-mysql, which nothing builds; every crate that is built uses rsa 0.10, where the advisory is fixed"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
