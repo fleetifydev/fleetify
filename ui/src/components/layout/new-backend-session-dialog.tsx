@@ -2,7 +2,9 @@
  * Sidebar → a session backend's "New session": the picker that starts a
  * session there (`lib/session-backends.ts`). The repository, the agent and
  * the agent's mode are picked among the choices the backend offers
- * (`GET /api/session-backends/{backend}/choices`), never typed; the only
+ * (`GET /api/session-backends/{backend}/choices`), never typed: a
+ * repository or an agent that is the only one offered is picked already,
+ * and so is an agent's first mode, its default. The only
  * free text is an optional title, which goes to the backend and nowhere
  * else. On confirm the session starts (`startBackendSession`, which retries
  * with the ID this dialog made for it) and opens, where the person writes
@@ -129,6 +131,11 @@ function onlyOne(choices: Choice[]): string | null {
   return choices.length === 1 ? choices[0]!.id : null;
 }
 
+/** An agent's first mode, which is its default; none when it offers none. */
+function defaultMode(modes: Choice[]): string | null {
+  return modes[0]?.id ?? null;
+}
+
 export function NewBackendSessionDialog({ backend, onClose }: {
   backend: SessionBackend;
   onClose: () => void;
@@ -165,7 +172,7 @@ export function NewBackendSessionDialog({ backend, onClose }: {
         setRepository(onlyOne(offered.repositories));
         const only = offered.agents.length === 1 ? offered.agents[0]! : null;
         setAgent(only?.id ?? null);
-        setMode(only ? onlyOne(only.modes) : null);
+        setMode(only ? defaultMode(only.modes) : null);
       })
       .catch(() => { if (!cancelled) setLoadFailed(true); });
     return () => { cancelled = true; };
@@ -233,7 +240,7 @@ export function NewBackendSessionDialog({ backend, onClose }: {
             onPick={(id) => {
               setAgent(id);
               const picked = choices.agents.find((a) => a.id === id);
-              setMode(picked ? onlyOne(picked.modes) : null);
+              setMode(picked ? defaultMode(picked.modes) : null);
             }}
           />
           {agentChoice && (

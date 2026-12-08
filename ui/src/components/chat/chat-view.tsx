@@ -58,7 +58,7 @@ import { fleetAnswerText, fleetAskOf, isFleetAsk } from "@/lib/fleet-ask";
 import { capture } from "@/lib/posthog";
 import { messageSentProps } from "@/lib/product-facts";
 import { useUsageStore } from "@/stores/usage-store";
-import { isDisplayOnlySession, isLiveState, stopBackendSession, useBackendLinkStore, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
+import { isDisplayOnlySession, isLiveState, isStoppableState, isStoppedState, stopBackendSession, useBackendLinkStore, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
 import { BackendComposer } from "./backend-composer";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
@@ -3669,9 +3669,18 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   // Escape interrupts the turn, as in a local session's view.
   const surfaceRef = useRef<HTMLDivElement>(null);
   const interrupt = useCallback(() => { void wsManager.abort(sessionId); }, [sessionId]);
-  usePaneEscapeToStop(surfaceRef, paneIdx, isStreaming && capabilities.compose, interrupt);
+  // A session that has stopped takes nothing more: no message, no
+  // interrupt, no stop. One whose last turn failed takes the next message.
+  const stopped = session ? isStoppedState(session.state) : false;
+  const lastTurnFailed = session?.state === "failed";
+  usePaneEscapeToStop(surfaceRef, paneIdx, isStreaming && capabilities.compose && !stopped, interrupt);
 
   const live = isStreaming || (session ? isLiveState(session.state) : false);
+  // Stop isn't only for a turn in flight: an idle session can be ended too.
+  // A listed session's state decides, so a stopped one never offers Stop,
+  // even while a turn's stream that ended early still reads as streaming;
+  // the stream decides only for a session the listing doesn't hold yet.
+  const stoppable = session ? isStoppableState(session.state) : isStreaming;
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const stop = () => {
@@ -3717,7 +3726,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
             </span>
           </div>
           <div className="no-drag" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {capabilities.compose && live && (
+            {capabilities.compose && stoppable && (
               <button
                 type="button"
                 onClick={stop}
@@ -3797,7 +3806,19 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
               </div>
             </div>
           )}
-          {capabilities.compose ? (
+          {capabilities.compose && lastTurnFailed && (
+            <div role="status" style={{ marginBottom: 8, fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}>
+              The last turn failed. A new message goes on with the session.
+            </div>
+          )}
+          {capabilities.compose && stopped ? (
+            <div role="status" style={{
+              padding: "12px 14px", borderRadius: 12, border: "1px solid var(--c-brd)",
+              fontSize: 13, color: "var(--c-dim)", background: "rgba(var(--fg-rgb),0.02)",
+            }}>
+              This session has stopped.
+            </div>
+          ) : capabilities.compose ? (
             <BackendComposer sessionId={sessionId} streaming={isStreaming} locked={answerable !== null} />
           ) : (
             <div style={{
