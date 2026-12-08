@@ -3665,7 +3665,10 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
 
   const live = isStreaming || (session ? isLiveState(session.state) : false);
   // Stop isn't only for a turn in flight: an idle session can be ended too.
-  const stoppable = live || (session ? isStoppableState(session.state) : false);
+  // A listed session's state decides, so a stopped one never offers Stop,
+  // even while a turn's stream that ended early still reads as streaming;
+  // the stream decides only for a session the listing doesn't hold yet.
+  const stoppable = session ? isStoppableState(session.state) : isStreaming;
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const stop = () => {
