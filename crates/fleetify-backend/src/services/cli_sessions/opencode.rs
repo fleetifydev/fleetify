@@ -222,8 +222,12 @@ async fn open_sessions(registration: &Path) -> Result<Vec<LiveSession>, String> 
     };
     let mut open = Vec::new();
     for id in active.keys().filter(|id| is_session_id(id)) {
-        let Answer::Body(info) = get(&service, &format!("/api/session/{id}"), &[]).await? else {
-            continue;
+        // A session whose information can't be read is at work all the
+        // same: it is listed without a folder, so its row stays open and
+        // none is made of it.
+        let info = match get(&service, &format!("/api/session/{id}"), &[]).await? {
+            Answer::Body(info) => info,
+            Answer::NotTheService => Value::Null,
         };
         // A session another one spawned (a subagent's) works for that one.
         if info.get("parentID").is_some_and(|parent| !parent.is_null()) {
