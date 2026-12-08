@@ -43,7 +43,11 @@ fn assets(project: &std::path::Path) -> PathBuf {
 fn save_asset_writes_into_the_project_and_replaces_an_earlier_copy() {
     let project = Scratch::new();
     let path = write_asset(project.path(), "app.js", b"one").unwrap();
-    assert_eq!(path, assets(project.path()).join("app.js"));
+    // The project as resolved, which may not be the temp folder as named
+    // (a short name such as `RUNNER~1` on Windows), and with no `\\?\`.
+    let resolved =
+        fleetify_core::strip_verbatim_prefix(&std::fs::canonicalize(project.path()).unwrap());
+    assert_eq!(path, assets(&resolved).join("app.js"));
     write_asset(project.path(), "app.js", b"two").unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"two");
     // Nothing but the asset is left behind in the folder.
