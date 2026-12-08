@@ -34,11 +34,19 @@ pub const HEALTH_PATH: &str = "/healthz";
 pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Router {
     // The routes this build's intelligence adds (none in the basic build,
     // where their paths answer 404 like any other unknown one). Nothing of a
-    // session another backend holds reaches them.
-    let extra = state.intelligence.routes().layer(from_fn_with_state(
-        crate::session_backends::Sink::Intelligence,
-        crate::session_backends::refuse_display_only_requests,
-    ));
+    // session another backend holds reaches them, nor the sessions open in
+    // other apps while the user doesn't let Fleet see them.
+    let extra = state
+        .intelligence
+        .routes()
+        .layer(from_fn_with_state(
+            state.auth.pool.clone(),
+            crate::services::cli_sessions::settings::withhold_elsewhere_requests,
+        ))
+        .layer(from_fn_with_state(
+            crate::session_backends::Sink::Intelligence,
+            crate::session_backends::refuse_display_only_requests,
+        ));
     let api = sessions::router()
         .merge(cli_sessions::router())
         .merge(messages::router())

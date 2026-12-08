@@ -14,8 +14,9 @@
 //! that panics is logged and given up, and its loop goes on with the next.
 //! So does the listing loop when the step before its passes panics.
 //!
-//! "Show sessions from terminals" in Settings is a row in `app_flags`. Both
-//! loops read it on every pass, so a change takes effect within one pass.
+//! "Show sessions from other apps" in Settings is a row in `app_flags`, and
+//! so is the switch of each provider adapter under it (`settings`). Both
+//! loops read them on every pass, so a change takes effect within one pass.
 //!
 //! `FLEETIFY_CLAUDE_BG_AUTODETECT=0` is the hard off for these loops.
 //! Neither starts, so no row is surfaced, kept current or mirrored. The
@@ -38,13 +39,13 @@ use futures_util::FutureExt;
 use sqlx::SqlitePool;
 use tokio::time::MissedTickBehavior;
 
-use super::{claude, importer, reconcile, AccountListing};
+use super::{importer, reconcile, settings, AccountListing, ADAPTERS};
 use crate::config::AppConfig;
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 use crate::services::accounts;
 use crate::session_manager::SessionManager;
 
-/// The `app_flags` key of "Show sessions from terminals".
+/// The `app_flags` key of "Show sessions from other apps".
 pub const FLAG_KEY: &str = "cli_sessions.enabled";
 
 /// How often the listing loop runs unless `FLEETIFY_CLAUDE_BG_POLL_MS` says
@@ -71,7 +72,7 @@ async fn read_stored(pool: &SqlitePool) -> sqlx::Result<Option<String>> {
 
 /// What `app_flags` holds for the switch. With nothing stored it is on; a
 /// stored `0` turns it off, and so does [`ASK`] until the user answers.
-async fn read_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
+pub(super) async fn read_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
     let stored = read_stored(pool).await?;
     Ok(!matches!(stored.as_deref(), Some("0") | Some(ASK)))
 }
@@ -110,11 +111,12 @@ async fn ask_on_new_install(pool: &SqlitePool) {
     }
 }
 
-/// How many sessions are open in the user's terminals that Fleetify has no
-/// row for, for the question on the Fleet page. `None` when no listing
-/// could be read. Starts a `claude` process per account.
+/// How many sessions are open in other apps that Fleetify has no row for,
+/// for the question on the Fleet page: those of every adapter whose switch
+/// is on ([`list_enabled`]). `None` when no listing could be read. Starts a
+/// `claude` process per account.
 pub async fn open_outside(pool: &SqlitePool) -> Option<usize> {
-    let listings = claude::list_live(pool).await;
+    let listings = list_enabled(pool).await;
     let mut seen = false;
     let mut open = 0;
     for listing in &listings {
@@ -138,7 +140,7 @@ pub async fn open_outside(pool: &SqlitePool) -> Option<usize> {
     seen.then_some(open)
 }
 
-/// Whether "Show sessions from terminals" is on. It is until the user turns
+/// Whether "Show sessions from other apps" is on. It is until the user turns
 /// it off: with nothing stored, and also when what is stored can't be read.
 ///
 /// The loops don't use this. For them a switch that can't be read is
@@ -150,7 +152,7 @@ pub async fn enabled(pool: &SqlitePool) -> bool {
     })
 }
 
-/// Turn "Show sessions from terminals" on or off.
+/// Turn "Show sessions from other apps" on or off.
 pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO app_flags (key, value) VALUES (?, ?) \
@@ -161,6 +163,42 @@ pub async fn set_enabled(pool: &SqlitePool, on: bool) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// What the adapters whose switch is on list ([`ADAPTERS`],
+/// `settings::provider_enabled`), in their order.
+///
+/// An adapter whose switch is off isn't asked, and its rows that are open
+/// elsewhere are closed ([`reconcile::close_provider`]): nothing lists its
+/// sessions any more, so nothing else would close them. The 24 h rule takes
+/// the rows from there, as when the main switch is off.
+///
+/// An adapter whose switch can't be read is asked as if it were on, its
+/// default: left out, its rows could be closed on the word of another
+/// provider's listings. A pass reads the main switch first, and changes
+/// nothing when that can't be read.
+async fn list_enabled(pool: &SqlitePool) -> Vec<AccountListing> {
+    let mut listings = Vec::new();
+    for adapter in ADAPTERS {
+        let on = settings::provider_enabled(pool, adapter.tool)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    provider = adapter.tool,
+                    "could not read a provider's switch, so it counts as on: {e}"
+                );
+                true
+            });
+        if on {
+            listings.extend(adapter.list_live(pool).await);
+        } else if let Err(e) = reconcile::close_provider(pool, adapter.tool, Utc::now()).await {
+            tracing::warn!(
+                provider = adapter.tool,
+                "could not close the open rows of a provider that was turned off: {e:#}"
+            );
+        }
+    }
+    listings
 }
 
 /// The listing loop's interval in milliseconds, from what
@@ -201,7 +239,7 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
             || reconcile::backfill_adopted(&pool),
             || {
                 listing_tick(&pool, sm, &cfg, &health, &failures, Utc::now(), || {
-                    claude::list_live(&pool)
+                    list_enabled(&pool)
                 })
             },
         )

@@ -10,11 +10,13 @@ pub mod guard;
 pub mod importer;
 pub mod poller;
 pub mod reconcile;
+pub mod settings;
 pub mod spawned;
 pub mod transcript;
 
 use std::path::PathBuf;
 
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
@@ -508,10 +510,15 @@ struct ElsewhereRow {
 /// - Last activity is the row's newest message, which for a session another
 ///   app writes is what the mirror copied from it; else when Fleetify last
 ///   ran a turn on it, else when the row was made.
+/// - None at all while "Sessions in other apps" or "Fleet can see them" is
+///   off, or can't be read ([`settings::fleet_sees_elsewhere`]).
 pub async fn sessions_open_elsewhere(
     pool: &SqlitePool,
     user_id: Option<&str>,
 ) -> Result<Vec<SessionElsewhere>, sqlx::Error> {
+    if !settings::fleet_sees_elsewhere(pool).await {
+        return Ok(Vec::new());
+    }
     let owner = if user_id.is_some() {
         "(user_id = ? OR user_id IS NULL)"
     } else {
@@ -579,6 +586,46 @@ pub struct LiveSession {
     /// none: it is open, and the guard and the closing of rows go by that.
     /// Only no row is made of it ([`reconcile`]).
     pub surfaceable: bool,
+}
+
+/// A provider adapter: what lists the sessions of one provider that are
+/// open outside Fleetify ([`ADAPTERS`]).
+pub struct Adapter {
+    /// The provider, as in `sessions.tool`. Its switch in Settings goes by
+    /// it (`settings::provider_flag_key`).
+    pub tool: &'static str,
+    /// The provider's name, as Settings shows it.
+    pub label: &'static str,
+    list: fn(&SqlitePool) -> BoxFuture<'_, Vec<AccountListing>>,
+}
+
+impl Adapter {
+    /// What is open under each of the provider's accounts.
+    pub async fn list_live(&self, pool: &SqlitePool) -> Vec<AccountListing> {
+        (self.list)(pool).await
+    }
+}
+
+/// The provider adapters this backend has, in the order Settings lists
+/// their switches. Another provider's adapter is one more entry: the poller
+/// lists it while its switch is on, and Settings shows the switch.
+///
+/// The send guard doesn't go by this list or by the switches
+/// (`guard::check`): a session open elsewhere is refused a turn whatever
+/// Settings says.
+pub const ADAPTERS: &[Adapter] = &[Adapter {
+    tool: claude::TOOL,
+    label: "Claude Code",
+    list: list_claude,
+}];
+
+/// The adapter of provider `tool`, if the backend has one.
+pub fn adapter(tool: &str) -> Option<&'static Adapter> {
+    ADAPTERS.iter().find(|adapter| adapter.tool == tool)
+}
+
+fn list_claude(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(claude::list_live(pool))
 }
 
 /// What one account's listing returned.

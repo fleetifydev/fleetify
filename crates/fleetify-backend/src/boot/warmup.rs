@@ -40,8 +40,9 @@ pub(super) async fn start(
 
     // Show the Claude Code sessions that run in the user's terminals, or
     // under Claude's background supervisor, as Fleet rows, and mirror their
-    // transcripts into the rows' messages. "Show sessions from terminals" in
-    // Settings turns it off; FLEETIFY_CLAUDE_BG_AUTODETECT=0 keeps it from
+    // transcripts into the rows' messages. "Show sessions from other apps" in
+    // Settings turns it off, and a provider's own switch under it turns off
+    // that provider's part; FLEETIFY_CLAUDE_BG_AUTODETECT=0 keeps it from
     // starting at all (the rows an earlier run left open are still closed,
     // once), and FLEETIFY_CLAUDE_BG_POLL_MS sets how often the sessions are
     // listed (default 5000, floored at 2000).
