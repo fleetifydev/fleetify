@@ -62,7 +62,13 @@ export function RemoteFolderListing({ listing, home = null, onOpen, onOpenDrives
   const windows = listing.platform === "windows";
   // The drive list: its entries are the drives' own paths (`C:\`).
   const drives = windows && listing.path === "";
-  const trail = drives ? [THIS_PC] : serverCrumbs(listing.path, home);
+  const full = drives ? [THIS_PC] : serverCrumbs(listing.path, home);
+  // A deep trail keeps its root and last three crumbs on one line, so the
+  // picker doesn't grow on every step down; the folders between fold into
+  // "…", which opens the deepest one it hides.
+  const trail = full.length > 5
+    ? [full[0]!, { name: "…", path: full[full.length - 4]!.path }, ...full.slice(-3)]
+    : full;
   const parent = drives ? null : parentServerPath(listing.path);
   const up = parent !== null ? () => onOpen(parent) : windows && !drives ? onOpenDrives : undefined;
   const open = (path: string | null) => (path === null ? onOpenDrives?.() : onOpen(path));
