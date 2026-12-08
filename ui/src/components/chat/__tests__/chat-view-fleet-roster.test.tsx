@@ -61,6 +61,12 @@ const ADOPTED = session("adopted", "Refactor the parser", {
 const OPEN_ELSEWHERE = session("open-elsewhere", "Say OK", {
   external_where: "terminal", external_state: "idle", external_seen_at: "2026-11-27T10:00:00Z",
 });
+/** OPEN_ELSEWHERE as a message to Fleet carries it: apart from the roster,
+ *  for Fleet to know about and never to use. */
+const OPEN_ELSEWHERE_SEEN = {
+  id: "open-elsewhere", tool: "claude-code", title: "Say OK", project_path: "/work/open-elsewhere",
+  state: "idle", where_open: "terminal", last_activity: "2026-11-27T00:00:00Z",
+};
 
 const initial = useAppStore.getState();
 const initialFleet = useFleetStore.getState();
@@ -104,7 +110,8 @@ describe("ChatView — what a message to Fleet says about the sessions", () => {
   // backend gives Fleet (`isRosterEligible`): not a session that is open in
   // a terminal right now, and not one that was only surfaced from a
   // terminal, which the user has not brought into Fleetify. The hub sends
-  // the roster as data; the backend writes the block from it.
+  // the roster as data; the backend writes the block from it. A session
+  // open in another app goes apart, in `elsewhere`, read-only.
 
   it("lists the sessions Fleet may use, and no other", async () => {
     const sent = await sendToFleet("who is free?", [STAFF, NATIVE, NEVER_USED, ADOPTED, OPEN_ELSEWHERE]);
@@ -119,6 +126,7 @@ describe("ChatView — what a message to Fleet says about the sessions", () => {
         { title: "Fix login", id: "native", project: "native", status: "idle" },
         { title: "Refactor the parser", id: "adopted", project: "adopted", status: "idle" },
       ],
+      elsewhere: [OPEN_ELSEWHERE_SEEN],
     });
   });
 
@@ -144,7 +152,8 @@ describe("ChatView — what a message to Fleet says about the sessions", () => {
   it("has no block when no session is Fleet's to use", async () => {
     const sent = await sendToFleet("who is free?", [STAFF, NEVER_USED, OPEN_ELSEWHERE]);
 
-    expect(sent).toEqual([[STAFF.id, "who is free?", { auto_mode: false, roster: [] }]]);
+    // The roster is empty; the session open in a terminal still goes apart.
+    expect(sent).toEqual([[STAFF.id, "who is free?", { auto_mode: false, roster: [], elsewhere: [OPEN_ELSEWHERE_SEEN] }]]);
   });
 
   it("says when the user has Fleet act on its own, and sends the text as typed", async () => {

@@ -4,6 +4,7 @@
  * across agents, the analysis of an agent's reply, and what Fleet
  * remembers about the user.
  */
+import type { SessionElsewhere } from "@/lib/cli-sessions";
 import { API_BASE, apiFetch } from "./client";
 
 /** Fetch the Fleet rule file (`~/.fleetify/FLEET.md`) — general, app-level
@@ -136,6 +137,10 @@ export interface FleetAskContext {
     title: string | null;
     text: string;
   }>;
+  /** The sessions open in another app right now, for Fleet to know about,
+   *  read-only: never among `sessions` or in the counts. Left out when there
+   *  is none. */
+  elsewhere?: SessionElsewhere[];
 }
 
 /** Fleet meta-chat — ask Fleet brain a question with the fleet as context.

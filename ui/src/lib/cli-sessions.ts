@@ -19,6 +19,8 @@ export function isTerminalLinked(s: Pick<Session, "origin" | "external_seen_at">
  *  Not while it is open elsewhere, and not a row the backend surfaced that
  *  the user has not sent to from Fleetify. What the renderer tells Fleet
  *  about the sessions leaves the same rows out as the backend's own roster.
+ *  The ones open elsewhere go to Fleet apart, read-only
+ *  (`sessionsElsewhere`).
  *
  *  Mirrors `ROSTER_ELIGIBLE_SQL` in
  *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`; keep the two
@@ -27,6 +29,72 @@ export function isRosterEligible(s: Pick<Session, "origin" | "external_where" | 
   if (s.external_where) return false;
   const surfaced = s.origin === "cli" || s.origin === "claude-bg";
   return !(surfaced && s.adopted_at == null);
+}
+
+/** Is this row's session open in another app right now, whatever holds it?
+ *  Never true of a row `isRosterEligible` lets Fleet use.
+ *
+ *  Mirrors `OPEN_ELSEWHERE_SQL` in
+ *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`; keep the two
+ *  equal. */
+export function isOpenElsewhere(s: Pick<Session, "external_where">): boolean {
+  return Boolean(s.external_where);
+}
+
+/** A session open in another app right now, as Fleet is told of it: to know
+ *  what the user has open, never to give it work, read it or message it.
+ *  Mirrors `SessionElsewhere` in
+ *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`. */
+export interface SessionElsewhere {
+  id: string;
+  /** The provider, as in `Session.tool`. */
+  tool: string;
+  /** As it is, like the roster's titles: the backend neutralises it. */
+  title: string;
+  /** The folder it runs in; empty when it isn't known. */
+  project_path: string;
+  /** What it is doing there (`externalStateLabel`). */
+  state: "working" | "waiting" | "idle";
+  /** What holds it (`Session.external_where`): a terminal, the background
+   *  supervisor, or whatever another provider reports. */
+  where_open: string;
+  /** When it was last active, as the session list shows it. */
+  last_activity: string | null;
+}
+
+const EXTERNAL_STATE_LABEL: Record<NonNullable<Session["external_state"]>, SessionElsewhere["state"]> = {
+  working: "working",
+  idle: "idle",
+  needs_you: "waiting",
+};
+
+/** What a session open elsewhere is doing, in the word Fleet is told. A row
+ *  that says where but not what counts as idle, as in `externalStatusCell`,
+ *  and so does a state no provider reports.
+ *
+ *  Mirrors `external_state_label` in
+ *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`. */
+export function externalStateLabel(state: Session["external_state"]): SessionElsewhere["state"] {
+  return EXTERNAL_STATE_LABEL[state ?? "idle"] ?? "idle";
+}
+
+/** The sessions of `sessions` that are open in another app right now, as
+ *  Fleet is told of them: apart from the roster of sessions it may use, and
+ *  read-only. Their state is what they do there (`external_state`), not the
+ *  row's own `status`, which stays idle while another app has them. An
+ *  archived row is left out. */
+export function sessionsElsewhere(sessions: readonly Session[]): SessionElsewhere[] {
+  return sessions
+    .filter(s => isOpenElsewhere(s) && !s.archived_at)
+    .map(s => ({
+      id: s.id,
+      tool: s.tool,
+      title: s.title,
+      project_path: s.project_path ?? "",
+      state: externalStateLabel(s.external_state),
+      where_open: s.external_where ?? "",
+      last_activity: s.last_accessed ?? s.created_at ?? null,
+    }));
 }
 
 /** Shown in the chat when the backend refuses a send because the session is

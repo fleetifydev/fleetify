@@ -25,7 +25,7 @@ import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
 import { useMarkViewed } from "@/hooks/use-mark-viewed";
-import { isTerminalLinked, isRosterEligible } from "@/lib/cli-sessions";
+import { isTerminalLinked, isRosterEligible, sessionsElsewhere } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
 import { lineupUnverified, useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -1440,13 +1440,19 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
     // that is open in a terminal right now, and nothing of one that was only
     // surfaced from a terminal, which the user has not brought into Fleetify.
     // Fleet picks the agents it gives work to from this block, by id.
-    // The message goes as typed, with the mode and the roster as data: the
+    // The sessions open in another app right now go apart, in `elsewhere`
+    // (`sessionsElsewhere`), with what they do there: Fleet knows what the
+    // user has open, and is told it may not give them work, read them or
+    // message them. They are never merged into the roster, and the backend
+    // refuses a dispatch to one on its own.
+    // The message goes as typed, with the mode and the lists as data: the
     // backend writes them into the text Fleet gets, and the block stays in
     // the stored message, which the chat leaves out when it shows it.
     // Titles and folder names are agent-chosen text (a spawned agent names
     // itself): they go as they are, and the backend neutralises their double
     // brackets, so no directive can ride in the block for Fleet to repeat.
     const rosterSessions = currentAgentSessions.filter(isRosterEligible);
+    const elsewhere = sessionsElsewhere(currentAgentSessions);
     const fleetTurn: FleetTurn = {
       auto_mode: fleetAutoMode,
       roster: rosterSessions.map(s => ({
@@ -1455,6 +1461,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         project: s.project_path ? (folderName(s.project_path) || s.project_path) : "none",
         status: s.status ?? "idle",
       })),
+      ...(elsewhere.length > 0 ? { elsewhere } : {}),
     };
 
     // ── Broadcast shortcut (kept — pure UI feature, not dispatch logic) ──
