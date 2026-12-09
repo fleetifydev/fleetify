@@ -2747,7 +2747,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               // already open behind another tab: bring it to the front, loaded
               // again, on the branch's changes these counts are
               showWorkspaceTab(inPane && paneSid ? paneSid : "main", "diff");
-              askDiff("branch");
+              askDiff(inPane && paneSid ? paneSid : "main", "branch");
             }}
           >
             {ctx.plus > 0 && <span className="is-add">+{ctx.plus}</span>}

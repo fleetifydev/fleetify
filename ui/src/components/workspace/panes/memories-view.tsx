@@ -17,13 +17,13 @@ import { formatAgo } from "@/lib/format";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
 import {
   fetchSessionMemory, createSessionMemory, updateSessionMemory, deleteSessionMemory, fetchAgentMemory,
+  readAgentMemoryFile, saveAgentMemoryFile, deleteAgentMemoryFile,
   type SessionMemoryItem, type AgentMemory, type AgentMemoryEntry, type AgentInstructionFile,
 } from "@/lib/api";
 import { MarkdownBody } from "@/components/chat/message/markdown-body";
 import { Collapse } from "@/components/ui/collapse";
 import { Spinner } from "@/components/ui/spinner";
 import { PaneHeader, PaneBtn, PaneEmpty, PaneSearch, PaneSlotContext } from "./pane-kit";
-import { apiDeletePath, apiFile, apiSave } from "./fs-api";
 
 const ago = (ms: number | null | undefined) => (ms ? formatAgo(Date.now() - ms, { suffix: true }) : "");
 const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
@@ -77,13 +77,15 @@ export function MemoriesView() {
     try { await deleteSessionMemory(sessionId, id); } catch { refresh(); }
   };
 
-  // Claude's notes and the instruction files are files: saved and deleted as files
+  // Claude's notes and the instruction files are files, read, saved and
+  // deleted through the session, which keeps each inside its folder
   const saveEntryBody = async (e: AgentMemoryEntry, body: string) => {
     if (e.truncated) { setErr("Too long to edit here"); return false; }
-    const raw = await apiFile(e.path);
+    if (!sessionId) return false;
+    const raw = await readAgentMemoryFile(sessionId, e.path);
     if (raw.content == null) { setErr(raw.error || "Couldn’t read the note"); return false; }
     const front = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(raw.content)?.[0] ?? "";
-    const ok = await apiSave(e.path, `${front}${front && !front.endsWith("\n") ? "\n" : ""}${body.trimEnd()}\n`);
+    const ok = await saveAgentMemoryFile(sessionId, e.path, `${front}${front && !front.endsWith("\n") ? "\n" : ""}${body.trimEnd()}\n`);
     if (!ok) { setErr("Couldn’t save the note"); return false; }
     setAgent(a => a && { ...a, entries: a.entries.map(x => (x.path === e.path ? { ...x, body: body.trim(), modified: Date.now() } : x)) });
     return true;
@@ -102,26 +104,28 @@ export function MemoriesView() {
   const removeEntryNow = async (e: AgentMemoryEntry) => {
     // The note's own MEMORY.md is read whole from disk first (the pane holds
     // it cut when it is long): if it can't be read, nothing is deleted.
+    if (!sessionId) return;
     const indexPath = e.index_path ?? null;
     let indexText: string | null = null;
     if (indexPath) {
-      const raw = await apiFile(indexPath);
+      const raw = await readAgentMemoryFile(sessionId, indexPath);
       if (raw.content == null) { setErr(raw.error || "Couldn’t read MEMORY.md, so nothing was deleted"); return; }
       indexText = raw.content;
     }
-    if (!(await apiDeletePath(e.path))) { setErr("Couldn’t delete the note"); return; }
+    if (!(await deleteAgentMemoryFile(sessionId, e.path))) { setErr("Couldn’t delete the note"); return; }
     setAgent(a => a && { ...a, entries: a.entries.filter(x => x.path !== e.path) });
     // and its line in the index
     if (indexPath && indexText != null) {
       const kept = indexText.split("\n").filter(l => !l.includes(`(${e.file})`)).join("\n");
-      if (kept !== indexText && !(await apiSave(indexPath, kept))) {
+      if (kept !== indexText && !(await saveAgentMemoryFile(sessionId, indexPath, kept))) {
         setErr("The note was deleted, but its line in MEMORY.md couldn’t be removed");
       }
     }
   };
   const saveInstruction = async (f: AgentInstructionFile, content: string) => {
     if (f.truncated) { setErr("Too long to edit here"); return false; }
-    const ok = await apiSave(f.path, content);
+    if (!sessionId) return false;
+    const ok = await saveAgentMemoryFile(sessionId, f.path, content);
     if (!ok) { setErr("Couldn’t save the file"); return false; }
     setAgent(a => a && { ...a, instructions: a.instructions.map(x => (x.path === f.path ? { ...x, content, modified: Date.now() } : x)) });
     return true;

@@ -159,8 +159,7 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str, claude_dir: &std::pa
         // The index of this folder's notes, which a deleted note's line is
         // removed from: each folder (project, worktree) has its own.
         let own_index = dir.join("MEMORY.md");
-        let own_index = own_index
-            .is_file()
+        let own_index = (own_index.is_file() && resolves_inside(&own_index, &dir))
             .then(|| own_index.to_string_lossy().into_owned());
         for path in files {
             if !resolves_inside(&path, &dir) {
@@ -260,14 +259,23 @@ pub(super) async fn get_agent_memory(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let s = owned(&st, &id, &user.id).await?;
+    let (home, claude_dir) = agent_memory_dirs(&st, &s).await;
+    let out = tokio::task::spawn_blocking(move || collect_agent_memory(&s, &home, &claude_dir))
+        .await
+        .unwrap_or_else(|_| json!({ "entries": [], "instructions": [] }));
+    Ok(Json(out))
+}
+
+/// The user's home and the Claude Code config dir of session `s`'s account.
+/// Claude Code keeps its memory and the user's CLAUDE.md in the config dir of
+/// the account the session runs on: that account's CLAUDE_CONFIG_DIR, else
+/// the System account's dir. Only a Claude session's own account is a Claude
+/// account; for any other agent, Claude's main account (`None`) says where
+/// its files are.
+async fn agent_memory_dirs(st: &AppState, s: &Session) -> (String, std::path::PathBuf) {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_default();
-    // Claude Code keeps its memory and the user's CLAUDE.md in the config
-    // dir of the account the session runs on: that account's
-    // CLAUDE_CONFIG_DIR, else the System account's dir.
-    // Only a Claude session's own account is a Claude account; for any
-    // other agent, Claude's main account (`None`) says where its files are.
     let claude_session = matches!(s.tool.as_str(), "claude-code" | "claude");
     let account_env = crate::services::accounts::resolve_env(
         &st.auth.pool,
@@ -285,10 +293,165 @@ pub(super) async fn get_agent_memory(
         .find(|(k, v)| k == crate::services::accounts::CLAUDE_CONFIG_DIR && !v.is_empty())
         .map(|(_, v)| std::path::PathBuf::from(v))
         .unwrap_or_else(crate::services::accounts::claude_system_config_dir);
-    let out = tokio::task::spawn_blocking(move || collect_agent_memory(&s, &home, &claude_dir))
-        .await
-        .unwrap_or_else(|_| json!({ "entries": [], "instructions": [] }));
-    Ok(Json(out))
+    (home, claude_dir)
+}
+
+/// The folders the Memories pane may read and write agent files in, for
+/// session `s`: its memory folders (whose notes may also be deleted), the
+/// project (its CLAUDE.md / AGENTS.md), and the agents' config dirs.
+fn agent_memory_roots(
+    s: &Session,
+    home: &str,
+    claude_dir: &std::path::Path,
+) -> Vec<(std::path::PathBuf, bool)> {
+    let cwd = s
+        .worktree_path
+        .clone()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| s.project_path.clone());
+    let mut out: Vec<(std::path::PathBuf, bool)> = Vec::new();
+    for root in [&s.project_path, &cwd] {
+        if !root.is_empty() {
+            out.push((
+                claude_dir
+                    .join("projects")
+                    .join(claude_project_slug(root))
+                    .join("memory"),
+                true,
+            ));
+        }
+    }
+    if !cwd.is_empty() {
+        out.push((std::path::PathBuf::from(&cwd), false));
+    }
+    out.push((claude_dir.to_path_buf(), false));
+    if !home.is_empty() {
+        out.push((std::path::Path::new(home).join(".codex"), false));
+    }
+    out
+}
+
+/// `path`, links resolved, when it is a Markdown file inside one of `roots`
+/// (one holding notes, when `notes`): what the pane's reads, saves and
+/// deletes go to. `None` for anything else.
+fn contained_md(
+    path: &str,
+    roots: &[(std::path::PathBuf, bool)],
+    notes: bool,
+) -> Option<std::path::PathBuf> {
+    let target = std::fs::canonicalize(path).ok()?;
+    if !target.is_file() || target.extension().is_none_or(|x| x != "md") {
+        return None;
+    }
+    roots
+        .iter()
+        .filter(|(_, holds_notes)| !notes || *holds_notes)
+        .filter_map(|(r, _)| std::fs::canonicalize(r).ok())
+        .any(|r| target.starts_with(r))
+        .then_some(target)
+}
+
+/// Open `path` (already resolved by [`contained_md`]) without following a
+/// link put in its place since, where the platform can say so.
+fn open_resolved(path: &std::path::Path, write: bool) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    if write {
+        o.write(true).truncate(true);
+    } else {
+        o.read(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+    }
+    o.open(path)
+}
+
+#[derive(Deserialize)]
+pub(super) struct AgentFileQuery {
+    path: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct AgentFileWrite {
+    path: String,
+    content: String,
+}
+
+/// `GET /api/sessions/{id}/agent-memory/file?path=` — one of the session's
+/// agent memory or instruction files, read whole, only from inside the
+/// folders [`agent_memory_roots`] names.
+pub(super) async fn read_agent_memory_file(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<AgentFileQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let s = owned(&st, &id, &user.id).await?;
+    let (home, claude_dir) = agent_memory_dirs(&st, &s).await;
+    tokio::task::spawn_blocking(move || {
+        let roots = agent_memory_roots(&s, &home, &claude_dir);
+        let target = contained_md(&q.path, &roots, false)
+            .ok_or_else(|| ApiError::Forbidden("not one of this session's memory files".into()))?;
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut open_resolved(&target, false).map_err(|e| ApiError::Internal(e.to_string()))?,
+            &mut text,
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        Ok(Json(json!({ "content": text })))
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+/// `PUT /api/sessions/{id}/agent-memory/file` — save one of the session's
+/// agent memory or instruction files. The target is checked where it is at
+/// the moment of saving, so a link put in its place since the pane listed it
+/// can't send the write elsewhere.
+pub(super) async fn save_agent_memory_file(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+    Json(b): Json<AgentFileWrite>,
+) -> Result<Json<Value>, ApiError> {
+    let s = owned(&st, &id, &user.id).await?;
+    let (home, claude_dir) = agent_memory_dirs(&st, &s).await;
+    tokio::task::spawn_blocking(move || {
+        let roots = agent_memory_roots(&s, &home, &claude_dir);
+        let target = contained_md(&b.path, &roots, false)
+            .ok_or_else(|| ApiError::Forbidden("not one of this session's memory files".into()))?;
+        std::io::Write::write_all(
+            &mut open_resolved(&target, true).map_err(|e| ApiError::Internal(e.to_string()))?,
+            b.content.as_bytes(),
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+/// `DELETE /api/sessions/{id}/agent-memory/file?path=` — delete one of the
+/// agent's memory notes; only a note inside the session's memory folders.
+pub(super) async fn delete_agent_memory_file(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<AgentFileQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let s = owned(&st, &id, &user.id).await?;
+    let (home, claude_dir) = agent_memory_dirs(&st, &s).await;
+    tokio::task::spawn_blocking(move || {
+        let roots = agent_memory_roots(&s, &home, &claude_dir);
+        let target = contained_md(&q.path, &roots, true)
+            .ok_or_else(|| ApiError::Forbidden("not one of this session's memory notes".into()))?;
+        std::fs::remove_file(&target).map_err(|e| ApiError::Internal(e.to_string()))?;
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
 }
 
 /// The most notes [`list_session_memory`] returns.

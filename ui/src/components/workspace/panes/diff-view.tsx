@@ -29,6 +29,7 @@ import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { langFromPath, highlightLines } from "@/lib/shiki";
 import { apiFile, apiGit, apiGitDiff, type DiffScope } from "./fs-api";
 import { takeDiffAsk } from "./diff-request";
+import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
 import { PaneEmpty } from "./pane-kit";
 import { Collapse } from "@/components/ui/collapse";
 
@@ -151,6 +152,10 @@ const VIEWED_KEY = "fleet:changes-viewed";
 /* ══════════════════════════════════════════════════════════ */
 export function DiffView() {
   const activeCwd = useActiveCwd();
+  // The panel this view is in, as the branch strip names it for its requests.
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
+  const panelKey = inPane && paneSid ? paneSid : "main";
   const openFile = useAppStore(s => s.openFile);
   const projectName = useAppStore(s => {
     const id = s.activeSessionId;
@@ -165,7 +170,7 @@ export function DiffView() {
   const [scope, setScopeState] = useState<DiffScope>(() => {
     const saved = (localStorage.getItem(SCOPE_KEY) as DiffScope) || "auto";
     // opened by the branch strip's counts: on Automatic, the branch's changes this time
-    const asked = takeDiffAsk();
+    const asked = takeDiffAsk(panelKey);
     return asked && saved === "auto" ? asked : saved;
   });
   const setScope = (s: DiffScope) => { setScopeState(s); try { localStorage.setItem(SCOPE_KEY, s); } catch { /* private */ } };
@@ -187,10 +192,14 @@ export function DiffView() {
     return () => { off = true; };
   }, [activeCwd]);
 
+  // Only the latest load may show: an earlier one answering late is dropped.
+  const loadGen = useRef(0);
   const refresh = useCallback(() => {
     if (!activeCwd) return;
+    const gen = ++loadGen.current;
     setLoading(true); setErr("");
     apiGitDiff(activeCwd, undefined, scope).then(r => {
+      if (gen !== loadGen.current) return;
       if (r.error) setErr(r.error);
       else setDiff({ cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null });
       setLoading(false);
@@ -203,14 +212,16 @@ export function DiffView() {
   // time only (the saved choice stays). A scope the user picked stands.
   useEffect(() => {
     const onAsk = (e: Event) => {
-      takeDiffAsk();
-      const want = (e as CustomEvent<{ scope?: DiffScope }>).detail?.scope;
+      const d = (e as CustomEvent<{ key?: string; scope?: DiffScope }>).detail;
+      if (d?.key !== panelKey) return;
+      takeDiffAsk(panelKey);
+      const want = d.scope;
       if (want && scope === "auto" && want !== scope) setScopeState(want);
       else refresh();
     };
     window.addEventListener("fleet:diff-refresh", onAsk);
     return () => window.removeEventListener("fleet:diff-refresh", onAsk);
-  }, [refresh, scope]);
+  }, [refresh, scope, panelKey]);
 
   const current = diff && diff.cwd === activeCwd ? diff : null;
   const baseBranch = current?.baseBranch ?? "main";

@@ -98,3 +98,34 @@ export async function fetchAgentMemory(sessionId: string): Promise<AgentMemory> 
   if (!res.ok) throw new Error("Failed to read the agent's memory");
   return res.json();
 }
+
+/* The agent's memory and instruction files, read, saved and deleted through
+ * the session, which checks each target is inside its memory folders, the
+ * project or the agents' config dirs at the moment it acts. */
+const agentFileUrl = (sessionId: string, path: string) =>
+  `${API_BASE}/sessions/${sessionId}/agent-memory/file?path=${encodeURIComponent(path)}`;
+
+/** A file read whole, or why it couldn't be. */
+export async function readAgentMemoryFile(sessionId: string, path: string): Promise<{ content?: string; error?: string }> {
+  try {
+    const res = await apiFetch(agentFileUrl(sessionId, path));
+    if (!res.ok) return { error: (await res.text()) || "Couldn’t read the file" };
+    return { content: ((await res.json()) as { content: string }).content };
+  } catch (e) { return { error: e instanceof Error ? e.message : "Couldn’t read the file" }; }
+}
+
+export async function saveAgentMemoryFile(sessionId: string, path: string, content: string): Promise<boolean> {
+  try {
+    const res = await apiFetch(`${API_BASE}/sessions/${sessionId}/agent-memory/file`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, content }),
+    });
+    return res.ok;
+  } catch { return false; }
+}
+
+/** Delete one of the agent's memory notes. */
+export async function deleteAgentMemoryFile(sessionId: string, path: string): Promise<boolean> {
+  try { return (await apiFetch(agentFileUrl(sessionId, path), { method: "DELETE" })).ok; } catch { return false; }
+}

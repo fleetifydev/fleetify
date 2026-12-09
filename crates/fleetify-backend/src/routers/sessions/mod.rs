@@ -79,6 +79,12 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/{id}/memory-files", get(get_memory_files))
         .route("/sessions/{id}/agent-memory", get(get_agent_memory))
         .route(
+            "/sessions/{id}/agent-memory/file",
+            get(read_agent_memory_file)
+                .put(save_agent_memory_file)
+                .delete(delete_agent_memory_file),
+        )
+        .route(
             "/sessions/{id}/memory/{item}",
             patch(update_memory).delete(delete_memory),
         )
