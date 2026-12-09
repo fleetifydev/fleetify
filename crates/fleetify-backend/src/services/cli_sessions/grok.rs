@@ -27,7 +27,8 @@ use serde_json::{Map, Value};
 use sqlx::SqlitePool;
 
 use super::{
-    off_runtime, own, process, spawned, AccountListing, ExternalState, ExternalWhere, LiveSession,
+    bounded, files, off_runtime, own, process, spawned, AccountListing, ExternalState,
+    ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -51,9 +52,13 @@ const SESSION_FIELDS: [&str; 3] = ["session_id", "sessionId", "id"];
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     let home = grok_home();
-    let sessions = match off_runtime(move || open_sessions(&home)).await {
-        Ok(Ok(sessions)) => own::leave_out(pool, sessions, since).await,
-        Ok(Err(why)) | Err(why) => Err(why),
+    let listed = bounded(TOOL, async move {
+        off_runtime(move || open_sessions(&home)).await?
+    })
+    .await;
+    let sessions = match listed {
+        Ok(sessions) => own::leave_out(pool, sessions, since).await,
+        Err(why) => Err(why),
     };
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Grok Build's sessions failed: {why}");
@@ -74,12 +79,13 @@ fn grok_home() -> PathBuf {
 
 /// The sessions open under grok's `home`, from `active_sessions.json`.
 /// Nothing when grok isn't installed there. An error when the file is there
-/// and can't be read, or isn't the list this version of grok writes (one
-/// that grok is writing as it is read, say): what is open is unknown then.
+/// and can't be read (something other than a regular file included), or
+/// isn't the list this version of grok writes (one that grok is writing as
+/// it is read, say): what is open is unknown then.
 fn open_sessions(home: &Path) -> Result<Vec<LiveSession>, String> {
-    let bytes = match std::fs::read(home.join("active_sessions.json")) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+    let bytes = match files::read(&home.join("active_sessions.json"), files::MAX_BYTES) {
+        Ok(Some((bytes, _))) => bytes,
+        Ok(None) => return Ok(Vec::new()),
         Err(e) => return Err(format!("could not read grok's active sessions: {e}")),
     };
     let entries = match serde_json::from_slice::<Value>(&bytes) {
@@ -249,7 +255,8 @@ struct Summary {
 /// The summary of `session` at `path`. `None` when it can't be read, or
 /// is another session's.
 fn read_summary(path: &Path, session: &str) -> Option<Summary> {
-    let summary: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let (bytes, _) = files::read(path, files::MAX_BYTES).ok().flatten()?;
+    let summary: Value = serde_json::from_slice(&bytes).ok()?;
     let info = summary.get("info")?;
     if info.get("id").and_then(Value::as_str) != Some(session) {
         return None;
