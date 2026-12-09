@@ -331,41 +331,178 @@ fn agent_memory_roots(
     out
 }
 
-/// `path`, links resolved, when it is a Markdown file inside one of `roots`
-/// (one holding notes, when `notes`): what the pane's reads, saves and
-/// deletes go to. `None` for anything else.
-fn contained_md(
-    path: &str,
-    roots: &[(std::path::PathBuf, bool)],
-    notes: bool,
-) -> Option<std::path::PathBuf> {
-    let target = std::fs::canonicalize(path).ok()?;
-    if !target.is_file() || target.extension().is_none_or(|x| x != "md") {
+/// The root `path` belongs to, by the pane's own naming of it: the most
+/// specific of `roots` it lies in, read from its words alone (absolute, no
+/// `.` or `..`). Each file is bound to that one folder, so a project
+/// CLAUDE.md that links to the user's can't be saved as the project's.
+fn root_of<'a>(
+    path: &std::path::Path,
+    roots: &'a [(std::path::PathBuf, bool)],
+) -> Option<&'a (std::path::PathBuf, bool)> {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
         return None;
     }
     roots
         .iter()
-        .filter(|(_, holds_notes)| !notes || *holds_notes)
-        .filter_map(|(r, _)| std::fs::canonicalize(r).ok())
-        .any(|r| target.starts_with(r))
-        .then_some(target)
+        .filter(|(r, _)| path.starts_with(r))
+        .max_by_key(|(r, _)| r.components().count())
 }
 
-/// Open `path` (already resolved by [`contained_md`]) without following a
-/// link put in its place since, where the platform can say so.
-fn open_resolved(path: &std::path::Path, write: bool) -> std::io::Result<std::fs::File> {
-    let mut o = std::fs::OpenOptions::new();
-    if write {
-        o.write(true).truncate(true);
-    } else {
-        o.read(true);
+/// For a read or a save: `path`'s root (links resolved) and where `path`
+/// resolves under it, when that is a Markdown file inside that same root (one
+/// holding notes, when `notes`). `None` for anything else.
+fn resolve_in_root(
+    path: &str,
+    roots: &[(std::path::PathBuf, bool)],
+    notes: bool,
+) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let given = std::path::Path::new(path);
+    let (root, holds_notes) = root_of(given, roots)?;
+    if notes && !holds_notes {
+        return None;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
+    let root = std::fs::canonicalize(root).ok()?;
+    let target = std::fs::canonicalize(given).ok()?;
+    if !target.is_file() || target.extension().is_none_or(|x| x != "md") {
+        return None;
     }
-    o.open(path)
+    let rel = target.strip_prefix(&root).ok()?.to_path_buf();
+    Some((root, rel))
+}
+
+/// For a delete: `path`'s notes root (links resolved) and `path` as named
+/// under it, so the note's own entry is removed: a note that links to
+/// another loses the link, not the other note.
+fn entry_in_root(
+    path: &str,
+    roots: &[(std::path::PathBuf, bool)],
+) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let given = std::path::Path::new(path);
+    let (root, holds_notes) = root_of(given, roots)?;
+    if !holds_notes || given.extension().is_none_or(|x| x != "md") {
+        return None;
+    }
+    let rel = given.strip_prefix(root).ok()?.to_path_buf();
+    Some((std::fs::canonicalize(root).ok()?, rel))
+}
+
+/// Opening and removing files beneath a root without following a link on
+/// the way: each folder is opened from the one before it with `O_NOFOLLOW`,
+/// so nothing swapped in after the checks can send the read, write or
+/// delete out of the root.
+#[cfg(unix)]
+mod beneath {
+    use std::ffi::{CString, OsStr};
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Component, Path};
+
+    fn cstr(s: &OsStr) -> io::Result<CString> {
+        CString::new(s.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    }
+
+    fn owned(fd: libc::c_int) -> io::Result<OwnedFd> {
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was just returned open by `open`/`openat` and is owned
+        // by nothing else, so the OwnedFd is its only owner and closes it.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// The folder holding `rel`'s last part, opened from `root` one part at
+    /// a time, and that last part's name.
+    fn parent(root: &Path, rel: &Path) -> io::Result<(OwnedFd, CString)> {
+        let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+        let root_c = cstr(root.as_os_str())?;
+        // SAFETY: `root_c` is a valid NUL-terminated path that outlives the call.
+        let mut dir = owned(unsafe {
+            libc::open(
+                root_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })?;
+        let parts: Vec<Component> = rel.components().collect();
+        let (last, dirs) = parts.split_last().ok_or_else(invalid)?;
+        for part in dirs {
+            let Component::Normal(name) = part else {
+                return Err(invalid());
+            };
+            let name = cstr(name)?;
+            // SAFETY: `dir` is an open directory fd and `name` a valid
+            // NUL-terminated name, both alive for the call.
+            dir = owned(unsafe {
+                libc::openat(
+                    dir.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            })?;
+        }
+        let Component::Normal(name) = last else {
+            return Err(invalid());
+        };
+        Ok((dir, cstr(name)?))
+    }
+
+    /// Open `rel` under `root` to read it, or to write it over.
+    pub(super) fn open(root: &Path, rel: &Path, write: bool) -> io::Result<std::fs::File> {
+        let (dir, name) = parent(root, rel)?;
+        let mode = if write {
+            libc::O_WRONLY | libc::O_TRUNC
+        } else {
+            libc::O_RDONLY
+        };
+        // SAFETY: `dir` is an open directory fd and `name` a valid
+        // NUL-terminated name, both alive for the call.
+        let fd = owned(unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                mode | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })?;
+        Ok(std::fs::File::from(fd))
+    }
+
+    /// Remove the entry `rel` under `root` (a link itself, not what it links to).
+    pub(super) fn unlink(root: &Path, rel: &Path) -> io::Result<()> {
+        let (dir, name) = parent(root, rel)?;
+        // SAFETY: `dir` is an open directory fd and `name` a valid
+        // NUL-terminated name, both alive for the call.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Elsewhere (Windows): the path checked just before, opened as it is.
+#[cfg(not(unix))]
+mod beneath {
+    use std::io;
+    use std::path::Path;
+
+    pub(super) fn open(root: &Path, rel: &Path, write: bool) -> io::Result<std::fs::File> {
+        let path = root.join(rel);
+        let mut o = std::fs::OpenOptions::new();
+        if write {
+            o.write(true).truncate(true);
+        } else {
+            o.read(true);
+        }
+        o.open(path)
+    }
+
+    pub(super) fn unlink(root: &Path, rel: &Path) -> io::Result<()> {
+        std::fs::remove_file(root.join(rel))
+    }
 }
 
 #[derive(Deserialize)]
@@ -392,11 +529,12 @@ pub(super) async fn read_agent_memory_file(
     let (home, claude_dir) = agent_memory_dirs(&st, &s).await;
     tokio::task::spawn_blocking(move || {
         let roots = agent_memory_roots(&s, &home, &claude_dir);
-        let target = contained_md(&q.path, &roots, false)
+        let (root, rel) = resolve_in_root(&q.path, &roots, false)
             .ok_or_else(|| ApiError::Forbidden("not one of this session's memory files".into()))?;
         let mut text = String::new();
         std::io::Read::read_to_string(
-            &mut open_resolved(&target, false).map_err(|e| ApiError::Internal(e.to_string()))?,
+            &mut beneath::open(&root, &rel, false)
+                .map_err(|e| ApiError::Internal(e.to_string()))?,
             &mut text,
         )
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -420,10 +558,10 @@ pub(super) async fn save_agent_memory_file(
     let (home, claude_dir) = agent_memory_dirs(&st, &s).await;
     tokio::task::spawn_blocking(move || {
         let roots = agent_memory_roots(&s, &home, &claude_dir);
-        let target = contained_md(&b.path, &roots, false)
+        let (root, rel) = resolve_in_root(&b.path, &roots, false)
             .ok_or_else(|| ApiError::Forbidden("not one of this session's memory files".into()))?;
         std::io::Write::write_all(
-            &mut open_resolved(&target, true).map_err(|e| ApiError::Internal(e.to_string()))?,
+            &mut beneath::open(&root, &rel, true).map_err(|e| ApiError::Internal(e.to_string()))?,
             b.content.as_bytes(),
         )
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -445,9 +583,9 @@ pub(super) async fn delete_agent_memory_file(
     let (home, claude_dir) = agent_memory_dirs(&st, &s).await;
     tokio::task::spawn_blocking(move || {
         let roots = agent_memory_roots(&s, &home, &claude_dir);
-        let target = contained_md(&q.path, &roots, true)
+        let (root, rel) = entry_in_root(&q.path, &roots)
             .ok_or_else(|| ApiError::Forbidden("not one of this session's memory notes".into()))?;
-        std::fs::remove_file(&target).map_err(|e| ApiError::Internal(e.to_string()))?;
+        beneath::unlink(&root, &rel).map_err(|e| ApiError::Internal(e.to_string()))?;
         Ok(Json(json!({ "ok": true })))
     })
     .await
