@@ -77,6 +77,7 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/{id}/diff", get(get_diff))
         .route("/sessions/{id}/memory", get(get_memory).post(create_memory))
         .route("/sessions/{id}/memory-files", get(get_memory_files))
+        .route("/sessions/{id}/agent-memory", get(get_agent_memory))
         .route(
             "/sessions/{id}/memory/{item}",
             patch(update_memory).delete(delete_memory),

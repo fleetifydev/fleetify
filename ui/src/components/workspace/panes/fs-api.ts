@@ -78,6 +78,11 @@ async function fileAction(url: string, method: "POST" | "DELETE" | "PUT", body: 
   } catch { return false; }
 }
 
+/** Delete a file (or a folder with all it holds). */
+export async function apiDeletePath(path: string): Promise<boolean> {
+  return fileAction("/api/fs/delete", "DELETE", { path });
+}
+
 /* ─── Save API ─── */
 export async function apiSave(path: string, content: string): Promise<boolean> {
   return fileAction("/api/fs/file", "PUT", { path, content });

@@ -49,6 +49,179 @@ pub(super) async fn get_memory_files(
     Ok(Json(json!({ "files": files })))
 }
 
+/// The folder name Claude Code keeps a project's data under in
+/// `~/.claude/projects`: the project's path with every character that is not
+/// an ASCII letter or digit turned into `-` (`/a/mw3_app` → `-a-mw3-app`).
+fn claude_project_slug(path: &str) -> String {
+    path.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// The `key: value` lines of a memory file's front matter (between the
+/// leading `---` lines), nested keys included, and the body after it.
+fn split_front_matter(text: &str) -> (Vec<(String, String)>, String) {
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return (Vec::new(), text.to_string());
+    };
+    let Some(end) = rest.find("\n---") else {
+        return (Vec::new(), text.to_string());
+    };
+    let head = &rest[..end];
+    let body = rest[end + 4..]
+        .trim_start_matches(['-', '\r'])
+        .trim_start_matches('\n');
+    let pairs = head
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.trim().split_once(':')?;
+            let v = v.trim().trim_matches(['"', '\'']).to_string();
+            Some((k.trim().to_string(), v))
+        })
+        .collect();
+    (pairs, body.to_string())
+}
+
+fn modified_ms(path: &std::path::Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+/// What the agent itself remembers for session `s`'s project, and the
+/// instruction files it reads: Claude Code's memory notes
+/// (`~/.claude/projects/<project>/memory/*.md`, kept for the repository even
+/// when the session runs in a worktree, so the project folder comes first),
+/// their `MEMORY.md` index, and the CLAUDE.md / AGENTS.md files of the
+/// project and of the user.
+pub(super) fn collect_agent_memory(s: &Session, home: &str) -> Value {
+    let cwd = s
+        .worktree_path
+        .clone()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| s.project_path.clone());
+    let mut roots: Vec<String> = vec![s.project_path.clone()];
+    if cwd != s.project_path {
+        roots.push(cwd.clone());
+    }
+    roots.retain(|r| !r.is_empty());
+
+    let projects = std::path::Path::new(home).join(".claude").join("projects");
+    let mut entries: Vec<Value> = Vec::new();
+    let mut index: Option<Value> = None;
+    let mut memory_dir: Option<String> = None;
+    for root in &roots {
+        let dir = projects.join(claude_project_slug(root)).join("memory");
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        memory_dir.get_or_insert_with(|| dir.to_string_lossy().into_owned());
+        let mut files: Vec<std::path::PathBuf> = read
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "md") && p.is_file())
+            .collect();
+        files.sort();
+        for path in files {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let file = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if file == "MEMORY.md" {
+                if index.is_none() {
+                    index = Some(json!({
+                        "path": path.to_string_lossy(),
+                        "content": trunc(&text, 20_000),
+                        "modified": modified_ms(&path),
+                    }));
+                }
+                continue;
+            }
+            let (meta, body) = split_front_matter(&text);
+            let get = |k: &str| {
+                meta.iter()
+                    .find(|(mk, _)| mk == k)
+                    .map(|(_, v)| v.clone())
+                    .filter(|v| !v.is_empty())
+            };
+            entries.push(json!({
+                "path": path.to_string_lossy(),
+                "file": file,
+                "name": get("name").unwrap_or_else(|| file.trim_end_matches(".md").to_string()),
+                "description": get("description"),
+                "type": get("type"),
+                "body": trunc(body.trim(), 20_000),
+                "modified": modified_ms(&path),
+            }));
+        }
+    }
+
+    let mut instructions: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |path: std::path::PathBuf, scope: &str| {
+        if !path.is_file() || !seen.insert(path.clone()) {
+            return;
+        }
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        instructions.push(json!({
+            "path": path.to_string_lossy(),
+            "scope": scope,
+            "content": trunc(&content, 20_000),
+            "modified": modified_ms(&path),
+        }));
+    };
+    for name in [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        ".claude/CLAUDE.md",
+        "AGENTS.md",
+    ] {
+        add(std::path::Path::new(&cwd).join(name), "project");
+    }
+    if !home.is_empty() {
+        add(
+            std::path::Path::new(home).join(".claude").join("CLAUDE.md"),
+            "user",
+        );
+        add(
+            std::path::Path::new(home).join(".codex").join("AGENTS.md"),
+            "user",
+        );
+    }
+
+    json!({
+        "memory_dir": memory_dir,
+        "index": index,
+        "entries": entries,
+        "instructions": instructions,
+    })
+}
+
+/// `GET /api/sessions/{id}/agent-memory` — [`collect_agent_memory`].
+pub(super) async fn get_agent_memory(
+    State(st): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let s = owned(&st, &id, &user.id).await?;
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+    let out = tokio::task::spawn_blocking(move || collect_agent_memory(&s, &home))
+        .await
+        .unwrap_or_else(|_| json!({ "entries": [], "instructions": [] }));
+    Ok(Json(out))
+}
+
 /// The most notes [`list_session_memory`] returns.
 pub(crate) const MEMORY_LIST_MAX: i64 = 200;
 
