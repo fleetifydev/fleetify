@@ -18,8 +18,10 @@
 //!   Hermes's terminal UI: a terminal.
 //! - `gateway:<platform>`, a turn Hermes's gateway runs, for as long as it
 //!   runs: in a messaging app, or for a client on this machine
-//!   (`gateway:local`), under the session's routing key. A turn of a
-//!   terminal's session counts as the terminal's.
+//!   (`gateway:local`), under the session's routing key, which `state.db`
+//!   ties to the session. A turn of a terminal's session counts as the
+//!   terminal's. One whose session `state.db` can't name leaves what is
+//!   open unknown: it may be of a session that has a row.
 //! - Any other (the desktop app, one a newer Hermes adds): something
 //!   Fleetify has no name for. The session is open all the same, and no row
 //!   is made of it.
@@ -154,25 +156,41 @@ impl Lease {
 /// The sessions open in Hermes's homes under `root`. Nothing when Hermes
 /// has no registry there. An error when a registry can't be read, or isn't
 /// one this version of Hermes writes (Hermes refuses to go on with such a
-/// registry too): what is open is unknown then.
+/// registry too), or a turn the gateway runs can't be tied to its session:
+/// what is open is unknown then.
 async fn open_sessions(root: PathBuf) -> Result<Vec<LiveSession>, String> {
     let held = off_runtime(move || held_leases(&root)).await??;
     let mut open = Vec::new();
     for (home, leases) in held {
-        // The sessions are open whatever state.db says of them: one it
-        // can't describe is listed without a folder, and gets no row.
-        let described = described(&home.join("state.db"), &leases)
-            .await
-            .unwrap_or_else(|why| {
+        let gateway = leases.iter().any(Lease::of_gateway);
+        let described = match described(&home.join("state.db"), &leases).await {
+            Ok(described) => described,
+            // A gateway's entry names its turn's routing key: which session
+            // that is, one with a row maybe, only state.db says.
+            Err(why) if gateway => {
+                return Err(format!(
+                    "could not read whose turns Hermes's gateway runs: {why}"
+                ));
+            }
+            // A terminal's entry names its session: open whatever state.db
+            // says of it, it is listed without a folder, and gets no row.
+            Err(why) => {
                 tracing::debug!(
                     "could not read Hermes's sessions, so no row is made for what is open: {why}"
                 );
                 HashMap::new()
-            });
-        open.extend(leases.into_iter().map(|lease| {
+            }
+        };
+        for lease in leases {
             let session = described.get(&(lease.of_gateway(), lease.session_id.clone()));
-            live_session(lease, session)
-        }));
+            if lease.of_gateway() && session.is_none() {
+                return Err(
+                    "a turn Hermes's gateway runs is of a session its state.db doesn't name"
+                        .to_string(),
+                );
+            }
+            open.push(live_session(lease, session));
+        }
     }
     Ok(open)
 }
