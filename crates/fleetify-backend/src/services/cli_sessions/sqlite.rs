@@ -1,6 +1,7 @@
 //! A provider's own SQLite database, read the one way the adapters may
-//! ([`read`]): read-only, never created, with no file made or taken away
-//! beside it, and only for as long as a listing reads it.
+//! ([`read`]): read-only, never created, with no journal or `-wal` made or
+//! taken away beside it, and only for as long as a listing reads it. The
+//! `-shm` of one in WAL mode is the exception, below.
 //!
 //! A read-only connection isn't enough for that. SQLite reads a database in
 //! WAL mode with its `-wal` and `-shm` beside it, and makes them when they
