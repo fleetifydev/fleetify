@@ -484,6 +484,8 @@ function MoreActionsMenu({
   // MCP servers that need you (failed, or waiting for a sign-in): a dot on
   // the button, and a row each at the top of the menu that opens their page.
   const mcpServers = useMCPStore((s) => s.servers);
+  // Nothing else may have loaded them yet on a cold start into a chat.
+  useEffect(() => { void useMCPStore.getState().fetchAll().catch(() => {}); }, []);
   const mcpIssues = mcpServers.filter((x) => x.status?.status === "failed" || x.status?.status === "auth_needed");
   const view  = useAppStore(s => s.transcriptView);
   const setView = useAppStore(s => s.setTranscriptView);
@@ -2589,9 +2591,13 @@ export function ChatInput({
       label="The agent: what it's doing and has done"
     />
   );
+  // Compact goes out as the command itself, at once; what the user was
+  // writing stays in the box.
   const compactNow = () => {
-    setValue("/compact");
-    sendQueuedRef.current = { armed: false };
+    const draft = value;
+    const atts = attachments;
+    dispatchSend("/compact", []);
+    if (draft.trim() || atts.length > 0) { setValue(draft); setAttachments(atts); }
   };
   const baseModelLabel = model && chipLabel === model ? fmtModel(model, tool) : chipLabel;
   // Auto: show what the last turn was routed to and the effort it really ran

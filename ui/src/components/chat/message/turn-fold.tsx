@@ -9,6 +9,7 @@ import { ChevronDown, type LucideIcon } from "lucide-react";
 import { revealInChat } from "@/lib/reveal-in-chat";
 import { MessageContent } from "../message-content";
 import { AssistantMessage } from "./assistant-message";
+import { MessageStatsRow } from "./stats-row";
 import type { ChatMessage } from "@/types/chat";
 import { stripDispatch } from "./directive-text";
 import { stepIcon, stepIconEl, summarizeTools } from "./tool-rows";
@@ -32,11 +33,35 @@ export type TurnItem =
       tools: ToolLike[];
       errors: number;
       durationMs?: number;
+      /** The reasoning of the folded steps: shown on the answer's Thought
+       *  control, since the steps themselves render without it. */
+      thinking: { text: string; durationMs?: number }[];
     };
 
 function isCompactSummary(m: ChatMessage): boolean {
   const t = m.content.find((b) => b.type === "text") as { text?: string } | undefined;
   return (t?.text ?? "").trimStart().startsWith(COMPACT_SUMMARY_MARKER);
+}
+
+/** A user row that holds only tool results: a mirrored CLI transcript keeps
+ *  each result in its own user entry. Its results are already on their calls
+ *  (lib/tool-results.ts) and the row shows nothing, so it is part of the
+ *  agent's turn, not a turn boundary. */
+function onlyToolResults(m: ChatMessage): boolean {
+  return m.role === "user" && m.content.length > 0 && m.content.every((b) => b.type === "tool_result");
+}
+
+/** The reasoning bursts with text in `messages`, in order. */
+export function turnThinking(messages: ChatMessage[]): { text: string; durationMs?: number }[] {
+  const out: { text: string; durationMs?: number }[] = [];
+  for (const m of messages) {
+    for (const b of m.content) {
+      if (b.type !== "thinking") continue;
+      const t = b as { text?: string; duration_ms?: number };
+      if (typeof t.text === "string" && t.text.trim()) out.push({ text: t.text, durationMs: t.duration_ms });
+    }
+  }
+  return out;
 }
 
 function hasAnswerText(b: ChatMessage["content"][number]): boolean {
@@ -65,8 +90,11 @@ export function groupTurns(messages: ChatMessage[]): TurnItem[] {
       continue;
     }
     let j = i;
-    while (j < messages.length && messages[j]!.role === "assistant" && !isCompactSummary(messages[j]!)) j++;
-    const run = messages.slice(i, j);
+    while (
+      j < messages.length
+      && ((messages[j]!.role === "assistant" && !isCompactSummary(messages[j]!)) || onlyToolResults(messages[j]!))
+    ) j++;
+    const run = messages.slice(i, j).filter((r) => r.role === "assistant");
 
     // The answer is the turn's last non-empty text block.
     let am = -1;
@@ -126,6 +154,8 @@ export function groupTurns(messages: ChatMessage[]): TurnItem[] {
       tools,
       errors,
       durationMs,
+      // the answer's own message shows its reasoning already
+      thinking: turnThinking(work.filter((w) => w.to === undefined).map((w) => w.message)),
     });
     i = j;
   }
@@ -187,7 +217,12 @@ export const TurnView = memo(function TurnView({ item }: { item: Extract<TurnIte
   return (
     <>
       {item.answer ? (
-        <AssistantMessage message={item.answer.message} range={{ from: item.answer.from }} foldChip={chip} foldPanel={panel} />
+        <AssistantMessage message={item.answer.message} range={{ from: item.answer.from }} foldChip={chip} foldPanel={panel}
+          turnThinking={item.thinking} />
+      ) : item.thinking.length > 0 ? (
+        <div className="turn-alone msg-in">
+          <MessageStatsRow message={item.work[item.work.length - 1]!.message} hovered={false} toolOnly thinkingBursts={item.thinking} lead={chip} below={panel} />
+        </div>
       ) : (
         <div className="turn-alone msg-in">{chip}{panel}</div>
       )}

@@ -72,17 +72,21 @@ export interface AgentMemoryEntry {
   description: string | null;
   type: string | null;
   body: string;
+  /** The note is longer than the pane is sent, so `body` is cut: not to be saved back. */
+  truncated?: boolean;
   modified: number | null;
 }
 export interface AgentInstructionFile {
   path: string;
   scope: "project" | "user";
   content: string;
+  /** The file is longer than the pane is sent, so `content` is cut: not to be saved back. */
+  truncated?: boolean;
   modified: number | null;
 }
 export interface AgentMemory {
   memory_dir: string | null;
-  index: { path: string; content: string; modified: number | null } | null;
+  index: { path: string; content: string; truncated?: boolean; modified: number | null } | null;
   entries: AgentMemoryEntry[];
   instructions: AgentInstructionFile[];
 }

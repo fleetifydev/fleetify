@@ -16,7 +16,7 @@ import { ArtifactCard, renderResourceCard } from "./artifact-cards";
 import { MessageStatsRow } from "./stats-row";
 
 /* ── Assistant message ── */
-export function AssistantMessage({ message, range, slim, foldChip, foldPanel }: {
+export function AssistantMessage({ message, range, slim, foldChip, foldPanel, turnThinking }: {
   message: ChatMessage;
   /** Render only content blocks in [from, to): a turn folded into "Worked
    *  for…" shows its work in the fold and its answer below it. Tool results
@@ -28,6 +28,8 @@ export function AssistantMessage({ message, range, slim, foldChip, foldPanel }: 
    *  under this answer's stats row. */
   foldChip?: React.ReactNode;
   foldPanel?: React.ReactNode;
+  /** A folded turn's reasoning from its steps, shown before this message's own. */
+  turnThinking?: Array<{ text: string; durationMs?: number }>;
 }) {
   const { content } = message;
   const [hovered, setHovered] = useState(false);
@@ -252,10 +254,10 @@ export function AssistantMessage({ message, range, slim, foldChip, foldPanel }: 
           // reveal, so it makes no "Thought" chip: an empty one stayed on the
           // message after the turn ended.
           if (slim) return null;
-          const bursts = dropThinking ? [] : content
+          const bursts = dropThinking ? [] : [...(turnThinking ?? []), ...content
             .filter((b): b is { type: "thinking"; text: string; duration_ms?: number } => b.type === "thinking")
             .filter(b => typeof b.text === "string" && b.text.trim() !== "")
-            .map(b => ({ text: b.text, durationMs: b.duration_ms }));
+            .map(b => ({ text: b.text, durationMs: b.duration_ms }))];
           // Thinking now lives ON the Fleetify mark in the stats row — click
           // the logo to reveal the reasoning. No separate inline chip.
           return (

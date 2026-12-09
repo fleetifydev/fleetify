@@ -162,8 +162,13 @@ const MessageList = memo(function MessageList({
   // it. `all` opens everything (the outline's "Session start").
   useEffect(() => {
     const onReveal = (e: Event) => {
-      const d = (e as CustomEvent<{ id?: string; all?: boolean }>).detail ?? {};
-      if (d.all) { setWindowCount((c) => Math.max(c, visible.length)); return; }
+      const d = (e as CustomEvent<{ id?: string; all?: boolean; of?: string }>).detail ?? {};
+      // `all` names a message of the transcript it is for (`of`), so a
+      // second open pane keeps its own window.
+      if (d.all) {
+        if (d.of && visible.some((m) => m.id === d.of)) setWindowCount((c) => Math.max(c, visible.length));
+        return;
+      }
       const idx = d.id ? visible.findIndex((m) => m.id === d.id) : -1;
       if (idx < 0) return;
       const need = visible.length - idx + 1;
@@ -2847,7 +2852,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 });
               }}
               onStop={handleStop}
-          disabled={isStreaming}
+          // Streaming isn't a restriction: text written during a turn queues.
           streaming={isStreaming}
           locked={!!permissionRequest}
           askQuestion={shownAsk}

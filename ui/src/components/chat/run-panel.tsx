@@ -162,11 +162,14 @@ export function RunPanel({
         <div className="rp-models" role="listbox" aria-label="Models" key={group?.id}>
           {models.map((m) => {
             const on = m.id === model && !isAuto && resolveDispatchTool(group!.id) === tool;
+            // Catalog-retired models stay listed, but can't be picked.
+            const retired = m.active === false;
+            const off = retired || groupLocked;
             return (
               <button key={m.id} type="button" role="option" aria-selected={on} aria-label={m.label}
-                disabled={groupLocked} title={groupLocked ? providerLock : undefined}
+                disabled={off} title={retired ? "Retired — no longer available" : groupLocked ? providerLock : undefined}
                 className={`rp-model${on ? " is-on" : ""}`}
-                onMouseDown={(e) => e.preventDefault()} onClick={() => onPickModel(group!.id, m.id)}>
+                onMouseDown={(e) => e.preventDefault()} onClick={off ? undefined : () => onPickModel(group!.id, m.id)}>
                 <span className="rp-model__name">{m.label}</span>
                 {m.ctx && <span className="rp-model__ctx">{m.ctx}</span>}
                 <span className="rp-model__check">{on && <Check size={13} strokeWidth={2.2} />}</span>

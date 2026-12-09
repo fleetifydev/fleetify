@@ -95,13 +95,30 @@ fn modified_ms(path: &std::path::Path) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+/// The most characters of one memory file the pane is sent. A longer file is
+/// cut there and marked `truncated`, so the pane never saves the cut text
+/// over the whole file.
+const AGENT_MEMORY_MAX_CHARS: usize = 20_000;
+
+/// `text` cut to [`AGENT_MEMORY_MAX_CHARS`], and whether it was cut.
+fn cut(text: &str) -> (String, bool) {
+    let out = trunc(text, AGENT_MEMORY_MAX_CHARS);
+    let cut = out.len() < text.len();
+    (out, cut)
+}
+
 /// What the agent itself remembers for session `s`'s project, and the
 /// instruction files it reads: Claude Code's memory notes
-/// (`~/.claude/projects/<project>/memory/*.md`, kept for the repository even
-/// when the session runs in a worktree, so the project folder comes first),
-/// their `MEMORY.md` index, and the CLAUDE.md / AGENTS.md files of the
-/// project and of the user.
-pub(super) fn collect_agent_memory(s: &Session, home: &str) -> Value {
+/// (`<config dir>/projects/<project>/memory/*.md`, kept for the repository
+/// even when the session runs in a worktree, so the project folder comes
+/// first), their `MEMORY.md` index, and the CLAUDE.md / AGENTS.md files of
+/// the project and of the user.
+///
+/// `claude_dir` is the Claude Code config dir of the session's account
+/// (`~/.claude`, or the account's `CLAUDE_CONFIG_DIR`), where Claude Code
+/// keeps both its project memory and the user's CLAUDE.md. A file that
+/// cannot be read is left out, so the pane never shows it as empty.
+pub(super) fn collect_agent_memory(s: &Session, home: &str, claude_dir: &std::path::Path) -> Value {
     let cwd = s
         .worktree_path
         .clone()
@@ -113,7 +130,7 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str) -> Value {
     }
     roots.retain(|r| !r.is_empty());
 
-    let projects = std::path::Path::new(home).join(".claude").join("projects");
+    let projects = claude_dir.join("projects");
     let mut entries: Vec<Value> = Vec::new();
     let mut index: Option<Value> = None;
     let mut memory_dir: Option<String> = None;
@@ -138,9 +155,11 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str) -> Value {
                 .unwrap_or_default();
             if file == "MEMORY.md" {
                 if index.is_none() {
+                    let (content, truncated) = cut(&text);
                     index = Some(json!({
                         "path": path.to_string_lossy(),
-                        "content": trunc(&text, 20_000),
+                        "content": content,
+                        "truncated": truncated,
                         "modified": modified_ms(&path),
                     }));
                 }
@@ -153,13 +172,15 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str) -> Value {
                     .map(|(_, v)| v.clone())
                     .filter(|v| !v.is_empty())
             };
+            let (body, truncated) = cut(body.trim());
             entries.push(json!({
                 "path": path.to_string_lossy(),
                 "file": file,
                 "name": get("name").unwrap_or_else(|| file.trim_end_matches(".md").to_string()),
                 "description": get("description"),
                 "type": get("type"),
-                "body": trunc(body.trim(), 20_000),
+                "body": body,
+                "truncated": truncated,
                 "modified": modified_ms(&path),
             }));
         }
@@ -171,11 +192,15 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str) -> Value {
         if !path.is_file() || !seen.insert(path.clone()) {
             return;
         }
-        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let (content, truncated) = cut(&text);
         instructions.push(json!({
             "path": path.to_string_lossy(),
             "scope": scope,
-            "content": trunc(&content, 20_000),
+            "content": content,
+            "truncated": truncated,
             "modified": modified_ms(&path),
         }));
     };
@@ -187,11 +212,8 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str) -> Value {
     ] {
         add(std::path::Path::new(&cwd).join(name), "project");
     }
+    add(claude_dir.join("CLAUDE.md"), "user");
     if !home.is_empty() {
-        add(
-            std::path::Path::new(home).join(".claude").join("CLAUDE.md"),
-            "user",
-        );
         add(
             std::path::Path::new(home).join(".codex").join("AGENTS.md"),
             "user",
@@ -216,7 +238,22 @@ pub(super) async fn get_agent_memory(
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_default();
-    let out = tokio::task::spawn_blocking(move || collect_agent_memory(&s, &home))
+    // Claude Code keeps its memory and the user's CLAUDE.md in the config
+    // dir of the account the session runs on: that account's
+    // CLAUDE_CONFIG_DIR, else the System account's dir.
+    let account_env = crate::services::accounts::resolve_env(
+        &st.auth.pool,
+        "claude-code",
+        s.account_id.as_deref(),
+        s.user_id.as_deref().unwrap_or(""),
+    )
+    .await;
+    let claude_dir = account_env
+        .into_iter()
+        .find(|(k, v)| k == crate::services::accounts::CLAUDE_CONFIG_DIR && !v.is_empty())
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .unwrap_or_else(crate::services::accounts::claude_system_config_dir);
+    let out = tokio::task::spawn_blocking(move || collect_agent_memory(&s, &home, &claude_dir))
         .await
         .unwrap_or_else(|_| json!({ "entries": [], "instructions": [] }));
     Ok(Json(out))

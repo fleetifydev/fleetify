@@ -4480,11 +4480,13 @@ html:not(.dark) .mm-err { color: #c4432b; }
 .mm-card { border-radius: 11px; background: rgba(var(--fg-rgb), .04); transition: background .14s ease; }
 .mm-card:hover { background: rgba(var(--fg-rgb), .06); }
 .mm-card.is-open { background: rgba(var(--fg-rgb), .055); }
-.mm-card__head { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 9px 10px 9px 8px; box-sizing: border-box;
+.mm-card__row { display: flex; align-items: center; }
+.mm-card__row > .mm-card__actions { padding-right: 10px; }
+.mm-card__head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 9px 10px 9px 8px; box-sizing: border-box;
   cursor: pointer; outline: none; border-radius: 11px; }
 .mm-card__head:focus-visible { box-shadow: inset 0 0 0 1.5px rgba(var(--fg-rgb), .22); }
 .mm-card__chev { flex-shrink: 0; color: var(--c-ghost); opacity: .55; transition: transform .16s ease, opacity .14s, color .14s; }
-.mm-card__head:hover .mm-card__chev, .mm-card.is-open .mm-card__chev { opacity: 1; color: var(--c-dim); }
+.mm-card__row:hover .mm-card__chev, .mm-card.is-open .mm-card__chev { opacity: 1; color: var(--c-dim); }
 .mm-card.is-open .mm-card__chev { transform: rotate(90deg); }
 .mm-card__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mm-card__title { display: flex; align-items: center; gap: 7px; min-width: 0; }
@@ -5280,7 +5282,8 @@ html:not(.dark) .cg-list__name.is-added { color: #1a7f37; }
 /* A shell step's command and output (tool-views.tsx BashView). */
 .term { position: relative; font-family: var(--font-mono); }
 .term__copy { position: absolute; top: 6px; right: 6px; opacity: 0; transition: opacity .14s ease; }
-.term:hover .term__copy { opacity: 1; }
+.term:hover .term__copy, .term:focus-within .term__copy { opacity: 1; }
+.term__copy button:focus-visible { outline: 1.5px solid rgba(var(--fg-rgb), .35); outline-offset: 1px; border-radius: 6px; }
 .term__cmd {
   margin: 0; padding: 10px 40px 10px 12px;
   font-size: 12px; line-height: 1.6; color: var(--c-high);

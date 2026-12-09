@@ -34,6 +34,7 @@ import { glog } from "@/lib/git-log";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { pushChatError, useChatStore, selectSession } from "@/stores/chat-store";
+import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
 import { sessionNextRoundWorktree } from "@/lib/api";
 import { useRepoPrs, useOpenPrs, usePrStore, type RepoPr } from "@/stores/pr-store";
 import { PrSwitcherChip, prIconColor } from "@/components/git/pr-switcher-chip";
@@ -537,13 +538,17 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // Whether the agent has changed files in this session (an edit or write
   // tool ran). In a worktree the branch's diff stays 0 until the first
   // commit, so this is what says there is work to review or ship.
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
   const sessionEdited = useChatStore((st) => {
     const ses = sessionId ? st.sessions[sessionId] : undefined;
     if (!ses) return false;
-    const edits = (blocks: ReadonlyArray<{ type: string; name?: string }> | undefined) =>
-      !!blocks?.some((b) => b.type === "tool_use" && EDIT_TOOL.test(b.name ?? ""));
-    return ses.messages.some((m) => m.role === "assistant" && edits(m.content as Array<{ type: string; name?: string }>))
-      || edits(ses.contentSoFar as Array<{ type: string; name?: string }> | undefined);
+    // Tool blocks name their tool in `tool_name` (services/ws/events/tools.ts).
+    type Block = { type: string; tool_name?: string; name?: string };
+    const edits = (blocks: ReadonlyArray<Block> | undefined) =>
+      !!blocks?.some((b) => b.type === "tool_use" && EDIT_TOOL.test(b.tool_name ?? b.name ?? ""));
+    return ses.messages.some((m) => m.role === "assistant" && edits(m.content as Block[]))
+      || edits(ses.contentSoFar as Block[] | undefined);
   });
   const [ctx, setCtx]       = useState<GitContext | null>(null);
   const [pr, setPr]         = useState<PRStatus | null>(null);
@@ -2718,7 +2723,12 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             className="bs-diff"
             title={`${ctx.plus} lines added, ${ctx.minus} removed. Open the changes`}
             onMouseDown={e => e.preventDefault()}
-            onClick={() => useAppStore.getState().addWorkspaceView("diff")}
+            onClick={() => {
+              // In a split pane, the pane's own panel opens on Diff.
+              const st = useAppStore.getState();
+              if (inPane && paneSid) st.paneAddWorkspaceView(paneSid, "diff");
+              else st.addWorkspaceView("diff");
+            }}
           >
             {ctx.plus > 0 && <span className="is-add">+{ctx.plus}</span>}
             {ctx.minus > 0 && <span className="is-del">−{ctx.minus}</span>}

@@ -79,6 +79,7 @@ export function MemoriesView() {
 
   // Claude's notes and the instruction files are files: saved and deleted as files
   const saveEntryBody = async (e: AgentMemoryEntry, body: string) => {
+    if (e.truncated) { setErr("Too long to edit here"); return false; }
     const raw = await apiFile(e.path);
     if (raw.content == null) { setErr(raw.error || "Couldn’t read the note"); return false; }
     const front = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(raw.content)?.[0] ?? "";
@@ -90,14 +91,19 @@ export function MemoriesView() {
   const removeEntry = async (e: AgentMemoryEntry) => {
     if (!(await apiDeletePath(e.path))) { setErr("Couldn’t delete the note"); return; }
     // and its line in the MEMORY.md index
+    // read whole from disk: the pane holds MEMORY.md cut when it is long
     const index = agent?.index;
     if (index) {
-      const kept = index.content.split("\n").filter(l => !l.includes(`(${e.file})`)).join("\n");
-      if (kept !== index.content) await apiSave(index.path, kept);
+      const raw = await apiFile(index.path);
+      if (raw.content != null) {
+        const kept = raw.content.split("\n").filter(l => !l.includes(`(${e.file})`)).join("\n");
+        if (kept !== raw.content) await apiSave(index.path, kept);
+      }
     }
     setAgent(a => a && { ...a, entries: a.entries.filter(x => x.path !== e.path) });
   };
   const saveInstruction = async (f: AgentInstructionFile, content: string) => {
+    if (f.truncated) { setErr("Too long to edit here"); return false; }
     const ok = await apiSave(f.path, content);
     if (!ok) { setErr("Couldn’t save the file"); return false; }
     setAgent(a => a && { ...a, instructions: a.instructions.map(x => (x.path === f.path ? { ...x, content, modified: Date.now() } : x)) });
@@ -209,14 +215,16 @@ function Card({ head, sub, chips, open, onToggle, actions, children }: {
 }) {
   return (
     <div className={`mm-card${open ? " is-open" : ""}`}>
-      <div role="button" tabIndex={0} className="mm-card__head" aria-expanded={open} onClick={onToggle}
-        onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onToggle(); } }}>
-        <ChevronRight size={13} className="mm-card__chev" />
-        <span className="mm-card__text">
-          <span className="mm-card__title"><span className="mm-card__name">{head}</span>{chips}</span>
-          {sub && <span className="mm-card__sub">{sub}</span>}
-        </span>
-        {actions && <span className="mm-card__actions" onClick={e => e.stopPropagation()}>{actions}</span>}
+      <div className="mm-card__row">
+        <div role="button" tabIndex={0} className="mm-card__head" aria-expanded={open} onClick={onToggle}
+          onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onToggle(); } }}>
+          <ChevronRight size={13} className="mm-card__chev" />
+          <span className="mm-card__text">
+            <span className="mm-card__title"><span className="mm-card__name">{head}</span>{chips}</span>
+            {sub && <span className="mm-card__sub">{sub}</span>}
+          </span>
+        </div>
+        {actions && <span className="mm-card__actions">{actions}</span>}
       </div>
       <Collapse open={open}><div className="mm-card__body">{children}</div></Collapse>
     </div>
@@ -262,6 +270,9 @@ function NoteCard({ item, onSave, onRemove }: { item: SessionMemoryItem; onSave:
   );
 }
 
+/** Said in place of Edit for a file longer than the pane is sent: editing the cut text would lose the rest. */
+const TOO_LONG = "Too long to edit here. Open the file to change it.";
+
 function EntryCard({ entry: e, onSave, onRemove }: { entry: AgentMemoryEntry; onSave: (body: string) => Promise<boolean>; onRemove: () => void }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -270,14 +281,14 @@ function EntryCard({ entry: e, onSave, onRemove }: { entry: AgentMemoryEntry; on
       head={e.description || e.name}
       chips={e.type ? <span className={`mm-chip is-${e.type}`}>{e.type}</span> : null}
       sub={<span className="mm-card__meta">{e.file}{e.modified ? ` · ${ago(e.modified)}` : ""}</span>}
-      actions={<><EditBtn onClick={() => { setEditing(true); setOpen(true); }} /><DeleteBtn onConfirm={onRemove} /></>}>
+      actions={<>{!e.truncated && <EditBtn onClick={() => { setEditing(true); setOpen(true); }} />}<DeleteBtn onConfirm={onRemove} /></>}>
       {editing ? (
         <TextEditor value={e.body} rows={10} onCancel={() => setEditing(false)}
           onSave={async v => { const ok = await onSave(v); if (ok) setEditing(false); return ok; }} />
       ) : (
         <div className="mm-md"><MarkdownBody text={e.body || "_Empty_"} /></div>
       )}
-      {!editing && <div className="mm-path">{tilde(e.path)}</div>}
+      {!editing && <div className="mm-path">{tilde(e.path)}{e.truncated && <> · {TOO_LONG}</>}</div>}
     </Card>
   );
 }
@@ -285,21 +296,22 @@ function EntryCard({ entry: e, onSave, onRemove }: { entry: AgentMemoryEntry; on
 function FileCard({ file: f, onSave }: { file: AgentInstructionFile; onSave: (c: string) => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const base = f.path.split("/").pop() || f.path;
-  const name = /\/\.claude\/CLAUDE\.md$/.test(f.path) && f.scope === "project" ? ".claude/CLAUDE.md" : base;
+  const base = f.path.split(/[\\/]/).pop() || f.path;
+  const name = /[\\/]\.claude[\\/]CLAUDE\.md$/.test(f.path) && f.scope === "project" ? ".claude/CLAUDE.md" : base;
   const lines = f.content ? f.content.split("\n").length : 0;
   return (
     <Card open={open || editing} onToggle={() => { if (!editing) setOpen(o => !o); }}
       head={name}
       chips={<span className={`mm-chip is-${f.scope}`}>{f.scope === "user" ? "All projects" : "This project"}</span>}
       sub={<span className="mm-card__meta">{tilde(f.path)} · {lines} {lines === 1 ? "line" : "lines"}{f.modified ? ` · ${ago(f.modified)}` : ""}</span>}
-      actions={<EditBtn onClick={() => { setEditing(true); setOpen(true); }} />}>
+      actions={f.truncated ? undefined : <EditBtn onClick={() => { setEditing(true); setOpen(true); }} />}>
       {editing ? (
         <TextEditor value={f.content} rows={16} mono onCancel={() => setEditing(false)}
           onSave={async v => { const ok = await onSave(v); if (ok) setEditing(false); return ok; }} />
       ) : (
         <div className="mm-md"><MarkdownBody text={f.content || "_Empty_"} /></div>
       )}
+      {!editing && f.truncated && <div className="mm-path">{TOO_LONG}</div>}
     </Card>
   );
 }

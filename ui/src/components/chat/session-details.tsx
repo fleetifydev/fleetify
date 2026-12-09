@@ -1062,7 +1062,7 @@ export function TranscriptOutline({ scrollRef, messages }: { scrollRef: React.Re
   };
   const goStart = () => {
     setOpen(false);
-    window.dispatchEvent(new CustomEvent("fleet:reveal-message", { detail: { all: true } }));
+    window.dispatchEvent(new CustomEvent("fleet:reveal-message", { detail: { all: true, of: messages[0]?.id } }));
     glide(() => { const sc = scrollRef.current; return sc ? -sc.scrollTop : null; });
   };
   const hold = () => { window.clearTimeout(closeT.current); setOpen(true); };
