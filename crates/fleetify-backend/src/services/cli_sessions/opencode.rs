@@ -221,7 +221,9 @@ async fn get(service: &Service, path: &str, query: &[(&str, &str)]) -> Result<An
 
 /// The sessions at work or waiting in the service registered at
 /// `registration`. Nothing when no service runs, or it isn't one this
-/// version of OpenCode is.
+/// version of OpenCode is. An error when the registration can't be read,
+/// or the service may be there and didn't say which of its sessions are at
+/// work: what is open is unknown then.
 async fn open_sessions(registration: &Path) -> Result<Vec<LiveSession>, String> {
     let path = registration.to_path_buf();
     let Some(service) = off_runtime(move || registered_service(&path)).await?? else {
@@ -230,9 +232,10 @@ async fn open_sessions(registration: &Path) -> Result<Vec<LiveSession>, String> 
     let Answer::Body(active) = get(&service, "/api/session/active", &[]).await? else {
         return Ok(Vec::new());
     };
+    // The sessions at work are the keys of `data`. An answer without that
+    // map leaves which they are unknown; an empty one says none is.
     let Some(active) = active.get("data").and_then(Value::as_object) else {
-        tracing::debug!("OpenCode's active sessions aren't a map this version reads");
-        return Ok(Vec::new());
+        return Err("OpenCode's active sessions aren't a map this version reads".to_string());
     };
     let mut open = Vec::new();
     for id in active.keys().filter(|id| is_session_id(id)) {
