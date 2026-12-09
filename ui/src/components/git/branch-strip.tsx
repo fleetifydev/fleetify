@@ -2743,8 +2743,10 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               const st = useAppStore.getState();
               if (inPane && paneSid) st.paneAddWorkspaceView(paneSid, "diff");
               else st.addWorkspaceView("diff");
-              // already open behind another tab: bring it to the front
+              // already open behind another tab: bring it to the front, loaded
+              // again, on the branch's changes these counts are
               showWorkspaceTab(inPane && paneSid ? paneSid : "main", "diff");
+              window.dispatchEvent(new CustomEvent("fleet:diff-refresh", { detail: { scope: "branch" } }));
             }}
           >
             {ctx.plus > 0 && <span className="is-add">+{ctx.plus}</span>}

@@ -85,6 +85,17 @@ fn split_front_matter(text: &str) -> (Vec<(String, String)>, String) {
     (pairs, body.to_string())
 }
 
+/// Whether `path`, links followed, lies inside `root` (links followed too).
+/// A memory or instruction file that links out of the folder it is found in
+/// is left out, so the pane never shows or saves over a file elsewhere as
+/// if it were this project's or this account's.
+fn resolves_inside(path: &std::path::Path, root: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
+        (Ok(p), Ok(r)) => p.starts_with(r),
+        _ => false,
+    }
+}
+
 fn modified_ms(path: &std::path::Path) -> Option<u64> {
     std::fs::metadata(path)
         .ok()?
@@ -152,6 +163,9 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str, claude_dir: &std::pa
             .is_file()
             .then(|| own_index.to_string_lossy().into_owned());
         for path in files {
+            if !resolves_inside(&path, &dir) {
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
@@ -195,8 +209,10 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str, claude_dir: &std::pa
 
     let mut instructions: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut add = |path: std::path::PathBuf, scope: &str| {
-        if !path.is_file() || !seen.insert(path.clone()) {
+    // `root`: the folder the file must resolve inside (the project, or the
+    // agent's config dir).
+    let mut add = |path: std::path::PathBuf, scope: &str, root: &std::path::Path| {
+        if !path.is_file() || !resolves_inside(&path, root) || !seen.insert(path.clone()) {
             return;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -217,14 +233,16 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str, claude_dir: &std::pa
         ".claude/CLAUDE.md",
         "AGENTS.md",
     ] {
-        add(std::path::Path::new(&cwd).join(name), "project");
-    }
-    add(claude_dir.join("CLAUDE.md"), "user");
-    if !home.is_empty() {
         add(
-            std::path::Path::new(home).join(".codex").join("AGENTS.md"),
-            "user",
+            std::path::Path::new(&cwd).join(name),
+            "project",
+            std::path::Path::new(&cwd),
         );
+    }
+    add(claude_dir.join("CLAUDE.md"), "user", claude_dir);
+    if !home.is_empty() {
+        let codex = std::path::Path::new(home).join(".codex");
+        add(codex.join("AGENTS.md"), "user", &codex);
     }
 
     json!({

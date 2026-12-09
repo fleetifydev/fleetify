@@ -191,6 +191,19 @@ export function DiffView() {
     });
   }, [activeCwd, scope]);
   useEffect(() => { refresh(); }, [refresh]);
+  // Asked to show the branch (the branch strip's +/− counts, `fleet:diff-refresh`):
+  // load it again, since a commit may have come since it last loaded, and on
+  // Automatic show the branch's changes, which those counts are, for this
+  // time only (the saved choice stays). A scope the user picked stands.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const want = (e as CustomEvent<{ scope?: DiffScope }>).detail?.scope;
+      if (want && scope === "auto" && want !== scope) setScopeState(want);
+      else refresh();
+    };
+    window.addEventListener("fleet:diff-refresh", onAsk);
+    return () => window.removeEventListener("fleet:diff-refresh", onAsk);
+  }, [refresh, scope]);
 
   const current = diff && diff.cwd === activeCwd ? diff : null;
   const baseBranch = current?.baseBranch ?? "main";
