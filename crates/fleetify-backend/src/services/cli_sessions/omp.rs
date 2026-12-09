@@ -30,25 +30,39 @@
 //! a subagent's, which `omp` keeps elsewhere, are open all the same, and
 //! get no row.
 //!
-//! Fleetify's own runs (`omp acp`) are left out by the session they have
-//! open, which Fleetify registers while they run ([`spawned`]), since the
-//! lease names no process, and by the id their row keeps.
+//! Fleetify's own runs (`omp acp`) are left out by the id their row keeps,
+//! and, since the lease names no process, by the session they have open,
+//! which Fleetify registers while they run ([`spawned`]):
+//!
+//! - One they started is theirs. `omp` takes its lease, and writes its file,
+//!   well before it says which session that is. So while one is being
+//!   started, no row is made for an open session that has none yet.
+//! - One they resumed may be a terminal's. `omp` loads a session whatever
+//!   process holds it, and takes the lease itself when it first writes, in
+//!   its first turn: until that turn puts something out, or ends, whose a
+//!   lease is that is held can't be told, and the listing is unknown. Held
+//!   then, it is Fleetify's. But an `omp` that finds the lease held by
+//!   another doesn't say so. It goes on in a new session, whose file says
+//!   which one it continues ([`theirs`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    files, off_runtime, own, spawned, AccountListing, ExternalState, ExternalWhere, LiveSession,
+    bounded, files, off_runtime, own, spawned, AccountListing, ExternalState, ExternalWhere,
+    LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
 /// The provider, as in `sessions.tool`.
-pub(super) const TOOL: &str = "oh-my-pi";
+pub(crate) const TOOL: &str = "oh-my-pi";
 
 /// The provider's name, as Settings shows it.
 pub(super) const LABEL: &str = "oh-my-pi";
@@ -56,6 +70,9 @@ pub(super) const LABEL: &str = "oh-my-pi";
 /// The most of a session's file that is read for its first two lines. `omp`
 /// keeps the first to 256 bytes, and the second to a few hundred.
 const HEAD_BYTES: u64 = 64 * 1024;
+
+/// How long [`is_held`] may take.
+const HELD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What is open under the System account, the one listing: an `omp` the
 /// user runs keeps its leases in the home folder. An account added in
@@ -65,12 +82,20 @@ const HEAD_BYTES: u64 = 64 * 1024;
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     let places = places();
-    let listing = async move {
-        let sessions = off_runtime(move || open_sessions(&places)).await??;
-        // omp lets one process at a time hold a session.
-        Ok(own::leave_out_resumed(sessions, since))
-    };
-    let sessions = own::list_others(TOOL, pool, since, 0, listing).await;
+    let rows = pool.clone();
+    let sessions = bounded(TOOL, async move {
+        let open = off_runtime(move || open_sessions(&places)).await??;
+        let sessions = own::leave_out(&rows, open.sessions, since).await?;
+        let mut sessions = theirs(sessions, &open.moved, spawned::resumed_since(since))?;
+        // One of these may be Fleetify's, and it isn't known which.
+        if spawned::was_starting_since(TOOL, since) {
+            for session in &mut sessions {
+                session.surfaceable = false;
+            }
+        }
+        Ok(sessions)
+    })
+    .await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of oh-my-pi's sessions failed: {why}");
     }
@@ -130,16 +155,106 @@ impl Places {
     }
 }
 
+/// What is open, per omp's leases.
+#[derive(Default)]
+struct Open {
+    sessions: Vec<LiveSession>,
+    /// Those of them that continue another.
+    moved: Vec<Moved>,
+}
+
+/// A session an omp made to continue another, which it couldn't write to.
+struct Moved {
+    id: String,
+    /// The one it continues.
+    from: String,
+    /// When it was made.
+    at: SystemTime,
+}
+
 /// The sessions open per omp's leases. Nothing when there is none. An
 /// error when that can't be told: what is open is unknown then.
-fn open_sessions(places: &Places) -> Result<Vec<LiveSession>, String> {
-    Ok(held_sessions(places)?
-        .into_iter()
-        .map(|(id, files)| {
-            let header = files.iter().find_map(|file| read_header(file, &id));
-            live_session(id, header)
-        })
-        .collect())
+fn open_sessions(places: &Places) -> Result<Open, String> {
+    let mut open = Open::default();
+    for (id, files) in held_sessions(places)? {
+        let header = files.iter().find_map(|file| read_header(file, &id));
+        if let Some((from, at)) = header.as_ref().and_then(|header| header.continues.clone()) {
+            let id = id.clone();
+            open.moved.push(Moved { id, from, at });
+        }
+        open.sessions.push(live_session(id, header));
+    }
+    Ok(open)
+}
+
+/// `sessions` without those an omp of Fleetify's holds of the ones it
+/// `resumed` ([`spawned::resumed_since`]). `moved` are the sessions open now
+/// that continue another.
+///
+/// An error when one of those is open, and it can't be told whether
+/// Fleetify's omp holds it or one in a terminal does:
+///
+/// - Fleetify's isn't known to hold it yet, or let go of it while the
+///   listing ran.
+/// - Fleetify's was found to, but just then a session that continues this
+///   one was made. One of the two omps made it, as the other held this one.
+///   When this one is let go and Fleetify's omp runs on, it was Fleetify's,
+///   and that session is left out instead. Any made later is a terminal's:
+///   Fleetify's holds this one.
+fn theirs(
+    mut sessions: Vec<LiveSession>,
+    moved: &[Moved],
+    resumed: BTreeMap<String, Option<RangeInclusive<SystemTime>>>,
+) -> Result<Vec<LiveSession>, String> {
+    for (id, held) in resumed {
+        let is_open = sessions.iter().any(|session| session.upstream_id == id);
+        let moved_off = held.as_ref().and_then(|held| {
+            moved
+                .iter()
+                .find(|moved| moved.from == id && held.contains(&moved.at))
+        });
+        let ours = match (is_open, held.is_some(), moved_off) {
+            (true, true, None) => id.as_str(),
+            (false, _, Some(moved)) => moved.id.as_str(),
+            (false, _, None) => continue,
+            (true, _, _) => {
+                return Err("whether a session is open in a terminal, or only in \
+                            Fleetify, can't be told yet"
+                    .into());
+            }
+        };
+        sessions.retain(|session| session.upstream_id != ours);
+    }
+    Ok(sessions)
+}
+
+/// Whether a process holds the lease on session `id` now, whichever it is.
+/// Also when that can't be told, or not in time.
+pub(crate) async fn is_held(id: &str) -> bool {
+    let id = id.to_string();
+    let told = off_runtime(move || lease_is_held(&places(), &id));
+    match tokio::time::timeout(HELD_TIMEOUT, told).await {
+        Ok(Ok(Ok(held))) => held,
+        _ => true,
+    }
+}
+
+/// Whether a process holds the lease on session `id`. An error when that
+/// can't be told.
+#[cfg(unix)]
+fn lease_is_held(places: &Places, id: &str) -> Result<bool, String> {
+    for owners in places.owners() {
+        if leases::held_in(&owners)?.iter().any(|held| held == id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// On Windows, from the system's list of names.
+#[cfg(windows)]
+fn lease_is_held(places: &Places, id: &str) -> Result<bool, String> {
+    Ok(held_leases(places)?.is_some_and(|is_held| is_held(id)))
 }
 
 /// The sessions whose lease a process holds, each with what may be the file
@@ -175,10 +290,25 @@ fn held_sessions(places: &Places) -> Result<Vec<(String, Vec<PathBuf>)>, String>
 /// without a file isn't found: it would get no row.
 #[cfg(windows)]
 fn held_sessions(places: &Places) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
+    let Some(is_held) = held_leases(places)? else {
+        return Ok(Vec::new());
+    };
+    let (files, unread) = session_files(places, is_held);
+    if let Some(e) = unread {
+        return Err(format!("could not read oh-my-pi's sessions: {e}"));
+    }
+    Ok(files.into_iter().collect())
+}
+
+/// What tells whether the lease on a session is held. `None` when none is.
+/// An error when the system's list of names can't be read, or the home
+/// folder isn't one whose leases can be named.
+#[cfg(windows)]
+fn held_leases(places: &Places) -> Result<Option<impl Fn(&str) -> bool>, String> {
     let locks = leases::held()
         .map_err(|e| format!("could not read the system's list of oh-my-pi's leases: {e}"))?;
     if locks.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let mut owners = Vec::new();
     for dir in places.owners() {
@@ -186,15 +316,11 @@ fn held_sessions(places: &Places) -> Result<Vec<(String, Vec<PathBuf>)>, String>
             "the home folder isn't one oh-my-pi's leases can be told by".to_string()
         })?);
     }
-    let (files, unread) = session_files(places, |id| {
+    Ok(Some(move |id: &str| {
         owners
             .iter()
             .any(|owners| locks.contains(&leases::lock_name(owners, id)))
-    });
-    if let Some(e) = unread {
-        return Err(format!("could not read oh-my-pi's sessions: {e}"));
-    }
-    Ok(files.into_iter().collect())
+    }))
 }
 
 /// Whether `id` can be a session's, as omp names a lease after it: one it
@@ -474,10 +600,10 @@ mod leases {
 }
 
 /// What may be the files omp keeps the sessions in that `wanted` says yes
-/// to, by session: every `<time>_<session>.jsonl` in a folder of the `sessions` of the
-/// default agent, the one the user keeps elsewhere, and each profile's
-/// (`profiles/<name>/agent`, or `profiles/<name>` in the data folder). With
-/// the last error, when a folder could not be read.
+/// to, by session: every `<time>_<session>.jsonl` in a folder of the
+/// `sessions` of the default agent, the one the user keeps elsewhere, and
+/// each profile's (`profiles/<name>/agent`, or `profiles/<name>` in the data
+/// folder). With the last error, when a folder could not be read.
 fn session_files(
     places: &Places,
     wanted: impl Fn(&str) -> bool,
@@ -540,6 +666,8 @@ struct Header {
     title: Option<String>,
     /// Whether it is a terminal's, and not the browser extension's.
     terminal: bool,
+    /// The session it continues, and when it was made to ([`Moved`]).
+    continues: Option<(String, SystemTime)>,
 }
 
 /// One of the first two lines of a session's file, as far as this reads it.
@@ -559,6 +687,10 @@ struct Line {
     cwd: Value,
     #[serde(default)]
     origin: Value,
+    #[serde(default)]
+    timestamp: Value,
+    #[serde(default, rename = "continuationOf")]
+    continuation_of: Value,
 }
 
 /// What the file at `path`, of session `id`, says of it in its first two
@@ -595,7 +727,16 @@ fn read_header(path: &Path, id: &str) -> Option<Header> {
             .map(str::to_string),
         title,
         terminal: header.origin.as_str() != Some("chrome"),
+        continues: continues(&header),
     })
+}
+
+/// The session that the one `header` is of continues, and when it was made
+/// to. `None` when it continues none.
+fn continues(header: &Line) -> Option<(String, SystemTime)> {
+    let from = header.continuation_of.as_str()?;
+    let at = chrono::DateTime::parse_from_rfc3339(header.timestamp.as_str()?).ok()?;
+    Some((from.to_string(), at.into()))
 }
 
 /// The text `value` is, unless it is blank.

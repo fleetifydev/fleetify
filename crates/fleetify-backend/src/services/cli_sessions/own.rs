@@ -31,8 +31,7 @@ use std::future::Future;
 
 use sqlx::SqlitePool;
 
-use super::spawned::{self, Opened};
-use super::{bounded, off_runtime, process, LiveSession, NOT_TERMINAL_LINKED_SQL};
+use super::{bounded, off_runtime, process, spawned, LiveSession, NOT_TERMINAL_LINKED_SQL};
 
 /// What `listing`, the read of what provider `tool` has open, gives
 /// without the runs of Fleetify's own ([`leave_out_lineage`]), both within
@@ -63,7 +62,7 @@ where
 /// own keeps ([`kept_by_fleetify`]).
 ///
 /// A conversation an agent of Fleetify's only resumed isn't left out by
-/// that: a terminal may have it open beside the agent.
+/// that: a terminal may have it open ([`spawned::ResumedSession`]).
 ///
 /// An error when the rows can't be read: which of the sessions are
 /// Fleetify's is unknown then, and so is the listing.
@@ -73,23 +72,6 @@ pub(super) async fn leave_out(
     since: spawned::Since,
 ) -> Result<Vec<LiveSession>, String> {
     leave_out_lineage(pool, sessions, since, 0).await
-}
-
-/// `sessions` without the conversations an agent of Fleetify's resumed and
-/// had open at any moment since `since`: for a provider that lets one
-/// process at a time hold a conversation, and whose listing doesn't name
-/// that process. One the agent has open is then held by the agent, and by
-/// no terminal.
-pub(super) fn leave_out_resumed(
-    sessions: Vec<LiveSession>,
-    since: spawned::Since,
-) -> Vec<LiveSession> {
-    sessions
-        .into_iter()
-        .filter(|session| {
-            !spawned::was_session_spawned_since(&session.upstream_id, Opened::Resumed, since)
-        })
-        .collect()
 }
 
 /// [`leave_out`], where the process an entry names may also descend from
@@ -118,7 +100,7 @@ pub(super) async fn leave_out_lineage(
         .into_iter()
         .filter(|session| {
             !kept.contains(&session.upstream_id)
-                && !spawned::was_session_spawned_since(&session.upstream_id, Opened::Started, since)
+                && !spawned::was_session_spawned_since(&session.upstream_id, since)
         })
         .collect();
     if generations == 0 {

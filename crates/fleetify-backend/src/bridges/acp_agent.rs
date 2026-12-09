@@ -17,6 +17,7 @@
 //! permission mode, the session's per-tool overrides, or the user's click —
 //! with the option picked by its ACP `kind`, never by a guessed id.
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -27,7 +28,10 @@ use tokio::sync::{mpsc, Mutex};
 
 use super::acp::AcpClient;
 use super::{BridgeContext, BridgeEvent};
-use crate::services::cli_sessions::spawned::{Opened, SpawnedPid, SpawnedSession};
+use crate::services::cli_sessions::omp;
+use crate::services::cli_sessions::spawned::{
+    ResumedSession, SpawnedPid, SpawnedSession, SpawnedStart,
+};
 
 /// Seconds to wait for `initialize` before calling the agent hung.
 const INIT_TIMEOUT_SECS: u64 = 45;
@@ -762,10 +766,13 @@ struct State {
     /// left out of the sessions listing by this process, or by the copy of
     /// itself it relaunches as (`cli_sessions`).
     _own_process: SpawnedPid,
-    /// `acp_session_id` registered as Fleetify's own while the state lives:
-    /// an agent whose sessions the listing names no process for (oh-my-pi)
-    /// is told by it, from the first turn on.
-    _own_session: SpawnedSession,
+    /// `acp_session_id` registered as Fleetify's own while the state lives,
+    /// when the agent started it: an agent whose sessions the listing names
+    /// no process for (oh-my-pi) is told by it, from the first turn on.
+    _own_session: Option<SpawnedSession>,
+    /// The same when oh-my-pi resumed it: whether it or a terminal holds the
+    /// session is settled by its turns ([`settle`]).
+    resumed: Option<Arc<ResumedSession>>,
     acp_session_id: String,
     /// The setup result (`session/new` / `session/load`), kept for the
     /// agent's mode and model options when switching later.
@@ -774,6 +781,47 @@ struct State {
     available_models: Vec<ModelInfo>,
     /// The session's cumulative cost after the last turn (`usage_update`).
     cost_total: Option<f64>,
+}
+
+impl State {
+    /// `request`, made of the agent, which may have it write to its session
+    /// ([`Self::resumed`]).
+    async fn may_write<T>(&self, request: impl Future<Output = T>) -> T {
+        let Some(resumed) = &self.resumed else {
+            return request.await;
+        };
+        resumed.may_write();
+        let answer = request.await;
+        settle(resumed, false).await;
+        answer
+    }
+}
+
+/// Settle whether the oh-my-pi that resumed a session holds it, if that
+/// isn't known ([`ResumedSession`]). Once its turn has put something out, or
+/// is `over`, it does if the session's lease is held. If none is, it doesn't
+/// when the turn is over, and won't before the next.
+async fn settle(resumed: &ResumedSession, over: bool) {
+    if !resumed.is_unsettled() {
+        return;
+    }
+    let held = omp::is_held(resumed.id()).await;
+    if held || over {
+        resumed.settle(held);
+    }
+}
+
+/// Whether a `session/update` is something the agent did in its turn. By
+/// then it has written the turn's prompt to its session.
+fn is_output(params: &Value) -> bool {
+    let kind = params
+        .get("update")
+        .and_then(|update| update.get("sessionUpdate"))
+        .and_then(|kind| kind.as_str());
+    matches!(
+        kind,
+        Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")
+    )
 }
 
 pub struct AcpAgentBridge {
@@ -859,7 +907,7 @@ impl AcpAgentBridge {
             .as_mut()
             .ok_or_else(|| anyhow!("{} session not started", self.profile.name))?;
         let (method, params) = model_request(&st.setup, &st.acp_session_id, model_id);
-        let resp = st.client.call(method, params).await?;
+        let resp = st.may_write(st.client.call(method, params)).await?;
         let (current, list) = parse_session_models(&resp);
         st.current_model_id = if current.is_empty() {
             model_id.to_string()
@@ -880,11 +928,10 @@ impl AcpAgentBridge {
             .as_mut()
             .ok_or_else(|| anyhow!("{} session not started", self.profile.name))?;
         let resp = st
-            .client
-            .call(
+            .may_write(st.client.call(
                 "session/set_config_option",
                 json!({ "sessionId": st.acp_session_id, "configId": config_id, "value": value }),
-            )
+            ))
             .await?;
         let (current, list) = parse_session_models(&resp);
         if !current.is_empty() {
@@ -965,6 +1012,9 @@ impl AcpAgentBridge {
                 pipe_stdin: true,
             },
         )?;
+        // Until the agent's session is registered below, or the agent is let
+        // go: oh-my-pi holds it before it says which it is.
+        let _start = SpawnedStart::register(profile.id);
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "{} couldn't start ({e}). Install it from Settings → Providers.",
@@ -1061,14 +1111,17 @@ impl AcpAgentBridge {
                 new_session(&client, &agent_cwd, mcp_servers.clone()),
             )
         };
-        let mut opened = Opened::Started;
+        let mut loaded = resume.is_some();
+        let mut resumed = resume
+            .as_deref()
+            .filter(|_| profile.id == omp::TOOL)
+            .map(|rid| Arc::new(ResumedSession::register(rid)));
         let (acp_session_id, setup) = match resume {
             Some(rid) => match load(rid.clone()).await {
-                Ok(Ok(resp)) => {
-                    opened = Opened::Resumed;
-                    (rid, resp)
-                }
+                Ok(Ok(resp)) => (rid, resp),
                 Ok(Err(e)) => {
+                    loaded = false;
+                    resumed = None;
                     tracing::warn!(target: "acp_agent", agent = profile.id, "session/load failed ({e}); starting fresh");
                     match start_new().await {
                         Ok(started) => started,
@@ -1087,7 +1140,7 @@ impl AcpAgentBridge {
                 Err(e) => return Err(stderr_tail.explain(e, STREAM_CLOSED).await),
             },
         };
-        let own_session = SpawnedSession::register(&acp_session_id, opened);
+        let own_session = (!loaded).then(|| SpawnedSession::register(&acp_session_id));
         let (mut current_model_id, mut available_models) = parse_session_models(&setup);
 
         // Make the agent ask before acting, or put it in its planning mode.
@@ -1158,6 +1211,7 @@ impl AcpAgentBridge {
             _proc: proc,
             _own_process: own_process,
             _own_session: own_session,
+            resumed,
             acp_session_id,
             setup,
             current_model_id,
@@ -1275,10 +1329,11 @@ impl AcpAgentBridge {
                     return;
                 }
             }
-            let Some((client, acp_sid, model_id, models, config_models)) =
+            let Some((client, resumed, acp_sid, model_id, models, config_models)) =
                 state_mu.lock().await.as_ref().map(|s| {
                     (
                         s.client.clone(),
+                        s.resumed.clone(),
                         s.acp_session_id.clone(),
                         s.current_model_id.clone(),
                         s.available_models.clone(),
@@ -1324,13 +1379,24 @@ impl AcpAgentBridge {
 
             let cost_seen = Arc::new(Mutex::new(None::<f64>));
             let model_seen: ModelSeen = Arc::new(Mutex::new(None));
+            if let Some(resumed) = &resumed {
+                resumed.may_write();
+            }
             {
+                // Not kept past the agent's end by what the client keeps.
+                let resumed = resumed.as_ref().map(Arc::downgrade).unwrap_or_default();
+                let wrote = Arc::new(AtomicBool::new(false));
                 let tx = tx.clone();
                 let cost_seen = cost_seen.clone();
                 let model_seen = model_seen.clone();
                 let aborted = aborted.clone();
                 client
                     .on_session_update(Arc::new(move |params: Value| {
+                        if is_output(&params) && !wrote.swap(true, Ordering::SeqCst) {
+                            if let Some(resumed) = resumed.upgrade() {
+                                tokio::spawn(async move { settle(&resumed, false).await });
+                            }
+                        }
                         let tx = tx.clone();
                         let cost_seen = cost_seen.clone();
                         let model_seen = model_seen.clone();
@@ -1358,6 +1424,9 @@ impl AcpAgentBridge {
             tokio::pin!(stop);
             stop.as_mut().enable();
             if aborted.load(Ordering::SeqCst) {
+                if let Some(resumed) = &resumed {
+                    settle(resumed, true).await;
+                }
                 done(tx).await;
                 return;
             }
@@ -1372,6 +1441,9 @@ impl AcpAgentBridge {
                     prompt.await
                 }
             };
+            if let Some(resumed) = &resumed {
+                settle(resumed, true).await;
+            }
             if let Some((current, list)) = model_seen.lock().await.take() {
                 if let Some(s) = state_mu.lock().await.as_mut() {
                     if !current.is_empty() {
@@ -1575,6 +1647,9 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
     };
     cmd.current_dir(&dir);
     super::apply_clean_path(&mut cmd);
+    // Until the probe is over: oh-my-pi holds its session too, and the
+    // listing names no process for it.
+    let _start = SpawnedStart::register(profile.id);
     let mut child = super::acp::spawn_agent(&mut cmd)?;
     // The agent may register the probe's session as one it holds: the
     // sessions listing leaves it out by this process (`cli_sessions`).

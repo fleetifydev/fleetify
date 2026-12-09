@@ -17,8 +17,11 @@
 //! (`own::leave_out`).
 //!
 //! A conversation is registered here too, for as long as an agent Fleetify
-//! runs over ACP has it open ([`SpawnedSession`]): some listings name no
-//! process, and a first turn's conversation is on no row yet.
+//! runs over ACP has it open: some listings name no process, and a first
+//! turn's conversation is on no row yet. One the agent started is Fleetify's
+//! own ([`SpawnedSession`]). One it resumed may be open in a terminal too
+//! ([`ResumedSession`]). And while an agent is being started, it may have a
+//! conversation that isn't known yet ([`SpawnedStart`]).
 //!
 //! A `claude` the user starts in a terminal is never registered, one in
 //! Fleetify's built-in terminal included: that is a terminal session.
@@ -31,8 +34,9 @@
 //! started ([`was_spawned_since`]), not only whether it is now.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a pid is remembered after its last registration was dropped,
 /// for the listings that were already running then ([`was_spawned_since`]).
@@ -45,13 +49,15 @@ use std::time::{Duration, Instant};
 /// together, and a pid takes a few bytes.
 pub const REMEMBERED_FOR: Duration = Duration::from_secs(60);
 
-/// The moment a listing started, to ask afterwards which pids and sessions
-/// were registered at any moment since ([`was_spawned_since`],
-/// [`was_session_spawned_since`]).
+/// The moment a listing started, to ask afterwards what was registered at
+/// any moment since ([`was_spawned_since`], [`was_session_spawned_since`],
+/// [`resumed_since`], [`was_starting_since`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Since {
     pids: Moment,
     sessions: Moment,
+    resumed: Moment,
+    starts: Moment,
 }
 
 /// A moment in the life of one registry ([`Registered`]).
@@ -107,11 +113,6 @@ struct Registered<K> {
 /// terminals, that session would drop out of the listing. Outside this
 /// module a registration is a [`SpawnedPid`], which takes itself back.
 type SpawnedPids = Registered<u32>;
-
-/// The registry of the ACP agents' sessions: the id the agent gave each, and
-/// how it came to have it open. Outside this module a registration is a
-/// [`SpawnedSession`], which takes itself back.
-type SpawnedSessions = Registered<(String, Opened)>;
 
 impl<K: Ord> Registered<K> {
     const fn new() -> Self {
@@ -189,15 +190,47 @@ impl<K: Ord> Registered<K> {
                 .get(&key)
                 .is_some_and(|release| release.nth > since.releases && remembered(release, now))
     }
+
+    /// Every key that was registered at any moment since `since`
+    /// ([`Self::held_since`]), each with whether it is now.
+    fn all_since(&self, since: Moment) -> Vec<(K, bool)>
+    where
+        K: Clone,
+    {
+        let now = Instant::now();
+        let registry = self.lock();
+        let held = registry.held.keys().map(|key| (key.clone(), true));
+        let released = registry
+            .released
+            .iter()
+            .filter(|(key, release)| {
+                !registry.held.contains_key(*key)
+                    && release.nth > since.releases
+                    && remembered(release, now)
+            })
+            .map(|(key, _)| (key.clone(), false));
+        held.chain(released).collect()
+    }
 }
 
 /// Every `claude` process this process has started and not yet seen exit,
 /// and the ones it saw exit lately.
 static SPAWNED: SpawnedPids = SpawnedPids::new();
 
-/// Every session an ACP agent this process started has open, and the ones
-/// it had open lately.
-static SESSIONS: SpawnedSessions = SpawnedSessions::new();
+/// Every session an ACP agent of Fleetify's started and has open, by the id
+/// the agent gave it, and the ones it had open lately. Outside this module a
+/// registration is a [`SpawnedSession`], which takes itself back.
+static SESSIONS: Registered<String> = Registered::new();
+
+/// Every session an ACP agent of Fleetify's resumed and may hold, and the
+/// ones it let go lately. Outside this module a registration is a
+/// [`ResumedSession`], which takes itself back.
+static RESUMED: Registered<Resumed> = Registered::new();
+
+/// The providers of the ACP agents being started, and of those whose start
+/// ended lately. Outside this module a registration is a [`SpawnedStart`],
+/// which takes itself back.
+static STARTS: Registered<&'static str> = Registered::new();
 
 /// Record that Fleetify started the `claude` process `pid`, until
 /// [`unregister_spawned_pid`] takes it back. Only [`SpawnedPid`] calls the
@@ -223,6 +256,8 @@ pub fn since_now() -> Since {
     Since {
         pids: SPAWNED.since_now(),
         sessions: SESSIONS.since_now(),
+        resumed: RESUMED.since_now(),
+        starts: STARTS.since_now(),
     }
 }
 
@@ -233,11 +268,41 @@ pub fn was_spawned_since(pid: u32, since: Since) -> bool {
     SPAWNED.held_since(pid, since.pids)
 }
 
-/// Whether an ACP agent Fleetify started had session `id` open, come by as
-/// `opened` says, at any moment since `since`: it has it now, or let it go
-/// since and no longer than [`REMEMBERED_FOR`] ago.
-pub fn was_session_spawned_since(id: &str, opened: Opened, since: Since) -> bool {
-    SESSIONS.held_since((id.to_string(), opened), since.sessions)
+/// Whether an ACP agent of Fleetify's had session `id` open, one it started
+/// itself, at any moment since `since`: it has it now, or let it go since
+/// and no longer than [`REMEMBERED_FOR`] ago.
+pub fn was_session_spawned_since(id: &str, since: Since) -> bool {
+    SESSIONS.held_since(id.to_string(), since.sessions)
+}
+
+/// The sessions ACP agents of Fleetify's resumed, and may have held at any
+/// moment since `since` ([`ResumedSession`]). With each, when the agent came
+/// to hold it: at some moment in that range, and it has held it ever since.
+/// `None` when that isn't known, or the agent let go of it since `since`:
+/// then the agent may hold it, and so may a terminal.
+pub fn resumed_since(since: Since) -> BTreeMap<String, Option<RangeInclusive<SystemTime>>> {
+    let mut sessions = BTreeMap::new();
+    for (resumed, now) in RESUMED.all_since(since.resumed) {
+        let holds = resumed
+            .held_by
+            .filter(|_| now)
+            .map(|held_by| resumed.asked..=held_by);
+        sessions
+            .entry(resumed.id)
+            .and_modify(|known| {
+                if holds.is_none() {
+                    *known = None;
+                }
+            })
+            .or_insert(holds);
+    }
+    sessions
+}
+
+/// Whether an ACP agent of provider `tool` was being started by Fleetify at
+/// any moment since `since` ([`SpawnedStart`]).
+pub fn was_starting_since(tool: &'static str, since: Since) -> bool {
+    STARTS.held_since(tool, since.starts)
 }
 
 /// A `claude` process Fleetify started, registered for as long as this value
@@ -268,37 +333,149 @@ impl Drop for SpawnedPid {
     }
 }
 
-/// How an ACP agent Fleetify runs came to have a session open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Opened {
-    /// It started the session (`session/new`): a conversation of Fleetify's
-    /// own, which no terminal had before.
-    Started,
-    /// It resumed the session (`session/load`): one a terminal may have
-    /// started, and may open again beside the agent.
-    Resumed,
+/// The start of an ACP agent of Fleetify's, registered for as long as this
+/// value lives. Make it before the agent's process is started, and hold it
+/// until the session the agent opened is registered ([`SpawnedSession`],
+/// [`ResumedSession`]), or its process is let go: an agent may hold the
+/// session long before it says which it is.
+#[must_use = "the start is unregistered as soon as this is dropped"]
+pub struct SpawnedStart {
+    tool: &'static str,
 }
 
-/// A session an ACP agent Fleetify started has open, registered for as long
-/// as this value lives. Hold it until the agent's process is let go, on
-/// every path: it unregisters when dropped.
+impl SpawnedStart {
+    /// Register the start of an agent of provider `tool`.
+    pub fn register(tool: &'static str) -> Self {
+        STARTS.register(tool);
+        Self { tool }
+    }
+}
+
+impl Drop for SpawnedStart {
+    fn drop(&mut self) {
+        STARTS.unregister(self.tool);
+    }
+}
+
+/// A session an ACP agent of Fleetify's started (`session/new`) and has
+/// open, registered for as long as this value lives: a conversation of
+/// Fleetify's own, which no terminal had before. Hold it until the agent's
+/// process is let go, on every path: it unregisters when dropped.
 #[must_use = "the session is unregistered as soon as this is dropped"]
 pub struct SpawnedSession {
-    key: (String, Opened),
+    id: String,
 }
 
 impl SpawnedSession {
     /// Register the session the agent calls `id`.
-    pub fn register(id: &str, opened: Opened) -> Self {
-        let key = (id.to_string(), opened);
-        SESSIONS.register(key.clone());
-        Self { key }
+    pub fn register(id: &str) -> Self {
+        SESSIONS.register(id.to_string());
+        Self { id: id.to_string() }
     }
 }
 
 impl Drop for SpawnedSession {
     fn drop(&mut self) {
-        SESSIONS.unregister(self.key.clone());
+        SESSIONS.unregister(std::mem::take(&mut self.id));
+    }
+}
+
+/// What [`RESUMED`] holds of a session.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Resumed {
+    id: String,
+    /// When the agent was asked for what may make it hold the session.
+    asked: SystemTime,
+    /// When it was found to hold it. `None` until then.
+    held_by: Option<SystemTime>,
+}
+
+/// A session an ACP agent of Fleetify's resumed (`session/load`), of a
+/// provider that lets one process at a time hold a session, and whose
+/// listing doesn't say which (oh-my-pi). A terminal may hold the session as
+/// the agent resumes it, and the agent holds it only once it writes to it,
+/// if no one else does. From then on it does until its process ends.
+///
+/// Registered as one the agent may hold when it is made, which is to be
+/// before the agent is asked to resume it, and by each [`Self::may_write`].
+/// [`Self::settle`] says whether it does. Hold this until the agent's
+/// process is let go, on every path: it unregisters when dropped.
+pub struct ResumedSession {
+    id: String,
+    /// How it is registered now. `None` when the agent is known not to hold
+    /// it.
+    registered: Mutex<Option<Resumed>>,
+}
+
+impl ResumedSession {
+    /// Register the session the agent is about to resume as `id`.
+    #[must_use = "the session is unregistered as soon as this is dropped"]
+    pub fn register(id: &str) -> Self {
+        let session = Self {
+            id: id.to_string(),
+            registered: Mutex::new(None),
+        };
+        session.may_write();
+        session
+    }
+
+    /// The id the agent calls the session.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The agent is about to be asked for what may make it write to the
+    /// session, and so hold it: a turn, say.
+    pub fn may_write(&self) {
+        let mut registered = self.lock();
+        if registered.is_none() {
+            let resumed = Resumed {
+                id: self.id.clone(),
+                asked: SystemTime::now(),
+                held_by: None,
+            };
+            RESUMED.register(resumed.clone());
+            *registered = Some(resumed);
+        }
+    }
+
+    /// Whether it isn't known if the agent holds the session.
+    pub fn is_unsettled(&self) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|resumed| resumed.held_by.is_none())
+    }
+
+    /// The agent holds the session now, or it doesn't and isn't about to.
+    /// Nothing happens unless that wasn't known.
+    pub fn settle(&self, holds: bool) {
+        let mut registered = self.lock();
+        let Some(unsettled) = registered.take_if(|resumed| resumed.held_by.is_none()) else {
+            return;
+        };
+        if holds {
+            let held = Resumed {
+                held_by: Some(SystemTime::now()),
+                ..unsettled.clone()
+            };
+            RESUMED.register(held.clone());
+            *registered = Some(held);
+        }
+        RESUMED.unregister(unsettled);
+    }
+
+    /// How it is registered. A panic while it was held leaves it as usable
+    /// as before: nothing that changes it can panic halfway.
+    fn lock(&self) -> MutexGuard<'_, Option<Resumed>> {
+        self.registered.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl Drop for ResumedSession {
+    fn drop(&mut self) {
+        if let Some(resumed) = self.lock().take() {
+            RESUMED.unregister(resumed);
+        }
     }
 }
 
