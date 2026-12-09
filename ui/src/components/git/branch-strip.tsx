@@ -832,7 +832,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     let cancelled = false;
     const w = window as unknown as { electronAPI?: {
       getGitContext?: (folder: string) => Promise<GitContext>;
-      getWorkingDiff?: (folder: string) => Promise<{ plus?: number; minus?: number; files?: number } | null>;
+      getWorkingDiff?: (folder: string) => Promise<{ plus?: number; minus?: number; files?: number; untracked?: number } | null>;
       watchHead?: (folder: string, key: string) => Promise<{ ok: boolean; error?: string }>;
       unwatchHead?: (key: string) => Promise<{ ok: boolean }>;
       onHeadChanged?: (cb: (p: { folder: string; key: string }) => void) => () => void;
@@ -847,8 +847,9 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       // command, another app): the branch diff above counts commits only.
       if (api.getWorkingDiff && !document.hidden) {
         api.getWorkingDiff(folder).then(d => {
-          // `files` counts binary changes too, which have no line counts
-          if (!cancelled) setWorkDirty((d?.files ?? 0) > 0 || ((d?.plus ?? 0) + (d?.minus ?? 0)) > 0);
+          // `files` counts binary changes too, which have no line counts;
+          // `untracked` counts new files git doesn't track yet
+          if (!cancelled) setWorkDirty((d?.files ?? 0) > 0 || (d?.untracked ?? 0) > 0 || ((d?.plus ?? 0) + (d?.minus ?? 0)) > 0);
         }).catch(() => {});
       }
     };

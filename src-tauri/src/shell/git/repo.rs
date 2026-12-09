@@ -120,9 +120,21 @@ pub async fn get_context(folder: &Path) -> Value {
 /// at a tight interval — unlike the full `get_context`, which also resolves the
 /// remote, the default branch, and the committed base...HEAD diff.
 pub async fn working_diff(folder: &Path) -> Value {
-    let (branch_res, diff_res) = tokio::join!(
+    let (branch_res, diff_res, untracked_res) = tokio::join!(
         git(&["rev-parse", "--abbrev-ref", "HEAD"], folder),
         git(&["diff", "HEAD", "--numstat"], folder),
+        // New files git doesn't track yet (not ignored ones): `diff` leaves
+        // them out, but they are work all the same. A new folder counts once.
+        git(
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+                "--no-empty-directory",
+            ],
+            folder
+        ),
     );
 
     let (rc_b, branch, _) = branch_res;
@@ -151,7 +163,14 @@ pub async fn working_diff(folder: &Path) -> Value {
         }
     }
 
-    json!({ "branch": branch_v, "plus": plus, "minus": minus, "files": files })
+    let (rc_u, unum, _) = untracked_res;
+    let untracked = if rc_u == 0 {
+        unum.lines().filter(|l| !l.trim().is_empty()).count() as i64
+    } else {
+        0
+    };
+
+    json!({ "branch": branch_v, "plus": plus, "minus": minus, "files": files, "untracked": untracked })
 }
 
 pub async fn has_gh_cli() -> Value {
