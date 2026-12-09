@@ -85,8 +85,9 @@ pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let rows = pool.clone();
     let sessions = bounded(TOOL, async move {
         let open = off_runtime(move || open_sessions(&places)).await??;
-        let sessions = own::leave_out(&rows, open.sessions, since).await?;
-        let mut sessions = theirs(sessions, &open.moved, spawned::resumed_since(since))?;
+        // First: it has to see all that is open, what a row keeps included.
+        let sessions = theirs(open.sessions, &open.moved, spawned::resumed_since(since))?;
+        let mut sessions = own::leave_out(&rows, sessions, since).await?;
         // One of these may be Fleetify's, and it isn't known which.
         if spawned::was_starting_since(TOOL, since) {
             for session in &mut sessions {
