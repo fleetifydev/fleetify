@@ -146,8 +146,8 @@ enum Owner {
 
 /// The sessions OpenClaw's gateway runs a turn for, in the state folder
 /// `state`. Nothing while no gateway runs. An error when what holds the
-/// state, or what the gateway runs, can't be read or told: what is open is
-/// unknown then.
+/// state, what the gateway runs, or which of that waits on the user, can't
+/// be read or told: what is open is unknown then.
 async fn at_work(state: PathBuf) -> Result<Vec<LiveSession>, String> {
     let dir = state.clone();
     let Owner::Gateway(pid) = off_runtime(move || owner(&dir)).await?? else {
@@ -162,12 +162,11 @@ async fn at_work(state: PathBuf) -> Result<Vec<LiveSession>, String> {
     if running.is_empty() {
         return Ok(Vec::new());
     }
+    // Read as none, an approval that can't be read would show a session
+    // that waits on the user as working.
     let waiting = waiting(&state.join("state").join("openclaw.sqlite"))
         .await
-        .unwrap_or_else(|why| {
-            tracing::debug!("could not tell which OpenClaw sessions wait on the user: {why}");
-            HashSet::new()
-        });
+        .map_err(|why| format!("could not tell which OpenClaw sessions wait on the user: {why}"))?;
     Ok(running
         .into_iter()
         .map(|session| {
@@ -378,8 +377,8 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
 }
 
 /// The sessions an approval waits for, in OpenClaw's state database at
-/// `db`: those a pending approval names. Only that is read of it. An error
-/// when it can't be read.
+/// `db`: those a pending approval names. Only that is read of it. None
+/// when there is no such file. An error when it can't be read.
 async fn waiting(db: &Path) -> Result<HashSet<String>, String> {
     let Some(mut conn) = sqlite::open_read_only(db).await? else {
         return Ok(HashSet::new());
