@@ -28,6 +28,7 @@ import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { langFromPath, highlightLines } from "@/lib/shiki";
 import { apiFile, apiGit, apiGitDiff, type DiffScope } from "./fs-api";
+import { takeDiffAsk } from "./diff-request";
 import { PaneEmpty } from "./pane-kit";
 import { Collapse } from "@/components/ui/collapse";
 
@@ -161,7 +162,12 @@ export function DiffView() {
   const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null } | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-  const [scope, setScopeState] = useState<DiffScope>(() => (localStorage.getItem(SCOPE_KEY) as DiffScope) || "auto");
+  const [scope, setScopeState] = useState<DiffScope>(() => {
+    const saved = (localStorage.getItem(SCOPE_KEY) as DiffScope) || "auto";
+    // opened by the branch strip's counts: on Automatic, the branch's changes this time
+    const asked = takeDiffAsk();
+    return asked && saved === "auto" ? asked : saved;
+  });
   const setScope = (s: DiffScope) => { setScopeState(s); try { localStorage.setItem(SCOPE_KEY, s); } catch { /* private */ } };
   const [branch, setBranch] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -197,6 +203,7 @@ export function DiffView() {
   // time only (the saved choice stays). A scope the user picked stands.
   useEffect(() => {
     const onAsk = (e: Event) => {
+      takeDiffAsk();
       const want = (e as CustomEvent<{ scope?: DiffScope }>).detail?.scope;
       if (want && scope === "auto" && want !== scope) setScopeState(want);
       else refresh();

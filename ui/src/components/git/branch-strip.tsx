@@ -36,6 +36,7 @@ import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { pushChatError, useChatStore, selectSession } from "@/stores/chat-store";
 import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
 import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
+import { askDiff } from "@/components/workspace/panes/diff-request";
 import { sessionNextRoundWorktree } from "@/lib/api";
 import { useRepoPrs, useOpenPrs, usePrStore, type RepoPr } from "@/stores/pr-store";
 import { PrSwitcherChip, prIconColor } from "@/components/git/pr-switcher-chip";
@@ -2746,7 +2747,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               // already open behind another tab: bring it to the front, loaded
               // again, on the branch's changes these counts are
               showWorkspaceTab(inPane && paneSid ? paneSid : "main", "diff");
-              window.dispatchEvent(new CustomEvent("fleet:diff-refresh", { detail: { scope: "branch" } }));
+              askDiff("branch");
             }}
           >
             {ctx.plus > 0 && <span className="is-add">+{ctx.plus}</span>}
