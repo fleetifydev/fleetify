@@ -135,8 +135,8 @@ fn open_sessions(home: &Path) -> Result<Vec<LiveSession>, String> {
         let Some(named_pid) = name.to_str().and_then(record_pid) else {
             continue;
         };
-        let record = match read_record(&entry.path()) {
-            Ok(Some(record)) => record,
+        let (record, registered) = match read_record(&entry.path()) {
+            Ok(Some(read)) => read,
             // Deleted since the folder was read.
             Ok(None) => continue,
             Err(why) => {
@@ -152,9 +152,6 @@ fn open_sessions(home: &Path) -> Result<Vec<LiveSession>, String> {
         if record.pid != named_pid {
             continue;
         }
-        let Some(registered) = moment(record.started_at) else {
-            continue;
-        };
         if !process::started_by(record.pid, registered) {
             continue;
         }
@@ -198,10 +195,11 @@ struct Record {
     kind: Value,
 }
 
-/// The record at `path`. `None` when it is gone. An error when it can't be
-/// read, or isn't a record this version of qwen writes: one cut short, say,
-/// which qwen writes in place where it can't rename.
-fn read_record(path: &Path) -> Result<Option<Record>, String> {
+/// The record at `path`, with the moment it was registered. `None` when it
+/// is gone. An error when it can't be read, or isn't a record this version
+/// of qwen writes: one cut short, say, which qwen writes in place where it
+/// can't rename, or one whose start is no moment.
+fn read_record(path: &Path) -> Result<Option<(Record, SystemTime)>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -221,9 +219,8 @@ fn read_record(path: &Path) -> Result<Option<Record>, String> {
             record.schema_version <= SCHEMA_VERSION
                 && record.pid > 0
                 && !record.session_id.is_empty()
-                && record.started_at.is_finite()
         })
-        .map(Some)
+        .and_then(|record| moment(record.started_at).map(|registered| Some((record, registered))))
         .ok_or_else(|| "a Qwen Code session record isn't one this version reads".to_string())
 }
 
