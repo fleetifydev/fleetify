@@ -7,6 +7,7 @@
 
 pub mod antigravity;
 pub mod claude;
+pub mod cline;
 pub mod codex;
 pub mod grok;
 pub mod guard;
@@ -20,6 +21,7 @@ pub mod qwen;
 pub mod reconcile;
 pub mod settings;
 pub mod spawned;
+mod sqlite;
 pub mod transcript;
 
 use std::path::PathBuf;
@@ -661,6 +663,11 @@ pub const ADAPTERS: &[Adapter] = &[
         label: qwen::LABEL,
         list: list_qwen,
     },
+    Adapter {
+        tool: cline::TOOL,
+        label: cline::LABEL,
+        list: list_cline,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -694,6 +701,10 @@ fn list_kimi(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_qwen(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(qwen::list_live(pool))
+}
+
+fn list_cline(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(cline::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
