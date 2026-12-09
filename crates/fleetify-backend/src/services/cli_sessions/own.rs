@@ -52,6 +52,23 @@ pub(super) async fn leave_out(
     leave_out_lineage(pool, sessions, since, 0).await
 }
 
+/// `sessions` without the conversations an agent of Fleetify's resumed and
+/// had open at any moment since `since`: for a provider that lets one
+/// process at a time hold a conversation, and whose listing doesn't name
+/// that process. One the agent has open is then held by the agent, and by
+/// no terminal.
+pub(super) fn leave_out_resumed(
+    sessions: Vec<LiveSession>,
+    since: spawned::Since,
+) -> Vec<LiveSession> {
+    sessions
+        .into_iter()
+        .filter(|session| {
+            !spawned::was_session_spawned_since(&session.upstream_id, Opened::Resumed, since)
+        })
+        .collect()
+}
+
 /// [`leave_out`], where the process an entry names may also descend from
 /// one Fleetify started: a launcher starts the CLI as its child (npm's
 /// `.cmd` shims on Windows), or the CLI relaunches itself as a copy that

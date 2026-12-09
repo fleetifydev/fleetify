@@ -18,6 +18,7 @@ mod host;
 pub mod importer;
 pub mod kilo;
 pub mod kimi;
+pub mod omp;
 pub mod openclaw;
 pub mod opencode;
 mod own;
@@ -698,6 +699,11 @@ pub const ADAPTERS: &[Adapter] = &[
         label: kilo::LABEL,
         list: list_kilo,
     },
+    Adapter {
+        tool: omp::TOOL,
+        label: omp::LABEL,
+        list: list_omp,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -751,6 +757,10 @@ fn list_copilot(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_kilo(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(kilo::list_live(pool))
+}
+
+fn list_omp(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(omp::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
