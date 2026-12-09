@@ -35,6 +35,7 @@ import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { pushChatError, useChatStore, selectSession } from "@/stores/chat-store";
 import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 import { sessionNextRoundWorktree } from "@/lib/api";
 import { useRepoPrs, useOpenPrs, usePrStore, type RepoPr } from "@/stores/pr-store";
 import { PrSwitcherChip, prIconColor } from "@/components/git/pr-switcher-chip";
@@ -60,6 +61,8 @@ type GitContext = {
   baseBranch: string | null;
   plus: number;
   minus: number;
+  /** Files the branch changed, binary ones included (they have no line counts). */
+  files?: number;
   /** Commits the local base branch is BEHIND its remote (origin/<base>), and
    *  only when a pure fast-forward is possible — the backend reports 0 when the
    *  base is diverged or up to date. Drives the standalone "Sync <base>" action.
@@ -2532,7 +2535,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
         // Nothing to review or ship yet: a worktree whose branch has no diff
         // and no edit from this session, and no open PR. The composer's tray
         // keeps Review / Create PR out until work shows up (globals.css).
-        data-idle={isWorktree && !isBootstrapShape && (ctx?.plus ?? 0) + (ctx?.minus ?? 0) === 0 && !workDirty && !sessionEdited && !branchOpenPr ? "" : undefined}
+        data-idle={isWorktree && !isBootstrapShape && (ctx?.plus ?? 0) + (ctx?.minus ?? 0) === 0 && !(ctx?.files ?? 0) && !workDirty && !sessionEdited && !branchOpenPr ? "" : undefined}
         style={{
         // Flat single-line breadcrumb — no pill, no border, no fill. Just a
         // soft context row above the input that reads as the project's git
@@ -2740,6 +2743,8 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               const st = useAppStore.getState();
               if (inPane && paneSid) st.paneAddWorkspaceView(paneSid, "diff");
               else st.addWorkspaceView("diff");
+              // already open behind another tab: bring it to the front
+              showWorkspaceTab(inPane && paneSid ? paneSid : "main", "diff");
             }}
           >
             {ctx.plus > 0 && <span className="is-add">+{ctx.plus}</span>}

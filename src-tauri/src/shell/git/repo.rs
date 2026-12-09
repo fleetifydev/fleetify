@@ -59,7 +59,8 @@ pub async fn get_context(folder: &Path) -> Value {
     // Default integration branch (origin/HEAD → main/master fallback).
     let base = detect_default_branch(folder).await;
 
-    let (mut plus, mut minus) = (0i64, 0i64);
+    // `files` counts every changed file, binary ones too (`-  -` in numstat).
+    let (mut plus, mut minus, mut files) = (0i64, 0i64, 0i64);
     if let Some(b) = &base {
         let range = format!("{b}...HEAD");
         let (rc_d, num, _) = git(
@@ -71,6 +72,7 @@ pub async fn get_context(folder: &Path) -> Value {
             for line in num.lines() {
                 let mut it = line.split_whitespace();
                 if let (Some(p), Some(m)) = (it.next(), it.next()) {
+                    files += 1;
                     plus += p.parse::<i64>().unwrap_or(0);
                     minus += m.parse::<i64>().unwrap_or(0);
                 }
@@ -109,6 +111,7 @@ pub async fn get_context(folder: &Path) -> Value {
         "baseBranch": base.map(Value::String).unwrap_or(Value::Null),
         "plus": plus,
         "minus": minus,
+        "files": files,
         "baseBehind": base_behind,
         "remoteHttpsUrl": remote_https.map(Value::String).unwrap_or(Value::Null),
     })
