@@ -1,15 +1,25 @@
 //! A provider's own SQLite database, read the one way the adapters may
-//! ([`read`]): read-only, never created, with no file made, written or
-//! taken away beside it, and only for as long as a listing reads it.
+//! ([`read`]): read-only, never created, with no file made or taken away
+//! beside it, and only for as long as a listing reads it.
 //!
 //! A read-only connection isn't enough for that. SQLite reads a database in
 //! WAL mode with its `-wal` and `-shm` beside it, and makes them when they
 //! aren't there, as they aren't once every connection of the provider's has
 //! closed; a connection that only reads can't take them away again. And it
 //! deletes a `-wal` it finds beside an empty database. So every connection
-//! here goes through a VFS of its own ([`VFS`]), which opens what lies
-//! beside the database read-only, never makes it, and deletes nothing:
-//! SQLite reads the database as it is, or fails.
+//! here goes through a VFS of its own ([`VFS`]), which opens the database,
+//! its journals and its `-wal` read-only, never makes them, and deletes
+//! nothing: SQLite reads the database as it is, or fails.
+//!
+//! The `-shm` is the exception. SQLite opens it itself, read-write, through
+//! the database file's own methods, which this VFS doesn't see. A reader
+//! shares it the way every reader of a WAL database does: it may write its
+//! read mark there, and when no other connection has it open, rebuild the
+//! index it holds from the `-wal`. That index is all the `-shm` holds, and
+//! the provider rebuilds it the same way. A database whose `-wal` is there
+//! is read only when its `-shm` is too ([`layout`]), so none is made; only
+//! if the provider's last connection closes between that look and the open
+//! can SQLite make a `-shm` that stays behind until the provider's next.
 //!
 //! Two databases are read another way, or not at all ([`Layout`]). One in
 //! WAL mode without its `-wal`, as the provider leaves it when it has
@@ -234,8 +244,9 @@ const BESIDE: c_int = ffi::SQLITE_OPEN_MAIN_DB
     | ffi::SQLITE_OPEN_SUPER_JOURNAL;
 
 /// [`VFS`]'s `xOpen`, which SQLite calls with the arguments that takes: the
-/// default VFS's, with what lies beside the database opened read-only, and
-/// never made. A `-wal` opened so is never written: SQLite doesn't
+/// default VFS's, with the database, its journals and its `-wal` opened
+/// read-only, and never made (the `-shm` doesn't come through here: see the
+/// module's notes). A `-wal` opened so is never written: SQLite doesn't
 /// checkpoint a read-only log.
 unsafe extern "C" fn open(
     _vfs: *mut ffi::sqlite3_vfs,
