@@ -7,7 +7,8 @@
 //! the surfaced rows the user never touched a day after they closed.
 //!
 //! A listing that failed says nothing about its account, so no row is closed
-//! on its word.
+//! on its word. Nor does one provider's listing say anything about another
+//! provider's rows ([`Round`]).
 //!
 //! Whether a session is open is the listing's word alone. Its transcript
 //! only decides whether a row is made for it: a row that has one stays open
@@ -17,6 +18,10 @@
 //! runs (`claude -p`), which are a script's or another tool's. Nor is one
 //! made of an entry the adapter doesn't fully know (`surfaceable`), which
 //! keeps its conversation's row open all the same.
+//!
+//! The other providers' adapters read no conversation: their rows show what
+//! the listing says (the title the provider gave the session, the folder,
+//! what it is doing there), and nothing is mirrored into them.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -27,7 +32,7 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
 
 use super::{
-    claude, is_terminal_linked, AccountListing, ExternalState, ExternalWhere, LiveSession,
+    claude, is_terminal_linked, AccountListing, ExternalState, ExternalWhere, LiveSession, Round,
     UNTOUCHED_SQL,
 };
 use crate::config::AppConfig;
@@ -63,14 +68,8 @@ pub struct ReconcileReport {
     pub revived: usize,
 }
 
-/// One tick: bring the rows in line with `listings`, as of `now`.
-/// `running_before` holds the rows that ran a turn of Fleetify's when the
-/// listings were started ([`running_turns`]).
-///
-/// A row that can't be written, created or closed is logged and left for
-/// the next tick. It never keeps the other rows from being handled, nor the
-/// 24 h rule from running. `failures` holds what earlier ticks warned
-/// about, which the listing loop keeps from tick to tick ([`Failures`]).
+/// One tick over the listings of Claude Code alone: [`reconcile_round`]
+/// with `listings` as the round's only provider.
 pub async fn reconcile(
     pool: &SqlitePool,
     sm: &SessionManager,
@@ -80,8 +79,30 @@ pub async fn reconcile(
     failures: &Failures,
     now: DateTime<Utc>,
 ) -> anyhow::Result<ReconcileReport> {
+    let mut round = Round::default();
+    round.push(claude::TOOL, claude::LABEL, listings.to_vec());
+    reconcile_round(pool, sm, cfg, &round, running_before, failures, now).await
+}
+
+/// One tick: bring the rows in line with what the adapters listed in
+/// `round`, as of `now`. `running_before` holds the rows that ran a turn of
+/// Fleetify's when the listings were started ([`running_turns`]).
+///
+/// A row that can't be written, created or closed is logged and left for
+/// the next tick. It never keeps the other rows from being handled, nor the
+/// 24 h rule from running. `failures` holds what earlier ticks warned
+/// about, which the listing loop keeps from tick to tick ([`Failures`]).
+pub async fn reconcile_round(
+    pool: &SqlitePool,
+    sm: &SessionManager,
+    cfg: &AppConfig,
+    round: &Round,
+    running_before: &HashSet<String>,
+    failures: &Failures,
+    now: DateTime<Utc>,
+) -> anyhow::Result<ReconcileReport> {
     let stamp = now.to_rfc3339();
-    let live = collapse(listings);
+    let live = collapse(round.listings());
     let mut report = ReconcileReport::default();
 
     for session in &live {
@@ -106,7 +127,7 @@ pub async fn reconcile(
         }
     }
 
-    report.closed = close_gone(pool, listings, &live, failures, &stamp).await;
+    report.closed = close_gone(pool, round, &live, failures, &stamp).await;
     report.archived = archive_untouched(pool, now).await?;
     Ok(report)
 }
@@ -117,7 +138,9 @@ pub async fn reconcile(
 /// A session listed under any account keeps its row open, whatever account
 /// the row has, and whether or not its transcript was found. What closes a
 /// row is `listed_for_certain`: the listings that speak for its account
-/// succeeded, and none has its session (`live`).
+/// succeeded, and none has its session (`live`). Only the listings of the
+/// row's own provider speak for it. A row of a provider the round has no
+/// listings of goes by all of them, so that something can still close it.
 ///
 /// A row that can't be closed is logged and left for the next tick, and the
 /// others are closed all the same: a warning the first time, debug from then
@@ -125,7 +148,7 @@ pub async fn reconcile(
 /// rows can't be read, none is closed this tick.
 async fn close_gone(
     pool: &SqlitePool,
-    listings: &[AccountListing],
+    round: &Round,
     live: &[LiveSession],
     failures: &Failures,
     stamp: &str,
@@ -155,7 +178,8 @@ async fn close_gone(
         let listed = upstream_id
             .as_deref()
             .is_some_and(|upstream_id| open.contains(&(tool.as_str(), upstream_id)));
-        if listed || !listed_for_certain(listings, account_id.as_deref()) {
+        let speaking = round.of(&tool).unwrap_or(round.listings());
+        if listed || !listed_for_certain(speaking, account_id.as_deref()) {
             continue;
         }
         match sqlx::query(&close_one)
@@ -493,6 +517,12 @@ enum Surfaced {
 /// that gives no folder, gets none: the guard and the close pass count it
 /// as open, and a row the conversation has already is marked open above.
 ///
+/// Another provider's session gets its row from the entry alone: titled by
+/// the name the provider gave it, else by its folder ([`claude::title_for`]
+/// without a transcript). Its adapter reads no conversation, so there is
+/// no transcript to wait for, and nothing to mirror. What follows is
+/// Claude Code's.
+///
 /// It gets one only once it has a transcript in
 /// the project folder of its own `cwd` ([`claude::transcript_in`]). Without
 /// one there is nothing to show or to mirror: it is a `claude` nobody has
@@ -549,11 +579,16 @@ async fn surface(
             if !live.surfaceable {
                 return Ok(Surfaced::NotSurfaceable);
             }
-            let Some(transcript) = live.transcript.clone() else {
-                return Ok(Surfaced::NothingToShow);
-            };
-            let Some(title) = new_row_title(live, transcript).await else {
-                return Ok(Surfaced::NotInteractive);
+            let title = if live.tool == claude::TOOL {
+                let Some(transcript) = live.transcript.clone() else {
+                    return Ok(Surfaced::NothingToShow);
+                };
+                let Some(title) = new_row_title(live, transcript).await else {
+                    return Ok(Surfaced::NotInteractive);
+                };
+                title
+            } else {
+                claude::title_for(None, live.name.as_deref(), &live.cwd)
             };
             let created = sm
                 .create_session(pool, cfg, &new_row(live, title), None)
@@ -616,8 +651,8 @@ async fn new_row_title(live: &LiveSession, transcript: PathBuf) -> Option<String
 
 /// The row for a conversation that has none: a plain row in the session's
 /// folder, under the account that listed it, marked with where it came from.
-/// Its title, from the conversation's first prompt or Claude's own title,
-/// goes in neutralised: titles go into Fleet's prompts.
+/// Its title, from the conversation's first prompt or the title its provider
+/// gave it, goes in neutralised: titles go into Fleet's prompts.
 fn new_row(live: &LiveSession, title: String) -> SessionCreate {
     SessionCreate {
         title: crate::services::brackets::neutralize(&title),

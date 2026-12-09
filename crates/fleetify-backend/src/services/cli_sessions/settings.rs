@@ -7,9 +7,13 @@
 //! did. Like the main one they are the app's, not one user's: there is one
 //! set of terminals.
 //!
-//! No switch reaches the send guard (`guard::check`). Whatever they say, a
-//! session open elsewhere gets no turn of Fleetify's: nothing dispatches to
-//! it, reads it or messages it.
+//! No switch reaches the send guard for Claude Code (`guard::check`).
+//! Whatever they say, a Claude Code session open elsewhere gets no turn of
+//! Fleetify's: nothing dispatches to it, reads it or messages it. For the
+//! other providers the guard goes by what the poller found while it
+//! watches them (`guard::held_elsewhere`), so a provider whose switch is
+//! off, or every provider while the main one is, has none of its turns
+//! refused, from the moment the switch is turned off.
 
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Request, State};

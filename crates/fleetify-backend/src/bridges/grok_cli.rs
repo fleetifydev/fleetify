@@ -40,6 +40,7 @@ use super::acp::forks::{
 use super::acp::AcpClient;
 use super::{BridgeContext, BridgeEvent};
 use crate::providers::cli_auth::resolve_grok_bin;
+use crate::services::cli_sessions::spawned::SpawnedPid;
 
 /// Seconds to wait for the ACP `initialize` response before declaring the
 /// subprocess hung (parity with the other ACP bridges).
@@ -116,6 +117,9 @@ pub async fn list_models(project_path: &str, key: Option<String>) -> Result<Vec<
 
     let mut proc =
         super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("grok not found ({e})"))?;
+    // Grok may count the probe's session among the open ones: the sessions
+    // listing leaves it out by this process (`cli_sessions::grok`).
+    let _own_process = SpawnedPid::register(proc.id());
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -183,6 +187,10 @@ struct State {
     client: Arc<AcpClient>,
     /// Process handle so `abort()`/drop can SIGKILL the subprocess.
     _proc: Child,
+    /// `_proc` registered as Fleetify's own while the state lives, so the
+    /// sessions listing never takes this session for one open in a
+    /// terminal (`cli_sessions::grok`).
+    _own_process: SpawnedPid,
     /// ACP session id returned by `session/new`.
     acp_session_id: String,
     /// Currently-applied model id (after any `set_config_option`).
@@ -381,6 +389,7 @@ impl GrokCliBridge {
                 "Grok CLI not found ({e}). Install: curl -fsSL https://x.ai/cli/install.sh | bash"
             )
         })?;
+        let own_process = SpawnedPid::register(proc.id());
 
         let stdin = proc
             .stdin
@@ -620,6 +629,7 @@ impl GrokCliBridge {
         *guard = Some(State {
             client,
             _proc: proc,
+            _own_process: own_process,
             acp_session_id,
             current_model_id,
             available_models,
