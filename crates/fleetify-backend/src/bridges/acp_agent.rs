@@ -792,22 +792,26 @@ impl State {
         };
         resumed.may_write();
         let answer = request.await;
-        settle(resumed, false).await;
+        settle(resumed, true, false).await;
         answer
     }
 }
 
 /// Settle whether the oh-my-pi that resumed a session holds it, if that
-/// isn't known ([`ResumedSession`]). Once its turn has put something out, or
-/// is `over`, it does if the session's lease is held. If none is, it doesn't
-/// when the turn is over, and won't before the next.
-async fn settle(resumed: &ResumedSession, over: bool) {
+/// isn't known ([`ResumedSession`]), by whether the session's lease is held:
+///
+/// - If it is, the agent holds it, once it `wrote` to it: before that, a
+///   terminal may.
+/// - If it isn't, the agent doesn't, once its turn is `over`: before that,
+///   it may come to.
+async fn settle(resumed: &ResumedSession, wrote: bool, over: bool) {
     if !resumed.is_unsettled() {
         return;
     }
-    let held = omp::is_held(resumed.id()).await;
-    if held || over {
-        resumed.settle(held);
+    match omp::is_held(resumed.id()).await {
+        Some(true) if wrote => resumed.settle(true),
+        Some(false) if over => resumed.settle(false),
+        _ => {}
     }
 }
 
@@ -1394,7 +1398,7 @@ impl AcpAgentBridge {
                     .on_session_update(Arc::new(move |params: Value| {
                         if is_output(&params) && !wrote.swap(true, Ordering::SeqCst) {
                             if let Some(resumed) = resumed.upgrade() {
-                                tokio::spawn(async move { settle(&resumed, false).await });
+                                tokio::spawn(async move { settle(&resumed, true, false).await });
                             }
                         }
                         let tx = tx.clone();
@@ -1424,8 +1428,9 @@ impl AcpAgentBridge {
             tokio::pin!(stop);
             stop.as_mut().enable();
             if aborted.load(Ordering::SeqCst) {
+                // Its prompt never went out.
                 if let Some(resumed) = &resumed {
-                    settle(resumed, true).await;
+                    settle(resumed, false, true).await;
                 }
                 done(tx).await;
                 return;
@@ -1442,7 +1447,7 @@ impl AcpAgentBridge {
                 }
             };
             if let Some(resumed) = &resumed {
-                settle(resumed, true).await;
+                settle(resumed, true, true).await;
             }
             if let Some((current, list)) = model_seen.lock().await.take() {
                 if let Some(s) = state_mu.lock().await.as_mut() {

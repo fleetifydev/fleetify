@@ -230,14 +230,12 @@ fn theirs(
 }
 
 /// Whether a process holds the lease on session `id` now, whichever it is.
-/// Also when that can't be told, or not in time.
-pub(crate) async fn is_held(id: &str) -> bool {
+/// `None` when that can't be told, or not in time.
+pub(crate) async fn is_held(id: &str) -> Option<bool> {
     let id = id.to_string();
     let told = off_runtime(move || lease_is_held(&places(), &id));
-    match tokio::time::timeout(HELD_TIMEOUT, told).await {
-        Ok(Ok(Ok(held))) => held,
-        _ => true,
-    }
+    let told = tokio::time::timeout(HELD_TIMEOUT, told).await;
+    told.ok()?.ok()?.ok()
 }
 
 /// Whether a process holds the lease on session `id`. An error when that
