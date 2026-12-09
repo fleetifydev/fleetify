@@ -108,12 +108,12 @@ fn places() -> Places {
             .filter(|_| cfg!(unix))
             .map(|dir| Path::new(&dir).join("omp"))
     };
-    let name = std::env::var("PI_CONFIG_DIR").unwrap_or_default();
-    // A name under the home folder, whatever it starts with.
-    let name = match name.trim_start_matches(['/', '\\']) {
-        "" => ".omp",
-        name => name,
-    };
+    let name = std::env::var("PI_CONFIG_DIR")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| ".omp".to_string());
+    // Under the home folder, whatever it starts with.
+    let name = name.trim_start_matches(std::path::is_separator);
     Places {
         root: fleetify_core::user_home().join(name),
         data: xdg("XDG_DATA_HOME"),
