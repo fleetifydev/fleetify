@@ -88,22 +88,33 @@ export function MemoriesView() {
     setAgent(a => a && { ...a, entries: a.entries.map(x => (x.path === e.path ? { ...x, body: body.trim(), modified: Date.now() } : x)) });
     return true;
   };
-  const removeEntry = async (e: AgentMemoryEntry) => {
-    // The MEMORY.md index is read whole from disk first (the pane holds it cut
-    // when it is long): if it can't be read, nothing is deleted.
-    const index = agent?.index;
+  // Deletions that touch the same MEMORY.md run one after another, each
+  // reading the index only once the one before has saved it.
+  const indexQueue = useRef(new Map<string, Promise<void>>());
+  const removeEntry = (e: AgentMemoryEntry) => {
+    const key = e.index_path ?? e.path;
+    const prev = indexQueue.current.get(key) ?? Promise.resolve();
+    const run = prev.then(() => removeEntryNow(e));
+    indexQueue.current.set(key, run);
+    void run.finally(() => { if (indexQueue.current.get(key) === run) indexQueue.current.delete(key); });
+    return run;
+  };
+  const removeEntryNow = async (e: AgentMemoryEntry) => {
+    // The note's own MEMORY.md is read whole from disk first (the pane holds
+    // it cut when it is long): if it can't be read, nothing is deleted.
+    const indexPath = e.index_path ?? null;
     let indexText: string | null = null;
-    if (index) {
-      const raw = await apiFile(index.path);
+    if (indexPath) {
+      const raw = await apiFile(indexPath);
       if (raw.content == null) { setErr(raw.error || "Couldn’t read MEMORY.md, so nothing was deleted"); return; }
       indexText = raw.content;
     }
     if (!(await apiDeletePath(e.path))) { setErr("Couldn’t delete the note"); return; }
     setAgent(a => a && { ...a, entries: a.entries.filter(x => x.path !== e.path) });
     // and its line in the index
-    if (index && indexText != null) {
+    if (indexPath && indexText != null) {
       const kept = indexText.split("\n").filter(l => !l.includes(`(${e.file})`)).join("\n");
-      if (kept !== indexText && !(await apiSave(index.path, kept))) {
+      if (kept !== indexText && !(await apiSave(indexPath, kept))) {
         setErr("The note was deleted, but its line in MEMORY.md couldn’t be removed");
       }
     }

@@ -145,6 +145,12 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str, claude_dir: &std::pa
             .filter(|p| p.extension().is_some_and(|x| x == "md") && p.is_file())
             .collect();
         files.sort();
+        // The index of this folder's notes, which a deleted note's line is
+        // removed from: each folder (project, worktree) has its own.
+        let own_index = dir.join("MEMORY.md");
+        let own_index = own_index
+            .is_file()
+            .then(|| own_index.to_string_lossy().into_owned());
         for path in files {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
@@ -181,6 +187,7 @@ pub(super) fn collect_agent_memory(s: &Session, home: &str, claude_dir: &std::pa
                 "type": get("type"),
                 "body": body,
                 "truncated": truncated,
+                "index_path": own_index,
                 "modified": modified_ms(&path),
             }));
         }

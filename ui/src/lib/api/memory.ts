@@ -74,6 +74,8 @@ export interface AgentMemoryEntry {
   body: string;
   /** The note is longer than the pane is sent, so `body` is cut: not to be saved back. */
   truncated?: boolean;
+  /** The MEMORY.md of the note's own folder, if it has one. */
+  index_path?: string | null;
   modified: number | null;
 }
 export interface AgentInstructionFile {

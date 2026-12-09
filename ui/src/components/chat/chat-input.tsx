@@ -1202,7 +1202,8 @@ export function ChatInput({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   // A message written while the agent works: it waits here and goes the
   // moment the turn ends (the effect below), through the normal send path.
-  const [queued, setQueued] = useState<{ text: string; attachments: Attachment[] } | null>(null);
+  /** A message written during a turn, sent when it ends, with the element chips it was written with. */
+  const [queued, setQueued] = useState<{ text: string; attachments: Attachment[]; refs: ElementRef[] } | null>(null);
   // Set when the queued message is put back: it is sent on the render after,
   // once the box holds it (`armed` skips the render that put it back).
   const sendQueuedRef = useRef<{ armed: boolean } | null>(null);
@@ -2130,13 +2131,16 @@ export function ChatInput({
     if (locked) return;
     if (streaming) {
       // Text while the agent works queues it; an empty box stops the turn.
-      if (!askActive && !disabled && (value.trim() || attachments.length > 0)) {
+      if (!askActive && !disabled && (value.trim() || attachments.length > 0 || elementRefs.length > 0)) {
         // A second message while one waits joins it, rather than replacing it.
+        const refs = elementRefsRef.current;
         setQueued((q) => (q
-          ? { text: [q.text.trim(), value.trim()].filter(Boolean).join("\n\n"), attachments: [...q.attachments, ...attachments] }
-          : { text: value, attachments }));
+          ? { text: [q.text.trim(), value.trim()].filter(Boolean).join("\n\n"), attachments: [...q.attachments, ...attachments], refs: [...q.refs, ...refs] }
+          : { text: value, attachments, refs }));
         setValue("");
         setAttachments([]);
+        elementRefsRef.current = [];
+        setElementRefs([]);
         return;
       }
       onStop?.();
@@ -2222,7 +2226,7 @@ export function ChatInput({
         dispatchSend(t, snapshotAtts);
       })
       .finally(() => setRefining(false));
-  }, [value, disabled, streaming, locked, onStop, attachments, fleetActive, refining, pendingRefine, dispatchSend, projectPath, tool, model, sessionId, recordCost, askQuestion, askActive, advanceAsk, handlePromptsCommand, handleHelpCommand]);
+  }, [value, disabled, streaming, locked, onStop, attachments, elementRefs, fleetActive, refining, pendingRefine, dispatchSend, projectPath, tool, model, sessionId, recordCost, askQuestion, askActive, advanceAsk, handlePromptsCommand, handleHelpCommand]);
 
   /* Refine-card actions */
   const confirmRefined = useCallback(() => {
@@ -2432,7 +2436,8 @@ export function ChatInput({
     const draftAtts = attachmentsRef.current;
     const draftRefs = elementRefsRef.current;
     if (draft.trim() || draftAtts.length > 0 || draftRefs.length > 0) {
-      elementRefsRef.current = [];
+      // the queued message goes with its own chips; the draft keeps the ones added since
+      elementRefsRef.current = queued.refs;
       dispatchSend(queued.text, queued.attachments);
       elementRefsRef.current = draftRefs;
       setValue(draft); setAttachments(draftAtts); setElementRefs(draftRefs);
@@ -2440,6 +2445,8 @@ export function ChatInput({
     }
     setValue(queued.text);
     setAttachments(queued.attachments);
+    elementRefsRef.current = queued.refs;
+    setElementRefs(queued.refs);
     sendQueuedRef.current = { armed: false };
   }, [streaming, queued, dispatchSend]);
   useEffect(() => {
@@ -2458,7 +2465,7 @@ export function ChatInput({
     ? (askAnyPicked || hasText) && !streaming
     : (hasText || attachments.length > 0 || elementRefs.length > 0) && !disabled && !streaming && !locked;
   // Something written while the agent works: Send queues it.
-  const canQueue   = streaming && !askActive && !disabled && !locked && (hasText || attachments.length > 0);
+  const canQueue   = streaming && !askActive && !disabled && !locked && (hasText || attachments.length > 0 || elementRefs.length > 0);
   const chipsShown = !askActive && (attachments.length > 0 || elementRefs.length > 0 || !!queued);
   // Resolve the chip face (provider icon + label) via the shared resolver
   // against the SAME groups the dropdown uses — identical logic to the
@@ -3208,6 +3215,7 @@ export function ChatInput({
                     onClick={() => {
                       setValue((v) => (v.trim() ? `${queued.text}\n${v}` : queued.text));
                       setAttachments((a) => [...queued.attachments, ...a]);
+                      setElementRefs((r) => [...queued.refs, ...r]);
                       setQueued(null);
                       ref.current?.focus();
                     }}

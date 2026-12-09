@@ -1016,6 +1016,10 @@ export function TranscriptOutline({ scrollRef, messages, scope }: {
   const [active, setActive] = useState(0);
   const [open, setOpen] = useState(false);
   const closeT = useRef<number | undefined>(undefined);
+  // The frame of a jump in progress: dropped when another jump starts, when
+  // the transcript changes to another session, and on unmount.
+  const glideRaf = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(glideRaf.current), [scope]);
 
   const elOf = useCallback((id: string) => scrollRef.current?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(id)}"]`) ?? null, [scrollRef]);
 
@@ -1042,19 +1046,20 @@ export function TranscriptOutline({ scrollRef, messages, scope }: {
   // take their real one as they come into view, so a one-shot smooth scroll
   // ends in the wrong place; following the target lands on it exactly.
   const glide = (find: () => number | null) => {
+    cancelAnimationFrame(glideRaf.current);
     const sc = scrollRef.current;
     if (!sc) return;
     const t0 = performance.now();
     let waited = 0;
     const step = (now: number) => {
       const delta = find();
-      if (delta == null) { if (waited++ < 60) requestAnimationFrame(step); return; }
+      if (delta == null) { if (waited++ < 60) glideRaf.current = requestAnimationFrame(step); return; }
       const settle = now - t0 > 480;
       if (settle && Math.abs(delta) < 1) return;
       sc.scrollTop += settle ? delta : delta * 0.24;
-      if (now - t0 < 1100) requestAnimationFrame(step);
+      if (now - t0 < 1100) glideRaf.current = requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
+    glideRaf.current = requestAnimationFrame(step);
   };
   const go = (id: string) => {
     setOpen(false);
