@@ -22,6 +22,10 @@ tracing.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 sqlx.workspace = true
+# The VFS a provider's SQLite database is read through, which makes and
+# deletes no file beside it (services/cli_sessions/sqlite.rs): the SQLite
+# sqlx links. Already in the tree through sqlx.
+libsqlite3-sys = { version = "0.30", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 toml = "1"
 # Writes the Codex helper's `-c` string values as basic strings

@@ -37,6 +37,18 @@ pub(super) fn read(path: &Path, limit: u64) -> io::Result<Option<(Vec<u8>, Metad
     Ok(Some((bytes, meta)))
 }
 
+/// The first `count` bytes of the file at `path`, fewer when it is shorter,
+/// with what the system says of it. As [`read`] otherwise, whatever the
+/// file's size.
+pub(super) fn head(path: &Path, count: u64) -> io::Result<Option<(Vec<u8>, Metadata)>> {
+    let Some((file, meta)) = open(path)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(count).read_to_end(&mut bytes)?;
+    Ok(Some((bytes, meta)))
+}
+
 /// The regular file at `path`, open for reading, with what the system says
 /// of it through the handle. `None` when there is no such file.
 fn open(path: &Path) -> io::Result<Option<(File, Metadata)>> {
