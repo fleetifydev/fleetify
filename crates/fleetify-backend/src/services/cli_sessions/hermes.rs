@@ -194,16 +194,16 @@ fn held_leases(root: &Path) -> Result<Vec<(PathBuf, Vec<Lease>)>, String> {
 /// The homes whose registries Hermes sweeps: `root`, and each profile under
 /// it that Hermes counts as one (`named_profile_is_live`): a folder with a
 /// file that marks a profile, and no tombstone in `profiles/.deleted/`. An
-/// error when the profiles can't be looked through.
+/// error when the profiles can't be looked through, or one can't be told a
+/// profile or not: a folder that can't be looked into may hold sessions
+/// that are open.
 fn homes(root: &Path) -> Result<Vec<PathBuf>, String> {
     let unreadable = |e: std::io::Error| format!("could not read Hermes's profiles: {e}");
     let mut homes = vec![root.to_path_buf()];
     let profiles = root.join("profiles");
     let entries = match std::fs::read_dir(&profiles) {
         Ok(entries) => entries,
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return Ok(homes)
-        }
+        Err(e) if is_absence(&e) => return Ok(homes),
         Err(e) => return Err(unreadable(e)),
     };
     for entry in entries {
@@ -213,16 +213,58 @@ fn homes(root: &Path) -> Result<Vec<PathBuf>, String> {
             continue;
         }
         let home = entry.path();
-        let marked = PROFILE_MARKERS.iter().any(|marker| {
-            let path = home.join(marker);
-            path.is_file() || path.is_symlink()
-        });
-        let deleted = profiles.join(".deleted").join(&name).exists();
-        if home.is_dir() && marked && !deleted {
+        if !is_folder(&home).map_err(unreadable)? {
+            continue;
+        }
+        let mut marked = false;
+        for marker in PROFILE_MARKERS {
+            if is_marker(&home.join(marker)).map_err(unreadable)? {
+                marked = true;
+                break;
+            }
+        }
+        if marked && !is_there(&profiles.join(".deleted").join(&name)).map_err(unreadable)? {
             homes.push(home);
         }
     }
     Ok(homes)
+}
+
+/// Whether `path` is a folder, a link to one included. Not when nothing is
+/// there. An error when that can't be told.
+fn is_folder(path: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e) if is_absence(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `path` marks a profile, as Hermes counts one: a file, or a link
+/// to anything. Not when nothing is there. An error when that can't be
+/// told.
+fn is_marker(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_file() || meta.file_type().is_symlink()),
+        Err(e) if is_absence(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether something is at `path`, following a link. An error when that
+/// can't be told.
+fn is_there(path: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if is_absence(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `e` says nothing is at a path: no such entry, or a file where a
+/// folder on the way to it should be.
+fn is_absence(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 /// The entries of `home`'s registry whose processes hold their sessions
