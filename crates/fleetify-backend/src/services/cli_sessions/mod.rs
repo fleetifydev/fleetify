@@ -16,6 +16,7 @@ pub mod guard;
 pub mod hermes;
 mod host;
 pub mod importer;
+pub mod kilo;
 pub mod kimi;
 pub mod openclaw;
 pub mod opencode;
@@ -692,6 +693,11 @@ pub const ADAPTERS: &[Adapter] = &[
         label: copilot::LABEL,
         list: list_copilot,
     },
+    Adapter {
+        tool: kilo::TOOL,
+        label: kilo::LABEL,
+        list: list_kilo,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -741,6 +747,10 @@ fn list_openclaw(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_copilot(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(copilot::list_live(pool))
+}
+
+fn list_kilo(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(kilo::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
