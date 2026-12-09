@@ -175,6 +175,9 @@ function fmtModel(id: string | null | undefined, tool?: string | null): string {
 
 /** Toolbar icon button: 30×30, ghosted at rest, a soft fill on hover
  *  (.cz-icon in globals.css). */
+/** How a message goes out: its element chips, and whether the box is left as it is. */
+type SendOpts = { refs?: ElementRef[]; keepDraft?: boolean };
+
 function ToolBtn({ children, title, onClick, disabled, active }: {
   children: React.ReactNode; title?: string; onClick?: () => void; disabled?: boolean;
   /** Its menu is open. */
@@ -1136,6 +1139,8 @@ export function ChatInput({
     refined: string;
     rationale: string | null;
     attachments: Attachment[];
+    /** How the refined message goes out (a queued message keeps the draft). */
+    opts?: SendOpts;
   } | null>(null);
   // Provider tiles flow from the registry. We build the picker groups ONCE
   // here (the same way SessionToolbar does — providerTiles + connected CLI
@@ -1204,9 +1209,6 @@ export function ChatInput({
   // moment the turn ends (the effect below), through the normal send path.
   /** A message written during a turn, sent when it ends, with the element chips it was written with. */
   const [queued, setQueued] = useState<{ text: string; attachments: Attachment[]; refs: ElementRef[] } | null>(null);
-  // Set when the queued message is put back: it is sent on the render after,
-  // once the box holds it (`armed` skips the render that put it back).
-  const sendQueuedRef = useRef<{ armed: boolean } | null>(null);
   // Element references picked from the in-panel browser ("Select" tool). Shown
   // as removable chips and prepended as context when the message is sent.
   const [elementRefs, setElementRefs] = useState<ElementRef[]>([]);
@@ -2007,18 +2009,24 @@ export function ChatInput({
    *  by the post-refine "Send refined" / "Send original" buttons and
    *  by the direct submit path when Fleet is off / control-center /
    *  the refine call no-op'd. */
-  const dispatchSend = useCallback((text: string, atts: Attachment[]) => {
+  // `refs`: the element chips to send (default: the box's). `keepDraft`: leave
+  // the box as it is (a queued message going out while a new draft waits).
+  // True when the message went out or a command took it, false when it was
+  // held back (nothing to send, a retired model).
+  const dispatchSend = useCallback((text: string, atts: Attachment[], opts?: SendOpts): boolean => {
     const t = text.trim();
-    if (!t && atts.length === 0 && elementRefsRef.current.length === 0) return;
+    const refsIn = opts?.refs ?? elementRefsRef.current;
+    const clearBox = () => { if (!opts?.keepDraft) { setValue(""); setAttachments([]); } };
+    if (!t && atts.length === 0 && refsIn.length === 0) return false;
     // App-owned slash commands intercepted before they hit the CLI.
     // handleSlashIntent returns true when it handled the command — we
     // clear the input and exit without invoking onSend.
     if (handleSlashIntent(t)) {
-      setValue(""); setAttachments([]);
+      clearBox();
       setPendingRefine(null);
       setEnhanceUndo(null); setEnhanceToast(null);
-      if (ref.current) ref.current.style.height = "0px";
-      return;
+      if (ref.current && !opts?.keepDraft) ref.current.style.height = "0px";
+      return true;
     }
     // A catalog-retired model (active=false) can't run a turn. The picker hides
     // such models, but a session pinned to one before it was retired would
@@ -2028,7 +2036,7 @@ export function ChatInput({
       const picked = useDiscoveredModelsStore.getState().models[tool]?.find((m) => m.id === model);
       if (picked?.active === false) {
         pushChatError(sessionId, `"${picked.label}" is no longer available — pick another model.`);
-        return;
+        return false;
       }
     }
     if (t && historyRef.current[0] !== t) historyRef.current.unshift(t);
@@ -2079,11 +2087,11 @@ export function ChatInput({
         // so command errors look like every other error (and there's no
         // transient "Compacting…" pill flash for an instant rejection).
         pushChatError(sessionId, reason);
-        setValue(""); setAttachments([]);
+        clearBox();
         setPendingRefine(null);
         setEnhanceUndo(null); setEnhanceToast(null);
-        if (ref.current) ref.current.style.height = "0px";
-        return;
+        if (ref.current && !opts?.keepDraft) ref.current.style.height = "0px";
+        return true;
       }
       // Clear any stale finished pill so the new pill starts cleanly.
       useChatStore.getState().clearCompactionPill(sessionId);
@@ -2098,7 +2106,7 @@ export function ChatInput({
           useChatStore.getState().clearCompactionPill(sessionId);
         }
       }
-      const refs = elementRefsRef.current;
+      const refs = refsIn;
       let outText = t;
       if (refs.length) {
         const block = buildElementContextBlock(refs);
@@ -2106,11 +2114,87 @@ export function ChatInput({
       }
       onSend(outText, atts.length > 0 ? atts : undefined);
     }
-    setValue(""); setAttachments([]); setElementRefs([]);
+    if (!opts?.keepDraft) {
+      setValue(""); setAttachments([]); setElementRefs([]);
+      if (ref.current) ref.current.style.height = "0px";
+    }
     setPendingRefine(null);
     setEnhanceUndo(null); setEnhanceToast(null);
-    if (ref.current) ref.current.style.height = "0px";
+    return true;
   }, [onSend, tool, sessionId, model]);
+
+  /* A typed message on its way out: app-owned commands, then the Fleet
+   * refiner, then the send. The box's own message, or a queued one (`opts`)
+   * which leaves the draft alone. False when it was held back. */
+  const sendTyped = useCallback((text: string, atts: Attachment[], opts?: SendOpts): boolean => {
+    const t = text.trim();
+    if (!t && atts.length === 0 && (opts?.refs ?? elementRefsRef.current).length === 0) return false;
+    if (disabled) return false;
+
+    // /prompts is app-owned — open the picker or send a named prompt. Handled
+    // before the Fleet refine branch so the command is never rewritten.
+    if (t.split(/\s+/)[0] === "/prompts") {
+      handlePromptsCommand(t);
+      return true;
+    }
+
+    // /help is app-owned — open the help dialog. Handled before the Fleet
+    // refine branch so it is never rewritten or sent to the agent.
+    if (t.split(/\s+/)[0] === "/help") {
+      handleHelpCommand();
+      return true;
+    }
+
+    // Every other slash command bypasses the Fleet refiner: a command must
+    // reach the CLI (passthrough) or its app-owned handler verbatim — never be
+    // rewritten into prose. dispatchSend → handleSlashIntent decides local vs
+    // passthrough. (Without this, "/code-review high --fix" — >8 chars with
+    // whitespace — would be sent to enhancePrompt when Fleet is active.)
+    if (t.startsWith("/")) return dispatchSend(t, atts, opts);
+
+    if (!fleetActive) return dispatchSend(t, atts, opts);
+
+    // Fleet path — refine, then either auto-send (no-op) or surface
+    // the refine card. Short prompts (< 8 chars or one word) skip
+    // the refine — they're commands like "ok", "stop", "y", "go on"
+    // that the refiner would either no-op or over-engineer.
+    const trivialPrompt = t.length < 8 || !/\s/.test(t);
+    if (trivialPrompt) return dispatchSend(t, atts, opts);
+
+    const snapshotAtts = atts;
+    setRefining(true);
+    enhancePrompt(t, {
+      sessionId: sessionId ?? null,
+      projectPath: projectPath ?? undefined,
+      tool: tool ?? null,
+      model: model ?? null,
+    })
+      .then(result => {
+        // Approximate per-call cost — Haiku one-shot ~$0.0005. Real
+        // accounting can come from backend cost_usd later.
+        if (sessionId) recordCost(sessionId, 0.0005);
+        const refined = (result.enhanced || "").trim();
+        if (result.no_op || !refined || refined === t) {
+          // Refiner had nothing to add — send the original as-is.
+          dispatchSend(t, snapshotAtts, opts);
+          return;
+        }
+        setPendingRefine({
+          original: t,
+          refined,
+          rationale: result.rationale ?? null,
+          attachments: snapshotAtts,
+          opts,
+        });
+      })
+      .catch(() => {
+        // Refiner unreachable / errored — fail-soft: send original
+        // so the user is never blocked by Fleet on a transient.
+        dispatchSend(t, snapshotAtts, opts);
+      })
+      .finally(() => setRefining(false));
+    return true;
+  }, [disabled, fleetActive, dispatchSend, projectPath, tool, model, sessionId, recordCost, handlePromptsCommand, handleHelpCommand]);
 
   /* ── submit ──
    * When Fleet co-pilot is active (agent session, not turned off),
@@ -2149,100 +2233,33 @@ export function ChatInput({
     if (refining) return; // Already refining — ignore double-Enter
     if (pendingRefine) {
       // Refine card is on screen; treat Enter as "Send refined".
-      dispatchSend(pendingRefine.refined, pendingRefine.attachments);
+      dispatchSend(pendingRefine.refined, pendingRefine.attachments, pendingRefine.opts);
       return;
     }
-    const t = value.trim();
-    if (!t && attachments.length === 0) return;
-    if (disabled) return;
+    sendTyped(value, attachments);
+  }, [value, disabled, streaming, locked, onStop, attachments, elementRefs, refining, pendingRefine, dispatchSend, askQuestion, askActive, advanceAsk, sendTyped]);
 
-    // /prompts is app-owned — open the picker or send a named prompt. Handled
-    // before the Fleet refine branch so the command is never rewritten.
-    if (t.split(/\s+/)[0] === "/prompts") {
-      handlePromptsCommand(t);
-      return;
-    }
 
-    // /help is app-owned — open the help dialog. Handled before the Fleet
-    // refine branch so it is never rewritten or sent to the agent.
-    if (t.split(/\s+/)[0] === "/help") {
-      handleHelpCommand();
-      return;
-    }
-
-    // Every other slash command bypasses the Fleet refiner: a command must
-    // reach the CLI (passthrough) or its app-owned handler verbatim — never be
-    // rewritten into prose. dispatchSend → handleSlashIntent decides local vs
-    // passthrough. (Without this, "/code-review high --fix" — >8 chars with
-    // whitespace — would be sent to enhancePrompt when Fleet is active.)
-    if (t.startsWith("/")) {
-      dispatchSend(t, attachments);
-      return;
-    }
-
-    if (!fleetActive) {
-      dispatchSend(t, attachments);
-      return;
-    }
-
-    // Fleet path — refine, then either auto-send (no-op) or surface
-    // the refine card. Short prompts (< 8 chars or one word) skip
-    // the refine — they're commands like "ok", "stop", "y", "go on"
-    // that the refiner would either no-op or over-engineer.
-    const trivialPrompt = t.length < 8 || !/\s/.test(t);
-    if (trivialPrompt) {
-      dispatchSend(t, attachments);
-      return;
-    }
-
-    const snapshotAtts = attachments;
-    setRefining(true);
-    enhancePrompt(t, {
-      sessionId: sessionId ?? null,
-      projectPath: projectPath ?? undefined,
-      tool: tool ?? null,
-      model: model ?? null,
-    })
-      .then(result => {
-        // Approximate per-call cost — Haiku one-shot ~$0.0005. Real
-        // accounting can come from backend cost_usd later.
-        if (sessionId) recordCost(sessionId, 0.0005);
-        const refined = (result.enhanced || "").trim();
-        if (result.no_op || !refined || refined === t) {
-          // Refiner had nothing to add — send the original as-is.
-          dispatchSend(t, snapshotAtts);
-          return;
-        }
-        setPendingRefine({
-          original: t,
-          refined,
-          rationale: result.rationale ?? null,
-          attachments: snapshotAtts,
-        });
-      })
-      .catch(() => {
-        // Refiner unreachable / errored — fail-soft: send original
-        // so the user is never blocked by Fleet on a transient.
-        dispatchSend(t, snapshotAtts);
-      })
-      .finally(() => setRefining(false));
-  }, [value, disabled, streaming, locked, onStop, attachments, elementRefs, fleetActive, refining, pendingRefine, dispatchSend, projectPath, tool, model, sessionId, recordCost, askQuestion, askActive, advanceAsk, handlePromptsCommand, handleHelpCommand]);
 
   /* Refine-card actions */
   const confirmRefined = useCallback(() => {
     if (!pendingRefine) return;
-    dispatchSend(pendingRefine.refined, pendingRefine.attachments);
+    dispatchSend(pendingRefine.refined, pendingRefine.attachments, pendingRefine.opts);
   }, [pendingRefine, dispatchSend]);
 
   const sendOriginal = useCallback(() => {
     if (!pendingRefine) return;
-    dispatchSend(pendingRefine.original, pendingRefine.attachments);
+    dispatchSend(pendingRefine.original, pendingRefine.attachments, pendingRefine.opts);
   }, [pendingRefine, dispatchSend]);
 
   const editRefined = useCallback(() => {
     if (!pendingRefine) return;
-    setValue(pendingRefine.refined);
-    setAttachments(pendingRefine.attachments);
+    // A queued message being edited goes back into the box ahead of the draft
+    // that was waiting there.
+    const keep = pendingRefine.opts?.keepDraft;
+    setValue((v) => (keep && v.trim() ? `${pendingRefine.refined}\n\n${v}` : pendingRefine.refined));
+    setAttachments((a) => (keep ? [...pendingRefine.attachments, ...a] : pendingRefine.attachments));
+    if (keep && pendingRefine.opts?.refs?.length) setElementRefs((r) => [...pendingRefine.opts!.refs!, ...r]);
     setPendingRefine(null);
     requestAnimationFrame(() => {
       ref.current?.focus();
@@ -2425,37 +2442,26 @@ export function ChatInput({
     if (e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files);
   }, [addFiles]);
 
-  // The turn ended with a message queued. With the box empty, put it back in
-  // the box and send it on the next render (when `submit` sees the restored
-  // text), through the usual path. With something new in the box, send the
-  // queued message as it is and leave that draft where it is.
+  // The turn ended with a message queued: it goes out through the usual path
+  // (app commands, the Fleet refiner, the send) with its own chips, and
+  // whatever was written since stays in the box. If it is held back (a
+  // retired model), it goes back into the box, ahead of that draft.
   useEffect(() => {
     if (streaming || !queued) return;
     setQueued(null);
     const draft = valueRef.current;
     const draftAtts = attachmentsRef.current;
     const draftRefs = elementRefsRef.current;
-    if (draft.trim() || draftAtts.length > 0 || draftRefs.length > 0) {
-      // the queued message goes with its own chips; the draft keeps the ones added since
-      elementRefsRef.current = queued.refs;
-      dispatchSend(queued.text, queued.attachments);
-      elementRefsRef.current = draftRefs;
+    const sent = sendTyped(queued.text, queued.attachments, { refs: queued.refs, keepDraft: true });
+    if (sent) {
+      // an app command clears the box as it runs: the draft comes back
       setValue(draft); setAttachments(draftAtts); setElementRefs(draftRefs);
       return;
     }
-    setValue(queued.text);
-    setAttachments(queued.attachments);
-    elementRefsRef.current = queued.refs;
-    setElementRefs(queued.refs);
-    sendQueuedRef.current = { armed: false };
-  }, [streaming, queued, dispatchSend]);
-  useEffect(() => {
-    const pending = sendQueuedRef.current;
-    if (!pending || streaming) return;
-    if (!pending.armed) { pending.armed = true; return; }
-    sendQueuedRef.current = null;
-    submit();
-  }, [value, attachments, streaming, submit]);
+    setValue([queued.text.trim(), draft.trim()].filter(Boolean).join("\n\n"));
+    setAttachments([...queued.attachments, ...draftAtts]);
+    setElementRefs([...queued.refs, ...draftRefs]);
+  }, [streaming, queued, sendTyped]);
 
   /* ── derived ── */
   const hasText    = value.trim().length > 0;
