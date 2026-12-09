@@ -264,8 +264,37 @@ fn this_host() -> Option<String> {
     String::from_utf8(name[..end].to_vec()).ok()
 }
 
+/// On Windows, as Node reads it there (libuv's `uv_os_gethostname`):
+/// Winsock's `GetHostNameW`. Winsock is started for it once, and never
+/// stopped.
+#[cfg(windows)]
+fn this_host() -> Option<String> {
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Networking::WinSock::{GetHostNameW, WSAStartup, WSADATA};
+
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    let started = *STARTED.get_or_init(|| {
+        let mut data = std::mem::MaybeUninit::<WSADATA>::zeroed();
+        // SAFETY: `data` has room for the WSADATA the call fills in.
+        unsafe { WSAStartup(0x0202, data.as_mut_ptr()) == 0 }
+    });
+    if !started {
+        return None;
+    }
+    // libuv's buffer: room for any host name, and its NUL.
+    let mut name = [0u16; 256];
+    let room = i32::try_from(name.len()).unwrap_or(i32::MAX);
+    // SAFETY: `name` has room for `room` UTF-16 units, all the call writes.
+    if unsafe { GetHostNameW(name.as_mut_ptr(), room) } != 0 {
+        return None;
+    }
+    let end = name.iter().position(|&unit| unit == 0)?;
+    String::from_utf16(&name[..end]).ok()
+}
+
 /// Elsewhere the name isn't read, so every marker counts as this machine's.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn this_host() -> Option<String> {
     None
 }
