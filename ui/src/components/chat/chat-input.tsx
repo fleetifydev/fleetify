@@ -2126,6 +2126,14 @@ export function ChatInput({
   /* A typed message on its way out: app-owned commands, then the Fleet
    * refiner, then the send. The box's own message, or a queued one (`opts`)
    * which leaves the draft alone. False when it was held back. */
+  // A queued message that didn't go out (held back, or its refine card
+  // dismissed) goes back into the box, ahead of whatever was written since.
+  const putBack = useCallback((text: string, atts: Attachment[], refs: ElementRef[] = []) => {
+    setValue((v) => [text.trim(), v.trim()].filter(Boolean).join("\n\n"));
+    setAttachments((a) => [...atts, ...a]);
+    if (refs.length) setElementRefs((r) => [...refs, ...r]);
+  }, []);
+
   const sendTyped = useCallback((text: string, atts: Attachment[], opts?: SendOpts): boolean => {
     const t = text.trim();
     if (!t && atts.length === 0 && (opts?.refs ?? elementRefsRef.current).length === 0) return false;
@@ -2162,6 +2170,11 @@ export function ChatInput({
     if (trivialPrompt) return dispatchSend(t, atts, opts);
 
     const snapshotAtts = atts;
+    // Sent once the refiner answers. A queued message held back then goes
+    // back into the box rather than being lost.
+    const sendLater = (msg: string, msgAtts: Attachment[]) => {
+      if (!dispatchSend(msg, msgAtts, opts) && opts?.keepDraft) putBack(msg, msgAtts, opts.refs);
+    };
     setRefining(true);
     enhancePrompt(t, {
       sessionId: sessionId ?? null,
@@ -2176,7 +2189,7 @@ export function ChatInput({
         const refined = (result.enhanced || "").trim();
         if (result.no_op || !refined || refined === t) {
           // Refiner had nothing to add — send the original as-is.
-          dispatchSend(t, snapshotAtts, opts);
+          sendLater(t, snapshotAtts);
           return;
         }
         setPendingRefine({
@@ -2190,11 +2203,11 @@ export function ChatInput({
       .catch(() => {
         // Refiner unreachable / errored — fail-soft: send original
         // so the user is never blocked by Fleet on a transient.
-        dispatchSend(t, snapshotAtts, opts);
+        sendLater(t, snapshotAtts);
       })
       .finally(() => setRefining(false));
     return true;
-  }, [disabled, fleetActive, dispatchSend, projectPath, tool, model, sessionId, recordCost, handlePromptsCommand, handleHelpCommand]);
+  }, [disabled, fleetActive, dispatchSend, putBack, projectPath, tool, model, sessionId, recordCost, handlePromptsCommand, handleHelpCommand]);
 
   /* ── submit ──
    * When Fleet co-pilot is active (agent session, not turned off),
@@ -2256,10 +2269,11 @@ export function ChatInput({
     if (!pendingRefine) return;
     // A queued message being edited goes back into the box ahead of the draft
     // that was waiting there.
-    const keep = pendingRefine.opts?.keepDraft;
-    setValue((v) => (keep && v.trim() ? `${pendingRefine.refined}\n\n${v}` : pendingRefine.refined));
-    setAttachments((a) => (keep ? [...pendingRefine.attachments, ...a] : pendingRefine.attachments));
-    if (keep && pendingRefine.opts?.refs?.length) setElementRefs((r) => [...pendingRefine.opts!.refs!, ...r]);
+    if (pendingRefine.opts?.keepDraft) putBack(pendingRefine.refined, pendingRefine.attachments, pendingRefine.opts.refs);
+    else {
+      setValue(pendingRefine.refined);
+      setAttachments(pendingRefine.attachments);
+    }
     setPendingRefine(null);
     requestAnimationFrame(() => {
       ref.current?.focus();
@@ -2268,14 +2282,18 @@ export function ChatInput({
         ref.current.style.height = `${Math.min(220, ref.current.scrollHeight)}px`;
       }
     });
-  }, [pendingRefine]);
+  }, [pendingRefine, putBack]);
 
   const cancelRefine = useCallback(() => {
     if (!pendingRefine) return;
     // Restore the user's draft so they can keep editing. Refine
-    // ditched without sending.
-    setValue(pendingRefine.original);
-    setAttachments(pendingRefine.attachments);
+    // ditched without sending. A queued message's refine goes back ahead of
+    // the draft written since, with its chips.
+    if (pendingRefine.opts?.keepDraft) putBack(pendingRefine.original, pendingRefine.attachments, pendingRefine.opts.refs);
+    else {
+      setValue(pendingRefine.original);
+      setAttachments(pendingRefine.attachments);
+    }
     setPendingRefine(null);
     requestAnimationFrame(() => {
       ref.current?.focus();
@@ -2284,7 +2302,7 @@ export function ChatInput({
         ref.current.style.height = `${Math.min(220, ref.current.scrollHeight)}px`;
       }
     });
-  }, [pendingRefine]);
+  }, [pendingRefine, putBack]);
 
   // ── Fleet decision card → "Answer below" ──
   // The decision card (ask kind) dispatches a `fleet:focus-input`
@@ -2458,10 +2476,8 @@ export function ChatInput({
       setValue(draft); setAttachments(draftAtts); setElementRefs(draftRefs);
       return;
     }
-    setValue([queued.text.trim(), draft.trim()].filter(Boolean).join("\n\n"));
-    setAttachments([...queued.attachments, ...draftAtts]);
-    setElementRefs([...queued.refs, ...draftRefs]);
-  }, [streaming, queued, sendTyped]);
+    putBack(queued.text, queued.attachments, queued.refs);
+  }, [streaming, queued, sendTyped, putBack]);
 
   /* ── derived ── */
   const hasText    = value.trim().length > 0;
