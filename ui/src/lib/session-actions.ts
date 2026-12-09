@@ -7,12 +7,17 @@ import { useAppStore } from "@/stores/app-store";
 import { forkSession, stopSession, restartSession, resetSession, archiveSession, apiFetch } from "@/lib/api";
 import { isTerminalLinked } from "@/lib/cli-sessions";
 import { pushChatError } from "@/stores/chat-store";
+import { wsManager } from "@/services/ws-manager";
 import type { Session } from "@/types/session";
 
-/** Where the user is: the session on screen, the main view, and whether a
- *  composer for a new session or generation is open. */
+/** Where the user is: the session on screen, the main view, whether a
+ *  composer for a new session or generation is open, and the split panes
+ *  with the one in focus. */
 function placeOf(st: ReturnType<typeof useAppStore.getState>): string {
-  return [st.activeSessionId, st.mainView, st.composer.open, st.studioComposerOpen].join(" ");
+  return [
+    st.activeSessionId, st.mainView, st.composer.open, st.studioComposerOpen,
+    st.splitPaneIds.join(","), st.focusedPaneIdx,
+  ].join(" ");
 }
 
 /** Archive: out of the list, kept on the server (the backend's archive).
@@ -37,6 +42,13 @@ export function archiveSessionNow(session: Session): void {
     st.addSession(session);
     if (wasActive && placeOf(st) === left) st.setActiveSession(session.id);
     pushChatError(session.id, `"${session.title}" wasn't archived${e instanceof Error && e.message ? ` (${e.message})` : ""}. Try again.`);
+    // A split pane kept the session on screen throughout, so its view never
+    // loads it again: removing it emptied its chat and closed its stream.
+    // Both come back here, the reason above staying in the reloaded page.
+    if (useAppStore.getState().splitPaneIds.includes(session.id)) {
+      void wsManager.reloadTranscript(session.id);
+      wsManager.ensureConnected(session.id).catch(() => {});
+    }
   });
 }
 

@@ -284,6 +284,27 @@ interface ChatViewProps {
   bare?: boolean | "header";
 }
 
+/** Where the page of history before what is shown starts: the oldest shown
+ *  message that has a stored row. One only the renderer drew (an error
+ *  bubble) can be older than every stored message shown, and paging from it
+ *  would skip the stored ones in between. The id goes along with the time,
+ *  so a page that ends among messages of the same time leaves none out. */
+function historyCursor(shown: ChatMessage[]): { before: string; beforeId: string } | null {
+  const oldest = shown.find((m) => !isRendererOnlyMessage(m));
+  return oldest?.timestamp ? { before: oldest.timestamp, beforeId: oldest.id } : null;
+}
+
+/** An older page of history put above what is shown. What only the renderer
+ *  drew goes back in by its time, so an error older than the page shown
+ *  before ends up among the older messages, where it happened. */
+function withOlderPage(older: ChatMessage[], shown: ChatMessage[]): ChatMessage[] {
+  const have = new Set(shown.map((m) => m.id));
+  return keepRendererOnly(shown, [
+    ...older.filter((m) => !have.has(m.id)),
+    ...shown.filter((m) => !isRendererOnlyMessage(m)),
+  ]);
+}
+
 export function ChatView(props: ChatViewProps = {}) {
   const storeActiveSessionId = useAppStore((s) => s.activeSessionId);
   const composerOpen = useAppStore((s) => s.composer.open);
@@ -670,14 +691,12 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         hasMoreRef.current.get(sid) !== false &&
         !loadingMoreRef.current.get(sid)
       ) {
-        const cur = useChatStore.getState().sessions[sid]?.messages ?? [];
-        if (cur.length === 0) return;
-        const oldest = cur[0]!;
-        if (!oldest.timestamp) return;
+        const cursor = historyCursor(useChatStore.getState().sessions[sid]?.messages ?? []);
+        if (!cursor) return;
         loadingMoreRef.current.set(sid, true);
         const prevHeight = el.scrollHeight;
         const prevTop = el.scrollTop;
-        fetchMessages(sid, { limit: 50, before: oldest.timestamp })
+        fetchMessages(sid, { limit: 50, ...cursor })
           .then((older) => {
             if (!Array.isArray(older) || older.length === 0) {
               hasMoreRef.current.set(sid, false);
@@ -685,10 +704,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
             }
             const parsed = older.map(parseContent);
             const stillCur = useChatStore.getState().sessions[sid]?.messages ?? [];
-            // Prepend; dedupe by id in case of overlap.
-            const seen = new Set(stillCur.map((m) => m.id));
-            const merged = [...parsed.filter((m) => !seen.has(m.id)), ...stillCur];
-            useChatStore.getState().setMessages(sid, merged);
+            useChatStore.getState().setMessages(sid, withOlderPage(parsed, stillCur));
             if (older.length < 50) {
               hasMoreRef.current.set(sid, false);
             }
@@ -3677,10 +3693,10 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   // scrolls near the top: put above it, with the reader's place kept.
   const loadOlder = useCallback(() => {
     if (!hasOlderRef.current || loadingRef.current) return;
-    const oldest = useChatStore.getState().sessions[sessionId]?.messages[0];
-    if (!oldest?.timestamp) return;
+    const cursor = historyCursor(useChatStore.getState().sessions[sessionId]?.messages ?? []);
+    if (!cursor) return;
     loadingRef.current = true;
-    fetchMessages(sessionId, { limit: READ_ONLY_PAGE, before: oldest.timestamp })
+    fetchMessages(sessionId, { limit: READ_ONLY_PAGE, ...cursor })
       .then((rows: unknown) => {
         if (!Array.isArray(rows)) return;
         if (rows.length < READ_ONLY_PAGE) hasOlderRef.current = false;
@@ -3694,7 +3710,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
         const el = scrollRef.current;
         const prevHeight = el?.scrollHeight ?? 0;
         const prevTop = el?.scrollTop ?? 0;
-        setMessages(sessionId, [...older, ...shown]);
+        setMessages(sessionId, withOlderPage(older, shown));
         requestAnimationFrame(() => {
           const now = scrollRef.current;
           if (el && now) now.scrollTop = prevTop + (now.scrollHeight - prevHeight);

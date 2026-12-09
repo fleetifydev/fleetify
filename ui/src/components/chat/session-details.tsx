@@ -32,7 +32,7 @@ import { openExternalUrl } from "@/lib/links";
 import { Spinner } from "@/components/ui/spinner";
 import { Collapse } from "@/components/ui/collapse";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, isRendererOnlyMessage } from "@/stores/chat-store";
 import { COMPACTION_MARKER } from "@/services/ws/support";
 import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
 import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
@@ -698,10 +698,22 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const branch = git_?.branch || session.worktree_branch;
   const pr = useSessionPR(folder, branch, !!branch && branch !== git_?.baseBranch);
   const [ready, setReady] = useState<"idle" | "busy">("idle");
+  // why GitHub kept the draft, for the pull request it was asked about
+  const [readyErr, setReadyErr] = useState<{ key: string; text: string } | null>(null);
   const markReady = async () => {
     if (!folder || !branch || !pr) return;
+    const key = prKey(folder, branch);
+    const failed = (why?: string) => setReadyErr({ key, text: `Couldn't mark the pull request ready${why ? `: ${why}` : "."}` });
     setReady("busy");
-    try { await git.markPRReady(folder, pr.number); usePRs.getState().put(prKey(folder, branch), { ...pr, isDraft: false }); } finally { setReady("idle"); }
+    setReadyErr(null);
+    try {
+      // GitHub can refuse: the pull request is then still a draft
+      const r = await git.markPRReady(folder, pr.number);
+      if (r.ok) usePRs.getState().put(key, { ...pr, isDraft: false });
+      else failed(r.error);
+    } catch (e) {
+      failed(e instanceof Error ? e.message : undefined);
+    } finally { setReady("idle"); }
   };
 
   const outputs = useMemo(() => outputsOf(messages), [messages]);
@@ -1040,6 +1052,9 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
                     {ready === "busy" ? "Marking…" : "Mark ready"}
                   </button>
                 )}
+                {pr.isDraft && branch && readyErr?.key === prKey(folder, branch) && (
+                  <p role="alert" className="sd-del" style={{ margin: "6px 0 0", fontSize: 12 }}>{readyErr.text}</p>
+                )}
               </span>
             </div>
           )}
@@ -1158,19 +1173,25 @@ export function DetailsToggle() {
   );
 }
 
-/** Every message of a session for an export: the chat loads only its latest
- *  page, so the older pages are fetched back to the start. Each page starts
- *  right before the oldest message so far (`beforeId`): one that ends among
- *  messages of one timestamp leaves the rest of them for the next page,
- *  which `before` alone would skip. */
+/** Every message of a session for an export, as the backend stores it: from
+ *  the newest page back to the start. Not what the chat has loaded, which can
+ *  have gaps (its older pages go by timestamp alone, which skips messages that
+ *  share one) and holds notices only the renderer drew; those are left out of
+ *  an export. Each page starts right before the oldest message so far
+ *  (`beforeId`): one that ends among messages of one timestamp leaves the rest
+ *  of them for the next page, which `before` alone would skip. A session the
+ *  backend doesn't have yet exports what the chat holds. */
 const HISTORY_PAGE = 200;
 async function wholeHistory(session: Session): Promise<ChatMessage[]> {
-  let all = useChatStore.getState().sessions[session.id]?.messages ?? [];
-  if (session.local_only) return all;
+  if (session.local_only) {
+    return (useChatStore.getState().sessions[session.id]?.messages ?? []).filter(m => !isRendererOnlyMessage(m));
+  }
+  let all: ChatMessage[] = [];
   for (;;) {
     const oldest = all[0];
-    if (!oldest?.timestamp) return all;
-    const rows = await fetchMessages(session.id, { limit: HISTORY_PAGE, before: oldest.timestamp, beforeId: oldest.id }) as StoredMessageRow[];
+    const rows = await fetchMessages(session.id, oldest
+      ? { limit: HISTORY_PAGE, before: oldest.timestamp, beforeId: oldest.id }
+      : { limit: HISTORY_PAGE }) as StoredMessageRow[];
     if (!Array.isArray(rows) || rows.length === 0) return all;
     const seen = new Set(all.map(m => m.id));
     const older = parseStoredMessages(rows).filter(m => !seen.has(m.id));

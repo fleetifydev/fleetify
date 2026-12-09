@@ -102,19 +102,38 @@ describe("DiffView unchanged lines", () => {
     expect(screen.getByText("l3")).toBeInTheDocument();
   });
 
-  it("lets only the latest of two overlapping reads of the file land", async () => {
+  it("opens every stretch asked for while the file was being read", async () => {
     await show();
     fireEvent.click(gap());
     fireEvent.click(screen.getByRole("button", { name: /Show more lines/ }));
-    expect(reads).toHaveLength(2);
 
-    // the later read finds the file changed; the earlier one, answering
-    // after it, found it as the diff has it and must not open its lines
-    await act(async () => { reads[1]!(lines("eight").join("\n") + "\n"); });
-    await act(async () => { reads[0]!(lines("l8").join("\n") + "\n"); });
+    // every read out finds the file as the diff has it, the latest first
+    for (const answer of [...reads].reverse()) {
+      await act(async () => { answer(lines("l8").join("\n") + "\n"); });
+    }
     await settle();
 
+    expect(screen.queryByRole("button", { name: /6 unmodified lines/ })).toBeNull();
+    expect(screen.getByText("l3")).toBeInTheDocument();
+    expect(screen.getByText("l10")).toBeInTheDocument();
+  });
+
+  it("lets a refresh that finds the same diff open the lines again", async () => {
+    await show();
+    fireEvent.click(gap());
+    // the file was edited after the diff was read
+    await act(async () => { reads[0]!(lines("edited").join("\n") + "\n"); });
+    await settle();
     expect(gap()).toBeDisabled();
-    expect(screen.queryByText("l3")).toBeNull();
+
+    // the edit is undone and the view loads again: the same diff text
+    act(() => { window.dispatchEvent(new CustomEvent("fleet:diff-refresh", { detail: { key: "main" } })); });
+    await settle();
+    expect(gap()).toBeEnabled();
+
+    fireEvent.click(gap());
+    await act(async () => { reads[1]!(lines("l8").join("\n") + "\n"); });
+    await settle();
+    expect(screen.getByText("l3")).toBeInTheDocument();
   });
 });

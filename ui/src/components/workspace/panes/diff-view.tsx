@@ -230,7 +230,9 @@ export function DiffView() {
 
   const current = diff && diff.cwd === activeCwd ? diff : null;
   const baseBranch = current?.baseBranch ?? "main";
-  const files = useMemo(() => parseUnifiedDiff(current?.raw ?? ""), [current?.raw]);
+  // parsed anew for each load, even of the same text: a file section drops
+  // what it read of the file for the load before (a refresh clears "changed since")
+  const files = useMemo(() => parseUnifiedDiff(current?.raw ?? ""), [current]);
   const shown = useMemo(() => {
     if (!q) return files;
     const lq = q.toLowerCase();
@@ -407,9 +409,11 @@ function FileSection({ file, cwd, q, diskIsNewSide, collapsed, viewed, onToggle,
   const [tail, setTail] = useState(0);
   const [stale, setStale] = useState(false);
   const seen = useRef({ file, path });
-  // counts the reads of the file: one that a newer read or a new diff has
-  // overtaken answers for a file that may have moved on, so it is dropped
+  // counts the reads of the file: one that a new diff has overtaken answers
+  // for a file that may have moved on, so it is dropped. The read on its way
+  // serves every stretch asked for while it is out.
   const reads = useRef(0);
+  const reading = useRef<{ n: number; run: Promise<typeof full> } | null>(null);
   useEffect(() => {
     if (seen.current.file === file && seen.current.path === path) return;
     seen.current = { file, path };
@@ -419,18 +423,28 @@ function FileSection({ file, cwd, q, diskIsNewSide, collapsed, viewed, onToggle,
   const canExpand = diskIsNewSide && !stale;
   const needFull = useCallback(async () => {
     if (full || file.status === "deleted" || !diskIsNewSide) return full;
+    if (reading.current?.n === reads.current) return reading.current.run;
     const n = ++reads.current;
-    const r = await apiFile(path);
-    if (n !== reads.current || r.content == null) return null;
-    const lines = r.content.split("\n");
-    // the diff's lines must sit where it says, or the file moved on since it
-    // was read; git gives a CRLF working copy's lines without their "\r"
-    const bare = (s: string | undefined) => s?.replace(/\r$/, "");
-    if (file.hunks.some(h => h.lines.some(l => l.kind !== "del" && l.newN != null && bare(lines[l.newN - 1]) !== bare(l.text)))) { setStale(true); return null; }
-    const got = { lines, hl: null as string[] | null };
-    setFull(got);
-    highlightLines(r.content, lang, isDark).then(h => setFull(f => (f?.lines === lines ? { lines, hl: h } : f)));
-    return got;
+    const run = (async () => {
+      try {
+        const r = await apiFile(path);
+        if (n !== reads.current || r.content == null) return null;
+        const lines = r.content.split("\n");
+        // the diff's lines must sit where it says, or the file moved on since it
+        // was read; git gives a CRLF working copy's lines without their "\r"
+        const bare = (s: string | undefined) => s?.replace(/\r$/, "");
+        if (file.hunks.some(h => h.lines.some(l => l.kind !== "del" && l.newN != null && bare(lines[l.newN - 1]) !== bare(l.text)))) { setStale(true); return null; }
+        const got = { lines, hl: null as string[] | null };
+        setFull(got);
+        highlightLines(r.content, lang, isDark).then(h => setFull(f => (f?.lines === lines ? { lines, hl: h } : f)));
+        return got;
+      } finally {
+        // a read that failed can be tried again
+        if (reading.current?.n === n) reading.current = null;
+      }
+    })();
+    reading.current = { n, run };
+    return run;
   }, [full, file, diskIsNewSide, path, lang, isDark]);
   const openGap = async (i: number) => { if (await needFull()) setOpened(prev => new Set(prev).add(i)); };
   const showMore = async () => { if (await needFull()) setTail(t => t + 40); };

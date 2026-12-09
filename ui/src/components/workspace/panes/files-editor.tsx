@@ -62,6 +62,10 @@ function lineBreakOf(text: string): string {
    closed), with the disk text they started from: reopening it brings them back. */
 const drafts = new Map<string, { text: string; base: string | null }>();
 
+/* The saves a closed editor still had on their way, by file: the file opens
+   again once they are done, since one landing moves its draft's base on. */
+const closing = new Map<string, Promise<void>>();
+
 type Note = "conflict" | "failed" | "restored";
 
 export const FilesEditor = forwardRef<FilesEditorApi, {
@@ -124,6 +128,9 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (!v) return;
     edits.current++;
     const text = v.state.sliceDoc();
+    // the disk text this edit started from, as it stands when the save is
+    // sent: a Reload meanwhile doesn't make the disk it reads one to write over
+    const was = base.current;
     // the draft this buffer was restored from goes with the save; one kept as
     // the editor closed while the save was on its way holds newer edits
     // (unless it holds just this text), so it stays, and now starts from this text
@@ -139,7 +146,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (!force) {
       const disk = await apiFile(path);
       if (typeof disk.content !== "string") { setNote("failed"); return; }
-      if (disk.content !== base.current) {
+      if (disk.content !== was) {
         if (disk.content !== text) { setNote("conflict"); return; }
         // the disk already holds this text
         saved();
@@ -158,15 +165,24 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const saveRef = useRef(save);
   saveRef.current = save;
 
-  // Drop the edits here for what is on disk now.
-  const reload = async () => {
-    const r = await apiFile(path);
+  // Drop the edits here for what is on disk now, once the saves already on
+  // their way are done (one waiting to go is dropped with the edits). What
+  // is typed while it reads is newer than the click, so that stays instead.
+  const reload = () => {
     const v = view.current;
-    if (!v || typeof r.content !== "string") { setNote("failed"); return; }
-    edits.current++;
-    replaceDoc(v, r.content);
-    base.current = r.content; drafts.delete(path);
-    setDirty(false); setNote(null);
+    if (!v) return;
+    if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+    const doc = v.state.doc;
+    const run = chain.current.then(async () => {
+      const r = await apiFile(path);
+      if (view.current !== v || v.state.doc !== doc) return;
+      if (typeof r.content !== "string") { setNote("failed"); return; }
+      edits.current++;
+      replaceDoc(v, r.content);
+      base.current = r.content; drafts.delete(path);
+      setDirty(false); setNote(null);
+    });
+    chain.current = run.catch(() => {});
   };
 
   useImperativeHandle(ref, () => ({
@@ -184,6 +200,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     setLoading(true); setErr(""); setHover(null); setNote(null);
     dirty.current = false; onDirty(false);
     (async () => {
+      // saves the editor this file last closed in still had on their way land first
+      await closing.get(path);
       const [
         { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars },
         { EditorState, Compartment },
@@ -311,13 +329,16 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
         const draft = { text: v.state.sliceDoc(), base: base.current };
         drafts.set(path, draft);
         if (autosaveRef.current) {
-          void chain.current.then(async () => {
+          chain.current = chain.current.then(async () => {
             const disk = await apiFile(path);
             if (drafts.get(path) !== draft || typeof disk.content !== "string" || disk.content !== draft.base) return;
             if (await apiSave(path, draft.text) && drafts.get(path) === draft) drafts.delete(path);
-          });
+          }).catch(() => {});
         }
       }
+      const last = chain.current;
+      closing.set(path, last);
+      void last.then(() => { if (closing.get(path) === last) closing.delete(path); });
       try { view.current?.destroy(); } catch { /* gone */ }
       view.current = null;
     };

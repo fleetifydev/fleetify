@@ -1,11 +1,12 @@
 /**
- * The Files editor's recovery drafts: edits typed while a save is on its way
- * and the editor closes before it lands outlive that save, on disk (auto
- * save) or in the draft that brings them back on reopen.
+ * The Files editor's recovery drafts and its saves in flight: edits typed
+ * while a save is on its way and the editor closes before it lands outlive
+ * that save, on disk (auto save) or in the draft that brings them back on
+ * reopen; and Reload neither drops newer edits nor lets an earlier save through.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createRef } from "react";
-import { render, screen, act, waitFor } from "@testing-library/react";
+import { render, screen, act, waitFor, fireEvent } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 
 vi.mock("../fs-api", () => ({ apiFile: vi.fn(), apiSave: vi.fn() }));
@@ -18,9 +19,9 @@ import { useFilesSettings } from "@/lib/files-settings";
 const disk = new Map<string, string>();
 /** The saves the editor sent, each landing (or failing) when the test says. */
 let saves: { text: string; land: (ok?: boolean) => void }[] = [];
-/** While set, reading a file waits on it; `held` counts the reads that waited. */
-let hold: Promise<void> | null = null;
-let held = 0;
+/** While set, reading a file waits until the test answers it from `held`. */
+let holding = false;
+let held: (() => void)[] = [];
 
 const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)); });
 
@@ -29,11 +30,18 @@ async function land(i: number) {
   await settle();
 }
 
-async function open(path: string, ref = createRef<FilesEditorApi>()) {
-  const shown = render(<FilesEditor ref={ref} path={path} onDirty={() => {}} />);
-  await waitFor(() => expect(shown.container.querySelector(".cm-editor")).not.toBeNull());
-  const view = EditorView.findFromDOM(shown.container.querySelector(".cm-editor") as HTMLElement)!;
-  return { ...shown, view, ref };
+function mount(path: string, ref = createRef<FilesEditorApi>()) {
+  return { ...render(<FilesEditor ref={ref} path={path} onDirty={() => {}} />), ref };
+}
+
+async function editorIn(container: HTMLElement) {
+  await waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
+  return EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+}
+
+async function open(path: string) {
+  const shown = mount(path);
+  return { ...shown, view: await editorIn(shown.container) };
 }
 
 /** Replace the buffer as typing would. */
@@ -41,14 +49,26 @@ function type(view: EditorView, text: string) {
   act(() => { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }); });
 }
 
+/** Open `path` (A on disk, then changed to X) with B typed and refused as a conflict. */
+async function conflicted(path: string) {
+  useFilesSettings.setState({ autosave: false });
+  disk.set(path, "A\n");
+  const shown = await open(path);
+  disk.set(path, "X\n");
+  type(shown.view, "B\n");
+  act(() => shown.ref.current!.save());
+  await screen.findByRole("button", { name: "Reload" });
+  return shown;
+}
+
 describe("FilesEditor drafts and a save in flight", () => {
   beforeEach(() => {
     disk.clear();
     saves = [];
-    hold = null;
-    held = 0;
+    holding = false;
+    held = [];
     vi.mocked(apiFile).mockImplementation(async (p: string) => {
-      if (hold) { held++; await hold; }
+      if (holding) await new Promise<void>(r => held.push(r));
       return disk.has(p) ? { content: disk.get(p) } : { error: "missing" };
     });
     vi.mocked(apiSave).mockImplementation((p: string, text: string) => new Promise<boolean>(resolve => {
@@ -113,15 +133,14 @@ describe("FilesEditor drafts and a save in flight", () => {
     // something else writes B; the user types B too and saves
     disk.set(path, "B\n");
     type(first.view, "B\n");
-    let release!: () => void;
-    hold = new Promise(r => { release = r; });
+    holding = true;
     act(() => first.ref.current!.save());
-    await waitFor(() => expect(held).toBe(1));
+    await waitFor(() => expect(held).toHaveLength(1));
     type(first.view, "C\n");
     first.unmount();
 
-    hold = null;
-    await act(async () => { release(); });
+    holding = false;
+    await act(async () => { held[0]!(); });
     await settle();
     expect(saves).toHaveLength(0);
 
@@ -131,5 +150,71 @@ describe("FilesEditor drafts and a save in flight", () => {
     await waitFor(() => expect(saves).toHaveLength(1));
     await land(0);
     expect(disk.get(path)).toBe("C\n");
+  });
+
+  it("with auto save off, gives an editor reopened before a save lands the base that save leaves", async () => {
+    useFilesSettings.setState({ autosave: false });
+    const path = "/proj/reopened-early.txt";
+    disk.set(path, "A\n");
+    const first = await open(path);
+
+    type(first.view, "B\n");
+    act(() => first.ref.current!.save());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    type(first.view, "C\n");
+    first.unmount();
+
+    const again = mount(path);
+    await settle();
+    await land(0);
+    const view = await editorIn(again.container);
+    expect(view.state.sliceDoc()).toBe("C\n");
+    // B is this editor's own save, not a change on disk that should stop C
+    act(() => again.ref.current!.save());
+    await waitFor(() => expect(saves).toHaveLength(2));
+    await land(1);
+    expect(disk.get(path)).toBe("C\n");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("doesn't let a Reload that lands first pass a save sent before it", async () => {
+    const path = "/proj/reload-after-save.txt";
+    const ed = await conflicted(path);
+
+    type(ed.view, "C\n");
+    holding = true;
+    act(() => ed.ref.current!.save());
+    await waitFor(() => expect(held).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await settle();
+    holding = false;
+    // a read Reload sent beside the save's answers first
+    for (const answer of [...held].reverse()) await act(async () => { answer(); });
+    await settle();
+
+    expect(saves).toHaveLength(0);
+    expect(disk.get(path)).toBe("X\n");
+    expect(ed.view.state.sliceDoc()).toBe("X\n");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps what is typed while Reload waits for the disk", async () => {
+    const path = "/proj/typed-during-reload.txt";
+    const ed = await conflicted(path);
+
+    holding = true;
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(held).toHaveLength(1));
+    type(ed.view, "D\n");
+    holding = false;
+    await act(async () => { held[0]!(); });
+    await settle();
+
+    expect(ed.view.state.sliceDoc()).toBe("D\n");
+    expect(screen.getByRole("status")).toHaveTextContent("Changed on disk since you opened it.");
+    // still unsaved, so it comes back when the file opens again
+    ed.unmount();
+    const again = await open(path);
+    expect(again.view.state.sliceDoc()).toBe("D\n");
   });
 });
