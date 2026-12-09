@@ -739,10 +739,9 @@ impl GitHubCopilotBridge {
         // The program that holds the session's lock ends with the launcher,
         // and the launcher stays registered until it has ended.
         if super::end_process_tree(&mut running.proc).await {
-            let _ = running.proc.wait().await;
             return;
         }
-        // It runs on. While its launcher does too, and is registered, the
+        // It may run on. While its launcher does too, and is registered, the
         // sessions listing can tell that it is Fleetify's.
         tracing::warn!("could not end a Copilot turn's processes");
         self.child.lock().await.get_or_insert(running);
