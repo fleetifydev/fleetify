@@ -9,6 +9,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod cline;
 pub mod codex;
+mod files;
 pub mod grok;
 pub mod guard;
 pub mod hermes;
@@ -26,7 +27,11 @@ pub mod spawned;
 mod sqlite;
 pub mod transcript;
 
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -737,6 +742,83 @@ where
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| format!("the listing's work on the disk could not be finished: {e}"))
+}
+
+/// How long the listing of a provider whose adapter reads its files and
+/// databases may take ([`bounded`]).
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `listing`, provider `tool`'s read of its files and databases, run as a
+/// task of its own, which this waits for until [`LIST_TIMEOUT`].
+///
+/// A read the system holds up (a home on a network share that stopped
+/// answering, say) can't be stopped from here, and SQLite doesn't give up
+/// on a step it has started. So on the deadline the listing is unknown,
+/// and its task goes on until its reads end and it has closed what it
+/// opened. Until then no other listing of the provider starts: each is
+/// unknown too ([`Overdue`]). So a stuck read holds up neither the round,
+/// which waits for every provider, nor more than the task stuck on it.
+async fn bounded<T, F>(tool: &'static str, listing: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    let late = || format!("took longer than {} s", LIST_TIMEOUT.as_secs());
+    if Overdue::of(tool) {
+        return Err(format!("the last listing {} and hasn't ended yet", late()));
+    }
+    let mut task = tokio::spawn(listing);
+    match tokio::time::timeout(LIST_TIMEOUT, &mut task).await {
+        Ok(Ok(listed)) => listed,
+        Ok(Err(e)) => Err(format!("the listing could not be finished: {e}")),
+        Err(_) => {
+            let overdue = Overdue::start(tool);
+            tokio::spawn(async move {
+                let _ = task.await;
+                drop(overdue);
+            });
+            Err(format!("the listing {}", late()))
+        }
+    }
+}
+
+/// How many listings of each provider ran past their deadline and haven't
+/// ended yet ([`bounded`]).
+static OVERDUE: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
+
+/// A listing of a provider that ran past its deadline, from then until its
+/// task ends, a panic included.
+struct Overdue(&'static str);
+
+impl Overdue {
+    /// Whether a listing of `tool` ran past its deadline and hasn't ended.
+    fn of(tool: &str) -> bool {
+        overdue().contains_key(tool)
+    }
+
+    /// A listing of `tool` that just ran past its deadline.
+    fn start(tool: &'static str) -> Self {
+        *overdue().entry(tool).or_insert(0) += 1;
+        Self(tool)
+    }
+}
+
+impl Drop for Overdue {
+    fn drop(&mut self) {
+        let mut overdue = overdue();
+        if let Some(count) = overdue.get_mut(self.0) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                overdue.remove(self.0);
+            }
+        }
+    }
+}
+
+/// [`OVERDUE`]. A panic while it was held leaves it as usable as before:
+/// nothing that changes it can panic halfway.
+fn overdue() -> MutexGuard<'static, BTreeMap<&'static str, usize>> {
+    OVERDUE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What one account's listing returned.

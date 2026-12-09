@@ -38,16 +38,15 @@
 //! row.
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::Deserialize;
-use sqlx::{Connection, SqlitePool};
+use sqlx::SqlitePool;
 
 use super::{
-    off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState, ExternalWhere,
-    LiveSession,
+    bounded, files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
+    ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -69,7 +68,7 @@ const OWN_GENERATIONS: usize = 1;
 /// when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match open_sessions(paths()).await {
+    let sessions = match bounded(TOOL, open_sessions(paths())).await {
         Ok(sessions) => own::leave_out_lineage(pool, sessions, since, OWN_GENERATIONS).await,
         Err(why) => Err(why),
     };
@@ -143,22 +142,21 @@ async fn open_sessions(paths: Paths) -> Result<Vec<LiveSession>, String> {
 
 /// The sessions cline's database at `db` has as not ended, without the ones
 /// a session spawned for its team. Empty when there is no database. An
-/// error when it can't be read in time, or isn't the table this version of
-/// cline writes.
+/// error when it can't be read, or isn't the table this version of cline
+/// writes.
 async fn unended(db: &Path) -> Result<Vec<Row>, String> {
-    let unreadable = |why: String| format!("could not read Cline's sessions: {why}");
-    let Some(mut conn) = sqlite::open_read_only(db).await.map_err(unreadable)? else {
-        return Ok(Vec::new());
-    };
-    let query = sqlx::query_as::<_, (String, i64, String, String, String, i64)>(
-        "SELECT session_id, pid, started_at, status, cwd, is_subagent FROM sessions \
-         WHERE status IN ('idle', 'running', 'pending')",
-    );
-    let rows = tokio::time::timeout(sqlite::READ_TIMEOUT, query.fetch_all(&mut conn)).await;
-    let _ = conn.close().await;
-    let rows = rows
-        .map_err(|_| unreadable("it took too long".to_string()))?
-        .map_err(|e| unreadable(e.to_string()))?;
+    let rows = sqlite::read(db, async |conn| {
+        sqlx::query_as::<_, (String, i64, String, String, String, i64)>(
+            "SELECT session_id, pid, started_at, status, cwd, is_subagent FROM sessions \
+             WHERE status IN ('idle', 'running', 'pending')",
+        )
+        .fetch_all(conn)
+        .await
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|why| format!("could not read Cline's sessions: {why}"))?
+    .unwrap_or_default();
     Ok(rows
         .into_iter()
         .filter(|(id, .., subagent)| !id.is_empty() && *subagent == 0)
@@ -185,17 +183,17 @@ struct HubRegistration {
 /// The processes of the hubs that run: the one registered at `registration`,
 /// and one an update set aside beside it (`.superseded`), which goes on
 /// serving. Each counts while its process runs and started no later than
-/// it registered. An error when a registration is there and can't be read,
-/// or isn't one this version of cline writes: which sessions a hub runs is
-/// unknown then.
+/// it registered. An error when a registration is there and can't be read
+/// (something other than a regular file included), or isn't one this
+/// version of cline writes: which sessions a hub runs is unknown then.
 fn live_hubs(registration: &Path) -> Result<HashSet<i64>, String> {
     let mut set_aside = registration.as_os_str().to_owned();
     set_aside.push(".superseded");
     let mut hubs = HashSet::new();
     for path in [registration.to_path_buf(), PathBuf::from(set_aside)] {
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+        let bytes = match files::read(&path, files::MAX_BYTES) {
+            Ok(Some((bytes, _))) => bytes,
+            Ok(None) => continue,
             Err(e) => return Err(format!("could not read Cline's hub registration: {e}")),
         };
         let registered: HubRegistration = serde_json::from_slice(&bytes)

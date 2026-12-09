@@ -45,7 +45,8 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    off_runtime, own, process, spawned, AccountListing, ExternalState, ExternalWhere, LiveSession,
+    bounded, files, off_runtime, own, process, spawned, AccountListing, ExternalState,
+    ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -72,9 +73,13 @@ const OWN_GENERATIONS: usize = 1;
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     let home = kimi_home();
-    let sessions = match off_runtime(move || open_sessions(&home)).await {
-        Ok(Ok(sessions)) => own::leave_out_lineage(pool, sessions, since, OWN_GENERATIONS).await,
-        Ok(Err(why)) | Err(why) => Err(why),
+    let listed = bounded(TOOL, async move {
+        off_runtime(move || open_sessions(&home)).await?
+    })
+    .await;
+    let sessions = match listed {
+        Ok(sessions) => own::leave_out_lineage(pool, sessions, since, OWN_GENERATIONS).await,
+        Err(why) => Err(why),
     };
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Kimi Code's sessions failed: {why}");
@@ -201,10 +206,10 @@ fn holder(presence: &Path, host: Option<&str>) -> Result<Option<Holder>, String>
             .split('-')
             .next()
             .and_then(|pid| pid.parse::<i64>().ok());
-        let bytes = match std::fs::read(entry.path()) {
-            Ok(bytes) => bytes,
+        let bytes = match files::read(&entry.path(), files::MAX_BYTES) {
+            Ok(Some((bytes, _))) => bytes,
             // Let go since the folder was read.
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Ok(None) => continue,
             Err(e) => return Err(format!("could not read a Kimi Code presence marker: {e}")),
         };
         let marker = serde_json::from_slice::<Marker>(&bytes)
@@ -390,9 +395,12 @@ struct CustomFields {
 /// `session-meta/`. `None` when neither can be read, or it is another
 /// session's: a new session has its marker before its first `state.json`.
 fn read_state(dir: &Path, id: &str) -> Option<State> {
-    let bytes = std::fs::read(dir.join("state.json"))
-        .or_else(|_| std::fs::read(dir.join("session-meta").join("state.json")))
-        .ok()?;
+    let read = |path: PathBuf| {
+        let (bytes, _) = files::read(&path, files::MAX_BYTES).ok().flatten()?;
+        Some(bytes)
+    };
+    let bytes = read(dir.join("state.json"))
+        .or_else(|| read(dir.join("session-meta").join("state.json")))?;
     let file: StateFile = serde_json::from_slice(&bytes).ok()?;
     if file.id.as_str().is_some_and(|named| named != id) {
         return None;
@@ -459,9 +467,10 @@ fn lock_held(home: &Path, id: &str, host: Option<&str>) -> bool {
         .join("locks")
         .join("sessions")
         .join(format!("{id}.lock"));
-    let Some(lock) = std::fs::read(path)
+    let Some(lock) = files::read(&path, files::MAX_BYTES)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Lock>(&bytes).ok())
+        .flatten()
+        .and_then(|(bytes, _)| serde_json::from_slice::<Lock>(&bytes).ok())
         .filter(|lock| lock.version == FILE_VERSION && lock.pid > 0)
     else {
         return false;

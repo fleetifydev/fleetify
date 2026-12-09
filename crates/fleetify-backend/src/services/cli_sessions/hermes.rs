@@ -49,11 +49,11 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteConnection;
-use sqlx::{Connection, SqlitePool};
+use sqlx::SqlitePool;
 
 use super::{
-    off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState, ExternalWhere,
-    LiveSession,
+    bounded, files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
+    ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -81,7 +81,7 @@ const PROFILE_MARKERS: [&str; 6] = [
 /// when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match open_sessions(hermes_root()).await {
+    let sessions = match bounded(TOOL, open_sessions(hermes_root())).await {
         Ok(sessions) => own::leave_out(pool, sessions, since).await,
         Err(why) => Err(why),
     };
@@ -286,15 +286,16 @@ fn is_absence(e: &std::io::Error) -> bool {
 }
 
 /// The entries of `home`'s registry whose processes hold their sessions
-/// now. None when there is no registry. An error when it can't be read, or
-/// isn't the registry this version of Hermes writes, as Hermes's own strict
-/// read has it: an entry without a lease, a session or a process, two that
-/// share a lease, a field of another type.
+/// now. None when there is no registry. An error when it can't be read
+/// (something other than a regular file included), or isn't the registry
+/// this version of Hermes writes, as Hermes's own strict read has it: an
+/// entry without a lease, a session or a process, two that share a lease, a
+/// field of another type.
 fn leases(home: &Path) -> Result<Vec<Lease>, String> {
     let path = home.join("runtime").join("active_sessions.json");
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+    let bytes = match files::read(&path, files::MAX_BYTES) {
+        Ok(Some((bytes, _))) => bytes,
+        Ok(None) => return Ok(Vec::new()),
         Err(e) => return Err(format!("could not read Hermes's active sessions: {e}")),
     };
     let unread = || "Hermes's active sessions aren't a registry this version reads".to_string();
@@ -415,17 +416,13 @@ type Row = (
 /// a read-only connection, each by how its entry names it (whether a
 /// gateway holds it, and its id or routing key). Empty when there is no
 /// such file, or no table this reads. An error when it can't be opened or
-/// read in time.
+/// read.
 async fn described(
     db: &Path,
     leases: &[Lease],
 ) -> Result<HashMap<(bool, String), Described>, String> {
-    let Some(mut conn) = sqlite::open_read_only(db).await? else {
-        return Ok(HashMap::new());
-    };
-    let read = tokio::time::timeout(sqlite::READ_TIMEOUT, describe_all(&mut conn, leases)).await;
-    let _ = conn.close().await;
-    read.map_err(|_| "reading them took too long".to_string())?
+    let read = sqlite::read(db, async |conn| describe_all(conn, leases).await).await?;
+    Ok(read.unwrap_or_default())
 }
 
 /// [`described`] on an open connection.
@@ -433,7 +430,7 @@ async fn describe_all(
     conn: &mut SqliteConnection,
     leases: &[Lease],
 ) -> Result<HashMap<(bool, String), Described>, String> {
-    let unreadable = |e: sqlx::Error| format!("could not read them: {e}");
+    let unreadable = |e: sqlx::Error| format!("could not query its sessions: {e}");
     let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('sessions')")
         .fetch_all(&mut *conn)
         .await

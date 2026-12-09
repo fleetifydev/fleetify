@@ -43,17 +43,17 @@
 //! turn it runs.
 
 use std::collections::HashSet;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use sqlx::sqlite::SqliteConnection;
-use sqlx::{Connection, SqlitePool};
+use sqlx::SqlitePool;
 
 use super::{
-    off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState, ExternalWhere,
-    LiveSession,
+    bounded, files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
+    ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -78,7 +78,7 @@ const ACP_BRIDGE: &str = ":acp-bridge:";
 /// louder when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match at_work(state_dir()).await {
+    let sessions = match bounded(TOOL, at_work(state_dir())).await {
         Ok(sessions) => own::leave_out(pool, sessions, since).await,
         Err(why) => Err(why),
     };
@@ -241,8 +241,10 @@ fn owner(state: &Path) -> Result<Owner, String> {
         if !is_owner_lock {
             continue;
         }
-        let (bytes, renewed) = match read_lock(&entry.path()) {
-            Ok(Some(read)) => read,
+        // The heartbeat comes through the handle the payload is read
+        // through, so it goes with the payload read.
+        let (bytes, renewed) = match files::read(&entry.path(), files::MAX_BYTES) {
+            Ok(Some((bytes, meta))) => (bytes, meta.modified()),
             // Let go since the folder was read.
             Ok(None) => continue,
             Err(e) => return Err(unreadable(e)),
@@ -285,22 +287,6 @@ fn owner(state: &Path) -> Result<Owner, String> {
         };
     }
     Ok(Owner::NoGateway)
-}
-
-/// The lock at `path`, and when its holder last renewed it, both read
-/// through one handle, so the time goes with the payload read. `None` when
-/// the lock is gone. An error when it can't be read. The time stays a
-/// result of its own: it counts only for a lock on this state folder.
-fn read_lock(path: &Path) -> std::io::Result<Option<(Vec<u8>, std::io::Result<SystemTime>)>> {
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let renewed = file.metadata().and_then(|meta| meta.modified());
-    Ok(Some((bytes, renewed)))
 }
 
 /// Whether `a` and `b` are one folder, both as the disk resolves them. On
@@ -346,15 +332,12 @@ struct Running {
 /// The sessions of the agent database at `db` that have a run at work: an
 /// entry that names a run and no status, as the gateway's own check after a
 /// restart has it. Only the fields named are taken from an entry. Empty
-/// when there is no such file. An error when it can't be read in time, or
-/// isn't the table this version of OpenClaw writes, or the entry of a
-/// session that isn't archived isn't a JSON object: whether that session's
-/// run ended is unknown then.
+/// when there is no such file. An error when it can't be read, or isn't
+/// the table this version of OpenClaw writes, or the entry of a session
+/// that isn't archived isn't a JSON object: whether that session's run
+/// ended is unknown then.
 async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
     let unreadable = |why: String| format!("could not read an OpenClaw agent's sessions: {why}");
-    let Some(mut conn) = sqlite::open_read_only(db).await.map_err(unreadable)? else {
-        return Ok(Vec::new());
-    };
     let object =
         "CASE WHEN json_valid(entry_json) THEN json_type(entry_json) = 'object' ELSE 0 END";
     let field = |path: &str| {
@@ -379,15 +362,15 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
         Option<String>,
         i64,
     );
-    let read = tokio::time::timeout(
-        sqlite::READ_TIMEOUT,
-        sqlx::query_as::<_, Row>(&sql).fetch_all(&mut conn),
-    )
-    .await;
-    let _ = conn.close().await;
-    let rows = read
-        .map_err(|_| unreadable("it took too long".to_string()))?
-        .map_err(|e| unreadable(e.to_string()))?;
+    let rows = sqlite::read(db, async |conn| {
+        sqlx::query_as::<_, Row>(&sql)
+            .fetch_all(conn)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(unreadable)?
+    .unwrap_or_default();
     if rows.iter().any(|(.., object)| *object == 0) {
         return Err(unreadable(
             "a session's entry isn't one this version reads".to_string(),
@@ -414,17 +397,13 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
 /// `db`: those a pending approval names. Only that is read of it. None
 /// when there is no such file. An error when it can't be read.
 async fn waiting(db: &Path) -> Result<HashSet<String>, String> {
-    let Some(mut conn) = sqlite::open_read_only(db).await? else {
-        return Ok(HashSet::new());
-    };
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         });
-    let read = tokio::time::timeout(sqlite::READ_TIMEOUT, waiting_on(&mut conn, now)).await;
-    let _ = conn.close().await;
-    read.map_err(|_| "reading them took too long".to_string())?
+    let read = sqlite::read(db, async |conn| waiting_on(conn, now).await).await?;
+    Ok(read.unwrap_or_default())
 }
 
 /// [`waiting`] on an open connection, as of `now` (ms from the epoch).

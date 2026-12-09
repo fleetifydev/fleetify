@@ -40,7 +40,8 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    off_runtime, own, process, spawned, AccountListing, ExternalState, ExternalWhere, LiveSession,
+    bounded, files, off_runtime, own, process, spawned, AccountListing, ExternalState,
+    ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -71,9 +72,13 @@ const OWN_GENERATIONS: usize = 3;
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     let home = qwen_home();
-    let sessions = match off_runtime(move || open_sessions(&home)).await {
-        Ok(Ok(sessions)) => own::leave_out_lineage(pool, sessions, since, OWN_GENERATIONS).await,
-        Ok(Err(why)) | Err(why) => Err(why),
+    let listed = bounded(TOOL, async move {
+        off_runtime(move || open_sessions(&home)).await?
+    })
+    .await;
+    let sessions = match listed {
+        Ok(sessions) => own::leave_out_lineage(pool, sessions, since, OWN_GENERATIONS).await,
+        Err(why) => Err(why),
     };
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Qwen Code's sessions failed: {why}");
@@ -196,21 +201,14 @@ struct Record {
 }
 
 /// The record at `path`, with the moment it was registered. `None` when it
-/// is gone. An error when it can't be read, or isn't a record this version
-/// of qwen writes: one cut short, say, which qwen writes in place where it
-/// can't rename, or one whose start is no moment.
+/// is gone. An error when it can't be read (something other than a regular
+/// file, or one larger than qwen reads, included), or isn't a record this
+/// version of qwen writes: one cut short, say, which qwen writes in place
+/// where it can't rename, or one whose start is no moment.
 fn read_record(path: &Path) -> Result<Option<(Record, SystemTime)>, String> {
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("could not read a Qwen Code session record: {e}")),
-    };
-    if !meta.is_file() || meta.len() > MAX_RECORD_BYTES {
-        return Err("a Qwen Code session record isn't one this version reads".to_string());
-    }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+    let bytes = match files::read(path, MAX_RECORD_BYTES) {
+        Ok(Some((bytes, _))) => bytes,
+        Ok(None) => return Ok(None),
         Err(e) => return Err(format!("could not read a Qwen Code session record: {e}")),
     };
     serde_json::from_slice::<Record>(&bytes)
@@ -296,7 +294,8 @@ fn title(runtime: &Path, cwd: &str, id: &str) -> Option<String> {
         .join(project_folder(cwd))
         .join("chats")
         .join(format!("{id}.title.json"));
-    let file: TitleFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let (bytes, _) = files::read(&path, files::MAX_BYTES).ok().flatten()?;
+    let file: TitleFile = serde_json::from_slice(&bytes).ok()?;
     let title = file.display_name.trim();
     (matches!(file.source.as_str(), "manual" | "auto") && !title.is_empty())
         .then(|| title.to_string())
