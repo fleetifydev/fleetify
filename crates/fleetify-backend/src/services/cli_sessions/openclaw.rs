@@ -42,7 +42,7 @@
 //! turn it runs.
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -219,9 +219,10 @@ struct Lock {
 
 /// What holds the state folder `state`, going by the locks on it
 /// (`state.<hash>.lock` in [`lock_dir`]). An error when a lock on it can't
-/// be read, or isn't one this version of OpenClaw writes, or a process
-/// holds it that runs no gateway this can read (a local `openclaw chat`),
-/// or the gateway is still starting.
+/// be read, or isn't one this version of OpenClaw writes, or when it was
+/// last renewed can't be told, or a process holds it that runs no gateway
+/// this can read (a local `openclaw chat`), or the gateway is still
+/// starting.
 fn owner(state: &Path) -> Result<Owner, String> {
     let unreadable = |e: std::io::Error| format!("could not read OpenClaw's state locks: {e}");
     let entries = match std::fs::read_dir(lock_dir(state)) {
@@ -239,10 +240,10 @@ fn owner(state: &Path) -> Result<Owner, String> {
         if !is_owner_lock {
             continue;
         }
-        let (bytes, renewed) = match std::fs::read(entry.path()) {
-            Ok(bytes) => (bytes, entry.metadata().and_then(|meta| meta.modified())),
+        let (bytes, renewed) = match read_lock(&entry.path()) {
+            Ok(Some(read)) => read,
             // Let go since the folder was read.
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Ok(None) => continue,
             Err(e) => return Err(unreadable(e)),
         };
         let unread = || "an OpenClaw state lock isn't one this version reads".to_string();
@@ -258,13 +259,16 @@ fn owner(state: &Path) -> Result<Owner, String> {
         let taken = chrono::DateTime::parse_from_rfc3339(&lock.created_at)
             .map(SystemTime::from)
             .map_err(|_| unread())?;
+        // A lock on this state whose renewal can't be told isn't a stale
+        // one: whether a gateway runs is unknown then.
+        let renewed = renewed.map_err(|e| {
+            format!("could not tell when OpenClaw's state lock was last renewed: {e}")
+        })?;
         // A time ahead of this clock's counts as renewed now.
-        let renewed_lately = renewed.is_ok_and(|renewed| {
-            SystemTime::now()
-                .duration_since(renewed)
-                .unwrap_or_default()
-                < HEARTBEAT_STALE
-        });
+        let renewed_lately = SystemTime::now()
+            .duration_since(renewed)
+            .unwrap_or_default()
+            < HEARTBEAT_STALE;
         if !renewed_lately || !process::started_by(lock.pid, taken) {
             continue;
         }
@@ -280,6 +284,22 @@ fn owner(state: &Path) -> Result<Owner, String> {
         };
     }
     Ok(Owner::NoGateway)
+}
+
+/// The lock at `path`, and when its holder last renewed it, both read
+/// through one handle, so the time goes with the payload read. `None` when
+/// the lock is gone. An error when it can't be read. The time stays a
+/// result of its own: it counts only for a lock on this state folder.
+fn read_lock(path: &Path) -> std::io::Result<Option<(Vec<u8>, std::io::Result<SystemTime>)>> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let renewed = file.metadata().and_then(|meta| meta.modified());
+    Ok(Some((bytes, renewed)))
 }
 
 /// Whether `a` and `b` are one folder, both as the disk resolves them. On
