@@ -898,6 +898,32 @@ pub fn build_ready_graphql(pr_node_id: &str) -> Value {
     })
 }
 
+/// Map the body of a 200 from the ready-for-review mutation into our `{ok}` /
+/// `{ok:false,code}` shape. GraphQL reports a failed mutation in the body of
+/// a 200, so the pull request counts as ready only when the answer says it is
+/// no longer a draft.
+fn ready_result(body: &Value) -> Value {
+    if let Some(errs) = body
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty())
+    {
+        let msg = errs
+            .iter()
+            .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return fail("GRAPHQL", &msg);
+    }
+    let is_draft = body
+        .pointer("/data/markPullRequestReadyForReview/pullRequest/isDraft")
+        .and_then(|v| v.as_bool());
+    if is_draft != Some(false) {
+        return fail("GRAPHQL", "the pull request is still a draft");
+    }
+    json!({ "ok": true })
+}
+
 /// Sender: fetch node_id (REST) then POST GraphQL. "already ready" → noop.
 pub async fn pr_ready_rest(folder: &Path, token: &str, pr_number: u64) -> Value {
     let Some(o) = resolve_origin(folder).await else {
@@ -924,28 +950,8 @@ pub async fn pr_ready_rest(folder: &Path, token: &str, pr_number: u64) -> Value 
         .send()
         .await;
     match res {
-        // GraphQL reports a failed mutation in the body of a 200.
         Ok(r) if r.status().is_success() => {
-            let body = r.json::<Value>().await.unwrap_or(Value::Null);
-            if let Some(errs) = body
-                .get("errors")
-                .and_then(|v| v.as_array())
-                .filter(|a| !a.is_empty())
-            {
-                let msg = errs
-                    .iter()
-                    .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                return fail("GRAPHQL", &msg);
-            }
-            let is_draft = body
-                .pointer("/data/markPullRequestReadyForReview/pullRequest/isDraft")
-                .and_then(|v| v.as_bool());
-            if is_draft != Some(false) {
-                return fail("GRAPHQL", "the pull request is still a draft");
-            }
-            json!({ "ok": true })
+            ready_result(&r.json::<Value>().await.unwrap_or(Value::Null))
         }
         Ok(r) => fail("HTTP", &format!("graphql ready: {}", r.status())),
         Err(e) => fail("NET", &e.to_string()),

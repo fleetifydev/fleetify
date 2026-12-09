@@ -24,7 +24,6 @@ import {
   ArrowUpRight, ArrowRight, FileText, File as FileIcon, Globe, Code2, Image as ImageIcon, StickyNote, Check, X,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
-import { usePaneSessionId, useIsInPane } from "@/components/chat/pane-session-context";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { langFromPath, highlightLines } from "@/lib/shiki";
@@ -407,20 +406,27 @@ function FileSection({ file, cwd, q, diskIsNewSide, collapsed, viewed, onToggle,
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [tail, setTail] = useState(0);
   const [stale, setStale] = useState(false);
-  const seen = useRef(file);
+  const seen = useRef({ file, path });
+  // counts the reads of the file: one that a newer read or a new diff has
+  // overtaken answers for a file that may have moved on, so it is dropped
+  const reads = useRef(0);
   useEffect(() => {
-    if (seen.current === file) return;
-    seen.current = file;
+    if (seen.current.file === file && seen.current.path === path) return;
+    seen.current = { file, path };
+    reads.current++;
     setFull(null); setOpened(new Set()); setTail(0); setStale(false);
-  }, [file]);
+  }, [file, path]);
   const canExpand = diskIsNewSide && !stale;
   const needFull = useCallback(async () => {
     if (full || file.status === "deleted" || !diskIsNewSide) return full;
+    const n = ++reads.current;
     const r = await apiFile(path);
-    if (r.content == null) return null;
+    if (n !== reads.current || r.content == null) return null;
     const lines = r.content.split("\n");
-    // the diff's lines must sit where it says, or the file moved on since it was read
-    if (file.hunks.some(h => h.lines.some(l => l.kind !== "del" && l.newN != null && lines[l.newN - 1] !== l.text))) { setStale(true); return null; }
+    // the diff's lines must sit where it says, or the file moved on since it
+    // was read; git gives a CRLF working copy's lines without their "\r"
+    const bare = (s: string | undefined) => s?.replace(/\r$/, "");
+    if (file.hunks.some(h => h.lines.some(l => l.kind !== "del" && l.newN != null && bare(lines[l.newN - 1]) !== bare(l.text)))) { setStale(true); return null; }
     const got = { lines, hl: null as string[] | null };
     setFull(got);
     highlightLines(r.content, lang, isDark).then(h => setFull(f => (f?.lines === lines ? { lines, hl: h } : f)));

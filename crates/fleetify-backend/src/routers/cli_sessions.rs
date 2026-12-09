@@ -203,6 +203,25 @@ mod tests {
         }
     }
 
+    /// A question that can't be read is an error, not one the user has
+    /// answered: the Fleet page then asks again later instead of never.
+    #[tokio::test]
+    async fn first_run_is_an_error_when_the_question_cannot_be_read() {
+        let st = app_state().await;
+        let Json(answer) = first_run(State(st.clone()), me())
+            .await
+            .expect("the question is read");
+        assert_eq!(answer, json!({"ask": false, "open": 0}));
+
+        sqlx::query("ALTER TABLE app_flags RENAME TO app_flags_away")
+            .execute(&st.auth.pool)
+            .await
+            .unwrap();
+        let refused = first_run(State(st.clone()), me()).await;
+
+        assert!(matches!(refused, Err(ApiError::Internal(_))), "{refused:?}");
+    }
+
     #[tokio::test]
     async fn viewed_marks_the_callers_row_and_a_row_without_an_owner() {
         let st = app_state().await;

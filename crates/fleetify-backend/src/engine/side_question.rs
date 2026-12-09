@@ -216,27 +216,6 @@ pub(crate) fn side_question_bridge(
     Ok(bridge)
 }
 
-/// The local Ollama daemon a turn talks to: fleet.config.json
-/// `providers.ollama_base_url`, else `$OLLAMA_HOST`, else the IPv4 loopback default.
-fn ollama_base_url() -> String {
-    let configured = std::env::var("FLEETIFY_HOME")
-        .ok()
-        .and_then(|home| {
-            std::fs::read_to_string(std::path::PathBuf::from(home).join("fleet.config.json")).ok()
-        })
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|cfg| {
-            cfg.get("providers")
-                .and_then(|p| p.get("ollama_base_url"))
-                .and_then(|u| u.as_str())
-                .map(String::from)
-        });
-    fleetify_core::resolve_ollama_base_url(
-        configured.as_deref(),
-        std::env::var("OLLAMA_HOST").ok().as_deref(),
-    )
-}
-
 /// The transcript a side question is answered from: the session's summary of what was
 /// compacted, then its messages as text, the newest [`MAX_TRANSCRIPT_CHARS`] of them.
 pub(crate) async fn side_transcript(pool: &sqlx::SqlitePool, session: &Session) -> String {
@@ -376,3 +355,6 @@ pub(crate) async fn side_context(
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests;

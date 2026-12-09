@@ -527,15 +527,7 @@ impl GrokCliBridge {
         // Grok accepts ONLY http/sse MCP servers — `grok_acceptable_mcp` drops
         // every stdio entry (one with a `command`). We do NOT backfill stdio
         // `env` (grok rejects that with `-32602 Invalid params`).
-        let mcp_map = if self.no_mcp {
-            Default::default()
-        } else {
-            crate::services::mcp_dispatch::build_session_map(
-                &self.session_id,
-                self.is_staff,
-                self.agent_template.as_deref(),
-            )
-        };
+        let mcp_map = self.mcp_map();
         let mcp_servers = Value::Array(grok_acceptable_mcp(
             &crate::services::mcp_dispatch::to_acp_servers(&mcp_map),
         ));
@@ -820,12 +812,33 @@ impl GrokCliBridge {
         }
     }
 
+    /// The MCP servers this bridge hands Grok, by name: the session's (user
+    /// registry + Fleet's built-ins), none for a side question.
+    pub(crate) fn mcp_map(&self) -> std::collections::BTreeMap<String, Value> {
+        if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        }
+    }
+
     fn cold_start_fut(
         &self,
         account_env: Vec<(String, String)>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        let bridge = GrokCliBridge {
+        let bridge = self.cold_start_copy();
+        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+    }
+
+    /// The bridge a cold start runs on: this one's session and settings, with
+    /// an abort flag of its own.
+    pub(crate) fn cold_start_copy(&self) -> Self {
+        GrokCliBridge {
             session_id: self.session_id.clone(),
             project_path: self.project_path.clone(),
             permission_mode: self.permission_mode.clone(),
@@ -839,8 +852,7 @@ impl GrokCliBridge {
             tool_overrides: self.tool_overrides.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
             state: self.state.clone(),
-        };
-        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+        }
     }
 }
 

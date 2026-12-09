@@ -32,7 +32,7 @@ import { openExternalUrl } from "@/lib/links";
 import { Spinner } from "@/components/ui/spinner";
 import { Collapse } from "@/components/ui/collapse";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore, pushChatError } from "@/stores/chat-store";
+import { useChatStore } from "@/stores/chat-store";
 import { COMPACTION_MARKER } from "@/services/ws/support";
 import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
 import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
@@ -509,21 +509,13 @@ function FolderChanges({ folder, label, tick, onReview }: { folder: string; labe
 }
 const NO_MESSAGES: ChatMessage[] = [];
 
-/** "Compact now": the composer's compaction path (chat-input.tsx), its
- *  pre-flight floor first, then `/compact` tagged with the marker the
- *  backend's compactor answers to, sent by the chat that shows the session. */
-const COMPACT_MIN_MESSAGES = 6;
-const COMPACT_MIN_CHARS = 4000;
+/** "Compact now": the composer's compaction path (chat-input.tsx), `/compact`
+ *  tagged with the marker the backend's compactor answers to, sent by the chat
+ *  that shows the session. Without the composer's pre-flight floor: the chat
+ *  holds only the latest page of the conversation, so it can't tell a long
+ *  session from a short one. The compactor reads every message, and when there
+ *  is too little to compact its answer says so in the chat. */
 function compactNow(sessionId: string): void {
-  const msgs = useChatStore.getState().sessions[sessionId]?.messages ?? [];
-  const chars = msgs.reduce((sum, m) => sum + m.content.reduce((n, b) =>
-    n + ((b as { type: string }).type === "text" ? ((b as { text?: string }).text?.length ?? 0) : 0), 0), 0);
-  if (msgs.length < COMPACT_MIN_MESSAGES || chars < COMPACT_MIN_CHARS) {
-    pushChatError(sessionId, msgs.length < COMPACT_MIN_MESSAGES
-      ? `Need at least ${COMPACT_MIN_MESSAGES} messages — have ${msgs.length}.`
-      : `Need at least ${COMPACT_MIN_CHARS} chars of conversation — have ${chars}.`);
-    return;
-  }
   useChatStore.getState().clearCompactionPill(sessionId);
   window.dispatchEvent(new CustomEvent("fleet:send", { detail: { sessionId, text: `${COMPACTION_MARKER}/compact` } }));
 }
@@ -1167,15 +1159,18 @@ export function DetailsToggle() {
 }
 
 /** Every message of a session for an export: the chat loads only its latest
- *  page, so the older pages are fetched back to the start. */
+ *  page, so the older pages are fetched back to the start. Each page starts
+ *  right before the oldest message so far (`beforeId`): one that ends among
+ *  messages of one timestamp leaves the rest of them for the next page,
+ *  which `before` alone would skip. */
 const HISTORY_PAGE = 200;
 async function wholeHistory(session: Session): Promise<ChatMessage[]> {
   let all = useChatStore.getState().sessions[session.id]?.messages ?? [];
   if (session.local_only) return all;
   for (;;) {
-    const before = all[0]?.timestamp;
-    if (!before) return all;
-    const rows = await fetchMessages(session.id, { limit: HISTORY_PAGE, before }) as StoredMessageRow[];
+    const oldest = all[0];
+    if (!oldest?.timestamp) return all;
+    const rows = await fetchMessages(session.id, { limit: HISTORY_PAGE, before: oldest.timestamp, beforeId: oldest.id }) as StoredMessageRow[];
     if (!Array.isArray(rows) || rows.length === 0) return all;
     const seen = new Set(all.map(m => m.id));
     const older = parseStoredMessages(rows).filter(m => !seen.has(m.id));

@@ -619,15 +619,7 @@ impl HermesBridge {
         // ACP. Hermes supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field Hermes requires on stdio entries.
-        let mcp_map = if self.no_mcp {
-            Default::default()
-        } else {
-            crate::services::mcp_dispatch::build_session_map(
-                &self.session_id,
-                self.is_staff,
-                self.agent_template.as_deref(),
-            )
-        };
+        let mcp_map = self.mcp_map();
         let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
         let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
 
@@ -885,12 +877,33 @@ impl HermesBridge {
         }
     }
 
+    /// The MCP servers this bridge hands the agent, by name: the session's
+    /// (user registry + Fleet's built-ins), none for a side question.
+    pub(crate) fn mcp_map(&self) -> std::collections::BTreeMap<String, Value> {
+        if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        }
+    }
+
     fn cold_start_fut(
         &self,
         account_env: Vec<(String, String)>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        let bridge = HermesBridge {
+        let bridge = self.cold_start_copy();
+        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+    }
+
+    /// The bridge a cold start runs on: this one's session and settings, with
+    /// an abort flag of its own.
+    pub(crate) fn cold_start_copy(&self) -> Self {
+        HermesBridge {
             session_id: self.session_id.clone(),
             project_path: self.project_path.clone(),
             permission_mode: self.permission_mode.clone(),
@@ -904,8 +917,7 @@ impl HermesBridge {
             permission_handler: self.permission_handler.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
             state: self.state.clone(),
-        };
-        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+        }
     }
 }
 

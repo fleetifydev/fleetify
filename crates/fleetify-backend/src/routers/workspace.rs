@@ -592,33 +592,46 @@ fn search_should_skip_top_level(name: &str) -> bool {
 /// honours .gitignore and skips binaries. Outside a repository, or with
 /// no query, it answers an empty list.
 async fn grep_files(Query(q): Query<SearchQ>) -> Json<Value> {
+    Json(
+        grep_in_root(q, |args, root| async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_git(&args, &root).await
+        })
+        .await,
+    )
+}
+
+/// [`grep_files`], with `git` running git's arguments in the requested root.
+/// No folder check here: git answers a root that is not a work tree with an
+/// error code, which is the empty result below, so the path from the request
+/// goes to git as it came.
+async fn grep_in_root<G, F>(q: SearchQ, git: G) -> Value
+where
+    G: FnOnce(Vec<String>, String) -> F,
+    F: std::future::Future<Output = (String, i32)>,
+{
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let query = q.q.as_deref().unwrap_or("").trim().to_string();
-    // No folder check here: git answers a root that is not a work tree with
-    // an error code, which is the empty result below.
     if query.is_empty() || q.root.is_empty() {
-        return Json(json!([]));
+        return json!([]);
     }
-    let (out, rc) = run_git(
-        &[
-            "grep",
-            "-n",
-            "-I",
-            "-i",
-            "-F",
-            "--no-color",
-            "-e",
-            &query,
-            "--",
-            ".",
-        ],
-        &q.root,
-    )
-    .await;
+    let args = sv(&[
+        "grep",
+        "-n",
+        "-I",
+        "-i",
+        "-F",
+        "--no-color",
+        "-e",
+        &query,
+        "--",
+        ".",
+    ]);
+    let (out, rc) = git(args, q.root).await;
     if rc != 0 {
-        return Json(json!([]));
+        return json!([]);
     }
-    Json(Value::Array(parse_grep(&out, limit)))
+    Value::Array(parse_grep(&out, limit))
 }
 
 /// Parse `git grep -n` lines (`path:line:text`) into `{ path, line, text }`,
@@ -902,6 +915,40 @@ mod tests {
         let v = search_project(tmp.path(), "foo", 50);
         let names: Vec<&str> = v.iter().map(|e| e["name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["foo.rs"]);
+    }
+
+    /// The text search hands the requested root to git as it came, with no
+    /// check of the path first: a probe of a path from the request is what
+    /// the code scan flagged, and git refuses a root that is no work tree on
+    /// its own. A file is no folder, and git is asked all the same.
+    #[tokio::test]
+    async fn the_text_search_asks_git_about_the_root_without_probing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "needle").unwrap();
+        let root = file.to_string_lossy().into_owned();
+
+        let mut asked = None;
+        let found = grep_in_root(
+            SearchQ {
+                root: root.clone(),
+                q: Some(" needle ".into()),
+                limit: None,
+            },
+            |args, cwd| {
+                asked = Some((args, cwd));
+                async { ("a.txt:1:needle".to_string(), 0) }
+            },
+        )
+        .await;
+
+        let (args, cwd) = asked.expect("git is asked about a root that is a file");
+        assert_eq!(cwd, root);
+        assert!(args.iter().any(|a| a == "needle"), "{args:?}");
+        assert_eq!(
+            found,
+            json!([{ "path": "a.txt", "line": 1, "text": "needle" }])
+        );
     }
 }
 

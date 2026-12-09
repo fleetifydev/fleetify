@@ -78,6 +78,66 @@ function hostOf(url: string): string { try { return new URL(url).host; } catch {
  *  on close, so it needs no provider. */
 const BrowserHostOpenContext = createContext(true);
 
+/* There is one native webview, and every mounted BrowserView places it: the
+   main right panel's and a split pane's, each over its own slot. */
+type Bounds = { x: number; y: number; width: number; height: number };
+type EmbedView = { wantsShown: () => boolean; reshow: () => void };
+const embedViews = new Set<EmbedView>();
+/** The view whose slot the native webview is over; null while it's tucked away. */
+let embedHolder: EmbedView | null = null;
+let boundsInFlight = false;
+let boundsNext: Bounds | null = null;
+
+/** Sends `b` to the native webview. Nothing orders two requests in flight in
+ *  the shell, so a tuck sent just before a restore could land after it and
+ *  leave the page collapsed. So one goes at a time, and a rect asked for
+ *  meanwhile replaces any still waiting: the last one asked for lands last. */
+function pushBounds(b: Bounds) {
+  boundsNext = b;
+  if (boundsInFlight) return;
+  boundsInFlight = true;
+  const sendNext = () => {
+    const next = boundsNext;
+    boundsNext = null;
+    if (!next) { boundsInFlight = false; return; }
+    void tauriInvoke("browser_embed_set_bounds", next)
+      .catch(() => { /* the next rect still goes */ })
+      .then(sendNext);
+  };
+  sendNext();
+}
+
+/** The native webview is over `view`'s slot now. */
+function holdEmbed(view: EmbedView) {
+  embedHolder = view;
+}
+
+/** `view` places the native webview over its slot, at `b`. */
+function showEmbed(view: EmbedView, b: Bounds) {
+  holdEmbed(view);
+  pushBounds(b);
+}
+
+/** `view` stops showing the page: its panel closed, or a popover opened. A
+ *  webview another view placed stays where it is. And if another view still
+ *  shows the page, it takes the webview back to its own slot instead of the
+ *  webview being tucked away. */
+function hideEmbed(view: EmbedView) {
+  if (embedHolder !== view) return;
+  embedHolder = null;
+  const heir = [...embedViews].find((v) => v !== view && v.wantsShown());
+  if (heir) heir.reshow();
+  else pushBounds({ x: 0, y: 0, width: 1, height: 1 });
+}
+
+function addEmbedView(view: EmbedView): () => void {
+  embedViews.add(view);
+  return () => {
+    embedViews.delete(view);
+    if (embedHolder === view) embedHolder = null;
+  };
+}
+
 function BrowserView() {
   const requestClose = useContext(PaneCloseContext);
   const [editUrl, setEditUrl] = useState("");
@@ -176,15 +236,19 @@ function BrowserView() {
     return { x: Math.round(r.left), y: Math.round(r.top), width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)) };
   }, []);
 
+  // This view among the views sharing the native webview (embedHolder).
+  const embedViewRef = useRef<EmbedView | null>(null);
+
   // Keep the native webview glued to the slot rect; only push when it moved.
   const syncBounds = useCallback(() => {
-    if (!activeRef.current) return;
+    const view = embedViewRef.current;
+    if (!activeRef.current || !view) return;
     if (popoverOpenRef.current || !hostOpenRef.current) {
       // Tuck the native webview to a 1px corner so the DOM popover shows,
       // or so it doesn't stay over the chat while its panel is closed.
       if (lastRect.current !== "hidden") {
         lastRect.current = "hidden";
-        void tauriInvoke("browser_embed_set_bounds", { x: 0, y: 0, width: 1, height: 1 });
+        hideEmbed(view);
       }
       return;
     }
@@ -193,8 +257,19 @@ function BrowserView() {
     const key = `${b.x},${b.y},${b.width},${b.height}`;
     if (key === lastRect.current) return;
     lastRect.current = key;
-    void tauriInvoke("browser_embed_set_bounds", b);
+    showEmbed(view, b);
   }, [measure]);
+
+  useEffect(() => {
+    const view: EmbedView = {
+      wantsShown: () => activeRef.current && hostOpenRef.current && !popoverOpenRef.current,
+      // Another view moved the webview away from this slot: send this slot's rect again.
+      reshow: () => { lastRect.current = ""; syncBounds(); },
+    };
+    embedViewRef.current = view;
+    const remove = addEmbedView(view);
+    return () => { remove(); embedViewRef.current = null; };
+  }, [syncBounds]);
 
   // The panel closing or opening moves neither the slot's size nor its
   // position, so sync on the change itself: tuck on close, restore on open.
@@ -218,15 +293,21 @@ function BrowserView() {
       return;
     }
     const b = measure() ?? { x: 0, y: 0, width: 800, height: 600 };
-    lastRect.current = `${b.x},${b.y},${b.width},${b.height}`;
     void tauriInvoke("browser_embed_create", { url, ...b })
       .then((res) => {
         const ok = (res as { ok?: boolean } | undefined)?.ok;
         if (ok === false) { setErr((res as { error?: string }).error ?? "open failed"); return; }
         setErr(null); setActive(true); activeRef.current = true;
+        // The create placed the webview over this slot, so this view holds
+        // it, and syncs from scratch: bounds another view sent may still
+        // land after the create, and this slot's, sent through the same
+        // queue, land after those. A closed panel tucks it away at once.
+        if (embedViewRef.current) holdEmbed(embedViewRef.current);
+        lastRect.current = "";
+        syncBounds();
       })
       .catch((e) => setErr(String(e)));
-  }, [measure]);
+  }, [measure, syncBounds]);
 
   const go = useCallback((raw: string) => {
     const trimmed = raw.trim();

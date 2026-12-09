@@ -198,6 +198,10 @@ export async function forkSession(sessionId: string) {
  *   • Older pages: pass `before=<oldest-timestamp-currently-in-store>`
  *     to get the previous 50. Returned in chronological order so the
  *     caller can prepend directly.
+ *   • `beforeId`, the id of that oldest message, pages back by position
+ *     instead: messages that share its timestamp and were stored before
+ *     it come too, where `before` alone skips them. A local session's
+ *     history reads it; another backend's goes by `before`.
  *
  *  The previous unpaginated endpoint loaded *every* historical message
  *  on session open — for long-running agents that's hundreds of
@@ -205,11 +209,12 @@ export async function forkSession(sessionId: string) {
  *  Lazy loading slashes the initial render cost. */
 export async function fetchMessages(
   sessionId: string,
-  opts?: { limit?: number; before?: string },
+  opts?: { limit?: number; before?: string; beforeId?: string },
 ) {
   const params = new URLSearchParams();
   if (opts?.limit) params.set("limit", String(opts.limit));
   if (opts?.before) params.set("before", opts.before);
+  if (opts?.beforeId) params.set("before_id", opts.beforeId);
   const qs = params.toString();
   const url = `${API_BASE}/sessions/${sessionId}/messages${qs ? `?${qs}` : ""}`;
   const res = await apiFetch(url);

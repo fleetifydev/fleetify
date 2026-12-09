@@ -124,24 +124,30 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (!v) return;
     edits.current++;
     const text = v.state.sliceDoc();
+    // the draft this buffer was restored from goes with the save; one kept as
+    // the editor closed while the save was on its way holds newer edits
+    // (unless it holds just this text), so it stays, and now starts from this text
+    const had = drafts.get(path);
+    const saved = () => {
+      base.current = text; setNote(null);
+      const d = drafts.get(path);
+      if (d === had || d?.text === text) drafts.delete(path);
+      else if (d) d.base = text;
+      // edits typed while the save was on its way stay unsaved
+      if (view.current?.state.sliceDoc() === text) setDirty(false);
+    };
     if (!force) {
       const disk = await apiFile(path);
       if (typeof disk.content !== "string") { setNote("failed"); return; }
       if (disk.content !== base.current) {
         if (disk.content !== text) { setNote("conflict"); return; }
         // the disk already holds this text
-        base.current = text; drafts.delete(path); setNote(null);
-        if (view.current?.state.sliceDoc() === text) setDirty(false);
+        saved();
         return;
       }
     }
-    if (await apiSave(path, text)) {
-      base.current = text; drafts.delete(path); setNote(null);
-      // edits typed while the save was on its way stay unsaved
-      if (view.current?.state.sliceDoc() === text) setDirty(false);
-    } else {
-      setNote("failed");
-    }
+    if (await apiSave(path, text)) saved();
+    else setNote("failed");
   };
   const save = (force = false) => {
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
@@ -296,16 +302,19 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       gone = true;
       if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
       // unsaved edits are kept for when the file opens again; with auto save
-      // on they are written now too, unless the file changed on disk meanwhile
+      // on they are written now too, unless the file changed on disk meanwhile.
+      // That is checked when the write's turn comes: a save still on its way
+      // moves the draft's base on as it lands, and a draft dropped or replaced
+      // by then isn't written.
       const v = view.current;
       if (v && dirty.current) {
-        const text = v.state.sliceDoc(), was = base.current;
-        drafts.set(path, { text, base: was });
+        const draft = { text: v.state.sliceDoc(), base: base.current };
+        drafts.set(path, draft);
         if (autosaveRef.current) {
           void chain.current.then(async () => {
             const disk = await apiFile(path);
-            if (typeof disk.content !== "string" || disk.content !== was) return;
-            if (await apiSave(path, text) && drafts.get(path)?.text === text) drafts.delete(path);
+            if (drafts.get(path) !== draft || typeof disk.content !== "string" || disk.content !== draft.base) return;
+            if (await apiSave(path, draft.text) && drafts.get(path) === draft) drafts.delete(path);
           });
         }
       }

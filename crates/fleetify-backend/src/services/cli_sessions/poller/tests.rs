@@ -131,6 +131,69 @@ async fn flag_defaults_on_and_round_trips() {
     assert_eq!(stored, vec![(FLAG_KEY.to_string(), "1".to_string())]);
 }
 
+/// A new install (no session, nothing stored for the switch) has the
+/// switch off and the question standing, so nothing from the terminals is
+/// listed before the user answers. The answer ends the question, and it
+/// isn't asked again at the next start.
+#[tokio::test]
+async fn a_new_install_is_asked_before_anything_is_listed() {
+    let fx = Fixture::new().await;
+
+    assert!(ask_on_new_install(&fx.pool).await);
+    assert!(asking(&fx.pool).await.unwrap());
+    assert!(!read_enabled(&fx.pool).await.unwrap());
+    assert!(!fx.tick(t0(), listed(Vec::new())).await);
+
+    set_enabled(&fx.pool, true).await.unwrap();
+    assert!(!asking(&fx.pool).await.unwrap());
+    assert!(fx.tick(t0(), listed(Vec::new())).await);
+
+    assert!(ask_on_new_install(&fx.pool).await);
+    assert!(!asking(&fx.pool).await.unwrap());
+}
+
+/// An install that has sessions is no new one: its switch stays as it was,
+/// on, and nobody is asked.
+#[tokio::test]
+async fn an_install_with_sessions_keeps_its_switch_and_is_not_asked() {
+    let fx = Fixture::new().await;
+    fx.open_row("row", CONV).await;
+
+    assert!(ask_on_new_install(&fx.pool).await);
+    assert!(!asking(&fx.pool).await.unwrap());
+    assert!(read_enabled(&fx.pool).await.unwrap());
+}
+
+/// While a new install can't be marked for the question, the switch reads
+/// as on (nothing is stored), so the listing loop lists nothing at all. The
+/// mark is tried again before each pass, and once it is stored the question
+/// stands and the switch is off until the user answers.
+#[tokio::test]
+async fn a_new_install_that_cannot_be_marked_lists_nothing_until_it_is() {
+    let fx = Fixture::new().await;
+    sqlx::query(
+        "CREATE TRIGGER no_flags BEFORE INSERT ON app_flags \
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    )
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+
+    let seeded = AtomicBool::new(ask_on_new_install(&fx.pool).await);
+    assert!(!seeded.load(Ordering::SeqCst));
+    assert!(read_enabled(&fx.pool).await.unwrap());
+    assert!(!may_list(&fx.pool, &seeded).await);
+
+    sqlx::query("DROP TRIGGER no_flags")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    assert!(may_list(&fx.pool, &seeded).await);
+    assert!(seeded.load(Ordering::SeqCst));
+    assert!(asking(&fx.pool).await.unwrap());
+    assert!(!fx.tick(t0(), listed(Vec::new())).await);
+}
+
 #[test]
 fn poll_interval_respects_default_and_floor() {
     assert_eq!(poll_interval_ms(None), 5000);

@@ -9,12 +9,23 @@ import { isTerminalLinked } from "@/lib/cli-sessions";
 import { pushChatError } from "@/stores/chat-store";
 import type { Session } from "@/types/session";
 
+/** Where the user is: the session on screen, the main view, and whether a
+ *  composer for a new session or generation is open. */
+function placeOf(st: ReturnType<typeof useAppStore.getState>): string {
+  return [st.activeSessionId, st.mainView, st.composer.open, st.studioComposerOpen].join(" ");
+}
+
 /** Archive: out of the list, kept on the server (the backend's archive).
  *  Out of the list at once; when the archive fails, the session comes back
  *  (its tombstone would hide it from every refresh) and its chat says why. */
 export function archiveSessionNow(session: Session): void {
   const wasActive = useAppStore.getState().activeSessionId === session.id;
   useAppStore.getState().removeSession(session.id);
+  // A failure reopens the session only if the user is still where archiving
+  // it left them. One who has since opened another session, a view or the
+  // "New session" composer has moved on, and switching them back would close
+  // that composer and throw out what they had typed and attached.
+  const left = placeOf(useAppStore.getState());
   archiveSession(session.id).catch((e: unknown) => {
     console.error(e);
     useAppStore.setState((st) => {
@@ -24,7 +35,7 @@ export function archiveSessionNow(session: Session): void {
     });
     const st = useAppStore.getState();
     st.addSession(session);
-    if (wasActive && !st.activeSessionId) st.setActiveSession(session.id);
+    if (wasActive && placeOf(st) === left) st.setActiveSession(session.id);
     pushChatError(session.id, `"${session.title}" wasn't archived${e instanceof Error && e.message ? ` (${e.message})` : ""}. Try again.`);
   });
 }

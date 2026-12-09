@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within, act } from "@testing-library/react";
 
 const {
   gitContextMock, prStatusMock, prListMock, createPRMock, reviewDiffMock,
@@ -462,6 +462,83 @@ describe("BranchStrip — who started a PR", () => {
         expect.objectContaining({ userInitiated: true }),
       );
     });
+  });
+});
+
+describe("BranchStrip — Create PR asked for by the session details panel", () => {
+  // The details panel's Create PR sends `fleet:create-pr` with its session's
+  // id, and the strip of that session answers with the confirm card its own
+  // button opens. It used to submit at once, so a stray click published a PR.
+  const askFor = (sessionId: string) => act(() => {
+    window.dispatchEvent(new CustomEvent("fleet:create-pr", { detail: { sessionId } }));
+  });
+  const card = () => screen.queryByRole("dialog", { name: /Create pull request/i });
+
+  beforeEach(() => {
+    createPRMock.mockReset();
+    createPRMock.mockResolvedValue({ ok: true, prNumber: 1, prUrl: "https://github.com/u/r/pull/1" });
+  });
+
+  it("opens the confirm card without submitting: Cancel submits nothing, Create PR submits", async () => {
+    gitContextMock.mockResolvedValue({
+      // baseBranch:null keeps the strip's own background PR from firing, so
+      // the only createPR is the one the user confirms.
+      branch: "fleet/foo-abc12345", baseBranch: null,
+      plus: 1, minus: 0, remoteHttpsUrl: "https://github.com/u/r",
+    });
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" sessionId="s1" sessionTitle="t" />);
+    await screen.findByRole("button", { name: /Create PR/i });
+
+    askFor("s1");
+    fireEvent.click(within(card()!).getByRole("button", { name: /^Cancel$/ }));
+    expect(card()).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(createPRMock).not.toHaveBeenCalled();
+
+    askFor("s1");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(createPRMock).not.toHaveBeenCalled();
+    fireEvent.click(within(card()!).getByRole("button", { name: /^Create PR$/ }));
+    await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
+    expect(createPRMock).toHaveBeenCalledWith("/repo", expect.objectContaining({ userInitiated: true }));
+  });
+
+  it("leaves a request for another session to that session's strip", async () => {
+    gitContextMock.mockResolvedValue({
+      branch: "fleet/foo-abc12345", baseBranch: null,
+      plus: 1, minus: 0, remoteHttpsUrl: "https://github.com/u/r",
+    });
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" sessionId="s1" sessionTitle="t" />);
+    await screen.findByRole("button", { name: /Create PR/i });
+
+    askFor("s2");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(card()).toBeNull();
+    expect(createPRMock).not.toHaveBeenCalled();
+  });
+
+  // The strip hides its own Create PR while there is nothing to put in a PR,
+  // but the panel's button can still ask: the card then says why.
+  it("says why when there are no changes to put in a PR", async () => {
+    gitContextMock.mockResolvedValue({
+      branch: "fleet/foo-abc12345", baseBranch: null,
+      plus: 0, minus: 0, remoteHttpsUrl: "https://github.com/u/r",
+    });
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" sessionId="s1" sessionTitle="t" />);
+    await screen.findByText("fleet/foo-abc12345");
+    await waitFor(() => expect(screen.queryByTitle("Checking PR status…")).toBeNull());
+    expect(screen.queryByRole("button", { name: /^create pr$/i })).toBeNull();
+
+    askFor("s1");
+    const shown = screen.getByRole("dialog", { name: /Create pull request/i });
+    expect(within(shown).getByText("No changes to include in a PR")).toBeInTheDocument();
+    expect(within(shown).queryByRole("button", { name: /^Create PR$/ })).toBeNull();
+    fireEvent.click(within(shown).getByRole("button", { name: /^OK$/ }));
+    expect(card()).toBeNull();
+    expect(createPRMock).not.toHaveBeenCalled();
   });
 });
 

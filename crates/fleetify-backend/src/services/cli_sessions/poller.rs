@@ -140,6 +140,21 @@ async fn ask_on_new_install(pool: &SqlitePool) -> bool {
     }
 }
 
+/// Whether a pass of the listing loop may list: once a new install is known
+/// to be marked for the question (`seeded`, [`ask_on_new_install`]). Until
+/// then the mark is tried again here, before each pass, and the pass lists
+/// nothing while it fails: with nothing stored the switch reads as on, and
+/// a pass could bring in a terminal session before the user was asked.
+async fn may_list(pool: &SqlitePool, seeded: &AtomicBool) -> bool {
+    if !seeded.load(Ordering::Relaxed) {
+        if !ask_on_new_install(pool).await {
+            return false;
+        }
+        seeded.store(true, Ordering::Relaxed);
+    }
+    true
+}
+
 /// How many sessions are open in other apps that Fleetify has no row for,
 /// for the question on the Fleet page: those of every adapter whose switch
 /// is on ([`list_enabled`]). `None` when no listing could be read. Starts a
@@ -279,9 +294,6 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
     let listing_pool = pool.clone();
     tokio::spawn(async move {
         let pool = listing_pool;
-        // Until a new install is known to be marked for the question, no
-        // pass lists anything: one could bring in a terminal session before
-        // the user was asked.
         let seeded = AtomicBool::new(ask_on_new_install(&pool).await);
         let health = ListingHealth::default();
         let failures = reconcile::Failures::default();
@@ -289,11 +301,8 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
             listing_period,
             || reconcile::backfill_adopted(&pool),
             || async {
-                if !seeded.load(Ordering::Relaxed) {
-                    if !ask_on_new_install(&pool).await {
-                        return;
-                    }
-                    seeded.store(true, Ordering::Relaxed);
+                if !may_list(&pool, &seeded).await {
+                    return;
                 }
                 listing_tick(&pool, sm, &cfg, &health, &failures, Utc::now(), || {
                     list_enabled(&pool)

@@ -2119,27 +2119,50 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
 
   // Confirm card — what Create PR is about to do, before it does it. Shown by the
   // strip's own Create PR button and by the session details panel's (fleet:create-pr).
-  const confirmCard: React.ReactNode = confirmCreate && !createDisabled ? (() => {
+  const confirmCardStyle: React.CSSProperties = {
+    position: "absolute", bottom: "calc(100% + 6px)", right: 0,
+    width: 260,
+    background: "var(--popover, #161616)",
+    border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
+    borderRadius: 8,
+    boxShadow: "0 -8px 28px rgba(0,0,0,0.42)",
+    padding: "10px 12px",
+    zIndex: 50,
+    display: "flex", flexDirection: "column", gap: 8,
+    animation: "fleet-popover-up 0.14s ease-out both",
+  };
+  const confirmCard: React.ReactNode = !confirmCreate ? null : createDisabled ? (
+    // The details panel's Create PR can ask while the strip's own is hidden
+    // (no changes, or a PR already open for the branch): the card says why
+    // instead of the click doing nothing.
+    createTooltip ? (
+      <div role="dialog" aria-label="Create pull request" style={confirmCardStyle}>
+        <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-fg, #e6e6e6)" }}>
+          Can't create a pull request
+        </div>
+        <div style={{ fontSize: 11.5, color: "var(--c-low, #9a9a9a)", lineHeight: 1.5 }}>
+          {createTooltip}
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button
+            type="button"
+            autoFocus
+            onClick={() => setConfirmCreate(false)}
+            style={{
+              padding: "4px 10px", borderRadius: 6, fontSize: 12, fontFamily: "inherit",
+              background: "transparent", color: "var(--c-low, #9a9a9a)",
+              border: "1px solid var(--c-brd, rgba(255,255,255,0.10))", cursor: "pointer",
+            }}
+          >OK</button>
+        </div>
+      </div>
+    ) : null
+  ) : (() => {
     const bootstrap = noGit || (onDefaultBranch && !!plannedBranch);
     const head = bootstrap ? plannedBranch : ctx?.branch;
     const base = ctx?.baseBranch || "main";
     return (
-      <div
-        role="dialog"
-        aria-label="Create pull request"
-        style={{
-          position: "absolute", bottom: "calc(100% + 6px)", right: 0,
-          width: 260,
-          background: "var(--popover, #161616)",
-          border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
-          borderRadius: 8,
-          boxShadow: "0 -8px 28px rgba(0,0,0,0.42)",
-          padding: "10px 12px",
-          zIndex: 50,
-          display: "flex", flexDirection: "column", gap: 8,
-          animation: "fleet-popover-up 0.14s ease-out both",
-        }}
-      >
+      <div role="dialog" aria-label="Create pull request" style={confirmCardStyle}>
         <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-fg, #e6e6e6)" }}>
           Create a pull request?
         </div>
@@ -2186,7 +2209,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
         </div>
       </div>
     );
-  })() : null;
+  })();
 
   // Auth-method picker — surfaces here (anchored above the
   // Create PR button) the instant the dispatcher needs to pick

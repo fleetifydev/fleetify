@@ -6,6 +6,7 @@ import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { groupTurns, TurnView, foldsTurns, type TurnItem } from "./message/turn-fold";
 import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError, isRendererOnlyMessage } from "@/stores/chat-store";
 import { wsManager, compactionOptimisticId, type FleetTurn, type SendOrigin } from "@/services/ws-manager";
+import { keepRendererOnly } from "@/services/ws/support";
 import { ChatInput, type Attachment } from "./chat-input";
 import { MessageContent, StreamingMessage } from "./message-content";
 import { CompactionPill } from "./compaction-pill";
@@ -956,6 +957,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
 
     const ac = new AbortController();
     let cancelled = false;
+    // What only the renderer drew (an error bubble, a sign-in card) is on no
+    // stored page, so the page alone would wipe it: the reason a failed
+    // archive put this session back, say. It stays, by its time.
+    const showHistory = (fetched: ChatMessage[]) => setMessages(
+      effectiveSessionId,
+      keepRendererOnly(useChatStore.getState().sessions[effectiveSessionId]?.messages ?? [], fetched),
+    );
     (async () => {
       try {
         // Initial load: latest 50 messages only. Older history is fetched
@@ -966,7 +974,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         const msgs = await fetchMessages(effectiveSessionId, { limit: 50 });
         if (cancelled) return;
         if (Array.isArray(msgs) && msgs.length > 0) {
-          setMessages(effectiveSessionId, msgs.map(parseContent));
+          showHistory(msgs.map(parseContent));
           // Mark that there might be more to fetch when user scrolls up.
           // The exact "older messages exist" determination happens on the
           // first scroll-up fetch — if it returns < limit, we know we hit
@@ -1006,7 +1014,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 )
               : [];
             if (safe.length > 0 || localMsgs.length === 0) {
-              setMessages(effectiveSessionId, safe);
+              showHistory(safe);
             }
           } else if (localMsgs.length === 0) {
             setMessages(effectiveSessionId, []);

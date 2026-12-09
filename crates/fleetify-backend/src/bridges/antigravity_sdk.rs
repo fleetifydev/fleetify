@@ -229,6 +229,20 @@ impl AntigravitySdkBridge {
         }
     }
 
+    /// The MCP servers this bridge hands the SDK, by name: the session's
+    /// (user registry + Fleet's built-ins), none for a side question.
+    pub(crate) fn mcp_map(&self) -> std::collections::BTreeMap<String, Value> {
+        if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        }
+    }
+
     /// Resolve the Python interpreter we'll spawn the sidecar with.
     /// Delegates to `services::python_runtime::locate_python` so the SDK
     /// spawn and the Settings/onboarding probe (`shell_check_python_runtime`)
@@ -376,15 +390,7 @@ impl AntigravitySdkBridge {
         // Merge fleet builtins + user registry for THIS session, then
         // render to the SDK's transport-tagged server list. Computed here
         // (sync registry read) and moved into the spawn task below.
-        let mcp_map = if self.no_mcp {
-            Default::default()
-        } else {
-            crate::services::mcp_dispatch::build_session_map(
-                &self.session_id,
-                self.is_staff,
-                self.agent_template.as_deref(),
-            )
-        };
+        let mcp_map = self.mcp_map();
         let mcp_servers = crate::services::mcp_dispatch::to_sdk_mcp_servers(&mcp_map);
         let system_instructions = self.system_prompt.clone();
 

@@ -204,20 +204,7 @@ pub(in crate::engine) async fn user_turn_bridge(
                     session.account_id.as_deref(),
                 );
                 if pid == "ollama" {
-                    if let Ok(home) = std::env::var("FLEETIFY_HOME") {
-                        let cfg_path = std::path::PathBuf::from(home);
-                        let cfg = std::fs::read_to_string(cfg_path.join("fleet.config.json"))
-                            .ok()
-                            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                            .unwrap_or_else(|| json!({}));
-                        if let Some(url) = cfg
-                            .get("providers")
-                            .and_then(|p| p.get("ollama_base_url"))
-                            .and_then(|u| u.as_str())
-                        {
-                            b.base_url = url.to_string();
-                        }
-                    }
+                    b.base_url = ollama_base_url();
                 }
                 if pid == "cloudflare-workers-ai" {
                     match cloudflare_base_url() {

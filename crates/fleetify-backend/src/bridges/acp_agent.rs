@@ -1016,18 +1016,13 @@ impl AcpAgentBridge {
         // Fleet's MCP servers (user registry + built-ins). In a container
         // the built-ins point at host paths that don't exist inside; a side
         // question gets none.
-        let mcp_servers = if in_container || self.no_mcp {
+        let mcp_servers = if in_container {
             json!([])
         } else {
-            let map = crate::services::mcp_dispatch::build_session_map(
-                &self.session_id,
-                self.is_staff,
-                self.agent_template.as_deref(),
-            );
             mcp_servers_for(
                 profile.mcp_servers,
                 &mcp_caps,
-                crate::services::mcp_dispatch::to_acp_servers(&map),
+                crate::services::mcp_dispatch::to_acp_servers(&self.mcp_map()),
             )
         };
         let agent_cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
@@ -1450,13 +1445,38 @@ impl AcpAgentBridge {
         }
     }
 
+    /// The MCP servers this bridge hands the agent, by name: the session's
+    /// (user registry + Fleet's built-ins), none for a side question.
+    pub(crate) fn mcp_map(&self) -> std::collections::BTreeMap<String, Value> {
+        if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+            )
+        }
+    }
+
     fn cold_start_fut(
         &self,
         account_env: Vec<(String, String)>,
         home_override: Option<std::path::PathBuf>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        let bridge = AcpAgentBridge {
+        let bridge = self.cold_start_copy();
+        Box::pin(async move {
+            bridge
+                .cold_start(account_env, home_override, mount_credentials)
+                .await
+        })
+    }
+
+    /// The bridge a cold start runs on: this one's session and settings, with
+    /// abort signals of its own.
+    pub(crate) fn cold_start_copy(&self) -> Self {
+        AcpAgentBridge {
             profile: self.profile,
             session_id: self.session_id.clone(),
             project_path: self.project_path.clone(),
@@ -1473,12 +1493,7 @@ impl AcpAgentBridge {
             abort_notify: Arc::new(tokio::sync::Notify::new()),
             refused_unasked: self.refused_unasked.clone(),
             state: self.state.clone(),
-        };
-        Box::pin(async move {
-            bridge
-                .cold_start(account_env, home_override, mount_credentials)
-                .await
-        })
+        }
     }
 }
 
