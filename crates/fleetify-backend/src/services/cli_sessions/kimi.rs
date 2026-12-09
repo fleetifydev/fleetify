@@ -238,12 +238,14 @@ fn is_other_host(named: Option<&str>, host: Option<&str>) -> bool {
     }
 }
 
-/// A moment as kimi writes it: milliseconds from the Unix epoch.
+/// A moment as kimi writes it: milliseconds from the Unix epoch. `None` for
+/// a number that is negative, not finite, or past what the system holds as
+/// a moment (`as` saturates, and the sum is checked).
 fn moment(millis: f64) -> Option<SystemTime> {
     if !millis.is_finite() || millis < 0.0 {
         return None;
     }
-    Some(SystemTime::UNIX_EPOCH + Duration::from_millis(millis as u64))
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(millis as u64))
 }
 
 /// This machine's name, as kimi writes it into a marker (`os.hostname()`).

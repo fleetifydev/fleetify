@@ -19,12 +19,14 @@ const SLACK: Duration = Duration::from_secs(2);
 /// Whether process `pid` runs and started no later than `at`, give or take
 /// [`SLACK`]: the process that wrote its pid down at `at`, not one that got
 /// the number since. False for a pid that can't be one, and wherever the
-/// start of a process can't be read.
+/// start of a process can't be read. A moment so far off that the slack
+/// can't be added to it comes after any process's start.
 pub(super) fn started_by(pid: i64, at: SystemTime) -> bool {
     let Some(pid) = u32::try_from(pid).ok().filter(|&pid| pid != 0) else {
         return false;
     };
-    start_time(pid).is_some_and(|started| started <= at + SLACK)
+    start_time(pid)
+        .is_some_and(|started| at.checked_add(SLACK).is_none_or(|latest| started <= latest))
 }
 
 /// Whether a process `pid` runs at all, whichever process it is. An entry

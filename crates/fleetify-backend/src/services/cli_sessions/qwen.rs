@@ -224,12 +224,14 @@ fn read_record(path: &Path) -> Result<Option<(Record, SystemTime)>, String> {
         .ok_or_else(|| "a Qwen Code session record isn't one this version reads".to_string())
 }
 
-/// A moment as qwen writes it: milliseconds from the Unix epoch.
+/// A moment as qwen writes it: milliseconds from the Unix epoch. `None` for
+/// a number that is negative, not finite, or past what the system holds as
+/// a moment (`as` saturates, and the sum is checked).
 fn moment(millis: f64) -> Option<SystemTime> {
     if !millis.is_finite() || millis < 0.0 {
         return None;
     }
-    Some(SystemTime::UNIX_EPOCH + Duration::from_millis(millis as u64))
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(millis as u64))
 }
 
 /// What kind of process registered a record, as qwen reads it: a kind it

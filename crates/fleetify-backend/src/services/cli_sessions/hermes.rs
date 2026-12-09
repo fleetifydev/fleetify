@@ -314,15 +314,15 @@ fn registry_pid(value: &Value) -> Option<i64> {
 }
 
 /// A moment as Hermes writes it: seconds from the Unix epoch, as a number
-/// or as text.
+/// or as text. `None` for anything else, and for a number that is negative,
+/// not finite, or past what the system holds as a moment.
 fn seconds(value: &Value) -> Option<SystemTime> {
     let seconds = match value {
         Value::Number(number) => number.as_f64()?,
         Value::String(text) => text.trim().parse().ok()?,
         _ => return None,
     };
-    (seconds.is_finite() && seconds >= 0.0)
-        .then(|| SystemTime::UNIX_EPOCH + Duration::from_secs_f64(seconds))
+    SystemTime::UNIX_EPOCH.checked_add(Duration::try_from_secs_f64(seconds).ok()?)
 }
 
 /// What a home's `state.db` says of a session.
