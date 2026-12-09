@@ -138,18 +138,20 @@ pub async fn working_diff(folder: &Path) -> Value {
     };
 
     let (rc_w, wnum, _) = diff_res;
-    let (mut plus, mut minus) = (0i64, 0i64);
+    let (mut plus, mut minus, mut files) = (0i64, 0i64, 0i64);
     if rc_w == 0 {
         for line in wnum.lines() {
             let mut it = line.split_whitespace();
             if let (Some(p), Some(m)) = (it.next(), it.next()) {
+                // A binary file reads `-  -`: no line counts, but still a change.
+                files += 1;
                 plus += p.parse::<i64>().unwrap_or(0);
                 minus += m.parse::<i64>().unwrap_or(0);
             }
         }
     }
 
-    json!({ "branch": branch_v, "plus": plus, "minus": minus })
+    json!({ "branch": branch_v, "plus": plus, "minus": minus, "files": files })
 }
 
 pub async fn has_gh_cli() -> Value {
