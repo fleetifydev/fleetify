@@ -21,7 +21,8 @@
 //!   while the gateway runs, where a session whose entry names a run and no
 //!   status has one at work (`session-restart-resume-discovery.ts`). Only
 //!   the fields named here are read from an entry, which also keeps message
-//!   text.
+//!   text. An entry that isn't a JSON object can't say whether its run
+//!   ended: what runs is unknown then.
 //! - Which of those waits on the user: an approval that is pending for it,
 //!   in the state's own database (`operator_approvals`).
 //!
@@ -346,18 +347,25 @@ struct Running {
 /// entry that names a run and no status, as the gateway's own check after a
 /// restart has it. Only the fields named are taken from an entry. Empty
 /// when there is no such file. An error when it can't be read in time, or
-/// isn't the table this version of OpenClaw writes.
+/// isn't the table this version of OpenClaw writes, or the entry of a
+/// session that isn't archived isn't a JSON object: whether that session's
+/// run ended is unknown then.
 async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
     let unreadable = |why: String| format!("could not read an OpenClaw agent's sessions: {why}");
     let Some(mut conn) = sqlite::open_read_only(db).await.map_err(unreadable)? else {
         return Ok(Vec::new());
     };
+    let object =
+        "CASE WHEN json_valid(entry_json) THEN json_type(entry_json) = 'object' ELSE 0 END";
     let field = |path: &str| {
         format!("CASE WHEN json_valid(entry_json) THEN json_extract(entry_json, '$.{path}') END")
     };
+    // The sessions at work, and any whose entry this can't read, in one
+    // statement: one snapshot.
     let sql = format!(
-        "SELECT session_key, label, created_via, {cwd}, {workspace} FROM session_nodes \
-         WHERE archived_at IS NULL AND {run} IS NOT NULL AND {status} IS NULL",
+        "SELECT session_key, label, created_via, {cwd}, {workspace}, {object} FROM session_nodes \
+         WHERE archived_at IS NULL \
+         AND (NOT ({object}) OR ({run} IS NOT NULL AND {status} IS NULL))",
         cwd = field("spawnedCwd"),
         workspace = field("spawnedWorkspaceDir"),
         run = field("lifecycleRunId"),
@@ -369,6 +377,7 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
         Option<String>,
         Option<String>,
         Option<String>,
+        i64,
     );
     let read = tokio::time::timeout(
         sqlite::READ_TIMEOUT,
@@ -379,6 +388,11 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
     let rows = read
         .map_err(|_| unreadable("it took too long".to_string()))?
         .map_err(|e| unreadable(e.to_string()))?;
+    if rows.iter().any(|(.., object)| *object == 0) {
+        return Err(unreadable(
+            "a session's entry isn't one this version reads".to_string(),
+        ));
+    }
     let text = |value: Option<String>| {
         value
             .map(|text| text.trim().to_string())
@@ -387,7 +401,7 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
     Ok(rows
         .into_iter()
         .filter(|(key, ..)| !key.is_empty())
-        .map(|(key, label, created_via, cwd, workspace)| Running {
+        .map(|(key, label, created_via, cwd, workspace, _)| Running {
             key,
             label: text(label),
             created_via: text(created_via),
