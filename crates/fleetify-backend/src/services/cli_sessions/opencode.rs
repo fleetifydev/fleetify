@@ -175,9 +175,11 @@ enum Answer {
     /// It answered with this body.
     Body(Value),
     /// What answered isn't the service this reads: no one listens, it
-    /// refuses the password, it doesn't know the route, or its body isn't
-    /// JSON.
+    /// refuses the password, or it doesn't know the route.
     NotTheService,
+    /// It answered success with a body that isn't JSON this reads (cut off,
+    /// say): what it meant to say is unknown.
+    Unreadable,
 }
 
 /// `GET {path}` on `service`, with `query`. An error when the service may
@@ -215,7 +217,7 @@ async fn get(service: &Service, path: &str, query: &[(&str, &str)]) -> Result<An
                 "OpenCode's service took longer than {REQUEST_TIMEOUT:?}"
             ))
         }
-        Err(_) => Answer::NotTheService,
+        Err(_) => Answer::Unreadable,
     })
 }
 
@@ -229,8 +231,13 @@ async fn open_sessions(registration: &Path) -> Result<Vec<LiveSession>, String> 
     let Some(service) = off_runtime(move || registered_service(&path)).await?? else {
         return Ok(Vec::new());
     };
-    let Answer::Body(active) = get(&service, "/api/session/active", &[]).await? else {
-        return Ok(Vec::new());
+    let active = match get(&service, "/api/session/active", &[]).await? {
+        Answer::Body(active) => active,
+        Answer::NotTheService => return Ok(Vec::new()),
+        // A success this can't read leaves which sessions are at work unknown.
+        Answer::Unreadable => {
+            return Err("OpenCode's active sessions aren't JSON this reads".to_string())
+        }
     };
     // The sessions at work are the keys of `data`. An answer without that
     // map leaves which they are unknown; an empty one says none is.
@@ -244,7 +251,7 @@ async fn open_sessions(registration: &Path) -> Result<Vec<LiveSession>, String> 
         // none is made of it.
         let info = match get(&service, &format!("/api/session/{id}"), &[]).await? {
             Answer::Body(info) => info,
-            Answer::NotTheService => Value::Null,
+            Answer::NotTheService | Answer::Unreadable => Value::Null,
         };
         // A session another one spawned (a subagent's) works for that one.
         if info.get("parentID").is_some_and(|parent| !parent.is_null()) {
@@ -304,7 +311,7 @@ async fn waiting_in(service: &Service, folders: &BTreeSet<String>) -> BTreeSet<S
                         .filter_map(|request| request.get("sessionID").and_then(Value::as_str))
                         .map(str::to_string),
                 ),
-                Ok(Answer::NotTheService) => {}
+                Ok(Answer::NotTheService | Answer::Unreadable) => {}
                 Err(why) => {
                     tracing::debug!(
                         "could not tell which OpenCode sessions wait on the user: {why}"
