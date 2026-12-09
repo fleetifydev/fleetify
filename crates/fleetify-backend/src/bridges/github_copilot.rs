@@ -176,6 +176,7 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    lead_a_group(&mut cmd);
 
     let mut proc =
         super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
@@ -255,6 +256,16 @@ fn copilot_models_to_json(models: &[CopilotModel]) -> Value {
             .map(|(id, name)| serde_json::json!({ "id": id, "label": name }))
             .collect(),
     )
+}
+
+/// Start `cmd`'s process in a process group of its own, for
+/// `end_process_tree` to end with what it starts: npm's `copilot` runs the
+/// program as its child. Windows keeps track of what a process started.
+fn lead_a_group(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(not(unix))]
+    let _ = cmd;
 }
 
 /// The `copilot` a turn runs on.
@@ -475,6 +486,7 @@ impl GitHubCopilotBridge {
             },
         )?;
 
+        lead_a_group(&mut cmd);
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             anyhow!(
                 "GitHub Copilot CLI (`copilot`) not found ({e}). Install with \
@@ -717,9 +729,23 @@ impl GitHubCopilotBridge {
 
     pub async fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
-        if let Some(mut running) = self.child.lock().await.take() {
-            let _ = running.proc.kill().await;
+        let running = self.child.lock().await.take();
+        let Some(mut running) = running else {
+            return;
+        };
+        if matches!(running.proc.try_wait(), Ok(Some(_))) {
+            return;
         }
+        // The program that holds the session's lock ends with the launcher,
+        // and the launcher stays registered until it has ended.
+        if super::end_process_tree(&mut running.proc).await {
+            let _ = running.proc.wait().await;
+            return;
+        }
+        // It runs on. While its launcher does too, and is registered, the
+        // sessions listing can tell that it is Fleetify's.
+        tracing::warn!("could not end a Copilot turn's processes");
+        self.child.lock().await.get_or_insert(running);
     }
 }
 

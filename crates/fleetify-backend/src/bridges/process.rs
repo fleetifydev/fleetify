@@ -120,18 +120,47 @@ pub fn apply_clean_path(cmd: &mut tokio::process::Command) {
 /// `kill_on_drop` does) leaves the rest running. Closing the agent's stdin
 /// should end it, and does from a console process, but inside the app such an
 /// agent's node lived on until the app quit. `taskkill /T` ends the whole tree while
-/// cmd still ties it together. Elsewhere the child is the agent itself.
-pub(crate) async fn end_process_tree(child: &mut tokio::process::Child) {
+/// cmd still ties it together. Elsewhere the child is the agent itself, or a
+/// launcher that was started in a process group of its own (npm's `copilot`),
+/// which the agent it runs is in too: that whole group ends, and has when
+/// this returns, unless it takes longer than a second.
+///
+/// False when `taskkill` failed, so some of it may run on. The child isn't
+/// killed by itself then: that would cut loose what it started.
+pub(crate) async fn end_process_tree(child: &mut tokio::process::Child) -> bool {
     #[cfg(windows)]
     if let Some(pid) = child.id() {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-        let _ = fleetify_core::process::tokio_command(format!(r"{root}\System32\taskkill.exe"))
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await;
+        let status =
+            fleetify_core::process::tokio_command(format!(r"{root}\System32\taskkill.exe"))
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await;
+        if !status.is_ok_and(|status| status.success()) {
+            return false;
+        }
+    }
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+        // SAFETY: plain integers, and neither call touches our memory. The
+        // child hasn't been reaped (it still has its id), so `pid` is its own.
+        if unsafe { libc::getpgid(pid) == pid && libc::killpg(pid, libc::SIGKILL) == 0 } {
+            let _ = child.wait().await;
+            // What it started isn't ours to wait for, and may end later.
+            for _ in 0..100 {
+                // SAFETY: as above. Signal 0 only asks whether the group has
+                // a process left.
+                if unsafe { libc::killpg(pid, 0) } != 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            return true;
+        }
     }
     let _ = child.start_kill();
+    true
 }
