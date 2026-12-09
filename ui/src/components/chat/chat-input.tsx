@@ -34,6 +34,7 @@ import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { isOnScreen, claimEscape, cardShortcut, cardShortcutOwnedElsewhere } from "@/hooks/use-escape-to-stop";
 import { paneOwnsInput } from "./pane-session-context";
 import { type Effort as UMEffort } from "./unified-model-picker";
+import { ConnectorLogo, connectorLook } from "@/lib/connector-logo";
 import { RunPanel, Seg } from "./run-panel";
 import { Presence, PresenceCard, followUpLine, type PresenceState } from "./presence";
 import { liveVerb } from "./message/streaming-message";
@@ -574,18 +575,29 @@ function MoreActionsMenu({
           {/* A disabled <button> takes no mouse events, so its own `title`
               tooltip never shows (as in ToolBtn): the reason a session has
               no Enhance sits on a wrapper that still hit-tests. */}
-          {mcpIssues.map((x) => (
-            <button
-              key={x.name}
-              onClick={() => { setOpen(false); window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Tools & MCPs" } })); }}
-              onMouseDown={e => e.preventDefault()}
-              className="cz-menu-issue"
-            >
-              <span className={`cz-menu-issue__dot${x.status?.status === "failed" ? " is-high" : ""}`} />
-              <span className="cz-menu-issue__text">{x.status?.status === "failed" ? `${x.name} isn't connected` : `${x.name} needs sign-in`}</span>
-              <span className="cz-menu-issue__act">{x.status?.status === "failed" ? "Fix" : "Sign in"}</span>
-            </button>
-          ))}
+          {mcpIssues.map((x) => {
+            // The server by its brand when it has one ("GitHub", not "github").
+            const look = connectorLook(x.name, x.config);
+            const known = "brand" in look ? look.brand.title : look.title !== x.name ? look.title : null;
+            const label = known ?? x.name;
+            const failed = x.status?.status === "failed";
+            return (
+              <button
+                key={x.name}
+                onClick={() => { setOpen(false); window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Tools & MCPs" } })); }}
+                onMouseDown={e => e.preventDefault()}
+                className="cz-menu-issue"
+                title={known && known.toLowerCase() !== x.name.toLowerCase() ? `${x.name} (${known})` : x.name}
+              >
+                <span className="cz-menu-issue__mark">
+                  <ConnectorLogo name={x.name} config={x.config} size={14} />
+                  <span className={`cz-menu-issue__dot${failed ? " is-high" : ""}`} />
+                </span>
+                <span className="cz-menu-issue__text">{failed ? `${label} isn't connected` : `${label} needs sign-in`}</span>
+                <span className="cz-menu-issue__act">{failed ? "Fix" : "Sign in"}</span>
+              </button>
+            );
+          })}
           {mcpIssues.length > 0 && <div className="fz-sep" style={{ height: 1, background: "var(--c-brd)", margin: "3px 8px" }} />}
           {showEnhance && (enhanceLock !== undefined ? (
             <span title={enhanceLock} style={{ display: "block", cursor: "not-allowed" }}>{enhanceRow}</span>
