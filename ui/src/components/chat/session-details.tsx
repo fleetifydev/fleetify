@@ -1003,7 +1003,11 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
 }
 
 /* ── the transcript's outline: one mark per thing the user said ── */
-export function TranscriptOutline({ scrollRef, messages }: { scrollRef: React.RefObject<HTMLDivElement | null>; messages: ChatMessage[] }) {
+export function TranscriptOutline({ scrollRef, messages, scope }: {
+  scrollRef: React.RefObject<HTMLDivElement | null>; messages: ChatMessage[];
+  /** The transcript's session, so "Session start" opens only its own list. */
+  scope?: string;
+}) {
   const asks = useMemo(() => messages.filter(m => m.role === "user").map(m => {
     const t = Array.isArray(m.content) ? m.content.find((b: unknown) => (b as { type: string }).type === "text") as { text?: string } | undefined : undefined;
     const text = (t?.text ?? "").replace(/\s+/g, " ").trim();
@@ -1062,7 +1066,7 @@ export function TranscriptOutline({ scrollRef, messages }: { scrollRef: React.Re
   };
   const goStart = () => {
     setOpen(false);
-    window.dispatchEvent(new CustomEvent("fleet:reveal-message", { detail: { all: true, of: messages[0]?.id } }));
+    window.dispatchEvent(new CustomEvent("fleet:reveal-message", { detail: { all: true, scope } }));
     glide(() => { const sc = scrollRef.current; return sc ? -sc.scrollTop : null; });
   };
   const hold = () => { window.clearTimeout(closeT.current); setOpen(true); };

@@ -89,18 +89,24 @@ export function MemoriesView() {
     return true;
   };
   const removeEntry = async (e: AgentMemoryEntry) => {
-    if (!(await apiDeletePath(e.path))) { setErr("Couldn’t delete the note"); return; }
-    // and its line in the MEMORY.md index
-    // read whole from disk: the pane holds MEMORY.md cut when it is long
+    // The MEMORY.md index is read whole from disk first (the pane holds it cut
+    // when it is long): if it can't be read, nothing is deleted.
     const index = agent?.index;
+    let indexText: string | null = null;
     if (index) {
       const raw = await apiFile(index.path);
-      if (raw.content != null) {
-        const kept = raw.content.split("\n").filter(l => !l.includes(`(${e.file})`)).join("\n");
-        if (kept !== raw.content) await apiSave(index.path, kept);
+      if (raw.content == null) { setErr(raw.error || "Couldn’t read MEMORY.md, so nothing was deleted"); return; }
+      indexText = raw.content;
+    }
+    if (!(await apiDeletePath(e.path))) { setErr("Couldn’t delete the note"); return; }
+    setAgent(a => a && { ...a, entries: a.entries.filter(x => x.path !== e.path) });
+    // and its line in the index
+    if (index && indexText != null) {
+      const kept = indexText.split("\n").filter(l => !l.includes(`(${e.file})`)).join("\n");
+      if (kept !== indexText && !(await apiSave(index.path, kept))) {
+        setErr("The note was deleted, but its line in MEMORY.md couldn’t be removed");
       }
     }
-    setAgent(a => a && { ...a, entries: a.entries.filter(x => x.path !== e.path) });
   };
   const saveInstruction = async (f: AgentInstructionFile, content: string) => {
     if (f.truncated) { setErr("Too long to edit here"); return false; }

@@ -73,7 +73,13 @@ function onWheel(e: WheelEvent) {
   if (!el) return;
   e.preventDefault();
   const max = el.scrollHeight - el.clientHeight;
-  const g = gliding.get(el);
+  let g = gliding.get(el);
+  // something else moved the area since the glide's last frame: start over from where it is
+  if (g && Math.abs(el.scrollTop - g.last) > 1) {
+    cancelAnimationFrame(g.raf);
+    gliding.delete(el);
+    g = undefined;
+  }
   if (g) {
     g.target = Math.max(0, Math.min(max, g.target + dy));
   } else {

@@ -135,9 +135,12 @@ export function resolveChipModel(
 const MessageList = memo(function MessageList({
   messages,
   latestUserMsgRef,
+  scope,
 }: {
   messages: ChatMessage[];
   latestUserMsgRef: React.RefObject<HTMLDivElement | null>;
+  /** Which transcript this is (its session), for the outline's reveal. */
+  scope?: string;
 }) {
   const [windowCount, setWindowCount] = useState(MESSAGE_WINDOW);
 
@@ -162,11 +165,11 @@ const MessageList = memo(function MessageList({
   // it. `all` opens everything (the outline's "Session start").
   useEffect(() => {
     const onReveal = (e: Event) => {
-      const d = (e as CustomEvent<{ id?: string; all?: boolean; of?: string }>).detail ?? {};
-      // `all` names a message of the transcript it is for (`of`), so a
-      // second open pane keeps its own window.
+      const d = (e as CustomEvent<{ id?: string; all?: boolean; scope?: string }>).detail ?? {};
+      // `all` names the transcript it is for (`scope`), so a second open
+      // pane keeps its own window.
       if (d.all) {
-        if (d.of && visible.some((m) => m.id === d.of)) setWindowCount((c) => Math.max(c, visible.length));
+        if (d.scope && d.scope === scope) setWindowCount((c) => Math.max(c, visible.length));
         return;
       }
       const idx = d.id ? visible.findIndex((m) => m.id === d.id) : -1;
@@ -176,7 +179,7 @@ const MessageList = memo(function MessageList({
     };
     window.addEventListener("fleet:reveal-message", onReveal);
     return () => window.removeEventListener("fleet:reveal-message", onReveal);
-  }, [visible]);
+  }, [visible, scope]);
   // The agent histories Fleet read and the reports its agents handed back are
   // user rows too, each shown as a one-line note (`AgentHistoryNote`,
   // `AgentResultsNote`): the scroll anchor stays on what the user said.
@@ -2675,7 +2678,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
           ? <div className="sd-float"><SessionDetailsPanel session={detailsSession} /></div>
           // docked: the column's title stays put in the header's row, and only what is under it scrolls
           : <div className="sd-dock"><div className="sd-dock__head">Environment</div><SessionDetailsPanel session={detailsSession} /></div>)}
-        {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} />}
+        {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} scope={effectiveSessionId ?? "fleet"} />}
         {(bare || orbit || emptyMap) && <div aria-hidden data-chat-fade="" style={{
           position: "absolute", left: 0, right: 0, top: bare ? 0 : 44,
           height: 16, zIndex: 1, pointerEvents: "none",
@@ -2770,7 +2773,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                     composer — hand it nothing. (Compose mode gets here with
                     the welcome line already in `messages`; it re-appears above
                     the transcript the moment the surface docks.) */}
-                <MessageList key={effectiveSessionId ?? "fleet"} messages={landing ? NO_MESSAGES : messages} latestUserMsgRef={latestUserMsgRef} />
+                <MessageList key={effectiveSessionId ?? "fleet"} scope={effectiveSessionId ?? "fleet"} messages={landing ? NO_MESSAGES : messages} latestUserMsgRef={latestUserMsgRef} />
                 {/* Suppress StreamingMessage while a compaction pill is
                     active — /compact runs entirely server-side (no agent
                     turn, no thinking, no tools), so the idle "Thinking…"
@@ -3772,7 +3775,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
           style={{ flex: 1, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
         >
           <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "24px 32px 8px" }}>
-            <MessageList key={sessionId} messages={messages} latestUserMsgRef={latestUserMsgRef} />
+            <MessageList key={sessionId} scope={sessionId} messages={messages} latestUserMsgRef={latestUserMsgRef} />
             {isStreaming && (
               <StreamingMessage text={streamingText} thinking={streamingThinking} sessionId={sessionId} />
             )}

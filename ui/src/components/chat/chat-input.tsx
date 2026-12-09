@@ -1215,6 +1215,8 @@ export function ChatInput({
   // so its closure would otherwise go stale).
   const valueRef = useRef("");
   useEffect(() => { valueRef.current = value; }, [value]);
+  const attachmentsRef = useRef<Attachment[]>([]);
+  useEffect(() => { attachmentsRef.current = attachments; }, [attachments]);
   // A send the backend refused comes back here (`external_open` in
   // ws-manager): its text returns to the input, above whatever was typed
   // since, and its files to the attachment row. Taking the draft empties its
@@ -2129,7 +2131,10 @@ export function ChatInput({
     if (streaming) {
       // Text while the agent works queues it; an empty box stops the turn.
       if (!askActive && !disabled && (value.trim() || attachments.length > 0)) {
-        setQueued({ text: value, attachments });
+        // A second message while one waits joins it, rather than replacing it.
+        setQueued((q) => (q
+          ? { text: [q.text.trim(), value.trim()].filter(Boolean).join("\n\n"), attachments: [...q.attachments, ...attachments] }
+          : { text: value, attachments }));
         setValue("");
         setAttachments([]);
         return;
@@ -2416,15 +2421,27 @@ export function ChatInput({
     if (e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files);
   }, [addFiles]);
 
-  // The turn ended with a message queued: put it back in the box, then send
-  // it on the next render (when `submit` sees the restored text).
+  // The turn ended with a message queued. With the box empty, put it back in
+  // the box and send it on the next render (when `submit` sees the restored
+  // text), through the usual path. With something new in the box, send the
+  // queued message as it is and leave that draft where it is.
   useEffect(() => {
     if (streaming || !queued) return;
+    setQueued(null);
+    const draft = valueRef.current;
+    const draftAtts = attachmentsRef.current;
+    const draftRefs = elementRefsRef.current;
+    if (draft.trim() || draftAtts.length > 0 || draftRefs.length > 0) {
+      elementRefsRef.current = [];
+      dispatchSend(queued.text, queued.attachments);
+      elementRefsRef.current = draftRefs;
+      setValue(draft); setAttachments(draftAtts); setElementRefs(draftRefs);
+      return;
+    }
     setValue(queued.text);
     setAttachments(queued.attachments);
-    setQueued(null);
     sendQueuedRef.current = { armed: false };
-  }, [streaming, queued]);
+  }, [streaming, queued, dispatchSend]);
   useEffect(() => {
     const pending = sendQueuedRef.current;
     if (!pending || streaming) return;
@@ -2596,8 +2613,12 @@ export function ChatInput({
   const compactNow = () => {
     const draft = value;
     const atts = attachments;
+    const refs = elementRefsRef.current;
+    // the element chips stay with the draft, not with the command
+    elementRefsRef.current = [];
     dispatchSend("/compact", []);
-    if (draft.trim() || atts.length > 0) { setValue(draft); setAttachments(atts); }
+    elementRefsRef.current = refs;
+    setValue(draft); setAttachments(atts); setElementRefs(refs);
   };
   const baseModelLabel = model && chipLabel === model ? fmtModel(model, tool) : chipLabel;
   // Auto: show what the last turn was routed to and the effort it really ran

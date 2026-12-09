@@ -551,6 +551,8 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       || edits(ses.contentSoFar as Block[] | undefined);
   });
   const [ctx, setCtx]       = useState<GitContext | null>(null);
+  /** The folder has uncommitted changes (`git_working_diff`). */
+  const [workDirty, setWorkDirty] = useState(false);
   const [pr, setPr]         = useState<PRStatus | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [showDialog, setShowDialog] = useState(false);
@@ -826,10 +828,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   //      uncommitted diff stats from file edits, the user staging
   //      from another tool, etc.
   useEffect(() => {
-    if (!folder) { setCtx(null); return; }
+    if (!folder) { setCtx(null); setWorkDirty(false); return; }
     let cancelled = false;
     const w = window as unknown as { electronAPI?: {
       getGitContext?: (folder: string) => Promise<GitContext>;
+      getWorkingDiff?: (folder: string) => Promise<{ plus?: number; minus?: number } | null>;
       watchHead?: (folder: string, key: string) => Promise<{ ok: boolean; error?: string }>;
       unwatchHead?: (key: string) => Promise<{ ok: boolean }>;
       onHeadChanged?: (cb: (p: { folder: string; key: string }) => void) => () => void;
@@ -840,6 +843,13 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       api.getGitContext!(folder).then(c => {
         if (!cancelled) setCtx(c ?? null);
       }).catch(() => {});
+      // Uncommitted changes, however they were made (an edit tool, a shell
+      // command, another app): the branch diff above counts commits only.
+      if (api.getWorkingDiff && !document.hidden) {
+        api.getWorkingDiff(folder).then(d => {
+          if (!cancelled) setWorkDirty(((d?.plus ?? 0) + (d?.minus ?? 0)) > 0);
+        }).catch(() => {});
+      }
     };
     load();
     const iv = setInterval(load, 5000);
@@ -2520,7 +2530,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
         // Nothing to review or ship yet: a worktree whose branch has no diff
         // and no edit from this session, and no open PR. The composer's tray
         // keeps Review / Create PR out until work shows up (globals.css).
-        data-idle={isWorktree && !isBootstrapShape && (ctx?.plus ?? 0) + (ctx?.minus ?? 0) === 0 && !sessionEdited && !branchOpenPr ? "" : undefined}
+        data-idle={isWorktree && !isBootstrapShape && (ctx?.plus ?? 0) + (ctx?.minus ?? 0) === 0 && !workDirty && !sessionEdited && !branchOpenPr ? "" : undefined}
         style={{
         // Flat single-line breadcrumb — no pill, no border, no fill. Just a
         // soft context row above the input that reads as the project's git

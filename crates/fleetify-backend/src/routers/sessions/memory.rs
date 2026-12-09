@@ -241,10 +241,17 @@ pub(super) async fn get_agent_memory(
     // Claude Code keeps its memory and the user's CLAUDE.md in the config
     // dir of the account the session runs on: that account's
     // CLAUDE_CONFIG_DIR, else the System account's dir.
+    // Only a Claude session's own account is a Claude account; for any
+    // other agent, Claude's main account (`None`) says where its files are.
+    let claude_session = matches!(s.tool.as_str(), "claude-code" | "claude");
     let account_env = crate::services::accounts::resolve_env(
         &st.auth.pool,
         "claude-code",
-        s.account_id.as_deref(),
+        if claude_session {
+            s.account_id.as_deref()
+        } else {
+            None
+        },
         s.user_id.as_deref().unwrap_or(""),
     )
     .await;
