@@ -14,6 +14,7 @@ pub mod guard;
 pub mod hermes;
 pub mod importer;
 pub mod kimi;
+pub mod openclaw;
 pub mod opencode;
 mod own;
 pub mod poller;
@@ -674,6 +675,11 @@ pub const ADAPTERS: &[Adapter] = &[
         label: hermes::LABEL,
         list: list_hermes,
     },
+    Adapter {
+        tool: openclaw::TOOL,
+        label: openclaw::LABEL,
+        list: list_openclaw,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -715,6 +721,10 @@ fn list_cline(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_hermes(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(hermes::list_live(pool))
+}
+
+fn list_openclaw(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(openclaw::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
