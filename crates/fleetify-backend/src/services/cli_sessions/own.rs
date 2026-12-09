@@ -4,7 +4,7 @@
 //!
 //! Fleetify runs the providers' CLIs itself, over their agent protocols.
 //! Read as a session someone has open, such a run would get a row of its
-//! own beside the row it runs for, or mark that row as open elsewhere. Two
+//! own beside the row it runs for, or mark that row as open elsewhere. Three
 //! things tell a run of Fleetify's:
 //!
 //! - Its process, where the listing names one: a pid Fleetify registered
@@ -14,7 +14,11 @@
 //!   generations up ([`leave_out_lineage`]).
 //! - Its conversation: an id that a row of Fleetify's own keeps, in
 //!   `claude_session_id`, which holds every provider's id. A turn stores it
-//!   when it ends, so a first turn's run is told by its process alone.
+//!   when it ends, so a first turn's run is told by the other two alone.
+//! - The session an agent started for it over ACP, which Fleetify registers
+//!   while the agent has it open ([`spawned::SpawnedSession`]). That tells a
+//!   first turn's run where the listing names no process, and a run no row
+//!   is kept for.
 //!
 //! So a conversation of Fleetify's own is left out even while a terminal
 //! has it open: by its id alone, a terminal that holds it can't be told
@@ -26,12 +30,17 @@ use std::collections::HashSet;
 
 use sqlx::SqlitePool;
 
-use super::{off_runtime, process, spawned, LiveSession, NOT_TERMINAL_LINKED_SQL};
+use super::spawned::{self, Opened};
+use super::{off_runtime, process, LiveSession, NOT_TERMINAL_LINKED_SQL};
 
 /// `sessions` without the runs of Fleetify's own: an entry whose process
 /// Fleetify registered at any moment since `since`, taken before the
-/// listing was read, and one whose conversation a row of Fleetify's own
-/// keeps ([`kept_by_fleetify`]).
+/// listing was read, one whose conversation an agent of Fleetify's started
+/// and had open since then, and one whose conversation a row of Fleetify's
+/// own keeps ([`kept_by_fleetify`]).
+///
+/// A conversation an agent of Fleetify's only resumed isn't left out by
+/// that: a terminal may have it open beside the agent.
 ///
 /// An error when the rows can't be read: which of the sessions are
 /// Fleetify's is unknown then, and so is the listing.
@@ -67,7 +76,10 @@ pub(super) async fn leave_out_lineage(
         .map_err(|e| format!("could not read which conversations are Fleetify's own: {e}"))?;
     let sessions: Vec<LiveSession> = sessions
         .into_iter()
-        .filter(|session| !kept.contains(&session.upstream_id))
+        .filter(|session| {
+            !kept.contains(&session.upstream_id)
+                && !spawned::was_session_spawned_since(&session.upstream_id, Opened::Started, since)
+        })
         .collect();
     if generations == 0 {
         return Ok(sessions

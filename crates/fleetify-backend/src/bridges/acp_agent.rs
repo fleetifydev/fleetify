@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, Mutex};
 
 use super::acp::AcpClient;
 use super::{BridgeContext, BridgeEvent};
-use crate::services::cli_sessions::spawned::SpawnedPid;
+use crate::services::cli_sessions::spawned::{Opened, SpawnedPid, SpawnedSession};
 
 /// Seconds to wait for `initialize` before calling the agent hung.
 const INIT_TIMEOUT_SECS: u64 = 45;
@@ -762,6 +762,10 @@ struct State {
     /// left out of the sessions listing by this process, or by the copy of
     /// itself it relaunches as (`cli_sessions`).
     _own_process: SpawnedPid,
+    /// `acp_session_id` registered as Fleetify's own while the state lives:
+    /// an agent whose sessions the listing names no process for (oh-my-pi)
+    /// is told by it, from the first turn on.
+    _own_session: SpawnedSession,
     acp_session_id: String,
     /// The setup result (`session/new` / `session/load`), kept for the
     /// agent's mode and model options when switching later.
@@ -1057,9 +1061,13 @@ impl AcpAgentBridge {
                 new_session(&client, &agent_cwd, mcp_servers.clone()),
             )
         };
+        let mut opened = Opened::Started;
         let (acp_session_id, setup) = match resume {
             Some(rid) => match load(rid.clone()).await {
-                Ok(Ok(resp)) => (rid, resp),
+                Ok(Ok(resp)) => {
+                    opened = Opened::Resumed;
+                    (rid, resp)
+                }
                 Ok(Err(e)) => {
                     tracing::warn!(target: "acp_agent", agent = profile.id, "session/load failed ({e}); starting fresh");
                     match start_new().await {
@@ -1079,6 +1087,7 @@ impl AcpAgentBridge {
                 Err(e) => return Err(stderr_tail.explain(e, STREAM_CLOSED).await),
             },
         };
+        let own_session = SpawnedSession::register(&acp_session_id, opened);
         let (mut current_model_id, mut available_models) = parse_session_models(&setup);
 
         // Make the agent ask before acting, or put it in its planning mode.
@@ -1148,6 +1157,7 @@ impl AcpAgentBridge {
             client,
             _proc: proc,
             _own_process: own_process,
+            _own_session: own_session,
             acp_session_id,
             setup,
             current_model_id,

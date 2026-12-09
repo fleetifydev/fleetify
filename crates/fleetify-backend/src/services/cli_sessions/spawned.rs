@@ -16,6 +16,10 @@
 //! session or a model probe. Its adapter leaves such an entry out too
 //! (`own::leave_out`).
 //!
+//! A conversation is registered here too, for as long as an agent Fleetify
+//! runs over ACP has it open ([`SpawnedSession`]): some listings name no
+//! process, and a first turn's conversation is on no row yet.
+//!
 //! A `claude` the user starts in a terminal is never registered, one in
 //! Fleetify's built-in terminal included: that is a terminal session.
 //!
@@ -41,29 +45,37 @@ use std::time::{Duration, Instant};
 /// together, and a pid takes a few bytes.
 pub const REMEMBERED_FOR: Duration = Duration::from_secs(60);
 
-/// The moment a listing started, to ask afterwards which pids were
-/// registered at any moment since ([`was_spawned_since`]).
+/// The moment a listing started, to ask afterwards which pids and sessions
+/// were registered at any moment since ([`was_spawned_since`],
+/// [`was_session_spawned_since`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Since {
+    pids: Moment,
+    sessions: Moment,
+}
+
+/// A moment in the life of one registry ([`Registered`]).
 ///
 /// It is the number of releases that came before it. Registering, letting
 /// go and taking this all happen under one lock, so a release comes either
 /// before this moment or after it, however close the two are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Since {
+struct Moment {
     releases: u64,
 }
 
-/// What [`SpawnedPids`] holds.
-struct Registry {
-    /// The pids registered now, each with how many registrations hold it.
-    held: BTreeMap<u32, usize>,
-    /// The pids whose last registration was dropped no longer than
+/// What [`Registered`] holds.
+struct Registry<K> {
+    /// The keys registered now, each with how many registrations hold it.
+    held: BTreeMap<K, usize>,
+    /// The keys whose last registration was dropped no longer than
     /// [`REMEMBERED_FOR`] ago, each with the latest such release.
-    released: BTreeMap<u32, Release>,
+    released: BTreeMap<K, Release>,
     /// How many releases there have been.
     releases: u64,
 }
 
-/// A drop of the last registration of a pid.
+/// A drop of the last registration of a key.
 struct Release {
     /// Which release it was, counting from 1.
     nth: u64,
@@ -77,8 +89,13 @@ fn remembered(release: &Release, now: Instant) -> bool {
     now.saturating_duration_since(release.at) < REMEMBERED_FOR
 }
 
-/// The registry: the process ids registered now, each with how many
-/// registrations hold it, and the ones let go lately.
+/// A registry: the keys registered now, each with how many registrations
+/// hold it, and the ones let go lately.
+struct Registered<K> {
+    registry: Mutex<Registry<K>>,
+}
+
+/// The registry of process ids.
 ///
 /// A count, not a set: a pid is free again the moment its process is reaped,
 /// and the next child may get it before the registration of the last one is
@@ -89,11 +106,14 @@ fn remembered(release: &Release, now: Instant) -> bool {
 /// and once the OS gives that pid to a `claude` in one of the user's
 /// terminals, that session would drop out of the listing. Outside this
 /// module a registration is a [`SpawnedPid`], which takes itself back.
-struct SpawnedPids {
-    registry: Mutex<Registry>,
-}
+type SpawnedPids = Registered<u32>;
 
-impl SpawnedPids {
+/// The registry of the ACP agents' sessions: the id the agent gave each, and
+/// how it came to have it open. Outside this module a registration is a
+/// [`SpawnedSession`], which takes itself back.
+type SpawnedSessions = Registered<(String, Opened)>;
+
+impl<K: Ord> Registered<K> {
     const fn new() -> Self {
         Self {
             registry: Mutex::new(Registry {
@@ -106,31 +126,31 @@ impl SpawnedPids {
 
     /// The registry. A panic while it was held leaves it as usable as
     /// before: nothing that changes it can panic halfway.
-    fn lock(&self) -> MutexGuard<'_, Registry> {
+    fn lock(&self) -> MutexGuard<'_, Registry<K>> {
         self.registry.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn register(&self, pid: u32) {
-        *self.lock().held.entry(pid).or_insert(0) += 1;
+    fn register(&self, key: K) {
+        *self.lock().held.entry(key).or_insert(0) += 1;
     }
 
-    /// Take back one registration of `pid`. Nothing happens when it has
-    /// none. When it was the last one, the pid is remembered as let go now.
-    fn unregister(&self, pid: u32) {
-        self.unregister_at(pid, Instant::now());
+    /// Take back one registration of `key`. Nothing happens when it has
+    /// none. When it was the last one, the key is remembered as let go now.
+    fn unregister(&self, key: K) {
+        self.unregister_at(key, Instant::now());
     }
 
     /// [`Self::unregister`], at `now`.
-    fn unregister_at(&self, pid: u32, now: Instant) {
+    fn unregister_at(&self, key: K, now: Instant) {
         let mut registry = self.lock();
-        let Some(held) = registry.held.get_mut(&pid) else {
+        let Some(held) = registry.held.get_mut(&key) else {
             return;
         };
         *held -= 1;
         if *held > 0 {
             return;
         }
-        registry.held.remove(&pid);
+        registry.held.remove(&key);
         registry.releases += 1;
         let nth = registry.releases;
         // What is older than the window goes first, so the map never holds
@@ -138,35 +158,35 @@ impl SpawnedPids {
         registry
             .released
             .retain(|_, release| remembered(release, now));
-        registry.released.insert(pid, Release { nth, at: now });
+        registry.released.insert(key, Release { nth, at: now });
     }
 
-    /// Whether `pid` is registered now.
-    fn contains(&self, pid: u32) -> bool {
-        self.lock().held.contains_key(&pid)
+    /// Whether `key` is registered now.
+    fn contains(&self, key: K) -> bool {
+        self.lock().held.contains_key(&key)
     }
 
     /// This moment, for [`Self::held_since`].
-    fn since_now(&self) -> Since {
-        Since {
+    fn since_now(&self) -> Moment {
+        Moment {
             releases: self.lock().releases,
         }
     }
 
-    /// Whether `pid` was registered at any moment since `since`: it is now,
+    /// Whether `key` was registered at any moment since `since`: it is now,
     /// or its last registration was dropped after `since`, and no longer
     /// than [`REMEMBERED_FOR`] ago.
-    fn held_since(&self, pid: u32, since: Since) -> bool {
-        self.held_since_at(pid, since, Instant::now())
+    fn held_since(&self, key: K, since: Moment) -> bool {
+        self.held_since_at(key, since, Instant::now())
     }
 
     /// [`Self::held_since`], at `now`.
-    fn held_since_at(&self, pid: u32, since: Since, now: Instant) -> bool {
+    fn held_since_at(&self, key: K, since: Moment, now: Instant) -> bool {
         let registry = self.lock();
-        registry.held.contains_key(&pid)
+        registry.held.contains_key(&key)
             || registry
                 .released
-                .get(&pid)
+                .get(&key)
                 .is_some_and(|release| release.nth > since.releases && remembered(release, now))
     }
 }
@@ -174,6 +194,10 @@ impl SpawnedPids {
 /// Every `claude` process this process has started and not yet seen exit,
 /// and the ones it saw exit lately.
 static SPAWNED: SpawnedPids = SpawnedPids::new();
+
+/// Every session an ACP agent this process started has open, and the ones
+/// it had open lately.
+static SESSIONS: SpawnedSessions = SpawnedSessions::new();
 
 /// Record that Fleetify started the `claude` process `pid`, until
 /// [`unregister_spawned_pid`] takes it back. Only [`SpawnedPid`] calls the
@@ -196,14 +220,24 @@ pub fn is_spawned_pid(pid: u32) -> bool {
 /// This moment, as the start of a listing: take it before `claude agents`
 /// is started, and ask [`was_spawned_since`] about the pids it lists.
 pub fn since_now() -> Since {
-    SPAWNED.since_now()
+    Since {
+        pids: SPAWNED.since_now(),
+        sessions: SESSIONS.since_now(),
+    }
 }
 
 /// Whether `pid` is a `claude` process Fleetify started that was registered
 /// at any moment since `since`: one that runs, or one that has exited since
 /// and was let go no longer than [`REMEMBERED_FOR`] ago.
 pub fn was_spawned_since(pid: u32, since: Since) -> bool {
-    SPAWNED.held_since(pid, since)
+    SPAWNED.held_since(pid, since.pids)
+}
+
+/// Whether an ACP agent Fleetify started had session `id` open, come by as
+/// `opened` says, at any moment since `since`: it has it now, or let it go
+/// since and no longer than [`REMEMBERED_FOR`] ago.
+pub fn was_session_spawned_since(id: &str, opened: Opened, since: Since) -> bool {
+    SESSIONS.held_since((id.to_string(), opened), since.sessions)
 }
 
 /// A `claude` process Fleetify started, registered for as long as this value
@@ -231,6 +265,40 @@ impl Drop for SpawnedPid {
         if let Some(pid) = self.pid {
             unregister_spawned_pid(pid);
         }
+    }
+}
+
+/// How an ACP agent Fleetify runs came to have a session open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Opened {
+    /// It started the session (`session/new`): a conversation of Fleetify's
+    /// own, which no terminal had before.
+    Started,
+    /// It resumed the session (`session/load`): one a terminal may have
+    /// started, and may open again beside the agent.
+    Resumed,
+}
+
+/// A session an ACP agent Fleetify started has open, registered for as long
+/// as this value lives. Hold it until the agent's process is let go, on
+/// every path: it unregisters when dropped.
+#[must_use = "the session is unregistered as soon as this is dropped"]
+pub struct SpawnedSession {
+    key: (String, Opened),
+}
+
+impl SpawnedSession {
+    /// Register the session the agent calls `id`.
+    pub fn register(id: &str, opened: Opened) -> Self {
+        let key = (id.to_string(), opened);
+        SESSIONS.register(key.clone());
+        Self { key }
+    }
+}
+
+impl Drop for SpawnedSession {
+    fn drop(&mut self) {
+        SESSIONS.unregister(self.key.clone());
     }
 }
 
