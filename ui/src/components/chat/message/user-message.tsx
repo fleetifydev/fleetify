@@ -96,19 +96,19 @@ export function UserMessage({ content, msgRef }: { content: ContentBlock[]; msgR
       ref={msgRef}
       className="msg-in"
       style={{
-        marginBottom: 20,
+        marginBottom: "var(--um-gap, 20px)",
         display: "flex",
         justifyContent: "flex-end",
       }}
     >
       <div style={{
         // Bubble itself
-        maxWidth: "75%",
-        padding: "9px 13px",
-        borderRadius: 14,
+        maxWidth: "var(--um-max, 75%)",
+        padding: "var(--um-pad, 9px 13px)",
+        borderRadius: "var(--um-radius, 14px)",
         // Smaller corner on the bottom-right so the bubble visually
         // "points" back to the input below — tiny detail, big polish.
-        borderBottomRightRadius: 6,
+        borderBottomRightRadius: "var(--um-tail, 6px)",
         // The bubble keeps the normal neutral surface for every message —
         // the blue, mono command text below is what marks a slash command
         // as a "directive to the system", so the container itself shouldn't
@@ -134,9 +134,9 @@ export function UserMessage({ content, msgRef }: { content: ContentBlock[]; msgR
         )}
         {text && (
           <p style={{
-            fontSize: 13,
+            fontSize: "var(--um-size, 13px)",
             color: isSlashCommand ? "#60a5fa" : "var(--c-high)",
-            lineHeight: 1.55, whiteSpace: "pre-wrap", margin: 0,
+            lineHeight: "var(--um-lh, 1.55)", whiteSpace: "pre-wrap", margin: 0,
             letterSpacing: "-0.004em",
             overflowWrap: "break-word", wordBreak: "break-word",
             fontFamily: isSlashCommand

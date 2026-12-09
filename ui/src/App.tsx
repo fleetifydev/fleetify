@@ -20,6 +20,7 @@ import { showsLogoGallery } from "@/lib/dev-gallery";
 import { loadServerFeatures } from "@/lib/features/server-features";
 import { loadPersonas } from "@/lib/features/personas";
 import { preloadModelLists } from "@/lib/startup-models";
+import { installSmoothWheel } from "@/lib/smooth-wheel";
 
 // Heavy routes that are rarely the first surface a user sees — pulled
 // out of the initial bundle so cold-start ships fewer KB of JS and the
@@ -145,6 +146,8 @@ export function App() {
   // prop alone drives visibility so toggling stays instant.
   const [cmdPaletteEverOpened, setCmdPaletteEverOpened] = useState(false);
   useEffect(() => { if (cmdPalette) setCmdPaletteEverOpened(true); }, [cmdPalette]);
+  // Every scrollable area glides on the wheel like the chat does (lib/smooth-wheel.ts).
+  useEffect(() => installSmoothWheel(), []);
 
   // Track screen transitions as $pageview. Fleetify is a state-machine
   // app with no router, so autocapture can't synthesise these on its

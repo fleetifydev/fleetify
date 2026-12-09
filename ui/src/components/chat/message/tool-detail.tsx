@@ -36,6 +36,7 @@ export function renderToolDetail(
       <BashView
         command={shortenFleetPath(stripShellWrapper(String(input.command)))}
         output={shortenFleetPath(liveOut)}
+        isError={isError}
       />
     );
   }

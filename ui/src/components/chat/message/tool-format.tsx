@@ -41,78 +41,95 @@ export function stripShellWrapper(cmd: string): string {
   return cmd;
 }
 
+/** One step's line, in parts: the verb ("Searched for"), what it acted on
+ *  ("AI_PROVIDER | openai"), whether that reads as code (mono), and an
+ *  edit's line counts. */
+export type RowParts = { verb: string; target?: string; mono?: boolean; add?: number; del?: number };
+
+/** A grep / rg pattern as a reader sees it: basic-regex alternation
+ *  (`a\|b`) spelled `a | b`. */
+export function prettyPattern(p: string): string {
+  return p.replace(/\\\|/g, " | ").replace(/\s{2,}/g, " ").trim();
+}
+
 /* Heuristic-based natural-language summary for shell commands. Maps
-   common invocations to a short verb-phrase so the tool card header
-   reads like a log entry ("Installed Python packages") instead of a
-   raw command fragment ("pip install -U fastapi uvicorn …"). Returns
-   null when no pattern matches — caller falls back to the literal
-   command. The patterns are ordered by specificity. */
-function describeShellCommand(cmd: string): string | null {
+   common invocations to a short verb + target so the step reads like a
+   log entry ("Installed fastapi") instead of a raw command fragment
+   ("pip install -U fastapi uvicorn …"). Returns null when no pattern
+   matches — caller falls back to the literal command. The patterns are
+   ordered by specificity. */
+function describeShellCommand(cmd: string): RowParts | null {
   const c = cmd.trim().replace(/\s+/g, " ");
 
   // Package managers
   const pip = c.match(/(?:^|&&\s*|;\s*)(?:python\s+-m\s+)?pip\s+install\s+(-U\s+|--upgrade\s+|-e\s+)?([^\s|;]+)/);
   if (pip) {
     const pkg = pip[2];
-    if (pkg === ".") return "Installed package (editable)";
-    return `Installed ${pkg}`;
+    if (pkg === ".") return { verb: "Installed", target: "the package (editable)" };
+    return { verb: "Installed", target: pkg, mono: true };
   }
-  if (/(?:^|&&\s*|;\s*)(?:npm|pnpm|bun|yarn)\s+install\b/.test(c)) return "Installed dependencies";
-  if (/(?:^|&&\s*|;\s*)cargo\s+(?:build|install)\b/.test(c)) return "Built Rust project";
-  if (/(?:^|&&\s*|;\s*)go\s+(?:build|install|mod\s+tidy)\b/.test(c)) return "Built Go project";
+  if (/(?:^|&&\s*|;\s*)(?:npm|pnpm|bun|yarn)\s+install\b/.test(c)) return { verb: "Installed", target: "dependencies" };
+  if (/(?:^|&&\s*|;\s*)cargo\s+(?:build|install)\b/.test(c)) return { verb: "Built", target: "the Rust project" };
+  if (/(?:^|&&\s*|;\s*)go\s+(?:build|install|mod\s+tidy)\b/.test(c)) return { verb: "Built", target: "the Go project" };
 
   // Network / ports
   const lsof = c.match(/lsof\s+-iTCP:(\d+)/);
-  if (lsof) return `Checked port ${lsof[1]}`;
+  if (lsof) return { verb: "Checked port", target: lsof[1], mono: true };
   const curl = c.match(/curl\s+[^|]*?https?:\/\/([^\s/'"]+)(\/[^\s|'"]*)?/);
-  if (curl) {
-    const host = curl[1];
-    const path = curl[2] || "";
-    return `Probed ${host}${path}`.slice(0, 80);
-  }
+  if (curl) return { verb: "Requested", target: `${curl[1]}${curl[2] || ""}`.slice(0, 80), mono: true };
 
   // Git
-  if (/git\s+diff\b.*\|\s*wc\s+-l/.test(c)) return "Counted diff lines";
+  if (/git\s+diff\b.*\|\s*wc\s+-l/.test(c)) return { verb: "Counted", target: "diff lines" };
   const gitDiff = c.match(/git\s+diff\s+([^\s|;]+)/);
-  if (gitDiff) return `Diffed ${gitDiff[1]}`;
-  if (/^git\s+status\b/.test(c)) return "Checked git status";
-  if (/^git\s+log\b/.test(c)) return "Read git log";
-  if (/^git\s+commit\b/.test(c)) return "Committed changes";
-  if (/^git\s+push\b/.test(c)) return "Pushed to remote";
+  if (gitDiff) return { verb: "Diffed", target: gitDiff[1], mono: true };
+  if (/^git\s+status\b/.test(c)) return { verb: "Checked", target: "git status" };
+  if (/^git\s+log\b/.test(c)) return { verb: "Read", target: "the git log" };
+  if (/^git\s+commit\b/.test(c)) return { verb: "Committed", target: "changes" };
+  if (/^git\s+push\b/.test(c)) return { verb: "Pushed", target: "to the remote" };
 
   // Filesystem reads
   const cat = c.match(/^cat\s+([^\s|;]+)/);
-  if (cat) return `Viewed ${cat[1]}`;
-  const head = c.match(/^head\s+-(\d+)\s+([^\s|;]+)/);
-  if (head) return `Read first ${head[1]} lines of ${head[2]}`;
-  const tail = c.match(/^tail\s+-(\d+)\s+([^\s|;]+)/);
-  if (tail) return `Read last ${tail[1]} lines of ${tail[2]}`;
-  const sed = c.match(/sed\s+-n\s+['"]([\d,]+)p['"]\s+([^\s|;]+)/);
-  if (sed) return `Read lines ${sed[1]} of ${sed[2]}`;
+  if (cat) return { verb: "Viewed", target: basename(cat[1]!) };
+  const head = c.match(/^head\s+-n?\s*(\d+)\s+([^\s|;]+)/);
+  if (head) return { verb: `Read the first ${head[1]} lines of`, target: basename(head[2]!) };
+  const tail = c.match(/^tail\s+-n?\s*(\d+)\s+([^\s|;]+)/);
+  if (tail) return { verb: `Read the last ${tail[1]} lines of`, target: basename(tail[2]!) };
+  const sed = c.match(/sed\s+-n\s+['"]?([\d,]+)p['"]?\s+([^\s|;]+)/);
+  if (sed) return { verb: `Read lines ${sed[1]!.replace(",", "–")} of`, target: basename(sed[2]!) };
   const ls = c.match(/^ls\s+(?:-[A-Za-z]+\s+)*([^\s|;]*)/);
-  if (ls) return ls[1] ? `Listed ${ls[1]}` : "Listed directory";
+  if (ls) return ls[1] ? { verb: "Listed", target: ls[1], mono: true } : { verb: "Listed", target: "the folder" };
 
   // Search
   const rg = c.match(/(?:^|&&\s*)(?:rg|grep)\s+(?:-[A-Za-z]+\s+)*['"]([^'"]+)['"]/);
-  if (rg) return `Searched for "${rg[1]}"`;
+  if (rg) return { verb: "Searched for", target: prettyPattern(rg[1]!), mono: true };
+  const find = c.match(/^find\s+(\S+).*?-name\s+['"]?([^'"\s]+)/);
+  if (find) return { verb: "Found", target: find[2], mono: true };
 
   // Docker / process
-  if (/docker\s+ps\b/.test(c)) return "Listed containers";
-  if (/docker\s+inspect\b/.test(c)) return "Inspected container";
-  if (/docker\s+(?:build|compose\s+up|run)\b/.test(c)) return "Ran docker";
+  if (/docker\s+ps\b/.test(c)) return { verb: "Listed", target: "containers" };
+  if (/docker\s+inspect\b/.test(c)) return { verb: "Inspected", target: "a container" };
+  if (/docker\s+(?:build|compose\s+up|run)\b/.test(c)) return { verb: "Ran", target: "docker" };
 
   // Python ad-hoc
-  if (/python\s+-c\s+/.test(c) || /python\s+<<\s*['"]?PY/.test(c)) return "Ran Python snippet";
+  if (/python3?\s+-c\s+/.test(c) || /python3?\s+-?\s*<<\s*['"]?\w+/.test(c)) return { verb: "Ran", target: "a Python snippet" };
 
   // Activated venv chain → use whatever comes AFTER the activate
   const afterVenv = c.match(/\.\s+\.?\s*venv\/bin\/activate\s*&&\s*(.+)/);
-  if (afterVenv && afterVenv[1]) return describeShellCommand(afterVenv[1].trim()) || afterVenv[1].split(" ").slice(0, 4).join(" ");
+  if (afterVenv && afterVenv[1]) return describeShellCommand(afterVenv[1].trim());
 
   // cd → describe what's after the cd
   const afterCd = c.match(/^cd\s+[^\s&;]+\s*&&\s*(.+)/);
   if (afterCd && afterCd[1]) return describeShellCommand(afterCd[1].trim());
 
   return null;
+}
+
+/** The command a shell step ran, as a reader wants it: no shell wrapper, no
+ *  leading `cd <dir> &&`, no machine paths, first line only. */
+export function shellCommandLine(raw: string): string {
+  const cleaned = shortenFleetPath(stripShellWrapper(raw));
+  const first = (cleaned.split("\n")[0] ?? "").trim();
+  return first.replace(/^cd\s+[^\s&;]+\s*&&\s*/, "");
 }
 
 /** Strip directory portion of a path so the row stays scannable.
@@ -163,27 +180,23 @@ export function prettyFilePath(full: string): { dir: string; name: string } {
   return { dir, name };
 }
 
-/** Single-tool summary line: a Claude-Desktop-style phrase that
- *  describes the action in one short sentence. The row body is what
- *  the user scans; details live behind the chevron. Examples:
- *    Bash       → "Ran Installed fastapi"
- *    Edit       → "Edited config.py"
- *    Read       → "Read main.tsx"
- *    Grep       → "Searched for \"useState\""
- *    WebSearch  → "Searched the web for \"sqlite WAL\""
- *    TodoWrite  → "Updated todos"
- *    Agent      → "Dispatched: refactor auth flow"
+/** One step's line in parts (see RowParts). Examples:
+ *    Bash       → "Searched for" "useState"   /   "Ran" "npm test"
+ *    Edit       → "Edited" "config.py" +12 −3
+ *    Read       → "Read" "main.tsx"
+ *    WebSearch  → "Searched the web for" "sqlite WAL"
+ *    TodoWrite  → "Updated the plan"
  */
-export function rowSummary(toolName: string, input: Record<string, unknown>): string {
+export function rowParts(toolName: string, input: Record<string, unknown>): RowParts {
   // The fleet dispatch tools agents write to each other with: the agent a
   // message went to, by its title when the id names a session here.
   if (/(^|__)send_message$/.test(toolName)) {
     const to = typeof input?.agent === "string" ? input.agent.trim() : "";
-    if (!to) return "Sent a message";
+    if (!to) return { verb: "Sent a message" };
     const session = useAppStore.getState().sessions.find(s => s.id === to);
-    return `Sent a message to ${session?.title?.trim() || to}`;
+    return { verb: "Sent a message to", target: session?.title?.trim() || to };
   }
-  if (/(^|__)list_agents$/.test(toolName)) return "Listed the agents";
+  if (/(^|__)list_agents$/.test(toolName)) return { verb: "Listed the agents" };
   // MCP tools (e.g. mcp__fleet_browser__read_page) get a friendly label —
   // "Browser read page" — plus a key arg, instead of the raw id. Handled
   // first so a browser-navigate's `url` doesn't fall into the "Fetched …" path.
@@ -191,60 +204,64 @@ export function rowSummary(toolName: string, input: Record<string, unknown>): st
     const label = humanizeToolName(toolName);
     const url = input?.url;
     if (typeof url === "string" && url) {
-      try { return `${label} ${new URL(url).host}`; } catch { return label; }
+      try { return { verb: label, target: new URL(url).host, mono: true }; } catch { return { verb: label }; }
     }
     const sel = input?.selector;
-    if (typeof sel === "string" && sel) return `${label} ${sel.slice(0, 40)}`;
-    return label;
+    if (typeof sel === "string" && sel) return { verb: label, target: sel.slice(0, 40), mono: true };
+    return { verb: label };
   }
-  // Bash family — describeShellCommand already returns a past-tense
-  // verb phrase, so just prefix the right action word.
   if ("command" in input) {
-    const cleaned = shortenFleetPath(stripShellWrapper(String(input.command)));
-    const described = describeShellCommand(cleaned);
-    if (described) return `Ran ${described.charAt(0).toLowerCase() + described.slice(1)}`;
-    const firstLine = (cleaned.split("\n")[0] ?? "").slice(0, 90);
-    return firstLine ? `Ran ${firstLine}` : "Ran a command";
+    const line = shellCommandLine(String(input.command));
+    const described = describeShellCommand(line);
+    if (described) return described;
+    return line ? { verb: "Ran", target: line.slice(0, 160), mono: true } : { verb: "Ran a command" };
   }
   if ("file_path" in input) {
     const file = basename(String(input.file_path));
     if (toolName === "Edit" || toolName === "MultiEdit") {
-      // Append +N -N diff counts so the inner row mirrors Claude
-      // Code Desktop's "Edited foo.tsx +12 -3" inline summary —
-      // the user can scan diff weight without expanding.
       const oldText = String(input.old_string ?? "");
       const newText = String(input.new_string ?? "");
-      const minus = oldText ? oldText.split("\n").length : 0;
-      const plus  = newText ? newText.split("\n").length : 0;
-      const stats = (plus || minus)
-        ? `  +${plus} -${minus}`
-        : "";
-      return `Edited ${file}${stats}`;
+      return {
+        verb: "Edited", target: file,
+        add: newText ? newText.split("\n").length : 0,
+        del: oldText ? oldText.split("\n").length : 0,
+      };
     }
     if (toolName === "Write") {
-      const lines = String(input.content ?? "").split("\n").length;
-      return `Wrote ${file}  +${lines}`;
+      return { verb: "Wrote", target: file, add: String(input.content ?? "").split("\n").length };
     }
-    if (toolName === "Read") return `Read ${file}`;
-    return `Touched ${file}`;
+    if (toolName === "Read") return { verb: "Read", target: file };
+    return { verb: "Opened", target: file };
   }
   if ("pattern" in input) {
-    const pat = String(input.pattern).slice(0, 60);
-    if (toolName === "Glob") return `Globbed ${pat}`;
-    return `Searched for "${pat}"`;
+    const pat = prettyPattern(String(input.pattern)).slice(0, 80);
+    if (toolName === "Glob") return { verb: "Found files matching", target: pat, mono: true };
+    return { verb: "Searched for", target: pat, mono: true };
   }
   if ("query" in input) {
     const q = String(input.query ?? "").trim();
-    if (!q) return "Browsed the web";  // Codex webSearch with action:other has no query
-    return `Searched the web for "${q.slice(0, 60)}"`;
+    if (!q) return { verb: "Browsed the web" };  // Codex webSearch with action:other has no query
+    return { verb: "Searched the web for", target: q.slice(0, 80) };
   }
-  if ("url" in input) return `Fetched ${basename(String(input.url))}`;
-  if (toolName === "TodoWrite" || toolName === "TodoRead") return "Updated todos";
+  if ("url" in input) {
+    const u = String(input.url);
+    try { return { verb: "Fetched", target: new URL(u).host + new URL(u).pathname.replace(/\/$/, ""), mono: true }; }
+    catch { return { verb: "Fetched", target: basename(u), mono: true }; }
+  }
+  if (toolName === "TodoWrite" || toolName === "TodoRead") return { verb: "Updated the plan" };
   if (toolName === "Agent" && "description" in input) {
-    return `Dispatched: ${String(input.description).slice(0, 70)}`;
+    return { verb: "Dispatched", target: String(input.description).slice(0, 80) };
   }
-  if ("prompt" in input) return String(input.prompt).slice(0, 90);
-  return `Used ${toolName || "tool"}`;
+  if ("prompt" in input) return { verb: String(input.prompt).slice(0, 90) };
+  return { verb: `Used ${humanizeToolName(toolName || "a tool")}` };
+}
+
+/** One step as a single line of text: rowParts joined. */
+export function rowSummary(toolName: string, input: Record<string, unknown>): string {
+  const p = rowParts(toolName, input);
+  const target = p.target ? (p.verb.endsWith("for") && !p.mono ? ` "${p.target}"` : ` ${p.target}`) : "";
+  const stats = p.add || p.del ? `  +${p.add ?? 0}${p.del !== undefined ? ` -${p.del}` : ""}` : "";
+  return `${p.verb}${target}${stats}`;
 }
 
 export function getToolMeta(toolName: string, toolKind?: string): { icon: React.ReactNode; color: string; verb: string } {

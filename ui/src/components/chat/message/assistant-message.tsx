@@ -16,7 +16,19 @@ import { ArtifactCard, renderResourceCard } from "./artifact-cards";
 import { MessageStatsRow } from "./stats-row";
 
 /* ── Assistant message ── */
-export function AssistantMessage({ message }: { message: ChatMessage }) {
+export function AssistantMessage({ message, range, slim, foldChip, foldPanel }: {
+  message: ChatMessage;
+  /** Render only content blocks in [from, to): a turn folded into "Worked
+   *  for…" shows its work in the fold and its answer below it. Tool results
+   *  are still looked up across the whole message. */
+  range?: { from?: number; to?: number };
+  /** Inside a fold: no stats row, tight spacing. */
+  slim?: boolean;
+  /** A folded turn's "Worked for…" chip and its open steps, shown on and
+   *  under this answer's stats row. */
+  foldChip?: React.ReactNode;
+  foldPanel?: React.ReactNode;
+}) {
   const { content } = message;
   const [hovered, setHovered] = useState(false);
   // Transcript view drives which content blocks render and
@@ -41,7 +53,9 @@ export function AssistantMessage({ message }: { message: ChatMessage }) {
   // Bumped 20 → 28 so the breathing room between an agent's prose
   // and the next user message feels deliberate, not a default.
   const hasText = content.some(b => b.type === "text" && (b as { type: "text"; text: string }).text.trim());
-  const mb = hasText ? 28 : 6;
+  const mb = slim ? 2 : hasText ? 28 : 6;
+  const from = range?.from ?? 0;
+  const to = range?.to ?? content.length;
 
   // Build a tool_id → tool_result lookup so each tool_use row can
   // render its own output without a second pass through `content`.
@@ -170,6 +184,7 @@ export function AssistantMessage({ message }: { message: ChatMessage }) {
             toolRun = [];
           };
           content.forEach((block, i) => {
+            if (i < from || i >= to) return;
             if (block.type === "tool_use") {
               const tb = block as {
                 tool_id?: string;
@@ -236,6 +251,7 @@ export function AssistantMessage({ message }: { message: ChatMessage }) {
           // withheld, only its signature sent). Such a block has nothing to
           // reveal, so it makes no "Thought" chip: an empty one stayed on the
           // message after the turn ended.
+          if (slim) return null;
           const bursts = dropThinking ? [] : content
             .filter((b): b is { type: "thinking"; text: string; duration_ms?: number } => b.type === "thinking")
             .filter(b => typeof b.text === "string" && b.text.trim() !== "")
@@ -249,6 +265,8 @@ export function AssistantMessage({ message }: { message: ChatMessage }) {
               toolOnly={!hasText}
               thinkingBursts={bursts}
               forceThoughtsOpen={forceThinkingOpen}
+              lead={foldChip}
+              below={foldPanel}
             />
           );
         })()}

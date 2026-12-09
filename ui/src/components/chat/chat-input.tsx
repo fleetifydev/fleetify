@@ -1,13 +1,13 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
-  Square, ChevronDown, Check, Lock,
+  Square, ChevronDown, Check,
   FolderOpen, Mic, X, FileText,
   Plus, Loader2,
-  AlignLeft,
   Sparkles, Undo2, Wand2, MoreHorizontal,
-  Plug, RefreshCw, ArrowUp, SquareMousePointer,
+  ArrowUp, SquareMousePointer, Clock3,
 } from "lucide-react";
 import { folderName, getPlatform } from "@/lib/utils";
+import { UsageRows, UsageRing, useUsage } from "./composer-limits";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { humanizeToolName } from "@/lib/tool-names";
 import { searchProjectFiles, apiFetch, type FileSearchEntry, updateSession as apiUpdateSession, enhancePrompt } from "@/lib/api";
@@ -15,15 +15,16 @@ import { registerConfigPatch } from "@/lib/session-config-sync";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
 import { effortLabel } from "@/lib/effort";
 import { useUsageStore } from "@/stores/usage-store";
-import { useBypassPermissions, modeAllowed, openBypassSetting } from "@/lib/bypass-permissions";
+import { useBypassPermissions, modeAllowed } from "@/lib/bypass-permissions";
 import { useFleetStore } from "@/stores/fleet-store";
 import { FleetModeChip } from "./fleet-mode-chip";
 import { wsManager } from "@/services/ws-manager";
 import { FileMentionPopup } from "./file-mention-popup";
+import { CHAT_STYLE_INFO } from "./chat-style-picker";
 import { BranchStrip, computeBranchName } from "@/components/git/branch-strip";
 import { useVoiceDictation, useVoiceReady } from "@/hooks/use-voice-dictation";
 import { voice } from "@/lib/voice-api";
-import { useAppStore } from "@/stores/app-store";
+import { useAppStore, CHAT_STYLES } from "@/stores/app-store";
 import { useChatStore, pushChatError } from "@/stores/chat-store";
 import { useMCPStore } from "@/stores/mcp-store";
 import { ProviderLogo } from "@/components/ui/provider-logo";
@@ -32,16 +33,19 @@ import { commandsForContext, type SlashCmdDef } from "@/lib/slash-commands";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { isOnScreen, claimEscape, cardShortcut, cardShortcutOwnedElsewhere } from "@/hooks/use-escape-to-stop";
 import { paneOwnsInput } from "./pane-session-context";
-import { UnifiedModelPicker, type Effort as UMEffort } from "./unified-model-picker";
+import { type Effort as UMEffort } from "./unified-model-picker";
+import { RunPanel, Seg } from "./run-panel";
+import { Presence, PresenceCard, followUpLine, type PresenceState } from "./presence";
+import { liveVerb } from "./message/streaming-message";
+import { shellCommandLine, fmtDuration } from "./message/tool-format";
+import { modeLook, MODE_WORD } from "./mode-look";
 import { buildPickerGroups, effortForDiscoveredModel, resolveDispatchTool, resolveModelChip, type PickerModel } from "@/lib/picker-groups";
 import { trackModelSelected } from "@/lib/product-events";
-import { permissionCapabilityFor, permissionModesFor, defaultPermissionMode, isLoudMode, toolMatrixFor, parseToolOverrides, sandboxOptionsFor } from "@/lib/capabilities";
+import { permissionCapabilityFor, permissionModesFor, defaultPermissionMode, toolMatrixFor, parseToolOverrides, sandboxOptionsFor } from "@/lib/capabilities";
 import { decideModeCommand } from "@/lib/permission-modes";
-import type { PermMode } from "@/lib/providers-api";
 import { ToolMatrixEditor } from "./tool-matrix-editor";
 import { PermissionDetail } from "./permission-detail";
 import { SandboxControl } from "./sandbox-control";
-import { ComposerDropMenu } from "./composer-drop-menu";
 import { PromptsPicker } from "./prompts-picker";
 import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
@@ -168,210 +172,19 @@ function fmtModel(id: string | null | undefined, tool?: string | null): string {
 /* ─────────────────── tiny components ─────────────────── */
 
 
-/** MCPStatusButton — compact composer indicator showing how many MCP
- *  servers are connected, with a click-to-expand popover that lists
- *  each one and its probe status. Sits in the right cluster to the
- *  LEFT of ContextArcPopover so the two live-system-state indicators
- *  cluster together (tools vs. tokens). Subscribes to useMCPStore so
- *  status updates while the popover is closed land for free; the
- *  popover triggers a probe-all refresh on open and via its button.
- */
-function MCPStatusButton() {
-  const servers = useMCPStore((s) => s.servers);
-  const fetchAll = useMCPStore((s) => s.fetchAll);
-  const refresh = useMCPStore((s) => s.refresh);
-  const refreshing = useMCPStore((s) => s.refreshing);
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
 
-  // Lazy-load on first mount if the store is empty (settings page is
-  // the usual prefetcher, but the composer renders before settings).
-  useEffect(() => {
-    if (servers.length === 0) {
-      void fetchAll();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Click-outside close
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (!wrapRef.current) return;
-      if (!wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [open]);
-
-  // Roll the per-server status into one overall colour for the badge.
-  // failed > auth_needed > checking > all-connected. Empty store
-  // collapses to a neutral grey so the icon doesn't shout when there's
-  // nothing configured.
-  const connectedCount = servers.filter((s) => s.status?.status === "connected").length;
-  const hasFailed = servers.some((s) => s.status?.status === "failed");
-  const hasAuthNeeded = servers.some((s) => s.status?.status === "auth_needed");
-  const allConnected = servers.length > 0 && connectedCount === servers.length;
-  // Refined palette — same family as the branch strip / status dots so the
-  // chat footer reads as one coherent row of muted indicators.
-  const dotColor = servers.length === 0
-    ? "var(--c-low)"
-    : hasFailed ? "rgb(216,110,118)"
-    : hasAuthNeeded ? "rgb(210,170,90)"
-    : allConnected ? "rgb(64,180,120)"
-    : "rgb(110,162,228)";
-
-  // Self-hide when no MCP servers are configured — the always-on "0/0" badge
-  // was just visual noise the user asked to remove. Add servers in Settings →
-  // MCP and the chip reappears automatically (the hook polls).
-  if (servers.length === 0) return null;
-
-  return (
-    <div ref={wrapRef} style={{ position: "relative" }}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        title={`MCP — ${connectedCount}/${servers.length} connected`}
-        style={{
-          // Same "calm pill" family as Bypass perms / Routing / model chip:
-          // ghost background, neutral muted label, tiny state-coloured dot.
-          // Equal scale so the whole right cluster reads as one row.
-          display: "inline-flex", alignItems: "center", gap: 6,
-          padding: "3px 8px", borderRadius: 5,
-          background: "transparent", border: "none",
-          color: "var(--c-low)", fontSize: 12, fontWeight: 500,
-          cursor: "pointer",
-          transition: "background 0.12s, color 0.12s",
-          outline: "none",
-        }}
-        onMouseEnter={e => {
-          (e.currentTarget as HTMLElement).style.background = "rgba(var(--fg-rgb), 0.05)";
-          (e.currentTarget as HTMLElement).style.color = "var(--c-high)";
-        }}
-        onMouseLeave={e => {
-          (e.currentTarget as HTMLElement).style.background = "transparent";
-          (e.currentTarget as HTMLElement).style.color = "var(--c-low)";
-        }}
-      >
-        <span style={{ width: 5, height: 5, borderRadius: "50%", background: dotColor }} />
-        <span>MCP</span>
-        <span style={{ color: "var(--c-dim)", fontFamily: "var(--font-mono)", fontSize: 11 }}>
-          {connectedCount}/{servers.length}
-        </span>
-      </button>
-      {open && (
-        <div style={{
-          position: "absolute", bottom: "calc(100% + 6px)", right: 0,
-          minWidth: 280, maxWidth: 360,
-          background: "var(--card)", border: "1px solid var(--border)",
-          borderRadius: 10, padding: "10px 12px",
-          boxShadow: "0 8px 24px rgba(0,0,0,0.15)", zIndex: 50,
-        }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
-            <Plug size={12} style={{ color: dotColor }} />
-            <span style={{ fontSize: 12, fontWeight: 600, color: "var(--foreground)" }}>MCP servers</span>
-            <span style={{ fontSize: 10, color: "var(--muted-foreground)", marginLeft: "auto" }}>
-              {connectedCount}/{servers.length} connected
-            </span>
-          </div>
-          {servers.length === 0 ? (
-            <div style={{ fontSize: 11, color: "var(--muted-foreground)", padding: "8px 0", fontStyle: "italic" }}>
-              No MCP servers configured. Add some in Settings.
-            </div>
-          ) : (
-            <div style={{ maxHeight: 240, overflowY: "auto", marginBottom: 8 }}>
-              {servers.map((s) => {
-                const st = s.status?.status ?? "checking";
-                const color = st === "connected" ? "#22c55e"
-                  : st === "auth_needed" ? "#eab308"
-                  : st === "failed" ? "#ef4444"
-                  : st === "checking" ? "#3b82f6"
-                  : "var(--c-low)";
-                const label = st === "connected" ? "Connected"
-                  : st === "auth_needed" ? "Auth needed"
-                  : st === "failed" ? "Failed"
-                  : st === "checking" ? "Checking…"
-                  : "Unknown";
-                // Raw error / auth challenge stays available on hover, not
-                // dumped into the row.
-                const detail = st === "failed" ? (s.status?.error ?? "")
-                  : st === "auth_needed" ? (s.status?.auth_hint ?? "")
-                  : "";
-                return (
-                  <div key={s.name} title={detail || undefined} style={{
-                    display: "flex", alignItems: "center", gap: 8,
-                    padding: "6px 0",
-                    borderBottom: "1px solid var(--border)",
-                  }}>
-                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: color, flexShrink: 0 }} />
-                    <span style={{ flex: 1, minWidth: 0, fontSize: 11.5, fontWeight: 500, color: "var(--foreground)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {s.name}
-                    </span>
-                    <span style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 500, color }}>
-                      {label}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => { void refresh(); }}
-            disabled={refreshing}
-            style={{
-              display: "flex", alignItems: "center", gap: 4,
-              padding: "4px 8px", borderRadius: 6,
-              border: "1px solid var(--border)", background: "transparent",
-              color: "var(--muted-foreground)", fontSize: 10.5,
-              cursor: refreshing ? "wait" : "pointer",
-              opacity: refreshing ? 0.6 : 1,
-            }}
-          >
-            <RefreshCw size={10} style={{ animation: refreshing ? "spin 1s linear infinite" : undefined }} />
-            {refreshing ? "Probing…" : "Probe all"}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Keyboard shortcut badge */
-function Kbd({ children }: { children: React.ReactNode }) {
-  return (
-    <span style={{
-      display: "inline-flex", alignItems: "center", justifyContent: "center",
-      minWidth: 14, height: 14, padding: "0 2px", borderRadius: 3,
-      background: "rgba(var(--fg-rgb),0.06)", border: "1px solid rgba(var(--fg-rgb),0.09)",
-      fontSize: 8.5, color: "var(--c-dim)", fontFamily: "inherit",
-    }}>{children}</span>
-  );
-}
-
-/** Toolbar icon button — compact 22×22, ghosted at rest, lifts on
- *  hover. Sized down from 26×26 so the toolbar reads as one tight
- *  control row rather than spaced affordances. */
-function ToolBtn({ children, title, onClick, disabled }: {
+/** Toolbar icon button: 30×30, ghosted at rest, a soft fill on hover
+ *  (.cz-icon in globals.css). */
+function ToolBtn({ children, title, onClick, disabled, active }: {
   children: React.ReactNode; title?: string; onClick?: () => void; disabled?: boolean;
+  /** Its menu is open. */
+  active?: boolean;
 }) {
   const btn = (
     <button onClick={disabled ? undefined : onClick} title={title} disabled={disabled}
-      onMouseDown={e => e.preventDefault()} style={{
-      width: 24, height: 24, borderRadius: 5, flexShrink: 0,
-      display: "flex", alignItems: "center", justifyContent: "center",
-      // Bare ghost icons (Cursor-minimal): low at rest, subtle bg + high on
-      // hover. No chunky chrome.
-      background: "none", border: "none", outline: "none",
-      cursor: disabled ? "not-allowed" : "pointer",
-      color: "var(--c-low)",
-      opacity: disabled ? 0.4 : 1,
-      // Disabled: hand hit-testing to the wrapper below so the tooltip works.
-      pointerEvents: disabled ? "none" : undefined,
-      transition: "color 0.12s, background 0.12s",
-    }}
-      onMouseEnter={e => { if (disabled) return; e.currentTarget.style.color = "var(--c-high)"; e.currentTarget.style.background = "rgba(var(--fg-rgb),0.06)"; }}
-      onMouseLeave={e => { if (disabled) return; e.currentTarget.style.color = "var(--c-low)"; e.currentTarget.style.background = "none"; }}
+      aria-label={title}
+      onMouseDown={e => e.preventDefault()}
+      className={`cz-icon${active ? " is-open" : ""}`}
     >{children}</button>
   );
   // A disabled <button> takes no mouse events, so its own `title` tooltip
@@ -390,7 +203,18 @@ function ToolBtn({ children, title, onClick, disabled }: {
  *  can choose which mic the dictation flow will use, rather than
  *  the icon being a no-op affordance. We persist the selected
  *  deviceId in localStorage so it sticks across sessions. */
-function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
+/** The composer's one main button. It does what the moment needs: with an
+ *  empty box it is the mic (click to dictate, again to stop and insert, the
+ *  caret picks the input device); with something written it sends; while the
+ *  agent works it stops the turn, or queues what is written. */
+type PrimaryMode = "send" | "queue" | "stop" | "empty";
+function PrimaryButton({ onTranscript, mode, onSubmit, disabled }: {
+  onTranscript: (text: string) => void;
+  mode: PrimaryMode;
+  onSubmit: () => void;
+  /** Nothing can go now (the composer is locked or disabled). */
+  disabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [devices, setDevices] = useState<{ id: string; name: string; is_default?: boolean }[]>([]);
   const [selected, setSelected] = useState<string | null>(() => {
@@ -426,6 +250,21 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
   }, [open]);
   const defaultDevice = devices.find((d) => d.is_default);
 
+  // The mic while the box is empty (and dictation works), and for as long as
+  // a dictation runs; otherwise Send / Queue / Stop.
+  const micMode = dict.recording || dict.busy || (mode === "empty" && voiceReady.ready && !disabled);
+  const state = dict.recording ? "listen" : dict.busy ? "busy" : micMode ? "mic"
+    : mode === "stop" ? "stop" : mode === "send" || mode === "queue" ? "ready" : "idle";
+  const label = state === "listen" ? "Stop dictating" : state === "busy" ? "Transcribing" : state === "mic" ? "Dictate"
+    : mode === "queue" ? "Queue" : mode === "stop" ? "Stop" : "Send";
+  const title = state === "listen" ? "Stop and insert what you said"
+    : state === "busy" ? "Transcribing…"
+    : state === "mic" ? (dict.error ?? "Dictate: click to start, again to insert")
+    : mode === "queue" ? "Queue (Enter): sends when this turn ends"
+    : mode === "stop" ? "Stop (Esc)"
+    : mode === "send" ? "Send (Enter)"
+    : "Send (Enter)";
+
   // Outside-click closes the popover.
   useEffect(() => {
     if (!open) return;
@@ -449,50 +288,41 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
   };
 
   return (
-    <div ref={wrapRef} style={{
-      position: "relative", flexShrink: 0,
-      // Mic icon + dropdown chevron sit GLUED together as a split
-      // button — the user wanted the "voice toggle" right next to
-      // the mic, not floating off as a separate "More actions"
-      // button. -2px gap brings them visually adjacent without
-      // overlapping at hover state.
-      display: "inline-flex", alignItems: "center",
-      gap: -2,
-    }}>
-      <ToolBtn
-        title={voiceReady.reason
-          ?? (dict.recording ? "Stop & insert" : dict.busy ? "Transcribing…" : dict.error ? dict.error : "Voice input — click to dictate")}
-        disabled={!voiceReady.ready}
-        onClick={dict.busy ? undefined : dict.toggle}
-      >
-        {dict.busy
-          ? <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />
-          : <Mic size={12} color={dict.recording ? "rgb(248,113,113)" : dict.error ? "rgb(250,204,21)" : undefined} />}
-      </ToolBtn>
+    // The mic and its device caret, one split button; the caret shows on
+    // hover (.cz-mic in globals.css).
+    <div ref={wrapRef} className={`cz-mic cz-prim${micMode ? " is-mic" : ""}${open ? " is-open" : ""}`}>
       <button
+        type="button"
+        onClick={micMode ? (dict.busy ? undefined : dict.toggle) : onSubmit}
+        onMouseDown={e => e.preventDefault()}
+        disabled={state === "idle"}
+        title={title}
+        aria-label={label}
+        className="ci-send"
+        data-state={state}
+      >
+        {state === "busy" ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} />
+          : state === "listen" ? <span className="cz-wave" aria-hidden><i /><i /><i /><i /></span>
+          : state === "mic" ? <Mic size={16} strokeWidth={1.9} />
+          : state === "stop" ? <Square size={10} strokeWidth={0} style={{ fill: "currentColor" }} />
+          : mode === "queue" ? <Clock3 size={15} strokeWidth={2.2} />
+          : <ArrowUp size={15} strokeWidth={2.4} />}
+      </button>
+      {micMode && !dict.recording && <button
         onClick={() => setOpen(o => !o)}
         onMouseDown={e => e.preventDefault()}
         title="Choose input device"
-        style={{
-          width: 14, height: 22, padding: 0, marginLeft: -2,
-          background: "none", border: "none", outline: "none",
-          color: "var(--c-low)",
-          cursor: "pointer",
-          display: "inline-flex", alignItems: "center", justifyContent: "center",
-          flexShrink: 0,
-          transition: "color 0.12s",
-        }}
-        onMouseEnter={e => { e.currentTarget.style.color = "var(--c-high)"; }}
-        onMouseLeave={e => { e.currentTarget.style.color = "var(--c-low)"; }}
+        aria-label="Choose input device"
+        className={`cz-mic-caret${open ? " is-open" : ""}`}
       >
         <ChevronDown size={9} strokeWidth={2.25} style={{
           transform: open ? "rotate(180deg)" : "none",
           transition: "transform 0.15s",
         }} />
-      </button>
+      </button>}
       {open && (
-        <div style={{
-          position: "absolute", bottom: "calc(100% + 6px)", left: 0,
+        <div className="fz-menu" style={{
+          position: "absolute", bottom: "calc(100% + 6px)", right: 0,
           minWidth: 220, maxWidth: 280,
           background: "var(--popover, #161616)",
           border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
@@ -503,7 +333,7 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
           fontFamily: "var(--font-sans)",
           animation: "fleet-popover-up 0.14s ease-out both",
         }}>
-          <div style={{
+          <div className="fz-head" style={{
             padding: "4px 8px 6px",
             fontSize: 9.5, fontWeight: 600,
             letterSpacing: 0.6, textTransform: "uppercase",
@@ -513,6 +343,7 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
               pinned deviceId → selected === null), so the menu reflects that
               recording follows the OS's chosen mic until the user pins one. */}
           <button
+            className={`fz-item${selected === null ? " is-current" : ""}`}
             onClick={() => pick(null)}
             onMouseDown={e => e.preventDefault()}
             style={{
@@ -551,6 +382,7 @@ function MicButton({ onTranscript }: { onTranscript: (text: string) => void }) {
             return (
               <button
                 key={d.id}
+                className={`fz-item${active ? " is-current" : ""}`}
                 onClick={() => pick(d.id)}
                 onMouseDown={e => e.preventDefault()}
                 style={{
@@ -649,8 +481,14 @@ function MoreActionsMenu({
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  // MCP servers that need you (failed, or waiting for a sign-in): a dot on
+  // the button, and a row each at the top of the menu that opens their page.
+  const mcpServers = useMCPStore((s) => s.servers);
+  const mcpIssues = mcpServers.filter((x) => x.status?.status === "failed" || x.status?.status === "auth_needed");
   const view  = useAppStore(s => s.transcriptView);
   const setView = useAppStore(s => s.setTranscriptView);
+  const chatStyle = useAppStore(s => s.chatStyle);
+  const setChatStyle = useAppStore(s => s.setChatStyle);
 
   useEffect(() => {
     if (!open) return;
@@ -683,6 +521,7 @@ function MoreActionsMenu({
   // Enhance prompt — keeps its disabled state + ⌘I shortcut.
   const enhanceRow = (
     <button
+      className="fz-item"
       onClick={() => { onEnhance(); setOpen(false); }}
       onMouseDown={e => e.preventDefault()}
       disabled={enhanceLock !== undefined || (!canEnhance && !enhancing)}
@@ -710,12 +549,13 @@ function MoreActionsMenu({
 
   return (
     <div ref={wrapRef} style={{ position: "relative", flexShrink: 0 }}>
-      <ToolBtn title="More actions" onClick={() => setOpen(o => !o)}>
-        <MoreHorizontal size={14} strokeWidth={1.85} />
+      <ToolBtn title="More actions" onClick={() => setOpen(o => !o)} active={open}>
+        <MoreHorizontal size={17} strokeWidth={1.75} />
+        {mcpIssues.length > 0 && <span className={`cz-mcp__dot${mcpIssues.some((x) => x.status?.status === "failed") ? " is-high" : ""}`} />}
       </ToolBtn>
       {open && (
-        <div style={{
-          position: "absolute", bottom: "calc(100% + 6px)", left: 0,
+        <div className="fz-menu" style={{
+          position: "absolute", bottom: "calc(100% + 6px)", right: 0,
           minWidth: 194,
           background: "var(--popover, #161616)",
           border: "1px solid var(--c-brd)",
@@ -729,48 +569,37 @@ function MoreActionsMenu({
           {/* A disabled <button> takes no mouse events, so its own `title`
               tooltip never shows (as in ToolBtn): the reason a session has
               no Enhance sits on a wrapper that still hit-tests. */}
+          {mcpIssues.map((x) => (
+            <button
+              key={x.name}
+              onClick={() => { setOpen(false); window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Tools & MCPs" } })); }}
+              onMouseDown={e => e.preventDefault()}
+              className="cz-menu-issue"
+            >
+              <span className={`cz-menu-issue__dot${x.status?.status === "failed" ? " is-high" : ""}`} />
+              <span className="cz-menu-issue__text">{x.status?.status === "failed" ? `${x.name} isn't connected` : `${x.name} needs sign-in`}</span>
+              <span className="cz-menu-issue__act">{x.status?.status === "failed" ? "Fix" : "Sign in"}</span>
+            </button>
+          ))}
+          {mcpIssues.length > 0 && <div className="fz-sep" style={{ height: 1, background: "var(--c-brd)", margin: "3px 8px" }} />}
           {showEnhance && (enhanceLock !== undefined ? (
             <span title={enhanceLock} style={{ display: "block", cursor: "not-allowed" }}>{enhanceRow}</span>
           ) : enhanceRow)}
 
-          {/* Tiny separator before the view modes — same hairline as the
-              other popovers in the chrome. */}
-          {showEnhance && <div style={{ height: 1, background: "var(--c-brd)", margin: "3px 8px" }} />}
-
-          <div style={{
-            padding: "3px 8px 3px",
-            fontSize: 10, fontWeight: 500,
-            letterSpacing: 0.3, textTransform: "uppercase",
-            color: "var(--c-dim)",
-            display: "flex", alignItems: "center", gap: 6,
-          }}>
-            <AlignLeft size={10} strokeWidth={1.85} />
-            Transcript view
+          {/* How the chat reads: the transcript view and the chat style, each
+              one compact segment instead of a list. */}
+          <div className="fz-segrow">
+            <div className="fz-segrow__label">Transcript view</div>
+            <Seg label="Transcript view" value={view}
+              options={modes.map((m) => ({ id: m.id, label: m.label }))}
+              onPick={(id) => setView(id)} />
           </div>
-          {modes.map(m => {
-            const active = view === m.id;
-            return (
-              <button
-                key={m.id}
-                onClick={() => { setView(m.id); setOpen(false); }}
-                onMouseDown={e => e.preventDefault()}
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "space-between",
-                  width: "100%", padding: "4px 8px",
-                  background: active ? "rgba(var(--fg-rgb),0.06)" : "transparent",
-                  border: "none", outline: "none", cursor: "pointer",
-                  color: active ? "var(--c-high)" : "var(--c-med)",
-                  fontSize: 12, fontWeight: active ? 600 : 500,
-                  borderRadius: 4, textAlign: "left", fontFamily: "inherit",
-                }}
-                onMouseEnter={e => { if (!active) (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.04)"; }}
-                onMouseLeave={e => { if (!active) (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
-              >
-                <span>{m.label}</span>
-                {active && <Check size={10} style={{ color: "var(--c-low)" }} />}
-              </button>
-            );
-          })}
+          <div className="fz-segrow">
+            <div className="fz-segrow__label">Chat style</div>
+            <Seg label="Chat style" value={chatStyle}
+              options={CHAT_STYLES.map((id) => ({ id, label: CHAT_STYLE_INFO[id].label }))}
+              onPick={(id) => setChatStyle(id)} />
+          </div>
         </div>
       )}
     </div>
@@ -790,11 +619,15 @@ const attachItemStyle: React.CSSProperties = {
  *  source entry calls onNewSource(tab); the toolbar already listens for
  *  the resulting `fleet:open-source-tab` event. */
 function AttachMenu({
-  onAttachFile, onNewSource, showSources,
+  onAttachFile, onNewSource, showSources, onMention, onCommand,
 }: {
   onAttachFile: () => void;
   onNewSource?: (tab: "local" | "git" | "remote" | "container") => void;
   showSources: boolean;
+  /** Types an @ at the caret: the file picker opens. */
+  onMention?: () => void;
+  /** Starts a / command: the command list opens. */
+  onCommand?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -808,22 +641,23 @@ function AttachMenu({
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
 
-  // No sources to offer → keep the prior behavior exactly: a plain Attach button.
-  if (!showSources || !onNewSource) {
+  const sources = showSources && !!onNewSource;
+  // Nothing but a file to offer → a plain Attach button.
+  if (!sources && !onMention && !onCommand) {
     return (
       <ToolBtn title="Attach file (or drag & drop)" onClick={onAttachFile}>
-        <Plus size={14} strokeWidth={1.9} />
+        <Plus size={17} strokeWidth={1.75} />
       </ToolBtn>
     );
   }
 
   return (
     <div ref={wrapRef} style={{ position: "relative", flexShrink: 0 }}>
-      <ToolBtn title="Attach or start from a source" onClick={() => setOpen((v) => !v)}>
-        <Plus size={14} strokeWidth={1.9} />
+      <ToolBtn title={sources ? "Attach or start from a source" : "Attach, mention a file, run a command"} onClick={() => setOpen((v) => !v)} active={open}>
+        <Plus size={17} strokeWidth={1.75} />
       </ToolBtn>
       {open && (
-        <div style={{
+        <div className="fz-menu" style={{
           position: "absolute", bottom: "calc(100% + 6px)", left: 0,
           minWidth: 194,
           background: "var(--popover, #161616)",
@@ -836,16 +670,38 @@ function AttachMenu({
           <button
             onClick={() => { onAttachFile(); setOpen(false); }}
             onMouseDown={(e) => e.preventDefault()}
+            className="fz-item"
             style={attachItemStyle}
             onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.06)"; }}
             onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
-          >Attach file…</button>
-          <div style={{ height: 1, background: "var(--c-brd)", margin: "3px 8px" }} />
-          {SOURCE_KINDS.map((s) => (
+          >Attach a file or image…</button>
+          {onMention && (
+            <button
+              onClick={() => { onMention(); setOpen(false); }}
+              onMouseDown={(e) => e.preventDefault()}
+              className="fz-item fz-item--split"
+              style={{ ...attachItemStyle, display: "flex", justifyContent: "space-between" }}
+              onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.06)"; }}
+              onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
+            >Mention a file<span style={{ color: "var(--c-dim)" }}>@</span></button>
+          )}
+          {onCommand && (
+            <button
+              onClick={() => { onCommand(); setOpen(false); }}
+              onMouseDown={(e) => e.preventDefault()}
+              className="fz-item fz-item--split"
+              style={{ ...attachItemStyle, display: "flex", justifyContent: "space-between" }}
+              onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.06)"; }}
+              onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
+            >Run a command<span style={{ color: "var(--c-dim)" }}>/</span></button>
+          )}
+          {sources && <div className="fz-sep" style={{ height: 1, background: "var(--c-brd)", margin: "3px 8px" }} />}
+          {sources && onNewSource && SOURCE_KINDS.map((s) => (
             <button
               key={s.tab}
               onClick={() => { onNewSource(s.tab); setOpen(false); }}
               onMouseDown={(e) => e.preventDefault()}
+              className="fz-item"
               style={attachItemStyle}
               onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.06)"; }}
               onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
@@ -867,152 +723,6 @@ function AttachMenu({
  *    • Auto        — yellow (auto-accept everything; warning tone)
  *    • Bypass      — yellow (no confirmation; warning tone)
  */
-function PermissionModePicker({
-  mode, modes, onPick,
-}: {
-  mode: string;
-  modes: PermMode[];
-  onPick: (id: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  // The loud modes (Bypass permissions & co.) stay locked until they are
-  // allowed in Settings → General → Permissions.
-  const bypassAllowed = useBypassPermissions(s => s.allowed);
-  // Dismiss + positioning live in ComposerDropMenu — the menu is portaled out
-  // of the input card so it can't be clipped. We only hold the trigger ref.
-  const btnRef = useRef<HTMLButtonElement>(null);
-
-  if (modes.length === 0) return null;
-
-  const fullLabel = modes.find((m) => m.id === mode)?.label ?? modes.find((m) => m.id === "default")?.label ?? modes[0]?.label ?? mode;
-  // Single-word label for the chip — the dropdown still shows the long
-  // descriptive labels. "Bypass permissions" / "Accept edits" / "Ask
-  // permissions" → "Bypass" / "Accept" / "Ask".
-  const shortLabel = fullLabel.split(/\s+/)[0] ?? fullLabel;
-
-  return (
-    <div style={{ position: "relative", flexShrink: 0 }}>
-      <button
-        ref={btnRef}
-        onClick={() => setOpen(o => !o)}
-        onMouseDown={e => e.preventDefault()}
-        title={`Permission mode: ${fullLabel}`}
-        style={{
-          // Deliberately understated — the user doesn't want this to look
-          // important. Just quiet dim text + a small chevron, no dot, no
-          // colour, no pill. It recedes like a status label; the dropdown
-          // carries the actual mode detail. Brightens only on hover/open.
-          padding: "4px 7px", marginRight: 1,
-          background: open ? "rgba(var(--fg-rgb), 0.06)" : "none",
-          border: "none",
-          color: open ? "var(--c-med)" : "var(--c-low)",
-          fontSize: 12, fontWeight: 500, cursor: "pointer",
-          borderRadius: 5,
-          transition: "color 0.12s, background 0.12s",
-          flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 4,
-          fontFamily: "var(--font-sans)",
-          outline: "none",
-        }}
-        onMouseEnter={e => {
-          if (open) return;
-          e.currentTarget.style.background = "rgba(var(--fg-rgb),0.06)";
-          e.currentTarget.style.color = "var(--c-med)";
-        }}
-        onMouseLeave={e => {
-          if (open) return;
-          e.currentTarget.style.background = "none";
-          e.currentTarget.style.color = "var(--c-low)";
-        }}
-      >
-        {shortLabel}
-        <ChevronDown size={11} strokeWidth={2} style={{ color: "var(--c-ghost)", flexShrink: 0 }} />
-      </button>
-      <ComposerDropMenu
-        anchorRef={btnRef}
-        open={open}
-        onClose={() => setOpen(false)}
-        style={{
-          minWidth: 194,
-          background: "var(--popover, #161616)",
-          border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
-          borderRadius: 7,
-          padding: 3,
-          boxShadow: "0 -8px 28px rgba(0,0,0,0.42)",
-          fontFamily: "var(--font-sans)",
-          animation: "fleet-popover-up 0.14s ease-out both",
-        }}
-      >
-          <div style={{
-            display: "flex", alignItems: "center", justifyContent: "space-between",
-            padding: "3px 8px 3px",
-          }}>
-            <span style={{ fontSize: 10, color: "var(--c-dim)", fontWeight: 500 }}>Mode</span>
-            <div style={{ display: "flex", gap: 2 }}>
-              <Kbd>{formatShortcut(["Shift", "Mod", "M"])}</Kbd>
-            </div>
-          </div>
-          {modes.map((m, i) => {
-            const active = mode === m.id;
-            const loudRow = isLoudMode(m.id);
-            const locked = !modeAllowed(m.id, bypassAllowed) && !active;
-            return (
-              <button
-                key={m.id}
-                title={locked ? "Turned off. Allow it in Settings → General → Permissions." : undefined}
-                onClick={() => {
-                  setOpen(false);
-                  if (locked) { openBypassSetting(); return; }
-                  onPick(m.id);
-                }}
-                onMouseDown={e => e.preventDefault()}
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "space-between",
-                  width: "100%", padding: "4px 8px",
-                  background: active ? "rgba(var(--fg-rgb),0.06)" : "transparent",
-                  border: "none", outline: "none", cursor: "pointer",
-                  borderRadius: 4,
-                  textAlign: "left",
-                  fontFamily: "inherit",
-                }}
-                onMouseEnter={e => { if (!active) e.currentTarget.style.background = "rgba(var(--fg-rgb),0.04)"; }}
-                onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
-              >
-                <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  {/* Dot by how much the mode lets through: red for the
-                      ones that never ask (Bypass & co.), amber for Accept
-                      edits, white for the ones that ask. */}
-                  <span aria-hidden style={{
-                    width: 4, height: 4, borderRadius: "50%", flexShrink: 0,
-                    background: loudRow ? "rgb(229,83,75)"
-                      : /accept/i.test(m.id) ? "rgb(210,170,90)"
-                      : "rgba(var(--fg-rgb),0.85)",
-                  }}/>
-                  <span style={{
-                    fontSize: 12,
-                    fontWeight: active ? 600 : 500,
-                    color: active ? "var(--c-high)" : locked ? "var(--c-dim)" : "var(--c-med)",
-                  }}>{m.label}</span>
-                </span>
-                <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  {locked && (
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 10, color: "var(--c-dim)" }}>
-                      <Lock size={9} /> Settings
-                    </span>
-                  )}
-                  {active && <Check size={10} style={{ color: "var(--c-low)" }} />}
-                  <span style={{
-                    fontSize: 10, color: "var(--c-dim)",
-                    fontFamily: "var(--font-mono)",
-                  }}>{i + 1}</span>
-                </span>
-              </button>
-            );
-          })}
-      </ComposerDropMenu>
-    </div>
-  );
-}
-
 /* ─────────────────── types ─────────────────── */
 
 export interface Attachment {
@@ -1184,8 +894,15 @@ function buildMentionHtml(text: string, valid: Set<string>): string {
 /* ─────────────────── ModelChip ─────────────────── */
 
 export function ModelChip({
-  modelLabel, effort, tool, open, onToggle, effortText, title,
+  modelLabel, effort, tool, open, onToggle, effortText, title, onEffortStep, mode, modeLabel, usage,
 }: {
+  /** The permission mode, shown as its icon ahead of the model (one chip for how a message runs). */
+  mode?: string;
+  modeLabel?: string;
+  /** The tightest usage limit, shown as a small ring at the chip's end. */
+  usage?: { peak: number; limited: boolean; known: boolean };
+  /** Scrolling over the chip steps the effort: +1 up, -1 down. */
+  onEffortStep?: (dir: 1 | -1) => void;
   modelLabel: string; effort: Effort; tool: string;
   open: boolean; onToggle: () => void;
   /** Shown instead of the effort's label (Auto: the effort the turn really ran with). */
@@ -1195,26 +912,29 @@ export function ModelChip({
   return (
     <button
       data-model-trigger="1"
-      title={title}
+      title={title ?? (mode ? `${modeLabel ?? ""}${modeLabel ? " · " : ""}model, effort and usage. Shift+Tab switches the mode, scrolling the effort` : onEffortStep ? "Scroll to change the effort" : undefined)}
+      onWheel={onEffortStep ? (e) => {
+        // A trackpad sends many small deltas: step once per notch's worth.
+        const el = e.currentTarget as HTMLButtonElement & { _acc?: number };
+        el._acc = (el._acc ?? 0) + e.deltaY;
+        if (Math.abs(el._acc) < 40) return;
+        onEffortStep(el._acc < 0 ? 1 : -1);
+        el._acc = 0;
+      } : undefined}
       onClick={onToggle}
       onMouseDown={e => e.preventDefault()}
-      style={{
-        display: "flex", alignItems: "center", gap: 5,
-        padding: "2px 7px", borderRadius: 5, border: "none", cursor: "pointer",
-        background: open ? "var(--c-srf2)" : "none",
-        fontSize: 12, fontFamily: "var(--font-mono)", transition: "all 0.12s", outline: "none",
-      }}
-      onMouseEnter={e => { if (!open) e.currentTarget.style.background = "var(--c-srf)"; }}
-      onMouseLeave={e => { if (!open) e.currentTarget.style.background = "none"; }}
+      className={`cz-pill cz-model${open ? " is-open" : ""}`}
     >
-      <ProviderLogo tool={tool} size={11} />
-      <span style={{ color: "var(--c-high)", fontWeight: 500 }}>{modelLabel}</span>
-      <span style={{ color: "var(--c-dim)", fontSize: 10 }}>·</span>
-      <span
-        className={/* "max" RGB removed (#234) — was: effort === "max" ? "effort-rgb" : */ effort === "ultra_code" ? "effort-ultra" : undefined}
-        style={{ color: effort === "ultra_code" ? undefined : "var(--c-low)", fontSize: 10.5 }}
-      >{effortText ?? effortLabel(effort)}</span>
-      <ChevronDown size={9} strokeWidth={2} style={{ color: "var(--c-low)", transform: open ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
+      {mode && (() => { const L = modeLook(mode); return <span className={`cz-model__mode tone-${L.tone}`} aria-label={modeLabel}><L.Icon size={13} strokeWidth={2} /></span>; })()}
+      <ProviderLogo tool={tool} size={14} />
+      <span className="cz-model__label">
+        <span className="cz-model__name">{modelLabel}</span>
+        <span
+          className={`cz-model__effort${effort === "ultra_code" ? " effort-ultra" : ""}`}
+        >{effortText ?? effortLabel(effort)}</span>
+      </span>
+      {usage?.known && <span className="cz-model__ring"><UsageRing peak={usage.peak} limited={usage.limited} size={13} /></span>}
+      <ChevronDown className="cz-caret" size={11} strokeWidth={2} />
     </button>
   );
 }
@@ -1478,6 +1198,12 @@ export function ChatInput({
   const draftRef      = useRef("");   // saved draft before navigating
   const [dragging, setDragging] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // A message written while the agent works: it waits here and goes the
+  // moment the turn ends (the effect below), through the normal send path.
+  const [queued, setQueued] = useState<{ text: string; attachments: Attachment[] } | null>(null);
+  // Set when the queued message is put back: it is sent on the render after,
+  // once the box holds it (`armed` skips the render that put it back).
+  const sendQueuedRef = useRef<{ armed: boolean } | null>(null);
   // Element references picked from the in-panel browser ("Select" tool). Shown
   // as removable chips and prepended as context when the message is sent.
   const [elementRefs, setElementRefs] = useState<ElementRef[]>([]);
@@ -1553,6 +1279,8 @@ export function ChatInput({
   const [pickedMentions, setPickedMentions] = useState<Set<string>>(() => new Set());
 
   const [openDrop, setOpenDrop] = useState<"model" | null>(null);
+  // The presence card (what opens from the Fleetify mark).
+  const [presenceOpen, setPresenceOpen] = useState(false);
   // A terminal-linked session stays on its CLI conversation: the backend
   // refuses to move it to another provider, so the picker doesn't offer one.
   // And its folder is the user's own, where Fleetify carves no branch: the
@@ -2396,7 +2124,17 @@ export function ChatInput({
       return;
     }
     if (locked) return;
-    if (streaming) { onStop?.(); return; }
+    if (streaming) {
+      // Text while the agent works queues it; an empty box stops the turn.
+      if (!askActive && !disabled && (value.trim() || attachments.length > 0)) {
+        setQueued({ text: value, attachments });
+        setValue("");
+        setAttachments([]);
+        return;
+      }
+      onStop?.();
+      return;
+    }
     if (refining) return; // Already refining — ignore double-Enter
     if (pendingRefine) {
       // Refine card is on screen; treat Enter as "Send refined".
@@ -2477,7 +2215,7 @@ export function ChatInput({
         dispatchSend(t, snapshotAtts);
       })
       .finally(() => setRefining(false));
-  }, [value, disabled, streaming, locked, onStop, attachments, fleetActive, refining, pendingRefine, dispatchSend, projectPath, tool, model, sessionId, recordCost, askQuestion, advanceAsk, handlePromptsCommand, handleHelpCommand]);
+  }, [value, disabled, streaming, locked, onStop, attachments, fleetActive, refining, pendingRefine, dispatchSend, projectPath, tool, model, sessionId, recordCost, askQuestion, askActive, advanceAsk, handlePromptsCommand, handleHelpCommand]);
 
   /* Refine-card actions */
   const confirmRefined = useCallback(() => {
@@ -2676,6 +2414,23 @@ export function ChatInput({
     if (e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files);
   }, [addFiles]);
 
+  // The turn ended with a message queued: put it back in the box, then send
+  // it on the next render (when `submit` sees the restored text).
+  useEffect(() => {
+    if (streaming || !queued) return;
+    setValue(queued.text);
+    setAttachments(queued.attachments);
+    setQueued(null);
+    sendQueuedRef.current = { armed: false };
+  }, [streaming, queued]);
+  useEffect(() => {
+    const pending = sendQueuedRef.current;
+    if (!pending || streaming) return;
+    if (!pending.armed) { pending.armed = true; return; }
+    sendQueuedRef.current = null;
+    submit();
+  }, [value, attachments, streaming, submit]);
+
   /* ── derived ── */
   const hasText    = value.trim().length > 0;
   // While a question is active the Send button answers it: enabled when an
@@ -2683,7 +2438,9 @@ export function ChatInput({
   const canSend    = askActive
     ? (askAnyPicked || hasText) && !streaming
     : (hasText || attachments.length > 0 || elementRefs.length > 0) && !disabled && !streaming && !locked;
-  const btnActive  = streaming || canSend;
+  // Something written while the agent works: Send queues it.
+  const canQueue   = streaming && !askActive && !disabled && !locked && (hasText || attachments.length > 0);
+  const chipsShown = !askActive && (attachments.length > 0 || elementRefs.length > 0 || !!queued);
   // Resolve the chip face (provider icon + label) via the shared resolver
   // against the SAME groups the dropdown uses — identical logic to the
   // SessionToolbar chip, so the two never disagree. `fmtModel` remains the
@@ -2693,6 +2450,149 @@ export function ChatInput({
     tool ?? "claude-code",
     model ?? null,
   );
+  // The permission modes this agent has, and switching between them (the
+  // picker, and Shift+Tab in the text field, which skips modes still turned
+  // off in Settings).
+  const permModes = controlCenter ? [] : permissionModesFor(permissionCapabilityFor(providerTiles, chipDispatchTool));
+  const currentMode = permModes.some((m) => m.id === permissionMode)
+    ? (permissionMode as string)
+    : (permModes.find((m) => m.id === "default")?.id ?? permModes[0]?.id ?? "");
+  const pickMode = (m: string) => {
+    const store = useAppStore.getState();
+    // Compose mode: sessionId is null + the virtual session isn't
+    // in sessions[], so write straight to the composer.
+    if (!sessionId) { store.setComposerField({ permissionMode: m }); return; }
+    const session = store.sessions.find(s => s.id === sessionId);
+    if (session?.local_only) {
+      store.setDraftField({ permission_mode: m });
+      return;
+    }
+    store.updateSession(sessionId, { permission_mode: m });
+    apiUpdateSession(sessionId, { permission_mode: m }).catch(() => {});
+  };
+  // The current model's effort ladder (the catalog's levels; `xhigh` is the
+  // session's `extra_high`), for stepping it with the scroll wheel.
+  const effortLadder = useMemo<Effort[]>(() => {
+    if (!model) return [];
+    const groups = pickerGroups as Array<{ id: string; models: Array<{ id: string; effort?: { kind: string; levels?: string[] } }> }>;
+    const own = groups.find((g) => resolveDispatchTool(g.id) === tool && g.models.some((m) => m.id === model));
+    const found = (own ?? groups.find((g) => g.models.some((m) => m.id === model)))?.models.find((m) => m.id === model);
+    const eff = found?.effort;
+    const levels = eff && (eff.kind === "levels" || eff.kind === "thinking_level") ? eff.levels ?? [] : [];
+    return levels.map((l) => (l === "xhigh" ? "extra_high" : l)).filter((l): l is Effort => l !== "ultra_code" && EFFORTS.some((e) => e.id === l));
+  }, [pickerGroups, model, tool]);
+  const stepEffort = (dir: 1 | -1) => {
+    if (effortLadder.length < 2) return;
+    const at = effortLadder.indexOf(effort);
+    const next = effortLadder[Math.max(0, Math.min(effortLadder.length - 1, (at < 0 ? 0 : at) + dir))]!;
+    if (next !== effort) setEffort(next);
+  };
+  // From the + menu: type an @ at the caret (the file picker opens), or
+  // start a / command (the command list opens).
+  const mentionFile = () => {
+    const ta = ref.current;
+    const caret = ta?.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    const pad = before && !/\s$/.test(before) ? " " : "";
+    const next = `${before}${pad}@${value.slice(caret)}`;
+    const pos = caret + pad.length + 1;
+    setValue(next);
+    requestAnimationFrame(() => {
+      if (!ref.current) return;
+      ref.current.focus();
+      ref.current.setSelectionRange(pos, pos);
+      checkMentionState(next, pos);
+    });
+  };
+  const startCommand = () => {
+    const next = value.trim() ? value : "/";
+    setValue(next);
+    requestAnimationFrame(() => {
+      if (!ref.current) return;
+      ref.current.focus();
+      ref.current.setSelectionRange(next.length, next.length);
+      checkSlashState(next, next.length);
+    });
+  };
+  const cycleMode = () => {
+    const allowed = useBypassPermissions.getState().allowed;
+    const usable = permModes.filter((m) => modeAllowed(m.id, allowed));
+    if (usable.length < 2) return;
+    const at = usable.findIndex((m) => m.id === currentMode);
+    pickMode(usable[(at + 1) % usable.length]!.id);
+  };
+  // Running out of room: offer to compact, the one thing that helps.
+  const usage = useUsage(sessionId ?? null, contextUsedTokens, contextMaxTokens, contextPercent);
+
+  // ── The presence: what the agent is doing, said in its own short words ──
+  // While a turn runs: the tool it is on (or thinking / writing). A string,
+  // so the store selector stays stable.
+  const liveLine = useChatStore((st) => {
+    const ses = sessionId ? st.sessions[sessionId] : undefined;
+    if (!ses || !ses.isStreaming) return null;
+    const done = new Set(ses.contentSoFar.filter((b) => b.type === "tool_use").map((b) => (b as { tool_id: string }).tool_id));
+    const running = Object.entries(ses.activeToolCalls).filter(([id]) => !done.has(id));
+    const cur = running.at(-1)?.[1] as { name: string; input?: Record<string, unknown> } | undefined;
+    if (cur) {
+      const cmd = typeof cur.input?.command === "string" ? shellCommandLine(cur.input.command) : "";
+      if (cmd) return `work|Running ${cmd}`;
+      const v = liveVerb(cur.name, cur.input);
+      return `work|${v.charAt(0).toUpperCase()}${v.slice(1)}`;
+    }
+    return ses.contentSoFar.some((b) => b.type === "text") ? "think|Writing the answer…" : "think|Thinking…";
+  });
+  // Each key the user presses stirs it.
+  const [presencePulse, setPresencePulse] = useState(0);
+  useEffect(() => { if (value) setPresencePulse((n) => n + 1); }, [value]);
+  // A turn that just ended: it says how long it took, for a little while.
+  const [doneLine, setDoneLine] = useState<string | null>(null);
+  const turnStartRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (streaming) { turnStartRef.current = Date.now(); setDoneLine(null); return; }
+    if (turnStartRef.current == null) return;
+    const ms = Date.now() - turnStartRef.current;
+    turnStartRef.current = null;
+    setDoneLine(`Done in ${fmtDuration(ms)}`);
+    const t = window.setTimeout(() => setDoneLine(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [streaming]);
+  const workFolder = projectPath ? folderName(projectPath) : null;
+  // After a turn it says something about that turn (its question, a failure,
+  // the files it changed); before any turn, it asks what we're working on.
+  const sessionMsgs = useChatStore((st) => (sessionId ? st.sessions[sessionId]?.messages : undefined));
+  const followUp = useMemo(() => followUpLine(sessionMsgs as unknown as Parameters<typeof followUpLine>[0]), [sessionMsgs]);
+  let presenceState: PresenceState = "idle";
+  let voice = followUp ?? (controlCenter ? "What should the fleet work on?" : workFolder ? `What are we working on in ${workFolder}?` : "What are we working on?");
+  if (permissionRequest) {
+    presenceState = "ask";
+    voice = "Or tell me what to do instead";
+  } else if (askActive) {
+    presenceState = "ask"; voice = "I have a question for you.";
+  } else if (streaming) {
+    const [k, t] = (liveLine ?? "think|Thinking…").split("|") as [PresenceState, string];
+    presenceState = k;
+    voice = t;
+  } else if (hasText) {
+    presenceState = "listen";
+  } else if (doneLine) {
+    presenceState = "done"; voice = followUp ? `${doneLine} · ${followUp}` : `${doneLine}. What's next?`;
+  }
+  // It speaks where you write: the field's placeholder is its line, unless the
+  // parent has something more specific to say (another agent to message).
+  const speaksInField = !placeholder || /^(Send a message|Describe a task|Approve or deny|Respond above|Review the plan)/.test(placeholder);
+  const presenceNode = (
+    <Presence
+      state={presenceState}
+      pulse={presencePulse}
+      open={presenceOpen}
+      onClick={() => { setOpenDrop(null); setPresenceOpen((v) => !v); }}
+      label="The agent: what it's doing and has done"
+    />
+  );
+  const compactNow = () => {
+    setValue("/compact");
+    sendQueuedRef.current = { armed: false };
+  };
   const baseModelLabel = model && chipLabel === model ? fmtModel(model, tool) : chipLabel;
   // Auto: show what the last turn was routed to and the effort it really ran
   // with, which can be below the one picked (Haiku takes none, Codex tops out
@@ -2709,9 +2609,43 @@ export function ChatInput({
       (routed.requested && routed.requested !== routed.effort ? ` (asked: ${effortLabel(routed.requested as Effort)})` : "")
     : undefined;
 
+  // The branch strip: one quiet line under the box — where the message runs
+  // (branch, worktree, changes) and what to do with it (Review, Create PR).
+  // The identity line's left part: who it is and how it runs.
+  const identity = hideModel ? null : (
+    <button
+      type="button"
+      data-model-trigger="1"
+      className="cz-who"
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => { setPresenceOpen(false); setOpenDrop((d) => (d === "model" ? null : "model")); }}
+      title="Model, effort, permissions and usage"
+    >
+      <span className="cz-who__strong">{modelLabel}</span>
+      <span>{routedEffortText ?? effortLabel(effort)}</span>
+      {!controlCenter && permModes.length > 1 && <><span className="cz-who__dot">·</span><span>{MODE_WORD[currentMode] ?? permModes.find((m) => m.id === currentMode)?.label}</span></>}
+      {!controlCenter && usage.known && <><span className="cz-who__dot">·</span><UsageRing peak={usage.peak} limited={usage.limited} size={11} /><span>{usage.peak}%</span></>}
+    </button>
+  );
+  const branchStrip = hideBranchStrip ? null : (
+    <BranchStrip
+      projectPath={worktreePath || projectPath}
+      sourcePath={projectPath}
+      tool={tool}
+      controlCenter={controlCenter}
+      sessionId={sessionId}
+      sessionTitle={sessionTitle}
+      plannedBranch={sessionId && !terminalLinked ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
+      terminalLinked={terminalLinked}
+      isWorktree={!!worktreePath}
+      onResolveConflicts={(p) => onSend(p)}
+      permissionMode={permissionMode}
+    />
+  );
+
   return (
     <div style={{ flexShrink: 0, padding: "0 16px 16px" }} ref={wrapperRef}>
-      <div data-tour="chat-input" data-composer-surface="" style={{ maxWidth: 900, margin: "0 auto", position: "relative" }}>
+      <div data-tour="chat-input" data-composer-surface="" style={{ maxWidth: "var(--chat-col, 900px)", margin: "0 auto", position: "relative" }}>
 
         {/* @ mention popup — file search */}
         {mentionOpen && projectPath && (
@@ -2891,8 +2825,21 @@ export function ChatInput({
             using the same `left:0; bottom:calc(100%+6px)` anchor as the
             @mention / slash popups above. Picking a cross-provider model
             PATCHes the session's tool so the toolbar logo flips to match. */}
+        {presenceOpen && (
+          <PresenceCard
+            sessionId={sessionId ?? null}
+            state={presenceState}
+            status={voice}
+            who={modelLabel}
+            where={workFolder}
+            ctxPct={usage.hasCtx ? usage.ctxPct : null}
+            totals={_sessionUsage}
+            onAsk={(t) => { setValue(t); requestAnimationFrame(() => { ref.current?.focus(); const n = t.length; ref.current?.setSelectionRange(n, n); }); }}
+            onClose={() => setPresenceOpen(false)}
+          />
+        )}
         {openDrop === "model" && (
-          <UnifiedModelPicker
+          <RunPanel
             tool={tool ?? "claude-code"}
             model={model ?? null}
             effort={effort as UMEffort}
@@ -2945,16 +2892,14 @@ export function ChatInput({
             }}
             onPickEffort={(e) => setEffort(e)}
             onClose={() => setOpenDrop(null)}
-            anchor="bottom"
-            contextPercent={contextPercent}
-            contextUsedTokens={contextUsedTokens}
-            contextMaxTokens={contextMaxTokens}
-            autoRouted={routed && routedModelLabel && routedEffortText ? {
-              model: routedModelLabel,
-              agent: routed.agent,
-              effort: routedEffortText,
-              requested: routed.requested ? effortLabel(routed.requested as Effort) : undefined,
-            } : undefined}
+            modes={!controlCenter ? permModes : undefined}
+            mode={currentMode}
+            onPickMode={pickMode}
+            usageInfo={!controlCenter ? usage : undefined}
+            usage={!controlCenter && usage.known ? (
+              <UsageRows sessionId={sessionId ?? null} used={contextUsedTokens} max={contextMaxTokens} fraction={contextPercent}
+                onCompact={sessionId && !streaming && !askActive ? () => { compactNow(); setOpenDrop(null); } : undefined} />
+            ) : undefined}
           />
         )}
 
@@ -3168,55 +3113,27 @@ export function ChatInput({
               the strip and the textarea — without it the strip's
               border kissed the input's top edge and the two read
               as one cramped block. */}
-        {!hideBranchStrip && (
-          <div style={{ marginBottom: 5 }}>
-            <BranchStrip
-              projectPath={worktreePath || projectPath}
-              sourcePath={projectPath}
-              tool={tool}
-              controlCenter={controlCenter}
-              sessionId={sessionId}
-              sessionTitle={sessionTitle}
-              plannedBranch={sessionId && !terminalLinked ? computeBranchName(sessionTitle, sessionId, projectPath) : null}
-              terminalLinked={terminalLinked}
-              isWorktree={!!worktreePath}
-              onResolveConflicts={(p) => onSend(p)}
-              permissionMode={permissionMode}
-            />
-          </div>
-        )}
 
+
+        {/* ── One card ── the box, and under it in the same frame the tray
+            with where the work runs (branch, changes) and what to do with it.
+            The tray sits outside .ci-box on purpose: the box's frosted glass
+            (backdrop-filter) would trap the tray's fixed-position dialogs. */}
+        <div className={`ci-unit${branchStrip || identity ? " has-tray" : ""}`} data-presence={presenceState}>
         {/* ── Main box ── */}
         <div
           onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
           className="ci-box" /* frosted glass over the app's light (globals.css); the ultracode rainbow border was removed */
+          data-focused={focused ? "" : undefined}
+          data-live={streaming && !askActive ? "" : undefined}
+          data-dragging={dragging ? "" : undefined}
           style={{
-            // Soft, round corners like the sign-in pages' fields.
-            borderRadius: 18,
+            // Corners, border and depth: .ci-box in globals.css (rest, hover,
+            // focused, dragging).
             position: "relative",
-            // Four-tier border: rest / focused / dragging /
-            // ENHANCING. Enhancing keeps a soft blue base ring
-            // (so the box still reads as "in enhance mode" when
-            // the traveling line is on the far side); the actual
-            // animated stroke is the SVG overlay rendered as the
-            // last child below.
-            border: `1px solid ${
-              enhancing ? "var(--c-brd2)"
-              : dragging ? "rgba(var(--fg-rgb),0.28)"
-              : focused ? "var(--c-brd2)"
-              : "var(--c-brd)"
-            }`,
+            // While enhancing, the animated stroke is the SVG overlay rendered
+            // as the box's last child.
             background: "var(--chat-input-bg)",
-            transition: "border-color 0.18s, opacity 0.15s, box-shadow 0.18s",
-            // No outer halo while enhancing — the user asked for
-            // the cue to be subtle. The traveling dash is the
-            // signal; the static border just stays at its quiet
-            // baseline. Focused / rest states keep their existing
-            // box-shadows so the input looks the same when not
-            // generating.
-            boxShadow: focused
-              ? "inset 0 1px 0 rgba(var(--fg-rgb),0.05), 0 0 0 1px rgba(var(--fg-rgb),0.06)"
-              : "inset 0 1px 0 rgba(var(--fg-rgb),0.04)",
             // visible (was hidden) — the toolbar now lives INSIDE this card,
             // and its model / permission / MCP popovers open UPWARD. With
             // overflow:hidden they'd be clipped by the card's top edge. The
@@ -3232,58 +3149,57 @@ export function ChatInput({
           }}
         >
           {headSlot && <div ref={headSlot} className="ci-head-slot" />}
-          {/* Attachments */}
-          {attachments.length > 0 && (
-            <div style={{ padding: "10px 12px 0", display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {attachments.map(att => (
-                <div key={att.id} style={{
-                  display: "flex", alignItems: "center", gap: 6,
-                  padding: att.preview ? 0 : "4px 8px", borderRadius: 7,
-                  border: "1px solid rgba(var(--fg-rgb),0.1)", background: "rgba(var(--fg-rgb),0.05)",
-                  position: "relative", overflow: "hidden",
-                }}>
-                  {att.preview ? (
-                    <div style={{ position: "relative" }}>
-                      <img src={att.preview} alt={att.name}
-                        style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, display: "block" }} />
-                      <button onClick={() => removeAttachment(att.id)}
-                        style={{ position: "absolute", top: 2, right: 2, width: 16, height: 16, borderRadius: 4, background: "rgba(0,0,0,0.7)", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff" }}>
-                        <X size={9} />
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <FileText size={12} style={{ color: "var(--c-dim)", flexShrink: 0 }} />
-                      <span style={{ fontSize: 12, color: "var(--c-low)", maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{att.name}</span>
-                      <button onClick={() => removeAttachment(att.id)}
-                        style={{ background: "none", border: "none", cursor: "pointer", color: "var(--c-ghost)", display: "flex", padding: 0 }}>
-                        <X size={11} />
-                      </button>
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
 
-          {/* Selected element references (from the in-panel browser) */}
-          {elementRefs.length > 0 && (
-            <div style={{ padding: "10px 12px 0", display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {elementRefs.map((r) => (
-                <div key={r.id} title={elementRefTitle(r)} style={{
-                  display: "flex", alignItems: "center", gap: 6,
-                  padding: "4px 8px", borderRadius: 7,
-                  border: "1px solid rgba(var(--fg-rgb),0.1)", background: "rgba(var(--fg-rgb),0.05)",
-                }}>
-                  <SquareMousePointer size={12} style={{ color: "var(--c-dim)", flexShrink: 0 }} />
-                  <span style={{ fontSize: 12, color: "var(--c-low)", maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: r.component ? "var(--font-mono)" : undefined }}>
-                    {elementRefLabel(r)}
-                  </span>
-                  <button onClick={() => setElementRefs((prev) => prev.filter((x) => x.id !== r.id))}
-                    style={{ background: "none", border: "none", cursor: "pointer", color: "var(--c-ghost)", display: "flex", padding: 0 }}>
-                    <X size={11} />
+          {/* Context: what goes with the message (files, pictures, page
+              elements), each a chip you can take back out. */}
+          {chipsShown && (
+            <div className="cz-chips">
+              {attachments.map(att => att.preview ? (
+                <span key={att.id} className="cz-chip cz-chip--image" title={att.name}>
+                  <img src={att.preview} alt={att.name} />
+                  <button type="button" className="cz-chip__x" aria-label={`Remove ${att.name}`} onClick={() => removeAttachment(att.id)}>
+                    <X size={10} strokeWidth={2.2} />
                   </button>
-                </div>
+                </span>
+              ) : (
+                <span key={att.id} className="cz-chip" title={att.name}>
+                  <FileText size={13} strokeWidth={1.8} className="cz-chip__icon" />
+                  <span className="cz-chip__name">{att.name}</span>
+                  <button type="button" className="cz-chip__x" aria-label={`Remove ${att.name}`} onClick={() => removeAttachment(att.id)}>
+                    <X size={11} strokeWidth={2} />
+                  </button>
+                </span>
+              ))}
+              {queued && (
+                <span className="cz-chip cz-chip--queued">
+                  <Clock3 size={12} strokeWidth={2} className="cz-chip__icon" />
+                  <button
+                    type="button"
+                    className="cz-chip__name cz-chip__btn"
+                    title={`Queued, sends when this turn ends:\n${queued.text}\n\nClick to edit`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setValue((v) => (v.trim() ? `${queued.text}\n${v}` : queued.text));
+                      setAttachments((a) => [...queued.attachments, ...a]);
+                      setQueued(null);
+                      ref.current?.focus();
+                    }}
+                  >
+                    <span className="cz-chip__tag">Queued</span>{queued.text.trim().replace(/\s+/g, " ") || `${queued.attachments.length} file${queued.attachments.length === 1 ? "" : "s"}`}
+                  </button>
+                  <button type="button" className="cz-chip__x" aria-label="Drop the queued message" onClick={() => setQueued(null)}>
+                    <X size={11} strokeWidth={2} />
+                  </button>
+                </span>
+              )}
+              {elementRefs.map((r) => (
+                <span key={r.id} className="cz-chip" title={elementRefTitle(r)}>
+                  <SquareMousePointer size={13} strokeWidth={1.8} className="cz-chip__icon" />
+                  <span className={`cz-chip__name${r.component ? " is-mono" : ""}`}>{elementRefLabel(r)}</span>
+                  <button type="button" className="cz-chip__x" aria-label="Remove this element" onClick={() => setElementRefs((prev) => prev.filter((x) => x.id !== r.id))}>
+                    <X size={11} strokeWidth={2} />
+                  </button>
+                </span>
               ))}
             </div>
           )}
@@ -3499,96 +3415,62 @@ export function ChatInput({
           }}>
             <div style={{ overflow: "hidden" }}>
               {permissionRequest && (
-                <div style={{ padding: "12px 13px 4px" }}>
-                  {/* Eyebrow — PERMISSION · TOOL. Same sans treatment as the
-                      AskUserQuestion "Question" eyebrow (no mono) so the two
-                      cards read identically. */}
-                  <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 7 }}>
-                    <span style={{
-                      fontSize: 10, fontWeight: 600, letterSpacing: "0.3px", textTransform: "uppercase",
-                      color: "var(--c-dim)",
-                    }}>{permIsPlan ? "Plan" : "Permission"}</span>
-                    <span style={{ color: "var(--c-ghost)" }}>·</span>
-                    <span style={{
-                      fontSize: 10, fontWeight: 600, letterSpacing: "0.3px", textTransform: "uppercase",
-                      color: "var(--c-low)",
-                    }}>{humanizeToolName(permissionRequest.tool_name)}</span>
+                <div className="cz-perm">
+                  {/* It asks, in its own words, with the tool named quietly. */}
+                  <div className="cz-perm__q">
+                    <span className="cz-perm__ask">{permIsPlan ? `Ready to ${permVerb}?` : `Can I ${permVerb}?`}</span>
+                    <span className="cz-perm__tool">{humanizeToolName(permissionRequest.tool_name)}</span>
                   </div>
 
-                  {/* Prompt line */}
-                  <div style={{
-                    fontSize: 13.5, fontWeight: 600, color: "var(--c-high)", lineHeight: 1.4,
-                    marginBottom: permissionRequest.command ? 8 : 9,
-                  }}>
-                    Allow this agent to <span>{permVerb}</span>?
+                  {/* What you approve, in full (expand for long text and the
+                      whole input). Keyed by request so a new one starts closed. */}
+                  <div className="cz-perm__detail">
+                    <PermissionDetail
+                      key={permissionRequest.id}
+                      command={permissionRequest.command}
+                      input={permissionRequest.input}
+                    />
                   </div>
 
-                  {/* What the user approves — the command, path or raw
-                      input in full, with expand controls for long text and
-                      the tool's whole input. Keyed by request so a new
-                      prompt starts collapsed. */}
-                  <PermissionDetail
-                    key={permissionRequest.id}
-                    command={permissionRequest.command}
-                    input={permissionRequest.input}
-                  />
-
-                  {/* Actions — compact button row (Deny / Allow / Always allow),
-                      right-aligned. The composer still GROWS open; only the
-                      controls are buttons, not stacked rows. */}
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+                  {/* Not now on the left; Allow (the one filled button) on the
+                      right, Always allow beside it when the backend offers it. */}
+                  <div className="cz-perm__acts">
                     <button
+                      type="button"
+                      className="cz-perm__btn"
                       onClick={() => onPermissionDeny?.(permissionRequest.id, permissionRequest.tool_name)}
                       onMouseDown={e => e.preventDefault()}
-                      onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.05)"; (e.currentTarget as HTMLButtonElement).style.color = "var(--c-high)"; }}
-                      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; (e.currentTarget as HTMLButtonElement).style.color = "var(--c-dim)"; }}
-                      style={{
-                        display: "inline-flex", alignItems: "center", gap: 6,
-                        height: 26, padding: "0 10px", background: "transparent", border: "none",
-                        borderRadius: 6, color: "var(--c-dim)", fontSize: 12, fontWeight: 500,
-                        cursor: "pointer", fontFamily: "inherit", transition: "color 0.12s, background 0.12s",
-                      }}
-                    >Deny<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>Esc</kbd></button>
-
-                    <button
-                      onClick={() => onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name)}
-                      onMouseDown={e => e.preventDefault()}
-                      onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.12)"; }}
-                      onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "rgba(var(--fg-rgb),0.07)"; }}
-                      style={{
-                        display: "inline-flex", alignItems: "center", gap: 6,
-                        height: 26, padding: "0 11px",
-                        background: "rgba(var(--fg-rgb),0.07)", border: "1px solid var(--c-brd2)",
-                        borderRadius: 6, color: "var(--c-high)", fontSize: 12, fontWeight: 600,
-                        cursor: "pointer", fontFamily: "inherit", transition: "background 0.12s",
-                      }}
-                    >Allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55 }}>{formatShortcut(["Mod", "Enter"])}</kbd></button>
-
+                    >Deny<kbd>Esc</kbd></button>
+                    <span className="cz-perm__sp" />
                     {canAlwaysAllow(permissionRequest) && (
                       <button
+                        type="button"
+                        className="cz-perm__btn"
                         onClick={() => onPermissionAllowAlways?.(permissionRequest.id, permissionRequest.tool_name)}
                         onMouseDown={e => e.preventDefault()}
-                        onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "0.85"; }}
-                        onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.opacity = "1"; }}
                         title="Allow this exact command or path every time for this agent"
-                        style={{
-                          display: "inline-flex", alignItems: "center", gap: 6,
-                          height: 26, padding: "0 11px",
-                          background: "var(--c-high)", border: "1px solid var(--c-high)",
-                          borderRadius: 6, color: "var(--background)", fontSize: 12, fontWeight: 600,
-                          cursor: "pointer", fontFamily: "inherit", transition: "opacity 0.12s",
-                        }}
-                      >Always allow<kbd style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, opacity: 0.55, color: "var(--background)" }}>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
+                      >Always allow<kbd>{formatShortcut(["Mod", "Shift", "Enter"])}</kbd></button>
                     )}
+                    <button
+                      type="button"
+                      className="cz-perm__btn is-primary"
+                      onClick={() => onPermissionAllow?.(permissionRequest.id, permissionRequest.tool_name)}
+                      onMouseDown={e => e.preventDefault()}
+                    >Allow<kbd>{formatShortcut(["Mod", "Enter"])}</kbd></button>
                   </div>
-                  <div style={{ height: 1, background: "var(--c-brd)", margin: "9px -13px 0" }} />
                 </div>
               )}
             </div>
           </div>
 
           {/* Textarea + @mention highlight mirror */}
-          <div style={{ position: "relative" }}>
+          <div className="cz-row">
+            {presenceNode}
+          <div className={`cz-field${speaksInField && !value && !dragging ? " has-voice" : ""}`} style={{ position: "relative" }}>
+            {/* Its sentence, drawn over the empty field so a new one can glide
+                in (a placeholder can't animate); the real placeholder stays
+                for screen readers and goes transparent. */}
+            {speaksInField && !value && !dragging && <span key={voice} className="cz-voice-ph" aria-hidden>{voice}</span>}
             {/* CLI-style prompt chevron — sits at the left edge of the
                 textarea like a shell `>` prompt. Static, dim. Reinforces
                 the "issue a command" mental model without hijacking
@@ -3608,8 +3490,8 @@ export function ChatInput({
                   position: "absolute", inset: 0, pointerEvents: "none",
                   // Keep in lockstep with the textarea padding below so the
                   // @-mention highlight overlay stays glyph-aligned.
-                  padding: attachments.length > 0 ? "13px 13px 9px 13px" : "14px 13px 9px 13px",
-                  fontSize: 13, lineHeight: 1.55, fontFamily: "inherit",
+                  padding: "5px 4px",
+                  fontSize: 14, lineHeight: 1.55, fontFamily: "inherit", letterSpacing: "-0.006em",
                   whiteSpace: "pre-wrap", wordBreak: "break-word",
                   overflow: "hidden", color: "transparent",
                   boxSizing: "border-box",
@@ -3676,6 +3558,12 @@ export function ChatInput({
                   if (c) { e.preventDefault(); pickSlash(c.cmd); return; }
                 }
               }
+              // Shift+Tab: the next permission mode, as in the terminal agents.
+              if (e.key === "Tab" && e.shiftKey && !mentionOpen && !slashOpen && !agentMentionOpen && permModes.length > 1) {
+                e.preventDefault();
+                cycleMode();
+                return;
+              }
               // History navigation — only when no dropdown is open and cursor is at line 0
               if (!mentionOpen && !slashOpen && !agentMentionOpen) {
                 const ta = e.currentTarget;
@@ -3727,7 +3615,7 @@ export function ChatInput({
                 if (files.length > 0) { e.preventDefault(); addFiles(files); }
               }
             }}
-            placeholder={dragging ? "" : (placeholder ?? "Send a message…")}
+            placeholder={dragging ? "" : speaksInField ? voice : placeholder}
             disabled={locked || (disabled && !streaming)}
             rows={1}
             style={{
@@ -3737,13 +3625,9 @@ export function ChatInput({
               // vertical void in the card.
               // Tighter top padding while a question is open so the custom-
               // answer line sits snug under the divider (no dead gap).
-              padding: askActive
-                ? "8px 13px 6px 13px"
-                : attachments.length > 0
-                ? "13px 13px 9px 13px"
-                : "14px 13px 9px 13px",
+              padding: "5px 4px",
               background: "transparent", border: "none", outline: "none", resize: "none",
-              fontSize: 13, lineHeight: 1.5, color: "var(--foreground)", fontFamily: "inherit",
+              fontSize: 14, lineHeight: 1.55, color: "var(--foreground)", fontFamily: "inherit", letterSpacing: "-0.006em",
               // Resting floor (empty composer) raised 22→30 for a slightly
               // taller bar. Auto-grow (rows=1 + scrollHeight→min(220,…)) and
               // maxHeight:220 are unchanged — only the floor/padding grow.
@@ -3849,15 +3733,82 @@ export function ChatInput({
             </svg>
           )}
           </div>
+            {!controlCenter && (
+              <>
+                {(() => {
+                  const sandboxOpts = sandboxOptionsFor(providerTiles, chipDispatchTool);
+                  if (!sandboxOpts) return null;
+                  return (
+                    <SandboxControl
+                      options={sandboxOpts}
+                      value={sandbox ?? null}
+                      onChange={(v) => {
+                        const st = useAppStore.getState();
+                        if (!sessionId) { st.setComposerField({ sandbox: v ?? null }); return; }
+                        const sess = st.sessions.find(s => s.id === sessionId);
+                        if (sess?.local_only) {
+                          st.setDraftField({ sandbox: v ?? undefined });
+                          return;
+                        }
+                        st.updateSession(sessionId, { sandbox: v });
+                        apiUpdateSession(sessionId, { sandbox: v }).catch(() => {});
+                      }}
+                    />
+                  );
+                })()}
+                {(() => {
+                  const matrix = toolMatrixFor(providerTiles, chipDispatchTool);
+                  if (!matrix) return null;
+                  const currentOverrides = parseToolOverrides(toolOverridesRaw);
+                  return (
+                    <ToolMatrixEditor
+                      matrix={matrix}
+                      overrides={currentOverrides}
+                      onChange={(next) => {
+                        const st = useAppStore.getState();
+                        const serialized = Object.keys(next).length === 0 ? "{}" : JSON.stringify(next);
+                        if (!sessionId) { st.setComposerField({ toolOverrides: serialized }); return; }
+                        const sess = st.sessions.find(s => s.id === sessionId);
+                        if (sess?.local_only) {
+                          st.setDraftField({ tool_overrides: serialized });
+                          return;
+                        }
+                        st.updateSession(sessionId, { tool_overrides: serialized });
+                        apiUpdateSession(sessionId, { tool_overrides: serialized }).catch(() => {});
+                      }}
+                    />
+                  );
+                })()}
+                <RoutingChip />
+                <AttachMenu
+              onAttachFile={() => fileRef.current?.click()}
+              onNewSource={onNewSource}
+              showSources={!!controlCenter}
+              onMention={projectPath && !controlCenter && !locked ? mentionFile : undefined}
+              onCommand={!locked ? startCommand : undefined}
+            />
+                <MoreActionsMenu
+              onEnhance={() => void handleEnhance()}
+              enhancing={enhancing}
+              canEnhance={!enhancing && !disabled && !locked && hasText && !terminalLinked}
+              enhanceLock={terminalLinked ? ENHANCE_UNAVAILABLE : undefined}
+              showEnhance={enhanceAvailable}
+            />
+              </>
+            )}
+            <PrimaryButton
+              onTranscript={insertVoiceText}
+              mode={canQueue ? "queue" : streaming ? "stop" : canSend ? "send" : "empty"}
+              onSubmit={submit}
+              disabled={disabled || locked || askActive}
+            />
+          </div>
 
           {/* ── In-box toolbar ── the control row lives INSIDE the input
               card (bottom bar), so the whole composer reads as ONE cohesive
               surface: text field on top, controls + Send on the bottom edge.
               Left = permission + tool actions; right = model chip + Send. */}
-          <div style={{
-            display: "flex", alignItems: "center",
-            padding: "1px 8px 8px", gap: 1,
-          }}>
+          {controlCenter && (<div className="cz-bar">
 
           {/* LEFT — flex:1 so the right cluster gets pushed to the
               right edge but only WITHIN the available row width
@@ -3865,7 +3816,18 @@ export function ChatInput({
               The user reverted: model + context belong on the right
               like a status bar's right pane, not glued to the
               toolbar buttons. */}
-          <div style={{ display: "flex", alignItems: "center", gap: 3, flex: 1, minWidth: 0 }}>
+          <div className="cz-group cz-group--left">
+            <AttachMenu
+              onAttachFile={() => fileRef.current?.click()}
+              onNewSource={onNewSource}
+              showSources={!!controlCenter}
+              onMention={projectPath && !controlCenter && !locked ? mentionFile : undefined}
+              onCommand={!locked ? startCommand : undefined}
+            />
+
+            {/* Add first — files, and on Fleet's hub the sources — then a
+                hairline, then how the message will run (mode, model). */}
+            
 
             {/* Permission-mode picker — only on agent chats. The
                 Fleet hub doesn't execute tools, so a permission
@@ -3873,23 +3835,7 @@ export function ChatInput({
                 lives in the Fleet mode chip below.) */}
             {!controlCenter ? (
               <>
-                <PermissionModePicker
-                  mode={permissionMode ?? "default"}
-                  modes={permissionModesFor(permissionCapabilityFor(providerTiles, chipDispatchTool))}
-                  onPick={(m) => {
-                    const store = useAppStore.getState();
-                    // Compose mode: sessionId is null + the virtual session isn't
-                    // in sessions[], so write straight to the composer.
-                    if (!sessionId) { store.setComposerField({ permissionMode: m }); return; }
-                    const session = store.sessions.find(s => s.id === sessionId);
-                    if (session?.local_only) {
-                      store.setDraftField({ permission_mode: m });
-                      return;
-                    }
-                    store.updateSession(sessionId, { permission_mode: m });
-                    apiUpdateSession(sessionId, { permission_mode: m }).catch(() => {});
-                  }}
-                />
+
                 {(() => {
                   const sandboxOpts = sandboxOptionsFor(providerTiles, chipDispatchTool);
                   if (!sandboxOpts) return null;
@@ -3955,6 +3901,10 @@ export function ChatInput({
               tool={routedChip?.dispatchTool ?? chipDispatchTool}
               open={openDrop === "model"}
               onToggle={() => setOpenDrop(d => d === "model" ? null : "model")}
+              onEffortStep={routedEffortText ? undefined : stepEffort}
+              mode={!controlCenter && permModes.length > 1 ? currentMode : undefined}
+              modeLabel={permModes.find((m) => m.id === currentMode)?.label}
+              usage={!controlCenter ? usage : undefined}
             />}
 
             {/* Tool cluster — sleeker. The frequent actions stay visible
@@ -3962,19 +3912,6 @@ export function ChatInput({
                 (Enhance + Transcript view) collapse into a single "More"
                 popover so the footer reads as 3 buttons instead of 5.
                 Result: same affordances, calmer row. */}
-            <AttachMenu
-              onAttachFile={() => fileRef.current?.click()}
-              onNewSource={onNewSource}
-              showSources={!!controlCenter}
-            />
-            <MoreActionsMenu
-              onEnhance={() => void handleEnhance()}
-              enhancing={enhancing}
-              canEnhance={!enhancing && !disabled && !locked && hasText && !terminalLinked}
-              enhanceLock={terminalLinked ? ENHANCE_UNAVAILABLE : undefined}
-              showEnhance={enhanceAvailable}
-            />
-            <MicButton onTranscript={insertVoiceText} />
           </div>
 
           {/* RIGHT — Routing · Model · MCP. Plain row, no enclosing pill or
@@ -3982,43 +3919,33 @@ export function ChatInput({
               (Bypass + tool icons). RoutingChip / MCPStatusButton self-hide
               when their service is off (lit=false / 0 servers) so the row
               stays compact when nothing's live. */}
-          <div style={{
-            display: "inline-flex", alignItems: "center", gap: 6,
-            flexShrink: 0,
-          }}>
+          <div className="cz-group cz-group--right">
+            {/* Where the work runs and what to do with it (Review, Create PR,
+                the PR's state), in the same quiet row as the settings. */}
+            
             <RoutingChip />
 
-            {/* MCP status — small connected/total badge with a
-                click-to-expand popover. Sits LEFT of the context
-                ring so the two live-system-state indicators
-                cluster together (tools vs. tokens). */}
-            <MCPStatusButton />
-
-            {/* Context-window indicator moved OUT of the toolbar — it now
-                lives inside the model picker (click the model chip → context
-                usage shown at the bottom). Keeps the toolbar minimal. */}
-
-            {/* Send / stop — the sign-in pages' primary: a white circle with a
-                dark arrow once the prompt can go (dark in the light theme), a
-                quiet grey circle while it can't, a red stop while the agent
-                works. Styles: .ci-send in globals.css. */}
-            <button
-              onClick={submit}
-              title={streaming ? "Stop (Esc)" : "Send (Enter)"}
-              aria-label={streaming ? "Stop" : "Send"}
-              disabled={!btnActive}
-              onMouseDown={e => e.preventDefault()}
-              className="ci-send"
-              data-state={streaming ? "stop" : canSend ? "ready" : "idle"}
-            >
-              {streaming
-                ? <Square size={10} strokeWidth={0} style={{ fill: "currentColor" }} />
-                : <ArrowUp size={15} strokeWidth={2.4} />}
-            </button>
-
+            <MoreActionsMenu
+              onEnhance={() => void handleEnhance()}
+              enhancing={enhancing}
+              canEnhance={!enhancing && !disabled && !locked && hasText && !terminalLinked}
+              enhanceLock={terminalLinked ? ENHANCE_UNAVAILABLE : undefined}
+              showEnhance={enhanceAvailable}
+            />
+            
           </div>
-        </div>
+        </div>)}
       </div>
+        {/* The identity line: who you're talking to and how it runs (opens the
+            run panel), then where the work runs and what to do with it. Always
+            there, so the composer reads at a glance even while nothing moves. */}
+        {(identity || branchStrip) && (
+          <div className="ci-tray">
+            {identity}
+            {branchStrip && <div className="ci-tray__where">{branchStrip}</div>}
+          </div>
+        )}
+        </div>
       </div>
     </div>
   );
