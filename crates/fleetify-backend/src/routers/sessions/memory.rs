@@ -416,19 +416,29 @@ mod beneath {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    /// The folder holding `rel`'s last part, opened from `root` one part at
-    /// a time, and that last part's name.
+    /// The folder holding `rel`'s last part, and that part's name. `root` is
+    /// a resolved path (no links in it), so the walk starts at `/` and opens
+    /// every folder down to it, and on through `rel`, from the one before
+    /// with `O_NOFOLLOW`: a folder or link swapped in anywhere along the way
+    /// after the checks fails the walk instead of redirecting it.
     fn parent(root: &Path, rel: &Path) -> io::Result<(OwnedFd, CString)> {
         let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
-        let root_c = cstr(root.as_os_str())?;
-        // SAFETY: `root_c` is a valid NUL-terminated path that outlives the call.
+        if !root.is_absolute() {
+            return Err(invalid());
+        }
+        let slash = cstr(OsStr::new("/"))?;
+        // SAFETY: `slash` is a valid NUL-terminated path that outlives the call.
         let mut dir = owned(unsafe {
             libc::open(
-                root_c.as_ptr(),
+                slash.as_ptr(),
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
             )
         })?;
-        let parts: Vec<Component> = rel.components().collect();
+        let full = root.join(rel);
+        let parts: Vec<Component> = full
+            .components()
+            .filter(|c| !matches!(c, Component::RootDir))
+            .collect();
         let (last, dirs) = parts.split_last().ok_or_else(invalid)?;
         for part in dirs {
             let Component::Normal(name) = part else {
@@ -483,24 +493,85 @@ mod beneath {
     }
 }
 
-/// Elsewhere (Windows): the path checked just before, opened as it is.
+/// Elsewhere (Windows): std has no `openat`, so each folder on the way is
+/// checked just before the open and refused when it is a link or a junction
+/// (a reparse point), and the file itself is opened as the reparse point it
+/// may be and refused when it is one, before anything is written to it.
 #[cfg(not(unix))]
 mod beneath {
     use std::io;
     use std::path::Path;
 
+    /// `FILE_ATTRIBUTE_REPARSE_POINT`: a symlink, a junction or a mount point.
+    #[cfg(windows)]
+    const REPARSE_POINT: u32 = 0x400;
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`: open the reparse point itself, not
+    /// what it points to.
+    #[cfg(windows)]
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    fn is_link(m: &std::fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            m.file_type().is_symlink() || m.file_attributes() & REPARSE_POINT != 0
+        }
+        #[cfg(not(windows))]
+        {
+            m.file_type().is_symlink()
+        }
+    }
+
+    fn refused() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "a link on the way")
+    }
+
+    /// Refuse when any folder of `rel` under `root` (and, with `last`, the
+    /// file itself) is a link.
+    fn no_links(root: &Path, rel: &Path, last: bool) -> io::Result<()> {
+        let parts: Vec<_> = rel.components().collect();
+        let upto = if last {
+            parts.len()
+        } else {
+            parts.len().saturating_sub(1)
+        };
+        let mut p = root.to_path_buf();
+        for c in &parts[..upto] {
+            p.push(c);
+            if is_link(&std::fs::symlink_metadata(&p)?) {
+                return Err(refused());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn open(root: &Path, rel: &Path, write: bool) -> io::Result<std::fs::File> {
-        let path = root.join(rel);
+        no_links(root, rel, false)?;
         let mut o = std::fs::OpenOptions::new();
         if write {
-            o.write(true).truncate(true);
+            o.write(true);
         } else {
             o.read(true);
         }
-        o.open(path)
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            o.custom_flags(OPEN_REPARSE_POINT);
+        }
+        let f = o.open(root.join(rel))?;
+        if is_link(&f.metadata()?) {
+            return Err(refused());
+        }
+        // emptied only once it is known to be the file itself
+        if write {
+            f.set_len(0)?;
+        }
+        Ok(f)
     }
 
+    /// Remove the entry `rel` under `root` (a link itself, not what it links to).
     pub(super) fn unlink(root: &Path, rel: &Path) -> io::Result<()> {
+        no_links(root, rel, false)?;
         std::fs::remove_file(root.join(rel))
     }
 }
