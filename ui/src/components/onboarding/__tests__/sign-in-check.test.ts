@@ -48,7 +48,7 @@ describe("scanAfterLiveSignInCheck", () => {
     expect(mocks.apiScanProviders).not.toHaveBeenCalled();
     answer();
     await expect(checked).resolves.toBe(afterRefusal);
-    expect(mocks.fetchAgentModels).toHaveBeenCalledWith("grok-build");
+    expect(mocks.fetchAgentModels).toHaveBeenCalledWith("grok-build", undefined, { refresh: true });
   });
 
   it("checks Copilot the same way", async () => {

@@ -87,6 +87,10 @@ export interface Session {
   order_idx: number;
   created_at: string;
   last_accessed: string | null;
+  /** When the session's newest message was written: for a session another
+   *  app writes, what Fleetify last copied from it. Only the session list
+   *  sends it, and not for a session without messages. */
+  last_message_at?: string | null;
   notes: string | null;
   archived_at?: string | null;
   budget_limit?: number | null;

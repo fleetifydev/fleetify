@@ -34,6 +34,9 @@ import { glog } from "@/lib/git-log";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { pushChatError, useChatStore, selectSession } from "@/stores/chat-store";
+import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
+import { askDiff } from "@/components/workspace/panes/diff-request";
 import { sessionNextRoundWorktree } from "@/lib/api";
 import { useRepoPrs, useOpenPrs, usePrStore, type RepoPr } from "@/stores/pr-store";
 import { PrSwitcherChip, prIconColor } from "@/components/git/pr-switcher-chip";
@@ -59,6 +62,8 @@ type GitContext = {
   baseBranch: string | null;
   plus: number;
   minus: number;
+  /** Files the branch changed, binary ones included (they have no line counts). */
+  files?: number;
   /** Commits the local base branch is BEHIND its remote (origin/<base>), and
    *  only when a pure fast-forward is possible — the backend reports 0 when the
    *  base is diverged or up to date. Drives the standalone "Sync <base>" action.
@@ -139,6 +144,7 @@ function BranchPill({ text, tone, dim }: {
   const display = truncateMid(text, 32);
   return (
     <span
+      className={`bs-pill bs-pill--${tone}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       title={text}
@@ -434,6 +440,10 @@ export function shouldAutoNextRound(input: AutoNextRoundInput): boolean {
  *  diff — parity with the off-worktree bootstrap path on the default branch.
  *  (The backend surfaces NO_COMMITS gracefully if there is truly nothing to
  *  commit, exactly as the bootstrap path already relies on.) */
+/** Tools that change files, across the agents (Claude's Edit / Write, Codex's
+ *  apply_patch, the editors' str_replace and file tools). */
+const EDIT_TOOL = /^(edit|multiedit|write|notebookedit|apply_patch|patch|str_replace_editor|str_replace_based_edit_tool|create_file|delete_file)$|edit_file|write_file|replace_in_file/i;
+
 export function isEmptyDiffBlocked(opts: {
   isBootstrapShape: boolean;
   isWorktree: boolean;
@@ -529,7 +539,24 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
    *  in "plan" mode (which forbids the file edits resolution needs). */
   permissionMode?: string | null;
 }) {
+  // Whether the agent has changed files in this session (an edit or write
+  // tool ran). In a worktree the branch's diff stays 0 until the first
+  // commit, so this is what says there is work to review or ship.
+  const inPane = useIsInPane();
+  const paneSid = usePaneSessionId();
+  const sessionEdited = useChatStore((st) => {
+    const ses = sessionId ? st.sessions[sessionId] : undefined;
+    if (!ses) return false;
+    // Tool blocks name their tool in `tool_name` (services/ws/events/tools.ts).
+    type Block = { type: string; tool_name?: string; name?: string };
+    const edits = (blocks: ReadonlyArray<Block> | undefined) =>
+      !!blocks?.some((b) => b.type === "tool_use" && EDIT_TOOL.test(b.tool_name ?? b.name ?? ""));
+    return ses.messages.some((m) => m.role === "assistant" && edits(m.content as Block[]))
+      || edits(ses.contentSoFar as Block[] | undefined);
+  });
   const [ctx, setCtx]       = useState<GitContext | null>(null);
+  /** The folder has uncommitted changes (`git_working_diff`). */
+  const [workDirty, setWorkDirty] = useState(false);
   const [pr, setPr]         = useState<PRStatus | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [showDialog, setShowDialog] = useState(false);
@@ -806,10 +833,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   //      uncommitted diff stats from file edits, the user staging
   //      from another tool, etc.
   useEffect(() => {
-    if (!folder) { setCtx(null); return; }
+    if (!folder) { setCtx(null); setWorkDirty(false); return; }
     let cancelled = false;
     const w = window as unknown as { electronAPI?: {
       getGitContext?: (folder: string) => Promise<GitContext>;
+      getWorkingDiff?: (folder: string) => Promise<{ plus?: number; minus?: number; files?: number; untracked?: number } | null>;
       watchHead?: (folder: string, key: string) => Promise<{ ok: boolean; error?: string }>;
       unwatchHead?: (key: string) => Promise<{ ok: boolean }>;
       onHeadChanged?: (cb: (p: { folder: string; key: string }) => void) => () => void;
@@ -820,6 +848,15 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
       api.getGitContext!(folder).then(c => {
         if (!cancelled) setCtx(c ?? null);
       }).catch(() => {});
+      // Uncommitted changes, however they were made (an edit tool, a shell
+      // command, another app): the branch diff above counts commits only.
+      if (api.getWorkingDiff && !document.hidden) {
+        api.getWorkingDiff(folder).then(d => {
+          // `files` counts binary changes too, which have no line counts;
+          // `untracked` counts new files git doesn't track yet
+          if (!cancelled) setWorkDirty((d?.files ?? 0) > 0 || (d?.untracked ?? 0) > 0 || ((d?.plus ?? 0) + (d?.minus ?? 0)) > 0);
+        }).catch(() => {});
+      }
     };
     load();
     const iv = setInterval(load, 5000);
@@ -2209,7 +2246,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     // createBlocked above.
     createSlot = (
       <div ref={createMenuRef} style={{ position: "relative", flexShrink: 0 }}>
-        <div style={{
+        <div className="bs-create-wrap" style={{
           // Plain inline text-link in the flat breadcrumb (matches
           // worktree · Review · Create PR). No pill, no fill — Create PR
           // gets a blue accent so it reads as the lead action.
@@ -2231,6 +2268,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               to the diff-summary body and branch-name title that
               the dialog used as its initial seed. */}
           <button
+            className="bs-create"
             onClick={() => { setCreateMenuOpen(false); setConfirmCreate(o => !o); }}
             disabled={createDisabled}
             title={createTooltip}
@@ -2263,6 +2301,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               folder has a git repo: its custom-title and draft dialogs
               need one, and only the main action sets one up. */}
           {!noGit && <button
+            className="bs-create-caret"
             onClick={createDisabled ? undefined : () => { setConfirmCreate(false); setCreateMenuOpen(o => !o); }}
             disabled={createDisabled}
             onMouseDown={e => e.preventDefault()}
@@ -2511,7 +2550,15 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
 
   return (
     <>
-      <div style={{
+      {/* bs-* classes: the composer's layouts (globals.css, "Composer
+          layouts") restyle the strip per layout. */}
+      <div
+        className="bs-row"
+        // Nothing to review or ship yet: a worktree whose branch has no diff
+        // and no edit from this session, and no open PR. The composer's tray
+        // keeps Review / Create PR out until work shows up (globals.css).
+        data-idle={isWorktree && !isBootstrapShape && (ctx?.plus ?? 0) + (ctx?.minus ?? 0) === 0 && !(ctx?.files ?? 0) && !workDirty && !sessionEdited && !branchOpenPr ? "" : undefined}
+        style={{
         // Flat single-line breadcrumb — no pill, no border, no fill. Just a
         // soft context row above the input that reads as the project's git
         // location: branch on the left, action verbs on the right. Sits
@@ -2534,6 +2581,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             keep it legible in light + dark without shouting over the actions. */}
         {isWorktree && (
           <span
+            className="bs-wt"
             title="This session works in an isolated git worktree — its file edits are separate from the source repo's working tree"
             style={{
               display: "inline-flex", alignItems: "center", gap: 4,
@@ -2561,7 +2609,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             and not in the open-PR list) so that state still reads at a
             glance. */}
         {!(openPrsList.length > 0 && effectiveSelectedNumber != null) && (
-          <span style={{
+          <span className="bs-glyph" style={{
             width: 18, height: 18, borderRadius: 5,
             display: "inline-flex", alignItems: "center", justifyContent: "center",
             background: "transparent",
@@ -2601,6 +2649,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             planned-only renders stay informational — no menu until a
             real repo exists. */}
         <div
+          className="bs-branches"
           style={{
             display: "flex",
             alignItems: "center",
@@ -2619,7 +2668,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             // yet because there's nothing to switch *to*.
             <>
               <BranchPill text="main" tone="low" dim />
-              <ArrowLeft size={11} strokeWidth={1.75}
+              <ArrowLeft className="bs-arrow" size={11} strokeWidth={1.75}
                 style={{ color: "var(--c-ghost)", flexShrink: 0, opacity: 0.7 }} />
               <BranchPill text={plannedBranch} tone="med" dim />
             </>
@@ -2638,7 +2687,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               <PillTrigger onClick={() => setBranchMenuMode("base")}>
                 <BranchPill text={ctxR.branch} tone="low" dim />
               </PillTrigger>
-              <ArrowLeft size={11} strokeWidth={1.75}
+              <ArrowLeft className="bs-arrow" size={11} strokeWidth={1.75}
                 style={{ color: "var(--c-ghost)", flexShrink: 0, opacity: 0.7 }} />
               <PillTrigger onClick={() => setBranchMenuMode("working")}>
                 <BranchPill text={plannedBranch} tone="med" dim />
@@ -2657,7 +2706,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
                   dim={!ctxR.baseBranch}
                 />
               </PillTrigger>
-              <ArrowLeft size={11} strokeWidth={1.75}
+              <ArrowLeft className="bs-arrow" size={11} strokeWidth={1.75}
                 style={{ color: "var(--c-ghost)", flexShrink: 0, opacity: 0.7 }} />
               <PillTrigger onClick={() => setBranchMenuMode("working")}>
                 <BranchPill text={ctxR.branch} tone="med" />
@@ -2704,8 +2753,30 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
             git location, not advertise it. Create PR / Merge / Open get a
             blue accent so the lead action stands out without a button
             chrome. Hidden behind a flex spacer so they sit flush right. */}
-        <div style={{ flex: 1 }} />
-        <div style={{
+        {/* What the branch has changed, as +added −removed lines. */}
+        {!noGit && ctx && (ctx.plus > 0 || ctx.minus > 0) && (
+          <button
+            type="button"
+            className="bs-diff"
+            title={`${ctx.plus} lines added, ${ctx.minus} removed. Open the changes`}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => {
+              // In a split pane, the pane's own panel opens on Diff.
+              const st = useAppStore.getState();
+              if (inPane && paneSid) st.paneAddWorkspaceView(paneSid, "diff");
+              else st.addWorkspaceView("diff");
+              // already open behind another tab: bring it to the front, loaded
+              // again, on the branch's changes these counts are
+              showWorkspaceTab(inPane && paneSid ? paneSid : "main", "diff");
+              askDiff(inPane && paneSid ? paneSid : "main", "branch");
+            }}
+          >
+            {ctx.plus > 0 && <span className="is-add">+{ctx.plus}</span>}
+            {ctx.minus > 0 && <span className="is-del">−{ctx.minus}</span>}
+          </button>
+        )}
+        <div className="bs-spacer" style={{ flex: 1 }} />
+        <div className="bs-actions" style={{
           display: "inline-flex", alignItems: "center", gap: 8,
           color: "var(--c-low)", fontSize: 12,
         }}>
@@ -2719,6 +2790,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           {showReview && (
             <>
               <button
+                className="bs-review"
                 onClick={() => setReviewOpen(true)}
                 onMouseDown={e => e.preventDefault()}
                 title={`Review with ${tool || "agent"}`}
@@ -2734,11 +2806,11 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
               >
                 Review
               </button>
-              {(createSlot != null || mergeSlot != null) && <span aria-hidden style={{ opacity: 0.4 }}>·</span>}
+              {(createSlot != null || mergeSlot != null) && <span className="bs-dot" aria-hidden style={{ opacity: 0.4 }}>·</span>}
             </>
           )}
           {createSlot}
-          {createSlot != null && mergeSlot != null && <span aria-hidden style={{ opacity: 0.4 }}>·</span>}
+          {createSlot != null && mergeSlot != null && <span className="bs-dot" aria-hidden style={{ opacity: 0.4 }}>·</span>}
           {mergeSlot}
         </div>
       </div>

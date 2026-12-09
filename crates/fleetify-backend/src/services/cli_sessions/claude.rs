@@ -19,7 +19,9 @@ use std::time::Duration;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use super::{spawned, transcript, AccountListing, ExternalState, ExternalWhere, LiveSession};
+use super::{
+    off_runtime, spawned, transcript, AccountListing, ExternalState, ExternalWhere, LiveSession,
+};
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 use crate::services::{accounts, claude_history};
 
@@ -27,6 +29,9 @@ use crate::services::{accounts, claude_history};
 /// variable that points it at a config dir, and the name of the System
 /// account's, are the accounts' ([`accounts::config_dir_spec`]).
 pub(super) const TOOL: &str = "claude-code";
+
+/// The provider's name, as Settings shows it.
+pub(super) const LABEL: &str = "Claude Code";
 
 /// How long one account's listing may take before it counts as unknown:
 /// for the poller, and for the guard before a turn.
@@ -341,18 +346,6 @@ async fn sessions_under(
     off_runtime(move || listing_from(&bytes, account_id.as_deref(), &config_dir, since))
         .await?
         .ok_or_else(|| "`claude agents --json` printed something that is not a listing".to_string())
-}
-
-/// `work`, run on the blocking pool: it reads the disk. An error when it
-/// could not be finished (it panicked).
-async fn off_runtime<T, W>(work: W) -> Result<T, String>
-where
-    T: Send + 'static,
-    W: FnOnce() -> T + Send + 'static,
-{
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| format!("the listing's work on the disk could not be finished: {e}"))
 }
 
 /// Whether a config dir has the `projects` folder transcripts are kept in.

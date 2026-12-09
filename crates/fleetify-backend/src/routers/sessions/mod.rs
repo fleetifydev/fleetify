@@ -77,6 +77,18 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/{id}/diff", get(get_diff))
         .route("/sessions/{id}/memory", get(get_memory).post(create_memory))
         .route("/sessions/{id}/memory-files", get(get_memory_files))
+        .route("/sessions/{id}/agent-memory", get(get_agent_memory))
+        .route(
+            "/sessions/{id}/agent-memory/file",
+            get(read_agent_memory_file)
+                .put(save_agent_memory_file)
+                .delete(delete_agent_memory_file)
+                // the same room as the editor's own save (/fs/file): a long
+                // MEMORY.md must still save after a note is deleted
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::routers::workspace::MAX_SAVE_BODY_BYTES,
+                )),
+        )
         .route(
             "/sessions/{id}/memory/{item}",
             patch(update_memory).delete(delete_memory),

@@ -78,6 +78,11 @@ async function fileAction(url: string, method: "POST" | "DELETE" | "PUT", body: 
   } catch { return false; }
 }
 
+/** Delete a file (or a folder with all it holds). */
+export async function apiDeletePath(path: string): Promise<boolean> {
+  return fileAction("/api/fs/delete", "DELETE", { path });
+}
+
 /* ─── Save API ─── */
 /* Saves to one path go one after another, so the last one sent is the last
    one written: the backend writes each request as it comes, unordered. */

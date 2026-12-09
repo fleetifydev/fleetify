@@ -1,10 +1,10 @@
-//! The routes for the sessions that run in the user's terminals: the
-//! Settings switch that shows them in Fleet, the mark a row gets when the
-//! user first opens it, and whether a session is open outside Fleetify
-//! right now.
+//! The routes for the sessions open in other apps: the Settings switches
+//! that show them in Fleet (the main one, one per provider, and whether
+//! Fleet may know of them), the mark a row gets when the user first opens
+//! it, and whether a session is open outside Fleetify right now.
 
 use axum::extract::{Path, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -13,7 +13,7 @@ use crate::auth::AuthUser;
 use crate::routers::sessions::owned;
 use crate::routers::{ApiError, AppState};
 use crate::services::cli_sessions::guard::{self, ExternalInfo};
-use crate::services::cli_sessions::{poller, reconcile};
+use crate::services::cli_sessions::{poller, reconcile, settings};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -21,12 +21,19 @@ pub fn router() -> Router<AppState> {
             "/cli-sessions/settings",
             get(get_settings).put(put_settings),
         )
+        .route("/cli-sessions/providers", get(get_providers))
+        .route("/cli-sessions/providers/{id}", put(put_provider))
+        .route(
+            "/cli-sessions/fleet-aware",
+            get(get_fleet_aware).put(put_fleet_aware),
+        )
         .route("/cli-sessions/first-run", get(first_run))
         .route("/sessions/{id}/viewed", post(viewed))
         .route("/sessions/{id}/external", get(external))
 }
 
-/// "Show sessions from terminals", as the routes send and take it.
+/// A switch, as the routes send and take it: "Sessions in other apps", one
+/// provider's, or "Fleet can see them".
 #[derive(Deserialize)]
 struct Settings {
     enabled: bool,
@@ -47,6 +54,47 @@ async fn put_settings(
 ) -> Result<Json<Value>, ApiError> {
     poller::set_enabled(&st.auth.pool, settings.enabled).await?;
     Ok(Json(json!({"enabled": settings.enabled})))
+}
+
+/// `GET /api/cli-sessions/providers`: the switch of each provider adapter
+/// the backend has, in the order Settings lists them, as
+/// `{"providers": [{"id", "label", "enabled"}]}`. A provider whose adapter
+/// is off isn't listed by the poller.
+async fn get_providers(State(st): State<AppState>, AuthUser(_user): AuthUser) -> Json<Value> {
+    Json(json!({"providers": settings::provider_switches(&st.auth.pool).await}))
+}
+
+/// `PUT /api/cli-sessions/providers/{id}`: turn one provider's adapter on
+/// or off, and answer with its switch as it now is. 404 for a provider the
+/// backend has no adapter for. Like the main switch it is the app's.
+async fn put_provider(
+    State(st): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Path(id): Path<String>,
+    Json(body): Json<Settings>,
+) -> Result<Json<settings::ProviderSwitch>, ApiError> {
+    settings::set_provider_enabled(&st.auth.pool, &id, body.enabled)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound(format!("No provider adapter is called {id}")))
+}
+
+/// `GET /api/cli-sessions/fleet-aware`: whether "Fleet can see them
+/// (read-only)" is on.
+async fn get_fleet_aware(State(st): State<AppState>, AuthUser(_user): AuthUser) -> Json<Value> {
+    Json(json!({"enabled": settings::fleet_aware(&st.auth.pool).await}))
+}
+
+/// `PUT /api/cli-sessions/fleet-aware`: turn "Fleet can see them
+/// (read-only)" on or off. Fleet's next turn goes by it, whatever the
+/// renderer sends (`settings::fleet_sees_elsewhere`).
+async fn put_fleet_aware(
+    State(st): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Json(body): Json<Settings>,
+) -> Result<Json<Value>, ApiError> {
+    settings::set_fleet_aware(&st.auth.pool, body.enabled).await?;
+    Ok(Json(json!({"enabled": body.enabled})))
 }
 
 /// `GET /api/cli-sessions/first-run`: whether a new user is still to be

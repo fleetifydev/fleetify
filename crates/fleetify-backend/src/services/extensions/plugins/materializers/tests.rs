@@ -200,8 +200,9 @@ fn materialize_never_writes_over_an_existing_file() {
         assert_eq!(std::fs::read(&own_command).unwrap(), b"mine");
         let y = home.join(".claude/commands/p-y.md");
         assert!(y.is_file(), "a free name is still written");
-        assert_eq!(r.paths, vec![y.to_string_lossy().into_owned()]);
-        let skipped = |p: &Path| r.skipped.contains(&p.to_string_lossy().into_owned());
+        let as_paths = |v: &[String]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(as_paths(&r.paths), vec![y.clone()]);
+        let skipped = |p: &Path| as_paths(&r.skipped).iter().any(|s| s == p);
         assert!(
             skipped(&own_skill) && skipped(&own_command),
             "{:?}",

@@ -22,8 +22,15 @@ tracing.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 sqlx.workspace = true
+# The VFS a provider's SQLite database is read through, which makes and
+# deletes no file beside it (services/cli_sessions/sqlite.rs): the SQLite
+# sqlx links. Already in the tree through sqlx.
+libsqlite3-sys = { version = "0.30", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
-toml = "0.8"
+toml = "1"
+# Writes the Codex helper's `-c` string values as basic strings
+# (services/agents/codex_toml.rs). Already in the tree through toml.
+toml_writer = "1"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2.workspace = true
@@ -103,6 +110,12 @@ dbus-secret-service = "4"
 # at startup ("ACP stream closed: 'node' is not recognized").
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+# When a process the provider CLIs write down started, so the sessions
+# listing can tell it from one that got its pid since, and which process
+# started it (services/cli_sessions/process.rs), and the Unix-domain socket
+# Codex's daemon listens on (services/cli_sessions/codex.rs). Already in the
+# tree.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 
 [features]
 # Helpers for the tests of a crate that depends on this one, which turns this
@@ -119,9 +132,9 @@ fleetify-session-runtime = { workspace = true, features = ["test-util"] }
 # developer's own Fleetify home (`fleetify_core::helper_cwd`).
 fleetify-core = { workspace = true, features = ["tokio", "tls", "test-support", "test-pinned-home"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-# RSA test keys; getrandom gives rsa its own OsRng, since rand 0.10 implements
-# a newer rand_core than rsa 0.9 takes.
-rsa = { version = "0.9", features = ["pem", "getrandom"] }
+# RSA test keys, generated with rand 0.10's SysRng: rsa 0.10 takes the same
+# rand_core (0.10) as rand 0.10. Its default features carry the PEM encoding.
+rsa = "0.10"
 # ES256 and EdDSA test keys for tests/auth_jwt.rs: the ring that jsonwebtoken
 # already signs and verifies with.
 ring = "0.17.14"

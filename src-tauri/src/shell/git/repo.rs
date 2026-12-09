@@ -59,7 +59,8 @@ pub async fn get_context(folder: &Path) -> Value {
     // Default integration branch (origin/HEAD → main/master fallback).
     let base = detect_default_branch(folder).await;
 
-    let (mut plus, mut minus) = (0i64, 0i64);
+    // `files` counts every changed file, binary ones too (`-  -` in numstat).
+    let (mut plus, mut minus, mut files) = (0i64, 0i64, 0i64);
     if let Some(b) = &base {
         let range = format!("{b}...HEAD");
         let (rc_d, num, _) = git(
@@ -71,6 +72,7 @@ pub async fn get_context(folder: &Path) -> Value {
             for line in num.lines() {
                 let mut it = line.split_whitespace();
                 if let (Some(p), Some(m)) = (it.next(), it.next()) {
+                    files += 1;
                     plus += p.parse::<i64>().unwrap_or(0);
                     minus += m.parse::<i64>().unwrap_or(0);
                 }
@@ -109,6 +111,7 @@ pub async fn get_context(folder: &Path) -> Value {
         "baseBranch": base.map(Value::String).unwrap_or(Value::Null),
         "plus": plus,
         "minus": minus,
+        "files": files,
         "baseBehind": base_behind,
         "remoteHttpsUrl": remote_https.map(Value::String).unwrap_or(Value::Null),
     })
@@ -120,9 +123,21 @@ pub async fn get_context(folder: &Path) -> Value {
 /// at a tight interval — unlike the full `get_context`, which also resolves the
 /// remote, the default branch, and the committed base...HEAD diff.
 pub async fn working_diff(folder: &Path) -> Value {
-    let (branch_res, diff_res) = tokio::join!(
+    let (branch_res, diff_res, untracked_res) = tokio::join!(
         git(&["rev-parse", "--abbrev-ref", "HEAD"], folder),
         git(&["diff", "HEAD", "--numstat"], folder),
+        // New files git doesn't track yet (not ignored ones): `diff` leaves
+        // them out, but they are work all the same. A new folder counts once.
+        git(
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+                "--no-empty-directory",
+            ],
+            folder
+        ),
     );
 
     let (rc_b, branch, _) = branch_res;
@@ -138,18 +153,27 @@ pub async fn working_diff(folder: &Path) -> Value {
     };
 
     let (rc_w, wnum, _) = diff_res;
-    let (mut plus, mut minus) = (0i64, 0i64);
+    let (mut plus, mut minus, mut files) = (0i64, 0i64, 0i64);
     if rc_w == 0 {
         for line in wnum.lines() {
             let mut it = line.split_whitespace();
             if let (Some(p), Some(m)) = (it.next(), it.next()) {
+                // A binary file reads `-  -`: no line counts, but still a change.
+                files += 1;
                 plus += p.parse::<i64>().unwrap_or(0);
                 minus += m.parse::<i64>().unwrap_or(0);
             }
         }
     }
 
-    json!({ "branch": branch_v, "plus": plus, "minus": minus })
+    let (rc_u, unum, _) = untracked_res;
+    let untracked = if rc_u == 0 {
+        unum.lines().filter(|l| !l.trim().is_empty()).count() as i64
+    } else {
+        0
+    };
+
+    json!({ "branch": branch_v, "plus": plus, "minus": minus, "files": files, "untracked": untracked })
 }
 
 pub async fn has_gh_cli() -> Value {

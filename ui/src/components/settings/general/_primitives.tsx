@@ -7,6 +7,7 @@
  * co-located here means adding a new General card stays a one-import
  * affair and the cards stay visually identical without copy/paste drift.
  */
+import "@/components/settings/settings-ui.css";
 
 export function CardShell({ children }: { children: React.ReactNode }) {
   return (
@@ -51,20 +52,26 @@ export function Row({ title, desc, error, children, last, disabled }: {
   );
 }
 
-export function Toggle({ on, onChange, label }: {
+export function Toggle({ on, onChange, label, disabled }: {
   on: boolean; onChange: () => void;
   /** Accessible name — usually the row title, so screen readers announce what the switch controls. */
   label?: string;
+  /** Can't be switched now, by pointer or keyboard. Pair it with the row's own `disabled`. */
+  disabled?: boolean;
 }) {
+  // The focus ring is `.s-switch` in settings-ui.css: shown for the keyboard
+  // only, which an inline style can't say.
   return (
     <button
       onClick={onChange}
+      disabled={disabled}
       role="switch" aria-checked={on} aria-label={label}
+      className="s-switch"
       style={{
         width: 36, height: 21, borderRadius: 999, padding: 0, position: "relative",
-        border: `1px solid ${on ? "transparent" : "var(--c-brd)"}`, cursor: "pointer", flexShrink: 0,
+        border: `1px solid ${on ? "transparent" : "var(--c-brd)"}`, cursor: disabled ? "default" : "pointer", flexShrink: 0,
         background: on ? "rgb(64,180,120)" : "var(--c-srf2)",
-        transition: "background 0.18s", outline: "none",
+        transition: "background 0.18s",
       }}>
       <span style={{
         position: "absolute", top: 2, left: on ? 17 : 2,

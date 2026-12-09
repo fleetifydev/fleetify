@@ -119,7 +119,7 @@ fn list_directory_sync(raw: &str) -> Value {
 const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Body limit for saving one: the file inside JSON, where escaping can
 /// grow it. axum's 2 MiB default made every file over 2 MB unsavable.
-const MAX_SAVE_BODY_BYTES: usize = 4 * MAX_EDIT_FILE_BYTES as usize;
+pub(crate) const MAX_SAVE_BODY_BYTES: usize = 4 * MAX_EDIT_FILE_BYTES as usize;
 
 /// Read a text file of at most `cap` bytes. Only regular files: opening a
 /// FIFO blocked the handler forever, and a device like `/dev/zero` (or a

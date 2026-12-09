@@ -4,7 +4,7 @@
  * stop leaves in the chat, how a refusal reads, and the paging helpers that
  * merge a reloaded transcript with what the chat already shows.
  */
-import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL } from "@/lib/cli-sessions";
+import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL, type SessionElsewhere } from "@/lib/cli-sessions";
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { useChatStore, isRendererOnlyMessage } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
@@ -136,13 +136,18 @@ export function loadAnalytics(): Promise<typeof import("@/lib/posthog")> {
 export const RESUME_MARKER = "[fleet:resume]";
 
 /** What a message to Fleet carries beside its text: whether the user has
- *  Fleet act on its own, and the sessions Fleet may give work to. The
- *  backend writes them into the text Fleet gets. `project` is the session's
- *  folder name (`none` without one), `status` its status (`idle` without
- *  one); titles and folders go as they are. */
+ *  Fleet act on its own, the sessions Fleet may give work to, and the
+ *  sessions open in another app right now. The backend writes them into the
+ *  text Fleet gets. `project` is the session's folder name (`none` without
+ *  one), `status` its status (`idle` without one); titles and folders go as
+ *  they are. Mirrors `FleetTurn` in
+ *  `crates/fleetify-backend/src/intelligence/types.rs`. */
 export interface FleetTurn {
   auto_mode: boolean;
   roster: Array<{ title: string; id: string; project: string; status: string }>;
+  /** For Fleet to know about, read-only: never in `roster`, and nothing
+   *  gives one work, reads it or messages it. Left out when there is none. */
+  elsewhere?: SessionElsewhere[];
 }
 
 /** What the chat says about a send that never ran. */

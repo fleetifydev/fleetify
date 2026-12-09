@@ -11,6 +11,11 @@
 //! process here until it has exited, and the Claude adapter leaves a listed
 //! entry with a registered pid out ([`super::claude`]).
 //!
+//! Another provider's CLI that a listing names by its process is registered
+//! the same way, by the bridge that starts it: `grok agent stdio`, for a
+//! session or a model probe. Its adapter leaves such an entry out too
+//! (`own::leave_out`).
+//!
 //! A `claude` the user starts in a terminal is never registered, one in
 //! Fleetify's built-in terminal included: that is a terminal session.
 //!

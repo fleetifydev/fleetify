@@ -29,6 +29,8 @@ import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { langFromPath, highlightLines } from "@/lib/shiki";
 import { apiFile, apiGit, apiGitDiff, type DiffScope } from "./fs-api";
+import { takeDiffAsk } from "./diff-request";
+import { useIsInPane, usePaneSessionId } from "@/components/chat/pane-session-context";
 import { PaneEmpty } from "./pane-kit";
 import { Collapse } from "@/components/ui/collapse";
 
@@ -151,10 +153,12 @@ const VIEWED_KEY = "fleet:changes-viewed";
 /* ══════════════════════════════════════════════════════════ */
 export function DiffView() {
   const activeCwd = useActiveCwd();
-  const openFile = useAppStore(s => s.openFile);
-  const paneAddView = useAppStore(s => s.paneAddWorkspaceView);
+  // The panel this view is in, as the branch strip names it for its requests.
   const inPane = useIsInPane();
   const paneSid = usePaneSessionId();
+  const panelKey = inPane && paneSid ? paneSid : "main";
+  const openFile = useAppStore(s => s.openFile);
+  const paneAddView = useAppStore(s => s.paneAddWorkspaceView);
   const projectName = useAppStore(s => {
     const id = s.activeSessionId;
     const sess = id ? s.sessions.find(x => x.id === id) : undefined;
@@ -166,7 +170,12 @@ export function DiffView() {
   const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null; dirty: Set<string> } | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-  const [scope, setScopeState] = useState<DiffScope>(() => (localStorage.getItem(SCOPE_KEY) as DiffScope) || "auto");
+  const [scope, setScopeState] = useState<DiffScope>(() => {
+    const saved = (localStorage.getItem(SCOPE_KEY) as DiffScope) || "auto";
+    // opened by the branch strip's counts: on Automatic, the branch's changes this time
+    const asked = takeDiffAsk(panelKey);
+    return asked && saved === "auto" ? asked : saved;
+  });
   const setScope = (s: DiffScope) => { setScopeState(s); try { localStorage.setItem(SCOPE_KEY, s); } catch { /* private */ } };
   const [branch, setBranch] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -186,14 +195,14 @@ export function DiffView() {
     return () => { off = true; };
   }, [activeCwd]);
 
-  // only the latest read lands: one for a comparison picked since is dropped
-  const gen = useRef(0);
+  // Only the latest load may show: an earlier one answering late is dropped.
+  const loadGen = useRef(0);
   const refresh = useCallback(() => {
     if (!activeCwd) return;
-    const id = ++gen.current;
+    const gen = ++loadGen.current;
     setLoading(true); setErr("");
     Promise.all([apiGitDiff(activeCwd, undefined, scope), apiGit(activeCwd)]).then(([r, g]) => {
-      if (id !== gen.current) return;
+      if (gen !== loadGen.current) return;
       if (r.error) setErr(r.error);
       else setDiff({
         cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null,
@@ -203,6 +212,22 @@ export function DiffView() {
     });
   }, [activeCwd, scope]);
   useEffect(() => { refresh(); }, [refresh]);
+  // Asked to show the branch (the branch strip's +/− counts, `fleet:diff-refresh`):
+  // load it again, since a commit may have come since it last loaded, and on
+  // Automatic show the branch's changes, which those counts are, for this
+  // time only (the saved choice stays). A scope the user picked stands.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const d = (e as CustomEvent<{ key?: string; scope?: DiffScope }>).detail;
+      if (d?.key !== panelKey) return;
+      takeDiffAsk(panelKey);
+      const want = d.scope;
+      if (want && scope === "auto" && want !== scope) setScopeState(want);
+      else refresh();
+    };
+    window.addEventListener("fleet:diff-refresh", onAsk);
+    return () => window.removeEventListener("fleet:diff-refresh", onAsk);
+  }, [refresh, scope, panelKey]);
 
   const current = diff && diff.cwd === activeCwd ? diff : null;
   const baseBranch = current?.baseBranch ?? "main";

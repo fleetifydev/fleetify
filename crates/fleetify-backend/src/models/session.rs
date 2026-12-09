@@ -125,6 +125,15 @@ pub struct Session {
     /// A later prompt that hangs off any other entry is a rewind.
     #[serde(default)]
     pub transcript_leaf: Option<String>,
+    /// When the row's newest message was written (RFC 3339): for a session
+    /// another app writes, what the mirror last copied from it. Not a column:
+    /// only the session list reads it (`GET /api/sessions`), for the renderer
+    /// to give Fleet the last activity of a session open elsewhere as
+    /// `cli_sessions::sessions_open_elsewhere` does. `None` everywhere else,
+    /// and on a row without messages, and then left out of the JSON.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_at: Option<String>,
 }
 
 /// The title of the Fleet hub's own session. Until sessions carry a kind,

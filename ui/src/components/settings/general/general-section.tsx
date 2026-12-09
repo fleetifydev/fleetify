@@ -2,7 +2,7 @@
  * General section composer — renders the Settings → General cards in
  * their canonical order under quiet uppercase section headers:
  *
- *   Startup → Terminal sessions → Window → Notifications → Updates →
+ *   Startup → Sessions in other apps → Window → Notifications → Updates →
  *   Permissions → Privacy → Attribution
  *
  * Window is there on Windows and macOS only: on Linux closing the window
@@ -35,7 +35,7 @@ export function GeneralSection() {
       <div style={sectionHeader}>Startup</div>
       <StartupCard />
 
-      <div style={sectionHeader}>Terminal sessions</div>
+      <div style={sectionHeader}>Sessions in other apps</div>
       <TerminalSessionsCard />
 
       {keepRunningDescription(getPlatform()) !== null && (

@@ -32,6 +32,7 @@ use super::acp::forks::{extract_tool_output, translate_acp_tool_call};
 use super::acp::AcpClient;
 use super::mcp::ensure_stdio_env;
 use super::BridgeEvent;
+use crate::services::cli_sessions::spawned::SpawnedPid;
 
 /// Seconds to wait for the ACP `initialize` response. If the handshake
 /// doesn't complete in this window the subprocess has hung — bail out.
@@ -59,6 +60,10 @@ struct State {
     client: Arc<AcpClient>,
     /// Process handle kept alive for the session; dropped on shutdown.
     _proc: Child,
+    /// `_proc` registered as Fleetify's own while the state lives, so the
+    /// sessions listing never takes this session for one open in a
+    /// terminal (`cli_sessions::kimi`).
+    _own_process: SpawnedPid,
     /// ACP session id returned by session/new.
     acp_session_id: String,
     /// Model label (best-effort — Kimi doesn't surface it in init).
@@ -196,6 +201,9 @@ impl KimiBridge {
                  https://moonshotai.github.io/kimi-cli), then run `kimi` and `/login` to authenticate."
             )
         })?;
+        // kimi writes a presence marker for the session this process opens:
+        // the sessions listing leaves it out by this process.
+        let own_process = SpawnedPid::register(proc.id());
 
         let stdin = proc
             .stdin
@@ -389,6 +397,7 @@ impl KimiBridge {
         *guard = Some(State {
             client,
             _proc: proc,
+            _own_process: own_process,
             acp_session_id,
             model_label,
         });

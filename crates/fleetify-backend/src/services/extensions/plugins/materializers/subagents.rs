@@ -50,12 +50,14 @@ pub fn materialize_subagent_item(
 /// one more mode beside build and plan, where OpenCode 1 made it both. A file
 /// without frontmatter is left alone. Only an unindented `---` closes the
 /// frontmatter and only a root `mode:` key counts: an indented one belongs to
-/// a block value such as a multi-line description.
-pub(super) fn ensure_opencode_subagent(path: &Path) -> std::io::Result<()> {
+/// a block value such as a multi-line description. Returns whether it
+/// rewrote the file. A file written before OpenCode 2 has no `mode`, and
+/// the startup pass marks it the same way.
+pub fn ensure_opencode_subagent(path: &Path) -> std::io::Result<bool> {
     let content = std::fs::read_to_string(path)?;
     let lines: Vec<&str> = content.lines().collect();
     if lines.first().map(|l| l.trim_end()) != Some("---") {
-        return Ok(());
+        return Ok(false);
     }
     let Some(close) = lines
         .iter()
@@ -64,10 +66,10 @@ pub(super) fn ensure_opencode_subagent(path: &Path) -> std::io::Result<()> {
         .find(|(_, l)| l.trim_end() == "---")
         .map(|(i, _)| i)
     else {
-        return Ok(());
+        return Ok(false);
     };
     if lines[1..close].iter().any(|l| l.starts_with("mode:")) {
-        return Ok(());
+        return Ok(false);
     }
     let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
     out.insert(close, "mode: subagent".to_string());
@@ -75,7 +77,13 @@ pub(super) fn ensure_opencode_subagent(path: &Path) -> std::io::Result<()> {
     if content.ends_with('\n') {
         s.push('\n');
     }
-    std::fs::write(path, s)
+    // Replaced whole: a failed write leaves the file as it was.
+    crate::services::fs::atomic_file::write(
+        path,
+        s.as_bytes(),
+        crate::services::fs::atomic_file::Access::Inherit,
+    )?;
+    Ok(true)
 }
 
 /// Convert an authored agent markdown (frontmatter `name`/`description` + body)

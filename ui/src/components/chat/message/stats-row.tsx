@@ -15,7 +15,15 @@ import { stripDispatch } from "./directive-text";
 import { fmtDuration, fmtTokens } from "./tool-format";
 
 /* ── Message stats + copy row ── */
-export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBursts = [], forceThoughtsOpen = false }: { message: ChatMessage; hovered: boolean; toolOnly?: boolean; thinkingBursts?: Array<{ text: string; durationMs?: number }>; forceThoughtsOpen?: boolean }) {
+export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBursts = [], forceThoughtsOpen = false, lead, below }: {
+  message: ChatMessage; hovered: boolean; toolOnly?: boolean;
+  thinkingBursts?: Array<{ text: string; durationMs?: number }>; forceThoughtsOpen?: boolean;
+  /** Shown first on the row at full strength: a folded turn's "Worked for…"
+   *  chip, which then carries the time in place of the clock. */
+  lead?: React.ReactNode;
+  /** Shown under the row: the folded turn's steps when its chip is open. */
+  below?: React.ReactNode;
+}) {
   const { usage, cost_usd, duration_ms } = message;
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -111,7 +119,7 @@ export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBu
   // Structured meta segments rendered as discrete tokens (icon-led) rather
   // than one mono string — easier to scan: ⏱ time · ↑ tokens · ⛁ cached.
   const segs: Array<{ icon: React.ReactNode; text: string }> = [];
-  if (duration_ms != null && duration_ms > 0) {
+  if (duration_ms != null && duration_ms > 0 && !lead) {
     segs.push({ icon: <Clock size={10} strokeWidth={1.9} />, text: fmtDuration(duration_ms) });
   }
   if (outputTok > 0) {
@@ -121,13 +129,20 @@ export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBu
     segs.push({ icon: <Database size={10} strokeWidth={1.8} />, text: `${fmtTokens(cacheTok)} cached` });
   }
 
-  const hasMeta = segs.length > 0;
-  const showRow = hasMeta || hasThoughts || !toolOnly;
+  // The figures (time, tokens, cache) no longer sit under every reply: the
+  // composer says them once, briefly, when the turn ends. They stay in the
+  // row's tooltip for anyone who looks.
+  const metaTitle = segs.map((x) => x.text).join(" · ");
+  const hasMeta = false;
+  const showRow = hasMeta || hasThoughts || !toolOnly || !!lead;
   if (!showRow) return null;
 
   return (
-    <div ref={rootRef} style={{ marginTop: 6 }}>
+    <div ref={rootRef} title={metaTitle || undefined} style={{ marginTop: lead ? 10 : 6 }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 22 }}>
+    {lead}
     <div style={{
+      flex: 1, minWidth: 0,
       display: "flex", alignItems: "center", gap: 9,
       minHeight: 22,
       opacity: (hasMeta || hasThoughts || hovered) ? (hovered ? 1 : 0.5) : 0,
@@ -231,6 +246,7 @@ export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBu
         </button>
       </div>
     </div>
+    </div>
 
       {/* Reasoning panel — revealed when the Fleetify mark is clicked. Each
           burst is rendered as a quiet italic block with a left rail, the
@@ -260,6 +276,7 @@ export function MessageStatsRow({ message, hovered, toolOnly = false, thinkingBu
           </div>
         </div>
       )}
+      {below}
     </div>
   );
 }

@@ -2,6 +2,9 @@
 //! for Windows builds only, see src-tauri/Cargo.toml). Once a close has
 //! hidden the main window (shell::lifecycle), the icon opens it again, with a
 //! click or Open Fleetify in its menu, and Quit Fleetify in that menu quits.
+//! While an update is ready to install and automatic updates are on, the
+//! menu also offers Restart to update, which installs it as the in-window
+//! banner does (shell::updater).
 //! Its mark follows the taskbar's theme: white on a dark taskbar, dark on a
 //! light one ([`tray_icon_png`]). The app's own icon, the window's and the
 //! installers', stays as it is.
@@ -57,10 +60,12 @@ pub use notification_area::create;
 mod notification_area {
     use std::sync::atomic::Ordering;
 
+    use std::sync::{Arc, Mutex, PoisonError};
     use tauri::image::Image;
-    use tauri::menu::{MenuBuilder, MenuItem};
+
+    use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Listener, Manager, Wry};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_SUCCESS, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
     };
@@ -73,6 +78,10 @@ mod notification_area {
 
     use super::{tray_icon_png, QUIT_LABEL, READY};
     use crate::shell::lifecycle::{open_main_window, quit};
+    use crate::shell::updater::{
+        auto_updates_enabled, saved_config, updater_restart, UpdateStatus, UpdaterState,
+        UPDATE_EVENT,
+    };
 
     /// The icon's id, to find it again when its mark changes.
     const TRAY_ID: &str = "fleetify";
@@ -80,6 +89,7 @@ mod notification_area {
     /// events, so they say whose they are.
     const OPEN_ID: &str = "fleetify-tray-open";
     const QUIT_ID: &str = "fleetify-tray-quit";
+    const RESTART_ID: &str = "fleetify-tray-restart";
 
     /// Where Windows keeps the taskbar's theme.
     const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -106,6 +116,13 @@ mod notification_area {
             .separator()
             .item(&quit_item)
             .build()?;
+        let restart = Arc::new(RestartItem {
+            menu: menu.clone(),
+            item: MenuItem::with_id(app, RESTART_ID, "Restart to update", true, None::<&str>)?,
+            separator: PredefinedMenuItem::separator(app)?,
+            shown: Mutex::new(false),
+        });
+        let on_hover = Arc::clone(&restart);
         TrayIconBuilder::with_id(TRAY_ID)
             .icon(Image::from_bytes(tray_icon_png(theme))?)
             .tooltip("Fleetify")
@@ -115,18 +132,99 @@ mod notification_area {
             .on_menu_event(|app, event| match event.id().as_ref() {
                 OPEN_ID => open_main_window(app),
                 QUIT_ID => quit(app, "the notification-area icon"),
+                RESTART_ID => restart_into_update(app),
                 _ => {}
             })
-            .on_tray_icon_event(|tray, event| {
+            .on_tray_icon_event(move |tray, event| {
                 if opens_window(&event) {
                     open_main_window(tray.app_handle());
                 }
+                // The pointer reaching the icon comes before any click that
+                // opens the menu: Restart to update follows a change to the
+                // automatic-updates setting, which sends no event.
+                if matches!(event, TrayIconEvent::Enter { .. }) {
+                    on_hover.sync(tray.app_handle());
+                }
             })
             .build(app)?;
+        // Every updater status change: shows Restart to update once an
+        // update is ready, and hides it while it installs.
+        let handle = app.clone();
+        let on_status = Arc::clone(&restart);
+        app.listen_any(UPDATE_EVENT, move |_| on_status.sync(&handle));
+        restart.sync(app);
         if let Some(key) = theme_key {
             follow_taskbar_theme(app.clone(), key, theme);
         }
         Ok(())
+    }
+
+    /// Restart to update and the separator under it, at the top of the
+    /// tray menu while an update is ready to install and automatic updates
+    /// are on, and out of it otherwise.
+    struct RestartItem {
+        menu: Menu<Wry>,
+        item: MenuItem<Wry>,
+        separator: PredefinedMenuItem<Wry>,
+        /// Whether the two are in the menu. Only the main thread takes it
+        /// ([`RestartItem::sync`]).
+        shown: Mutex<bool>,
+    }
+
+    impl RestartItem {
+        /// Brings the item up to date ([`RestartItem::apply`]) on the main
+        /// thread, from any thread. A menu change from another thread waits
+        /// for the main thread to make it, so a caller there holding `shown`
+        /// while a tray event on the main thread waits for `shown` would
+        /// freeze the app: on the main thread, `shown` is only ever held
+        /// while the change runs at once.
+        fn sync(self: &Arc<Self>, app: &AppHandle) {
+            let restart = Arc::clone(self);
+            let handle = app.clone();
+            if let Err(e) = app.run_on_main_thread(move || restart.apply(&handle)) {
+                tracing::warn!("updating Restart to update in the tray menu failed: {e}");
+            }
+        }
+
+        /// Puts the item in the menu or takes it out, after the updater's
+        /// status and the saved automatic-updates setting. The setting is
+        /// read only while an update is ready. Runs on the main thread.
+        fn apply(&self, app: &AppHandle) {
+            let ready = app
+                .try_state::<UpdaterState>()
+                .is_some_and(|state| matches!(state.status(), UpdateStatus::Ready { .. }));
+            let offer = ready && auto_updates_enabled(&saved_config(app));
+            let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            if offer == *shown {
+                return;
+            }
+            let changed = if offer {
+                self.menu.insert_items(&[&self.item, &self.separator], 0)
+            } else {
+                self.menu
+                    .remove(&self.item)
+                    .and_then(|()| self.menu.remove(&self.separator))
+            };
+            match changed {
+                Ok(()) => *shown = offer,
+                Err(e) => tracing::warn!("updating Restart to update in the tray menu failed: {e}"),
+            }
+        }
+    }
+
+    /// Restart to update: installs the ready update and restarts into it,
+    /// as the `updater_restart` command does for the in-window banner. A
+    /// failed install keeps the update ready, and the item stays.
+    fn restart_into_update(app: &AppHandle) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(state) = app.try_state::<UpdaterState>() else {
+                return;
+            };
+            if let Err(e) = updater_restart(app.clone(), state).await {
+                tracing::warn!("Restart to update from the notification-area icon failed: {e}");
+            }
+        });
     }
 
     /// A left click (on release) or double-click opens the window.

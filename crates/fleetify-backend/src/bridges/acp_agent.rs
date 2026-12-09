@@ -27,6 +27,7 @@ use tokio::sync::{mpsc, Mutex};
 
 use super::acp::AcpClient;
 use super::{BridgeContext, BridgeEvent};
+use crate::services::cli_sessions::spawned::SpawnedPid;
 
 /// Seconds to wait for `initialize` before calling the agent hung.
 const INIT_TIMEOUT_SECS: u64 = 45;
@@ -756,6 +757,11 @@ struct State {
     client: Arc<AcpClient>,
     /// Kept so dropping the bridge kills the agent (`kill_on_drop`).
     _proc: Child,
+    /// `_proc` registered as Fleetify's own while the state lives: an
+    /// agent that registers the sessions it holds (Qwen Code, Cline) is
+    /// left out of the sessions listing by this process, or by the copy of
+    /// itself it relaunches as (`cli_sessions`).
+    _own_process: SpawnedPid,
     acp_session_id: String,
     /// The setup result (`session/new` / `session/load`), kept for the
     /// agent's mode and model options when switching later.
@@ -965,6 +971,7 @@ impl AcpAgentBridge {
                 profile.name
             )
         })?;
+        let own_process = SpawnedPid::register(proc.id());
         let stdin = proc
             .stdin
             .take()
@@ -1145,6 +1152,7 @@ impl AcpAgentBridge {
         *guard = Some(State {
             client,
             _proc: proc,
+            _own_process: own_process,
             acp_session_id,
             setup,
             current_model_id,
@@ -1564,6 +1572,9 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
     cmd.current_dir(&dir);
     super::apply_clean_path(&mut cmd);
     let mut child = super::acp::spawn_agent(&mut cmd)?;
+    // The agent may register the probe's session as one it holds: the
+    // sessions listing leaves it out by this process (`cli_sessions`).
+    let _own_process = SpawnedPid::register(child.id());
     let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     let client = AcpClient::new();
