@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import Lenis from "lenis";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
+import { groupTurns, TurnView, foldsTurns, type TurnItem } from "./message/turn-fold";
 import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError, isRendererOnlyMessage } from "@/stores/chat-store";
 import { wsManager, compactionOptimisticId, type FleetTurn, type SendOrigin } from "@/services/ws-manager";
 import { ChatInput, type Attachment } from "./chat-input";
@@ -134,9 +135,12 @@ export function resolveChipModel(
 const MessageList = memo(function MessageList({
   messages,
   latestUserMsgRef,
+  scope,
 }: {
   messages: ChatMessage[];
   latestUserMsgRef: React.RefObject<HTMLDivElement | null>;
+  /** Which transcript this is (its session), for the outline's reveal. */
+  scope?: string;
 }) {
   const [windowCount, setWindowCount] = useState(MESSAGE_WINDOW);
 
@@ -155,11 +159,41 @@ const MessageList = memo(function MessageList({
   })), [messages]);
 
   const hiddenCount = Math.max(0, visible.length - windowCount);
-  const shown = hiddenCount > 0 ? visible.slice(-windowCount) : visible;
+  const shown = useMemo(() => (hiddenCount > 0 ? visible.slice(-windowCount) : visible), [visible, hiddenCount, windowCount]);
+  // The transcript outline can jump to a message older than the window:
+  // it asks for it (`fleet:reveal-message`) and the window opens to reach
+  // it. `all` opens everything (the outline's "Session start").
+  useEffect(() => {
+    const onReveal = (e: Event) => {
+      const d = (e as CustomEvent<{ id?: string; all?: boolean; scope?: string }>).detail ?? {};
+      // `all` names the transcript it is for (`scope`), so a second open
+      // pane keeps its own window.
+      if (d.all) {
+        if (d.scope && d.scope === scope) setWindowCount((c) => Math.max(c, visible.length));
+        return;
+      }
+      const idx = d.id ? visible.findIndex((m) => m.id === d.id) : -1;
+      if (idx < 0) return;
+      const need = visible.length - idx + 1;
+      setWindowCount((c) => Math.max(c, need));
+    };
+    window.addEventListener("fleet:reveal-message", onReveal);
+    return () => window.removeEventListener("fleet:reveal-message", onReveal);
+  }, [visible, scope]);
   // The agent histories Fleet read and the reports its agents handed back are
   // user rows too, each shown as a one-line note (`AgentHistoryNote`,
   // `AgentResultsNote`): the scroll anchor stays on what the user said.
   const lastUserIdx = shown.findLastIndex((m) => m.role === "user" && !isFleetInputMessage(m));
+  const lastUserId = lastUserIdx >= 0 ? shown[lastUserIdx]!.id : undefined;
+  // Reading and Focused fold each agent turn's steps into one "Worked for…"
+  // row in the Normal view (foldsTurns); otherwise the steps show as is.
+  const chatStyle = useAppStore((s) => s.chatStyle);
+  const transcriptView = useAppStore((s) => s.transcriptView);
+  const fold = foldsTurns(chatStyle, transcriptView);
+  const items = useMemo<TurnItem[]>(
+    () => (fold ? groupTurns(shown) : shown.map((message) => ({ kind: "msg" as const, message }))),
+    [fold, shown],
+  );
 
   return (
     <>
@@ -181,27 +215,28 @@ const MessageList = memo(function MessageList({
           {hiddenCount > MESSAGE_WINDOW_STEP ? ` · ${hiddenCount} hidden` : ""}
         </button>
       )}
-      {shown.map((m, i) => (
+      {items.map((it) => {
         // Native virtualization: off-screen messages skip layout + paint
         // entirely (content-visibility: auto), so scroll + initial layout cost
         // stay flat no matter how long the chat is. `contain-intrinsic-size`
         // reserves an estimated height for unrendered rows (the browser then
         // remembers each real size once measured), keeping the scrollbar stable.
-        <div
-          key={m.id}
-          data-msg-id={m.id}
-          data-msg-role={m.role}
-          style={{
-            contentVisibility: "auto",
-            containIntrinsicSize: "auto 140px",
-          } as React.CSSProperties}
-        >
-          <MessageContent
-            message={m}
-            msgRef={i === lastUserIdx ? latestUserMsgRef : undefined}
-          />
-        </div>
-      ))}
+        const cv = { contentVisibility: "auto", containIntrinsicSize: "auto 140px" } as React.CSSProperties;
+        if (it.kind === "msg") {
+          const m = it.message;
+          return (
+            <div key={m.id} data-msg-id={m.id} data-msg-role={m.role} style={cv}>
+              <MessageContent message={m} msgRef={m.id === lastUserId ? latestUserMsgRef : undefined} />
+            </div>
+          );
+        }
+        // An agent turn: its answer, the steps folded into a "Worked for…" chip under it.
+        return (
+          <div key={it.key} data-msg-id={it.answer?.message.id ?? it.work[0]?.message.id} data-msg-role="assistant" style={cv}>
+            <TurnView item={it} />
+          </div>
+        );
+      })}
     </>
   );
 });
@@ -298,6 +333,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   const paneAddView        = useAppStore((s) => s.paneAddWorkspaceView);
   const paneRemoveView     = useAppStore((s) => s.paneRemoveWorkspaceView);
   const transcriptFontScale = useAppStore((s) => s.transcriptFontScale);
+  const chatStyle = useAppStore((s) => s.chatStyle);
   const rightPanelOpen     = useAppStore((s) => s.rightPanelOpen);
   // workspaceView (single-active legacy field) is no longer read here —
   // PanelViewMenu drives off the openWorkspaceViews multi-pick array.
@@ -2381,7 +2417,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   return (
     // data-chat-surface marks this chat's extent for the permission cards: a
     // key typed in a field outside it isn't theirs (cardKeyOwnedElsewhere).
-    <div ref={surfaceRef} data-chat-surface="" style={{
+    <div ref={surfaceRef} data-chat-surface="" data-chat-style={chatStyle} style={{
       flex: 1, display: "flex", background: "var(--card)", overflow: "hidden", position: "relative",
       // Transcript font scale — exposed as a CSS variable so any
       // descendant that opts in (`font-size: calc(13px * var(--chat-font-scale))`)
@@ -2654,7 +2690,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
           ? <div className="sd-float"><SessionDetailsPanel session={detailsSession} /></div>
           // docked: the column's title stays put in the header's row, and only what is under it scrolls
           : <div className="sd-dock"><div className="sd-dock__head">Environment</div><SessionDetailsPanel session={detailsSession} /></div>)}
-        {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} />}
+        {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} scope={effectiveSessionId ?? "fleet"} />}
         {(bare || orbit || emptyMap) && <div aria-hidden data-chat-fade="" style={{
           position: "absolute", left: 0, right: 0, top: bare ? 0 : 44,
           height: 16, zIndex: 1, pointerEvents: "none",
@@ -2743,13 +2779,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               }}
             >
             <div ref={contentRef}>
-              <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: headOver ? "68px 32px 8px" : "24px 32px 8px" }}>
+              <div className="chat-column" style={{ margin: "0 auto", width: "100%", padding: headOver ? "68px 32px 8px" : "24px 32px 8px" }}>
                 {/* Landing collapses this surface to zero height, so anything
                     handed to it would only sit clipped behind the centered
                     composer — hand it nothing. (Compose mode gets here with
                     the welcome line already in `messages`; it re-appears above
                     the transcript the moment the surface docks.) */}
-                <MessageList key={effectiveSessionId ?? "fleet"} messages={landing ? NO_MESSAGES : messages} latestUserMsgRef={latestUserMsgRef} />
+                <MessageList key={effectiveSessionId ?? "fleet"} scope={effectiveSessionId ?? "fleet"} messages={landing ? NO_MESSAGES : messages} latestUserMsgRef={latestUserMsgRef} />
                 {/* Suppress StreamingMessage while a compaction pill is
                     active — /compact runs entirely server-side (no agent
                     turn, no thinking, no tools), so the idle "Thinking…"
@@ -2831,7 +2867,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 });
               }}
               onStop={handleStop}
-          disabled={isStreaming}
+          // Streaming isn't a restriction: text written during a turn queues.
           streaming={isStreaming}
           locked={!!permissionRequest}
           askQuestion={shownAsk}
@@ -3760,7 +3796,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
           style={{ flex: 1, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
         >
           <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "24px 32px 8px" }}>
-            <MessageList key={sessionId} messages={messages} latestUserMsgRef={latestUserMsgRef} />
+            <MessageList key={sessionId} scope={sessionId} messages={messages} latestUserMsgRef={latestUserMsgRef} />
             {isStreaming && (
               <StreamingMessage text={streamingText} thinking={streamingThinking} sessionId={sessionId} />
             )}

@@ -17,13 +17,15 @@ import {
   Brain, ChevronDown, ChevronRight, FileText, Folder, FolderOpen, GitBranch, GitPullRequest, Image as ImageIcon,
   List, ScrollText, Share, FileDiff, ShieldCheck, Link2, X, TriangleAlert, Check,
   Laptop, Settings, BookMarked, GitMerge, GitPullRequestDraft, MoreHorizontal, Plug, Workflow,
-  Shield, FilePen, SquareTerminal, Search, Globe, ListChecks, Wrench, FolderGit2, CircleAlert,
-  Clock, Activity, Timer, MessageSquare, Server, ChevronsRight,
+  Shield, FilePen, FolderGit2, CircleAlert,
+  Clock, Activity, Timer, MessageSquare, Server
 } from "lucide-react";
 import { useDevServerStore, setManualUrl } from "@/stores/dev-server-store";
 import { detectDevServerUrl } from "@/lib/dev-server-url";
 import { useGitContext } from "@/lib/git-context";
 import { formatAgo } from "@/lib/format";
+import { commandLook, toolLook } from "@/lib/command-icons";
+import { ConnectorLogo } from "@/lib/connector-logo";
 import { useShallow } from "zustand/react/shallow";
 import { lineOfUse, pickView, useUsageStore } from "@/stores/usage-store";
 import { openExternalUrl } from "@/lib/links";
@@ -194,18 +196,6 @@ function trailOf(messages: ChatMessage[]): Trail {
   };
 }
 
-function toolIcon(name: string) {
-  const n = name.toLowerCase();
-  if (/todo/.test(n)) return <ListChecks size={15} />;
-  if (/edit|write|patch|create_file/.test(n)) return <FilePen size={15} />;
-  if (/bash|shell|exec|command/.test(n)) return <SquareTerminal size={15} />;
-  if (/^read|view/.test(n)) return <FileText size={15} />;
-  if (/grep|glob|search|find/.test(n)) return <Search size={15} />;
-  if (/web|fetch|browse/.test(n)) return <Globe size={15} />;
-  if (/task|agent|dispatch/.test(n)) return <Workflow size={15} />;
-  if (/todo/.test(n)) return <ListChecks size={15} />;
-  return <Wrench size={15} />;
-}
 
 /** A call in a few words: the command, the file, the pattern, the address. */
 function callSummary(c: Call): string {
@@ -262,18 +252,207 @@ function CallDetail({ call, onOpenFile }: { call: Call; onOpenFile?: (p: string)
   );
 }
 
+/** What a shell command runs, for grouping: its program (`grep`, `git`, `npm`) and what follows it,
+ *  skipping a leading `cd … &&`, env assignments and runners (`sudo`, `npx`, `time`). */
+function programOf(cmd: string): { prog: string; rest: string } {
+  const line = cmd.trim().split("\n")[0]!;
+  const parts = line.split(/\s*(?:&&|;)\s*/).filter(Boolean);
+  const seg = parts.find(p => !/^cd(\s|$)/.test(p)) ?? parts[0] ?? line;
+  const words = seg.split(/\s+/);
+  let k = 0;
+  while (k < words.length - 1 && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]!) || /^(sudo|time|npx|bunx|exec|command|env|nohup)$/.test(words[k]!))) k++;
+  const prog = (words[k] ?? "sh").split("/").pop() || "sh";
+  return { prog, rest: words.slice(k + 1).join(" ") };
+}
+
+/** Programs whose second word is a subcommand worth naming (`git status`, `npm run`). */
+const SUBCOMMANDS = /^(git|gh|cargo|npm|pnpm|yarn|bun|docker|go|kubectl|brew|pip|pip3|uv|make|swift|xcodebuild|xcrun|deno|rustup)$/;
+
+/** A program's tile: its icon and the hue of its kind (lib/command-icons). */
+function programLook(prog: string): { icon: React.ReactNode; hue: string } {
+  const { Icon, hue } = commandLook(prog);
+  return { icon: <Icon size={14} />, hue };
+}
+
+/** A command opened: the whole of it and what it printed, as a terminal shows them. */
+function CommandBody({ call: c }: { call: Call }) {
+  const full = typeof c.input.command === "string" ? (c.input.command as string).trim() : callSummary(c);
+  const out = c.output ?? "";
+  const copy = (t: string) => void navigator.clipboard.writeText(t);
+  return (
+    <div className="sd-cmd__body">
+      <pre className="sd-cmd__full"><span className="sd-cmd__ps">$</span>{clip(full, 2400)}</pre>
+      {c.output != null && (out
+        ? <pre className={`sd-cmd__out${c.isError ? " is-err" : ""}`}>{tailOf(out, 3000)}</pre>
+        : <div className="sd-cmd__none">No output</div>)}
+      <div className="sd-cmd__acts">
+        <button type="button" onClick={() => copy(full)}>Copy command</button>
+        {out && <button type="button" onClick={() => copy(out)}>Copy output</button>}
+      </div>
+    </div>
+  );
+}
+
+/** Shell commands grouped by program: each program once, on a tile of its kind, with what it did
+ *  in short (git's subcommands, how often grep searched) and when it last ran. A group opens to
+ *  its commands, newest first; a command opens to its whole text and output. */
+function CommandGroups({ calls }: { calls: Call[] }) {
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [openCall, setOpenCall] = useState<string | null>(null);
+  if (!calls.length) return <div className="sd-empty is-flush">Nothing yet</div>;
+  const groups = new Map<string, { prog: string; calls: { call: Call; rest: string }[] }>();
+  for (const c of calls) {
+    const cmd = typeof c.input.command === "string" ? (c.input.command as string) : callSummary(c);
+    const { prog, rest } = programOf(cmd);
+    const g = groups.get(prog) ?? { prog, calls: [] };
+    g.calls.push({ call: c, rest: shortCommand(rest) });
+    groups.set(prog, g);
+  }
+  const list = [...groups.values()];
+  return (
+    <div className="sd-cmds">
+      {list.map(g => {
+        const look = programLook(g.prog);
+        const failed = g.calls.filter(x => x.call.isError).length;
+        const running = g.calls.some(x => x.call.output == null);
+        const subs = SUBCOMMANDS.test(g.prog)
+          ? [...new Set(g.calls.map(x => x.rest.split(/\s+/)[0]).filter(w => w && !w.startsWith("-")))].slice(0, 3).join(", ")
+          : "";
+        const n = g.calls.length;
+        const note = subs
+          || (/^(grep|rg|ag|ack)$/.test(g.prog) ? `searched ${n === 1 ? "once" : `${n} times`}`
+          : n === 1 ? (!g.calls[0]!.rest || g.calls[0]!.rest.length > 28 ? "once" : g.calls[0]!.rest) : `${n} times`);
+        const open = openGroup === g.prog;
+        return (
+          <div key={g.prog} className={`sd-cmd${open ? " is-open" : ""}`}>
+            <button type="button" className="sd-cmd__head" aria-expanded={open} onClick={() => setOpenGroup(open ? null : g.prog)}>
+              <span className={`sd-cmd__tile is-${look.hue}`}>{look.icon}</span>
+              <span className="sd-cmd__name">{g.prog}<span className="sd-cmd__note">{note}</span></span>
+              {failed > 0 && <span className="sd-cmd__fail">{failed} failed</span>}
+              {running && <span className="sd-cmd__run" aria-label="Running" />}
+              {subs && n > 1 && <span className="sd-cmd__n">×{n}</span>}
+              <span className="sd-cmd__time">{shortAgo(g.calls[0]!.call.at)}</span>
+            </button>
+            <Collapse open={open}>
+              <div className="sd-cmd__list">
+                {g.calls.map(({ call: c, rest }) => {
+                  const isOpen = openCall === c.id;
+                  return (
+                    <div key={c.id} className={`sd-cmd__item${isOpen ? " is-open" : ""}`}>
+                      <button type="button" className={`sd-cmd__line${c.isError ? " is-fail" : ""}`} aria-expanded={isOpen}
+                        onClick={() => setOpenCall(isOpen ? null : c.id)}>
+                        <span className="sd-cmd__args">{rest || g.prog}</span>
+                        <span className="sd-cmd__meta">{c.isError ? "failed" : c.output == null ? "running" : shortAgo(c.at)}</span>
+                      </button>
+                      <Collapse open={isOpen}><CommandBody call={c} /></Collapse>
+                    </div>
+                  );
+                })}
+              </div>
+            </Collapse>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** A list of calls, each opening its own detail. */
+/** The tools that run shell commands: their calls show as a terminal. */
+const SHELL_TOOL = /^(bash|shell|run_shell_command|execute|exec_command)$/i;
+
+/** "now", "3m", "7h", "2d": a call's age, short enough to sit quietly at a row's end. */
+function shortAgo(iso?: string): string {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 45) return "now";
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+}
+
+/** One call, quietly: a status mark (done, failed, still running), a shell command after a faint
+ *  "$" or what another tool was given, its file's folder dim beside it, and its age. Opens in place
+ *  to the whole call. */
+/** A command as a row shows it: one line, absolute paths cut to their last part (`…/mw3_app`). */
+function shortCommand(cmd: string): string {
+  return cmd
+    .trim()
+    .split("\n")[0]!
+    .replace(/(?:~|\/Users\/[^/\s"']+)?(?:\/[^/\s"']+){2,}\/([^/\s"']+)/g, (m, last: string) => (m.startsWith("/dev/") ? m : `…/${last}`));
+}
+
+function CallRow({ call: c, onOpenFile }: { call: Call; onOpenFile?: (p: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const cmd = typeof c.input.command === "string" ? shortCommand(c.input.command as string) : null;
+  const fp = (c.input.file_path ?? c.input.path ?? c.input.notebook_path) as string | undefined;
+  const dir = typeof fp === "string" && fp.includes("/") ? fp.split("/").slice(-2, -1)[0] : undefined;
+  const state = c.isError ? "fail" : c.output == null ? "run" : "ok";
+  return (
+    <>
+      <button type="button" className={`sd-crow${open ? " is-open" : ""}`} aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        <span className={`sd-crow__mark is-${state}`} aria-label={state === "fail" ? "Failed" : state === "run" ? "Running" : "Done"} />
+        {cmd != null
+          ? <span className="sd-crow__text is-cmd"><span className="sd-crow__ps">$</span>{cmd}</span>
+          : <span className="sd-crow__text">{callSummary(c)}{dir && <span className="sd-crow__sub">{dir}</span>}</span>}
+        <span className="sd-crow__time">{state === "fail" ? "failed" : state === "run" ? "running" : shortAgo(c.at)}</span>
+        <ChevronRight size={12} className="sd-crow__chev" />
+      </button>
+      <Collapse open={open}><div className="sd-crow__detail"><CallDetail call={c} onOpenFile={onOpenFile} /></div></Collapse>
+    </>
+  );
+}
+
+/** A tool and how often the agent used it: its share of all calls fills the row from the left, faintly.
+ *  Opens to its calls. */
+/** A connector: its brand mark (a dot on its corner while it needs attention), its name, how it
+ *  stands. Opens to its details. */
+function ConnectorRow({ name, config, status, note, children }: {
+  name: string; config: unknown; status: string; note: string; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className={`sd-tool${open ? " is-open" : ""}`} aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        <span className="sd-conn__mark">
+          <ConnectorLogo name={name} config={config} />
+          {status !== "connected" && <span className={`sd-conn__dot is-${status}`} />}
+        </span>
+        <span className="sd-tool__name">{name}</span>
+        <span className={`sd-conn__note is-${status}`}>{note}</span>
+        <ChevronRight size={12} className="sd-tool__chev" />
+      </button>
+      <Collapse open={open}><div className="sd-conn__detail">{children}</div></Collapse>
+    </>
+  );
+}
+
+function ToolRow({ name, count, share, children }: { name: string; count: number; share: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const { Icon, hue, label, server } = toolLook(name);
+  return (
+    <>
+      <button type="button" className={`sd-tool${open ? " is-open" : ""}`} aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        <span className={`sd-cmd__tile is-${hue}`}><Icon size={14} /></span>
+        <span className="sd-tool__name">{label}{server && <span className="sd-tool__note">{server}</span>}</span>
+        <span className="sd-tool__pct">{Math.round(share * 100)}%</span>
+        <span className="sd-tool__n">{count}</span>
+        <ChevronRight size={12} className="sd-tool__chev" />
+      </button>
+      <Collapse open={open}><div className="sd-tool__calls">{children}</div></Collapse>
+    </>
+  );
+}
+
 function CallList({ calls, onOpenFile, max = 12 }: { calls: Call[]; onOpenFile?: (p: string) => void; max?: number }) {
   const [all, setAll] = useState(false);
   if (!calls.length) return <div className="sd-empty is-flush">Nothing yet</div>;
   const shown = all ? calls : calls.slice(0, max);
   return (
     <>
-      {shown.map(c => (
-        <Row key={c.id} icon={toolIcon(c.name)} label={<span className={/command/.test(Object.keys(c.input).join()) ? "sd-mono" : undefined}>{callSummary(c)}</span>}
-          end={<span className={`sd-row__end${c.isError ? " sd-del" : ""}`}>{c.isError ? "failed" : c.output == null ? "…" : c.at ? ago(c.at) : ""}</span>}
-          detail={<CallDetail call={c} onOpenFile={onOpenFile} />} />
-      ))}
+      <div className="sd-calls">
+        {shown.map(c => <CallRow key={c.id} call={c} onOpenFile={onOpenFile} />)}
+      </div>
       {calls.length > max && <button type="button" className="sd-more" onClick={() => setAll(v => !v)}>{all ? "Show less" : `Show all ${calls.length}`}</button>}
     </>
   );
@@ -482,8 +661,8 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const outputs = useMemo(() => outputsOf(messages), [messages]);
   const trail = useMemo(() => trailOf(messages), [messages]);
   const [allOutputs, setAllOutputs] = useState(false);
+  const [showFailed, setShowFailed] = useState(false);
   const [allTools, setAllTools] = useState(false);
-  const [allCommands, setAllCommands] = useState(false);
   const [allReads, setAllReads] = useState(false);
   const [checksOpen, setChecksOpen] = useState(false);
   const nestedFolders = useMemo(() => {
@@ -599,10 +778,9 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
       <Section title="Connectors" open={connOpen} onTitle={() => setConnOpen(v => !v)}
         end={servers && <span className="sd-sec__end">{toReconnect > 0 ? `${toReconnect} to reconnect` : servers.length ? `${servers.length} connected` : "None"}</span>}>
         <Collapse open={connOpen}><>
-          {servers?.map(s => (
-            <Row key={s.name} icon={<span className={`sd-dot is-${s.status?.status ?? "unknown"}`} />} label={s.name}
-              end={<span className="sd-row__end">{STATUS_NOTE[s.status?.status ?? "unknown"] ?? ""}</span>}
-              detail={
+          {servers && servers.length > 0 && <div className="sd-tools">{servers.map(s => (
+            <ConnectorRow key={s.name} name={s.name} config={s.config} status={s.status?.status ?? "unknown"}
+              note={s.status?.status === "connected" && (s.status?.tool_count ?? 0) > 0 ? `${s.status!.tool_count} tools` : STATUS_NOTE[s.status?.status ?? "unknown"] ?? ""}>
                 <div className="sd-call">
                   <div className="sd-kv"><span>Kind</span><b>{s.config?.type ?? "stdio"}</b></div>
                   {s.status?.probed_at && <div className="sd-kv"><span>Checked</span><b>{ago(s.status.probed_at)}</b></div>}
@@ -614,8 +792,8 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
                   </>}
                   <div className="sd-call__bar"><button type="button" className="sd-btn" onClick={() => openSettings("Tools & MCPs")}>Manage</button></div>
                 </div>
-              } />
-          ))}
+            </ConnectorRow>
+          ))}</div>}
           <Row icon={<Plug size={15} />} label="Manage connectors" onClick={() => openSettings("Tools & MCPs")} />
         </></Collapse>
       </Section>
@@ -660,12 +838,8 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
         {trail.last && <Row icon={<Activity size={15} />} label="Last activity" end={<span className="sd-val">{ago(trail.last)}</span>} />}
         {span(trail.first, trail.last) && <Row icon={<Timer size={15} />} label="Worked for" end={<span className="sd-val">{span(trail.first, trail.last)}</span>} />}
         <Row icon={<MessageSquare size={15} />} label="Replies" end={<span className="sd-val">{Math.max(usage?.turns ?? 0, messages.filter(m => m.role === "assistant").length)}</span>} />
-        <Row icon={<Wrench size={15} />} label="Tool calls" end={<span className="sd-val">{trail.calls}</span>}
-          detail={trail.calls ? <CallList calls={trail.log} onOpenFile={openFile} /> : undefined} />
         <Row icon={<FilePen size={15} />} label="Files written" end={<span className="sd-val">{outputs.length}</span>}
           detail={outputs.length ? <CallList calls={trail.log.filter(c => WRITE_TOOLS.test(c.name))} onOpenFile={openFile} /> : undefined} />
-        {trail.errors > 0 && <Row icon={<CircleAlert size={15} />} label="Failed calls" end={<span className="sd-val sd-del">{trail.errors}</span>}
-          detail={<CallList calls={trail.log.filter(c => c.isError)} onOpenFile={openFile} />} />}
       </Section>
 
       <Section title="Servers">
@@ -688,38 +862,35 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
       </Section>
 
       <Section title="Background tasks">
-        {trail.background.slice(0, 5).map(c => (
-          <Row key={c.id} icon={<SquareTerminal size={15} />} label={<span className="sd-mono">{callSummary(c)}</span>}
-            end={c.at ? <span className="sd-row__end">{ago(c.at)}</span> : undefined} detail={<CallDetail call={c} onOpenFile={openFile} />} />
-        ))}
-        {trail.calls > 0
-          ? <Row icon={<ChevronsRight size={15} />} label={`${Math.max(0, trail.calls - trail.errors)} finished`}
-              end={trail.errors > 0 ? <span className="sd-row__end sd-del">{trail.errors} failed</span> : undefined}
-              detail={<CallList calls={trail.log.filter(c => c.output != null)} onOpenFile={openFile} />} />
-          : !trail.background.length && <div className="sd-empty">No background tasks</div>}
+        {trail.background.length > 0 && (
+          <CommandGroups calls={trail.background} />
+        )}
+        {!trail.background.length && <div className="sd-empty">Nothing left running</div>}
       </Section>
 
       {trail.tools.length > 0 && (
-        <Section title="Tools" end={<span className="sd-sec__end">{trail.calls} calls</span>}>
-          {(allTools ? trail.tools : trail.tools.slice(0, 6)).map(t => (
-            <Row key={t.name} icon={toolIcon(t.name)} label={t.name}
-              detail={<CallList calls={trail.log.filter(c => c.name === t.name)} onOpenFile={openFile} max={8} />}
-              end={<span className="sd-bar"><span className="sd-bar__track"><span style={{ width: `${Math.max(6, (t.count / trail.tools[0]!.count) * 100)}%` }} /></span><b>{t.count}</b></span>} />
-          ))}
+        <Section title="Tools" end={
+          <span className="sd-sec__end">
+            {trail.calls} {trail.calls === 1 ? "call" : "calls"}
+            {trail.errors > 0 && <> · <button type="button" className={`sd-tools__failbtn${showFailed ? " is-on" : ""}`}
+              onClick={() => setShowFailed(v => !v)}>{trail.errors} failed</button></>}
+          </span>}>
+          <Collapse open={showFailed && trail.errors > 0}>
+            <div className="sd-tools__failed"><CallList calls={trail.log.filter(c => c.isError)} onOpenFile={openFile} /></div>
+          </Collapse>
+          <div className="sd-tools">
+            {(allTools ? trail.tools : trail.tools.slice(0, 6)).map(t => (
+              <ToolRow key={t.name} name={t.name} count={t.count} share={t.count / Math.max(1, trail.calls)}>
+                {SHELL_TOOL.test(t.name)
+                  ? <CommandGroups calls={trail.log.filter(c => c.name === t.name)} />
+                  : <CallList calls={trail.log.filter(c => c.name === t.name)} onOpenFile={openFile} max={8} />}
+              </ToolRow>
+            ))}
+          </div>
           {trail.tools.length > 6 && <button type="button" className="sd-more" onClick={() => setAllTools(v => !v)}>{allTools ? "Show less" : "Show more"}</button>}
         </Section>
       )}
 
-      {trail.bash.length > 0 && (
-        <Section title="Commands" end={<span className="sd-sec__end">{trail.bash.length}</span>}>
-          {(allCommands ? trail.bash : trail.bash.slice(0, 4)).map(c => (
-            <Row key={c.id} icon={<SquareTerminal size={15} />} label={<span className="sd-mono">{callSummary(c)}</span>}
-              end={c.isError ? <span className="sd-row__end sd-del">failed</span> : undefined}
-              detail={<CallDetail call={c} onOpenFile={openFile} />} />
-          ))}
-          {trail.bash.length > 4 && <button type="button" className="sd-more" onClick={() => setAllCommands(v => !v)}>{allCommands ? "Show less" : `Show all ${trail.bash.length}`}</button>}
-        </Section>
-      )}
 
       {(
         <Section title="Outputs" end={outputs.length ? <span className="sd-sec__end">{outputs.length}</span> : undefined}>
@@ -736,7 +907,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
       )}
 
       {trail.reads.length > 0 && (
-        <Section title="Read" end={<span className="sd-sec__end">{trail.reads.length} files</span>}>
+        <Section title="Read" end={<span className="sd-sec__end">{trail.reads.length} {trail.reads.length === 1 ? "file" : "files"}</span>}>
           {(allReads ? trail.reads : trail.reads.slice(0, 5)).map(p => (
             <Row key={p} icon={<FileText size={15} />} label={p.split("/").pop()} tip={{ head: p.split("/").pop() ?? p, sub: p }}
               detail={(() => {
@@ -832,7 +1003,11 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
 }
 
 /* ── the transcript's outline: one mark per thing the user said ── */
-export function TranscriptOutline({ scrollRef, messages }: { scrollRef: React.RefObject<HTMLDivElement | null>; messages: ChatMessage[] }) {
+export function TranscriptOutline({ scrollRef, messages, scope }: {
+  scrollRef: React.RefObject<HTMLDivElement | null>; messages: ChatMessage[];
+  /** The transcript's session, so "Session start" opens only its own list. */
+  scope?: string;
+}) {
   const asks = useMemo(() => messages.filter(m => m.role === "user").map(m => {
     const t = Array.isArray(m.content) ? m.content.find((b: unknown) => (b as { type: string }).type === "text") as { text?: string } | undefined : undefined;
     const text = (t?.text ?? "").replace(/\s+/g, " ").trim();
@@ -841,6 +1016,10 @@ export function TranscriptOutline({ scrollRef, messages }: { scrollRef: React.Re
   const [active, setActive] = useState(0);
   const [open, setOpen] = useState(false);
   const closeT = useRef<number | undefined>(undefined);
+  // The frame of a jump in progress: dropped when another jump starts, when
+  // the transcript changes to another session, and on unmount.
+  const glideRaf = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(glideRaf.current), [scope]);
 
   const elOf = useCallback((id: string) => scrollRef.current?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(id)}"]`) ?? null, [scrollRef]);
 
@@ -861,7 +1040,40 @@ export function TranscriptOutline({ scrollRef, messages }: { scrollRef: React.Re
   if (asks.length < 2) return null;
   const shown = asks.slice(-16);
   const offset = asks.length - shown.length;
-  const go = (id: string) => { elOf(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); setOpen(false); };
+  // Jump to a message: open the window to it if it's older than what's shown,
+  // wait for it to render, then glide there while re-measuring every frame.
+  // Messages off screen sit at an estimated height (content-visibility) and
+  // take their real one as they come into view, so a one-shot smooth scroll
+  // ends in the wrong place; following the target lands on it exactly.
+  const glide = (find: () => number | null) => {
+    cancelAnimationFrame(glideRaf.current);
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const t0 = performance.now();
+    let waited = 0;
+    const step = (now: number) => {
+      const delta = find();
+      if (delta == null) { if (waited++ < 60) glideRaf.current = requestAnimationFrame(step); return; }
+      const settle = now - t0 > 480;
+      if (settle && Math.abs(delta) < 1) return;
+      sc.scrollTop += settle ? delta : delta * 0.24;
+      if (now - t0 < 1100) glideRaf.current = requestAnimationFrame(step);
+    };
+    glideRaf.current = requestAnimationFrame(step);
+  };
+  const go = (id: string) => {
+    setOpen(false);
+    if (!elOf(id)) window.dispatchEvent(new CustomEvent("fleet:reveal-message", { detail: { id } }));
+    glide(() => {
+      const el = elOf(id), sc = scrollRef.current;
+      return el && sc ? el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16 : null;
+    });
+  };
+  const goStart = () => {
+    setOpen(false);
+    window.dispatchEvent(new CustomEvent("fleet:reveal-message", { detail: { all: true, scope } }));
+    glide(() => { const sc = scrollRef.current; return sc ? -sc.scrollTop : null; });
+  };
   const hold = () => { window.clearTimeout(closeT.current); setOpen(true); };
   const leave = () => { closeT.current = window.setTimeout(() => setOpen(false), 160); };
 
@@ -872,7 +1084,7 @@ export function TranscriptOutline({ scrollRef, messages }: { scrollRef: React.Re
       </div>
       {open && (
         <div className="tx-outline__list" role="menu">
-          <button type="button" role="menuitem" className="tx-item" onClick={() => { scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" }); setOpen(false); }}>
+          <button type="button" role="menuitem" className="tx-item" onClick={goStart}>
             <span className="tx-item__dash" /><span className="tx-item__text">Session start</span>
           </button>
           {shown.map((a, i) => (

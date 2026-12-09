@@ -12,49 +12,40 @@ import { stripShikiWrapper, useShikiHTML, useShikiLines } from "./shiki-hooks";
 import { CopyIconOnly } from "./markdown-body";
 import { prettyFilePath } from "./tool-format";
 
-/* ── Bash tool detail with Shiki-coloured command + neutral stdout ──
-   The command line gets shell-syntax highlighting (keywords, flags,
-   strings) the way an IDE terminal would render it. Stdout / stderr
-   stays in plain --c-low so test traces stay legible without painting
-   the entire body red on failure. */
-export function BashView({ command, output }: { command: string; output: string }) {
+/* ── A shell step's command and output ──
+   The command, shell-highlighted after a `$`, then its output below a
+   hairline in quieter mono. Long output shows its first lines with a
+   fade and a "Show all" toggle. Copy sits in the corner on hover. */
+const OUTPUT_PREVIEW_LINES = 12;
+export function BashView({ command, output, isError }: { command: string; output: string; isError?: boolean }) {
   const copyPayload = output ? `$ ${command}\n\n${output}` : `$ ${command}`;
   const cmdHtml = useShikiHTML(command, "shell");
+  const [all, setAll] = useState(false);
+  const lines = output ? output.split("\n") : [];
+  const long = lines.length > OUTPUT_PREVIEW_LINES + 3;
+  const shown = long && !all ? lines.slice(0, OUTPUT_PREVIEW_LINES).join("\n") : output;
   return (
-    <div style={{ fontFamily: "var(--font-mono)" }}>
-      <div style={{
-        display: "flex", alignItems: "center", justifyContent: "space-between",
-        // Hairline separator dropped — the "Bash" label + copy icon
-        // now sit inline at the top of the card, with the command
-        // body flowing right below on the same surface. Matches the
-        // Claude Code Desktop "Bash" pattern the user pointed at.
-        padding: "8px 12px 2px",
-        fontSize: 10.5, color: "var(--c-dim)",
-      }}>
-        <span>Bash</span>
-        <CopyIconOnly text={copyPayload} />
-      </div>
-      <pre style={{
-        fontSize: 12.5, lineHeight: 1.6,
-        color: "var(--c-high)",
-        margin: 0, padding: "0 12px",
-        whiteSpace: "pre-wrap", wordBreak: "break-word",
-      }}>
-        <span style={{ color: "var(--c-dim)" }}>$ </span>
+    <div className="term">
+      <span className="term__copy"><CopyIconOnly text={copyPayload} /></span>
+      <pre className="term__cmd">
+        <span className="term__ps">$</span>
         {cmdHtml ? (
           <span dangerouslySetInnerHTML={{ __html: stripShikiWrapper(cmdHtml) }} />
         ) : (
           command
         )}
       </pre>
-      {output && (
-        <pre style={{
-          fontSize: 12, lineHeight: 1.6,
-          color: "var(--c-low)",
-          margin: "10px 0 0", padding: "0 12px 8px",
-          whiteSpace: "pre-wrap", wordBreak: "break-word",
-          maxHeight: 320, overflowY: "auto",
-        }}>{output}</pre>
+      {output ? (
+        <div className={`term__out${long && !all ? " is-clipped" : ""}`}>
+          <pre>{shown}</pre>
+          {long && (
+            <button type="button" className="term__more" onClick={(e) => { e.stopPropagation(); setAll((v) => !v); }}>
+              {all ? "Show less" : `Show all ${lines.length} lines`}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="term__empty">{isError ? "Failed with no output" : "No output"}</div>
       )}
     </div>
   );

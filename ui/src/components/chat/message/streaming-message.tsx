@@ -13,12 +13,13 @@ import { humanizeToolName } from "@/lib/tool-names";
 import { countSpawnTokens, stripDispatch, stripStreamingTokens } from "./directive-text";
 import { MarkdownBody } from "./markdown-body";
 import { ToolCallRow } from "./tool-rows";
+import { foldsTurns } from "./turn-fold";
 import { fmtDuration } from "./tool-format";
 
 /* Present-tense verb for the live activity line — "editing products.py",
  * "reading config", "running command"… Mirrors the tool-name → action
  * mapping used elsewhere; falls back to a generic verb for unknown tools. */
-function liveVerb(name: string, input: Record<string, unknown> | undefined): string {
+export function liveVerb(name: string, input: Record<string, unknown> | undefined): string {
   const n = (name || "").toLowerCase();
   const base = (p: unknown) =>
     typeof p === "string" && p ? p.split(/[\\/]/).pop() || "" : "";
@@ -98,6 +99,10 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
   const forceToolOpen     = transcriptView === "verbose";
   const dropThinking      = transcriptView === "summary";
   const dropTools         = transcriptView === "summary";
+  // Reading and Focused fold a finished turn's steps into "Worked for…";
+  // while it runs they show only its latest text and a live step count.
+  const chatStyle = useAppStore(s => s.chatStyle);
+  const foldSteps = foldsTurns(chatStyle, transcriptView);
 
   // Build a tool_id → result lookup so each in-history tool_use row can
   // render with its output if the tool_result has already landed.
@@ -136,8 +141,10 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
     : spawnCount > 1 ? `creating ${spawnCount} agents`
     : spawnCount === 1 ? "creating agent"
     : showLiveThinking ? "thinking"
-    : (text || hasContent) ? "responding" : "thinking";
+    : (text || hasContent) ? "writing" : "thinking";
+  const liveText = liveLabel.charAt(0).toUpperCase() + liveLabel.slice(1);
   const liveFilePath = activeTool ? toolFilePath(activeTool.name, activeTool.input) : null;
+  const stepCount = completedToolIds.size + visibleTools.length;
 
   // Unified elapsed timer — used by both ThinkingIndicator and StreamingStats
   const [elapsed, setElapsed] = useState(0);
@@ -164,6 +171,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
           if (block.type === "text") {
             // Trailing block reveals through the typewriter (typedTail); the
             // earlier, settled blocks render in full.
+            if (foldSteps && i !== lastTextIdx) return null;
             const t = i === lastTextIdx ? typedTail : stripDispatch((block as { text: string }).text);
             if (!t) return null;
             return <MarkdownBody key={`cs-${i}`} text={t} />;
@@ -175,7 +183,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
             return null;
           }
           if (block.type === "tool_use") {
-            if (dropTools) return null;
+            if (dropTools || foldSteps) return null;
             const tb = block as {
               tool_id: string;
               tool_name: string;
@@ -191,6 +199,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
                 output={completedResults[tb.tool_id]?.output}
                 isError={completedResults[tb.tool_id]?.is_error}
                 done={completedResults[tb.tool_id] !== undefined}
+                running={completedResults[tb.tool_id] === undefined}
                 forceOpen={forceToolOpen}
               />
             );
@@ -198,8 +207,8 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
           return null;
         })}
         {/* Still-running tools (no output yet) */}
-        {visibleTools.map(([id, tc]) => (
-          <ToolCallRow key={id} toolName={tc.name} input={tc.input} forceOpen={forceToolOpen} />
+        {!foldSteps && visibleTools.map(([id, tc]) => (
+          <ToolCallRow key={id} toolName={tc.name} input={tc.input} running forceOpen={forceToolOpen} />
         ))}
         {/* Unified live indicator — ONE persistent glowing Fleetify mark
             that stays mounted across every working state (thinking →
@@ -223,7 +232,7 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
               ? () => setLiveThoughtsOpen(v => !v)
               : undefined;
           return (
-          <div className="fade-in" style={{ margin: "8px 0", maxWidth: 640 }}>
+          <div className="fade-in live-line" style={{ margin: "8px 0", maxWidth: 640 }}>
             <button
               type="button"
               onClick={onClick}
@@ -241,17 +250,10 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
               <LogoMark size={13} glow style={{ flexShrink: 0, color: "var(--c-high)" }} />
               <span
                 key={liveLabel}
-                className="thinking-shimmer-text live-label-swap"
-                data-label={liveLabel}
-                style={{
-                  fontSize: 12, fontWeight: 500,
-                  fontFamily: "var(--font-sans)", letterSpacing: "-0.01em",
-                  maxWidth: 460, overflow: "hidden",
-                  textOverflow: "ellipsis", whiteSpace: "nowrap",
-                  textDecoration: liveFilePath ? undefined : "none",
-                }}
+                className="thinking-shimmer-text live-label-swap live-label"
+                data-label={liveText}
               >
-                {liveLabel}
+                {liveText}
               </span>
               {hasLiveThinking && (
                 <ChevronRight size={11} strokeWidth={2} style={{
@@ -260,12 +262,12 @@ export function StreamingMessage({ text, thinking, sessionId }: { text: string; 
                   transition: "transform 0.15s",
                 }} />
               )}
-              {elapsed >= 5000 && (
-                <span style={{
-                  fontSize: 9.5, color: "var(--c-ghost)", opacity: 0.5,
-                  fontFamily: "var(--font-mono)", letterSpacing: 0,
-                }}>
-                  {fmtDuration(Math.floor(elapsed / 5000) * 5000)}
+              {/* One quiet tail: how many steps so far (when they are folded
+                  away) and for how long, counted by the second. */}
+              {((foldSteps && stepCount > 0) || elapsed >= 1000) && (
+                <span className="live-meta">
+                  {foldSteps && stepCount > 0 && <span>{stepCount} {stepCount === 1 ? "step" : "steps"}</span>}
+                  {elapsed >= 1000 && <span>{fmtDuration(Math.floor(elapsed / 1000) * 1000)}</span>}
                 </span>
               )}
             </button>
