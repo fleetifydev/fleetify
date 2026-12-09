@@ -139,18 +139,18 @@ impl Places {
 fn open_sessions(places: &Places) -> Result<Vec<LiveSession>, String> {
     Ok(held_sessions(places)?
         .into_iter()
-        .map(|(id, file)| {
-            let header = file.and_then(|file| read_header(&file, &id));
+        .map(|(id, files)| {
+            let header = files.iter().find_map(|file| read_header(file, &id));
             live_session(id, header)
         })
         .collect())
 }
 
-/// The sessions whose lease a process holds, each with the file omp keeps
-/// it in where there is one. An error when a folder that names the leases
-/// can't be read, or a lease can't be told held or free.
+/// The sessions whose lease a process holds, each with what may be the file
+/// omp keeps it in. An error when a folder that names the leases can't be
+/// read, or a lease can't be told held or free.
 #[cfg(unix)]
-fn held_sessions(places: &Places) -> Result<Vec<(String, Option<PathBuf>)>, String> {
+fn held_sessions(places: &Places) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
     let mut held = std::collections::BTreeSet::new();
     for owners in places.owners() {
         held.extend(leases::held_in(&owners)?);
@@ -168,8 +168,8 @@ fn held_sessions(places: &Places) -> Result<Vec<(String, Option<PathBuf>)>, Stri
     Ok(held
         .into_iter()
         .map(|id| {
-            let file = files.remove(&id);
-            (id, file)
+            let files = files.remove(&id).unwrap_or_default();
+            (id, files)
         })
         .collect())
 }
@@ -178,7 +178,7 @@ fn held_sessions(places: &Places) -> Result<Vec<(String, Option<PathBuf>)>, Stri
 /// keeps files for, so an error when those can't all be read too. One
 /// without a file isn't found: it would get no row.
 #[cfg(windows)]
-fn held_sessions(places: &Places) -> Result<Vec<(String, Option<PathBuf>)>, String> {
+fn held_sessions(places: &Places) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
     let locks = leases::held()
         .map_err(|e| format!("could not read the system's list of oh-my-pi's leases: {e}"))?;
     if locks.is_empty() {
@@ -198,10 +198,7 @@ fn held_sessions(places: &Places) -> Result<Vec<(String, Option<PathBuf>)>, Stri
     if let Some(e) = unread {
         return Err(format!("could not read oh-my-pi's sessions: {e}"));
     }
-    Ok(files
-        .into_iter()
-        .map(|(id, file)| (id, Some(file)))
-        .collect())
+    Ok(files.into_iter().collect())
 }
 
 /// Whether `id` can be a session's, as omp names a lease after it: one it
@@ -480,15 +477,15 @@ mod leases {
     }
 }
 
-/// The files omp keeps the sessions in that `wanted` says yes to, by
-/// session: `<time>_<session>.jsonl` in a folder of the `sessions` of the
+/// What may be the files omp keeps the sessions in that `wanted` says yes
+/// to, by session: every `<time>_<session>.jsonl` in a folder of the `sessions` of the
 /// default agent, the one the user keeps elsewhere, and each profile's
 /// (`profiles/<name>/agent`, or `profiles/<name>` in the data folder). With
 /// the last error, when a folder could not be read.
 fn session_files(
     places: &Places,
     wanted: impl Fn(&str) -> bool,
-) -> (HashMap<String, PathBuf>, Option<io::Error>) {
+) -> (HashMap<String, Vec<PathBuf>>, Option<io::Error>) {
     let mut unread = None;
     let mut agents = vec![places.root.join("agent")];
     agents.extend(places.agent.clone());
@@ -499,13 +496,13 @@ fn session_files(
         agents.push(data.clone());
         agents.extend(paths_in(&data.join("profiles"), &mut unread));
     }
-    let mut files = HashMap::new();
+    let mut files: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for agent in agents {
         for folder in paths_in(&agent.join("sessions"), &mut unread) {
             for file in paths_in(&folder, &mut unread) {
                 let name = file.file_name().and_then(|name| name.to_str());
                 if let Some(id) = name.and_then(session_of).filter(|id| wanted(id)) {
-                    files.entry(id.to_string()).or_insert(file);
+                    files.entry(id.to_string()).or_default().push(file);
                 }
             }
         }
