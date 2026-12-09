@@ -749,57 +749,75 @@ where
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `listing`, provider `tool`'s read of its files and databases, run as a
-/// task of its own, which this waits for until [`LIST_TIMEOUT`].
-///
-/// A read the system holds up (a home on a network share that stopped
-/// answering, say) can't be stopped from here, and SQLite doesn't give up
-/// on a step it has started. So on the deadline the listing is unknown,
-/// and its task goes on until its reads end and it has closed what it
-/// opened. Until then no other listing of the provider starts: each is
-/// unknown too ([`Overdue`]). So a stuck read holds up neither the round,
-/// which waits for every provider, nor more than the task stuck on it.
+/// task of its own, which this waits for until [`LIST_TIMEOUT`]
+/// ([`within`]).
 async fn bounded<T, F>(tool: &'static str, listing: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: Future<Output = Result<T, String>> + Send + 'static,
 {
-    let late = || format!("took longer than {} s", LIST_TIMEOUT.as_secs());
-    if Overdue::of(tool) {
-        return Err(format!("the last listing {} and hasn't ended yet", late()));
+    within(tool, "listing", LIST_TIMEOUT, listing).await
+}
+
+/// `work`, a read of a provider's files or databases, run as a task of its
+/// own, which this waits for until `deadline`. `key` tells this work from
+/// any other in [`Overdue`], and `what` names it in an error.
+///
+/// A read the system holds up (a home on a network share that stopped
+/// answering, say) can't be stopped from here, and SQLite doesn't give up
+/// on a step it has started. So on the deadline the work fails, and its
+/// task goes on until its reads end and it has closed what it opened.
+/// Until then no other run of it starts: each fails at once ([`Overdue`]).
+/// So a stuck read holds up neither the round, which waits for every
+/// provider, nor more than the task stuck on it.
+async fn within<T, F>(
+    key: &'static str,
+    what: &str,
+    deadline: Duration,
+    work: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    let late = || format!("took longer than {} s", deadline.as_secs());
+    if Overdue::of(key) {
+        return Err(format!("the last {what} {} and hasn't ended yet", late()));
     }
-    let mut task = tokio::spawn(listing);
-    match tokio::time::timeout(LIST_TIMEOUT, &mut task).await {
-        Ok(Ok(listed)) => listed,
-        Ok(Err(e)) => Err(format!("the listing could not be finished: {e}")),
+    let mut task = tokio::spawn(work);
+    match tokio::time::timeout(deadline, &mut task).await {
+        Ok(Ok(done)) => done,
+        Ok(Err(e)) => Err(format!("the {what} could not be finished: {e}")),
         Err(_) => {
-            let overdue = Overdue::start(tool);
+            let overdue = Overdue::start(key);
             tokio::spawn(async move {
                 let _ = task.await;
                 drop(overdue);
             });
-            Err(format!("the listing {}", late()))
+            Err(format!("the {what} {}", late()))
         }
     }
 }
 
-/// How many listings of each provider ran past their deadline and haven't
-/// ended yet ([`bounded`]).
+/// How many runs of each work ran past their deadline and haven't ended
+/// yet ([`within`]), by the work's key.
 static OVERDUE: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
 
-/// A listing of a provider that ran past its deadline, from then until its
-/// task ends, a panic included.
+/// A run of some work that ran past its deadline, from then until its task
+/// ends, a panic included.
 struct Overdue(&'static str);
 
 impl Overdue {
-    /// Whether a listing of `tool` ran past its deadline and hasn't ended.
-    fn of(tool: &str) -> bool {
-        overdue().contains_key(tool)
+    /// Whether a run of the work `key` ran past its deadline and hasn't
+    /// ended.
+    fn of(key: &str) -> bool {
+        overdue().contains_key(key)
     }
 
-    /// A listing of `tool` that just ran past its deadline.
-    fn start(tool: &'static str) -> Self {
-        *overdue().entry(tool).or_insert(0) += 1;
-        Self(tool)
+    /// A run of the work `key` that just ran past its deadline.
+    fn start(key: &'static str) -> Self {
+        *overdue().entry(key).or_insert(0) += 1;
+        Self(key)
     }
 }
 

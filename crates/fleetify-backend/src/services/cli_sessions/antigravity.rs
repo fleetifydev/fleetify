@@ -18,8 +18,9 @@
 //!
 //! The title agy gave a conversation, the folder it works in and whether it
 //! runs come from agy's summaries, `conversation_summaries.db` beside the
-//! locks, opened read-only and only while a conversation is open. Nothing
-//! of a conversation's content is read.
+//! locks, read the one way the adapters read a provider's database
+//! (`sqlite::read`), and only while a conversation is open. Nothing of a
+//! conversation's content is read.
 //!
 //! Fleetify's own runs (`agy acp`) left no presence file in this version:
 //! they take no lock. Were one to, it is left out by its process and by the
@@ -31,10 +32,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Connection, SqlitePool};
+use sqlx::SqlitePool;
 
-use super::{off_runtime, own, spawned, AccountListing, ExternalState, ExternalWhere, LiveSession};
+use super::{
+    bounded, files, off_runtime, own, spawned, sqlite, within, AccountListing, ExternalState,
+    ExternalWhere, LiveSession,
+};
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
 /// The provider, as in `sessions.tool`.
@@ -43,11 +46,13 @@ pub(super) const TOOL: &str = "antigravity-cli";
 /// The provider's name, as Settings shows it.
 pub(super) const LABEL: &str = "Antigravity CLI";
 
-/// How long opening agy's summaries, and reading them, may each take.
+/// How long reading agy's summaries may take. A read that takes longer
+/// leaves the conversations without them, as one that fails does.
 const SUMMARIES_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long a read of the summaries waits for agy's write to finish.
-const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
+/// What a read of agy's summaries goes by while it runs past its deadline
+/// (`within`).
+const SUMMARIES_READ: &str = "antigravity-cli summaries";
 
 /// What is open under the System account, the one listing: an `agy` the
 /// user runs in a terminal keeps its conversations in the home folder. An
@@ -56,7 +61,10 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 /// poller says it louder when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = open_conversations(pool, agy_dir(), since).await;
+    let sessions = match bounded(TOOL, open_conversations(agy_dir())).await {
+        Ok(sessions) => own::leave_out(pool, sessions, since).await,
+        Err(why) => Err(why),
+    };
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Antigravity CLI's conversations failed: {why}");
     }
@@ -73,38 +81,40 @@ fn agy_dir() -> PathBuf {
         .join("antigravity-cli")
 }
 
-/// The conversations open under `dir`, without the runs of Fleetify's own.
+/// The conversations open under `dir`.
 ///
 /// One whose summary can't be read is open all the same, with no folder:
 /// its row stays open, and none is made for it.
-async fn open_conversations(
-    pool: &SqlitePool,
-    dir: PathBuf,
-    since: spawned::Since,
-) -> Result<Vec<LiveSession>, String> {
+async fn open_conversations(dir: PathBuf) -> Result<Vec<LiveSession>, String> {
     let presence = dir.join("presence");
     let held = off_runtime(move || held_conversations(&presence)).await??;
     if held.is_empty() {
         return Ok(Vec::new());
     }
     let ids: Vec<String> = held.iter().map(|(id, _)| id.clone()).collect();
-    let summaries = summaries(&dir.join("conversation_summaries.db"), &ids)
-        .await
-        .unwrap_or_else(|why| {
-            tracing::debug!(
-                "could not read Antigravity CLI's conversation summaries, \
+    let db = dir.join("conversation_summaries.db");
+    let read = async move { summaries(&db, &ids).await };
+    let summaries = within(
+        SUMMARIES_READ,
+        "read of the summaries",
+        SUMMARIES_TIMEOUT,
+        read,
+    )
+    .await
+    .unwrap_or_else(|why| {
+        tracing::debug!(
+            "could not read Antigravity CLI's conversation summaries, \
                  so no row is made for what is open: {why}"
-            );
-            HashMap::new()
-        });
-    let sessions = held
+        );
+        HashMap::new()
+    });
+    Ok(held
         .into_iter()
         .map(|(id, pid)| {
             let summary = summaries.get(&id);
             live_session(id, pid, summary)
         })
-        .collect();
-    own::leave_out(pool, sessions, since).await
+        .collect())
 }
 
 /// Whether a conversation's presence lock is held.
@@ -173,10 +183,12 @@ fn conversation_of(path: &Path) -> Option<String> {
 const ERROR_SHARING_VIOLATION: i32 = 32;
 
 /// Whether the lock at `path` is held, told by trying it without waiting.
-/// A lock that was free has been taken, and is let go at once.
+/// A lock that was free has been taken, and is let go at once. Only a
+/// regular file is opened: a pipe in its place would hold the open up.
 fn try_presence(path: &Path) -> std::io::Result<Presence> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
+    let file = match files::open(path) {
+        Ok(Some((file, _))) => file,
+        Ok(None) => return Err(ErrorKind::NotFound.into()),
         #[cfg(windows)]
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
             return Ok(Presence::Held(None))
@@ -316,26 +328,11 @@ struct Summary {
     parent: String,
 }
 
-/// What agy's summaries in `db` say of the conversations `ids`, read
-/// through a read-only connection. Empty when there is no such file. An
-/// error when it can't be opened or read in time, or its table isn't what
-/// this version of agy writes.
+/// What agy's summaries in `db` say of the conversations `ids`
+/// (`sqlite::read`). Empty when there is no such file. An error when it
+/// can't be opened or read, or its table isn't what this version of agy
+/// writes.
 async fn summaries(db: &Path, ids: &[String]) -> Result<HashMap<String, Summary>, String> {
-    match tokio::fs::metadata(db).await {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Ok(HashMap::new()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(e) => return Err(format!("could not look for the summaries: {e}")),
-    }
-    let options = SqliteConnectOptions::new()
-        .filename(db)
-        .read_only(true)
-        .create_if_missing(false)
-        .busy_timeout(BUSY_TIMEOUT);
-    let mut conn = tokio::time::timeout(SUMMARIES_TIMEOUT, options.connect())
-        .await
-        .map_err(|_| "opening the summaries took too long".to_string())?
-        .map_err(|e| format!("could not open the summaries: {e}"))?;
     let placeholders = vec!["?"; ids.len()].join(",");
     let sql = format!(
         "SELECT conversation_id, title, workspace_uris, status, step_count, \
@@ -350,15 +347,18 @@ async fn summaries(db: &Path, ids: &[String]) -> Result<HashMap<String, Summary>
         Option<i64>,
         Option<String>,
     );
-    let mut query = sqlx::query_as::<_, Row>(&sql);
-    for id in ids {
-        query = query.bind(id);
-    }
-    let rows = tokio::time::timeout(SUMMARIES_TIMEOUT, query.fetch_all(&mut conn)).await;
-    let _ = conn.close().await;
-    let rows = rows
-        .map_err(|_| "reading the summaries took too long".to_string())?
-        .map_err(|e| format!("could not read the summaries: {e}"))?;
+    let rows = sqlite::read(db, async |conn| {
+        let mut query = sqlx::query_as::<_, Row>(&sql);
+        for id in ids {
+            query = query.bind(id);
+        }
+        query
+            .fetch_all(conn)
+            .await
+            .map_err(|e| format!("could not query them: {e}"))
+    })
+    .await?
+    .unwrap_or_default();
     Ok(rows
         .into_iter()
         .map(|(id, title, workspaces, status, steps, parent)| {

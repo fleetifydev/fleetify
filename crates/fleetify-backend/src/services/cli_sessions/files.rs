@@ -50,8 +50,9 @@ pub(super) fn head(path: &Path, count: u64) -> io::Result<Option<(Vec<u8>, Metad
 }
 
 /// The regular file at `path`, open for reading, with what the system says
-/// of it through the handle. `None` when there is no such file.
-fn open(path: &Path) -> io::Result<Option<(File, Metadata)>> {
+/// of it through the handle. `None` when there is no such file. An error
+/// when it can't be opened, or isn't a regular file.
+pub(super) fn open(path: &Path) -> io::Result<Option<(File, Metadata)>> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err(not_regular()),
