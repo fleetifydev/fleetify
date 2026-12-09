@@ -45,8 +45,8 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, host, off_runtime, own, process, spawned, AccountListing, ExternalState,
-    ExternalWhere, LiveSession,
+    files, host, off_runtime, own, process, spawned, AccountListing, ExternalState, ExternalWhere,
+    LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -73,14 +73,8 @@ const OWN_GENERATIONS: usize = 1;
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     let home = kimi_home();
-    let listed = bounded(TOOL, async move {
-        off_runtime(move || open_sessions(&home)).await?
-    })
-    .await;
-    let sessions = match listed {
-        Ok(sessions) => own::leave_out_lineage(pool, sessions, since, OWN_GENERATIONS).await,
-        Err(why) => Err(why),
-    };
+    let listing = async move { off_runtime(move || open_sessions(&home)).await? };
+    let sessions = own::list_others(TOOL, pool, since, OWN_GENERATIONS, listing).await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Kimi Code's sessions failed: {why}");
     }

@@ -27,11 +27,34 @@
 //! refused.
 
 use std::collections::HashSet;
+use std::future::Future;
 
 use sqlx::SqlitePool;
 
 use super::spawned::{self, Opened};
-use super::{off_runtime, process, LiveSession, NOT_TERMINAL_LINKED_SQL};
+use super::{bounded, off_runtime, process, LiveSession, NOT_TERMINAL_LINKED_SQL};
+
+/// What `listing`, the read of what provider `tool` has open, gives
+/// without the runs of Fleetify's own ([`leave_out_lineage`]), both within
+/// the deadline of a listing ([`bounded`]): the second reads Fleetify's
+/// rows, and the round, which waits for every provider, must not wait for a
+/// database that is busy any more than for a disk that is slow.
+pub(super) async fn list_others<F>(
+    tool: &'static str,
+    pool: &SqlitePool,
+    since: spawned::Since,
+    generations: usize,
+    listing: F,
+) -> Result<Vec<LiveSession>, String>
+where
+    F: Future<Output = Result<Vec<LiveSession>, String>> + Send + 'static,
+{
+    let pool = pool.clone();
+    bounded(tool, async move {
+        leave_out_lineage(&pool, listing.await?, since, generations).await
+    })
+    .await
+}
 
 /// `sessions` without the runs of Fleetify's own: an entry whose process
 /// Fleetify registered at any moment since `since`, taken before the

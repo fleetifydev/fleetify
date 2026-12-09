@@ -133,10 +133,13 @@ async fn list_home(pool: &SqlitePool, account_id: String, home: PathBuf) -> Acco
     let socket = home
         .join("app-server-control")
         .join("app-server-control.sock");
-    let sessions = match loaded(socket, account_id.clone()).await {
-        Ok(sessions) => own::leave_out(pool, sessions, since).await,
-        Err(why) => Err(why),
+    let listing = async {
+        let sessions = loaded(socket, account_id.clone()).await?;
+        own::leave_out(pool, sessions, since).await
     };
+    let sessions = tokio::time::timeout(LIST_TIMEOUT, listing)
+        .await
+        .unwrap_or_else(|_| Err(too_long()));
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Codex CLI's threads failed: {why}");
     }
@@ -174,7 +177,7 @@ async fn loaded(socket: PathBuf, account_id: String) -> Result<Vec<LiveSession>,
 /// Why a listing that ran out of time ([`LIST_TIMEOUT`]) has nothing.
 fn too_long() -> String {
     format!(
-        "the Codex daemon took longer than {} s",
+        "listing the Codex daemon's threads took longer than {} s",
         LIST_TIMEOUT.as_secs()
     )
 }

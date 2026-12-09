@@ -27,8 +27,8 @@ use serde_json::{Map, Value};
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, off_runtime, own, process, spawned, AccountListing, ExternalState,
-    ExternalWhere, LiveSession,
+    files, off_runtime, own, process, spawned, AccountListing, ExternalState, ExternalWhere,
+    LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -52,14 +52,8 @@ const SESSION_FIELDS: [&str; 3] = ["session_id", "sessionId", "id"];
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     let home = grok_home();
-    let listed = bounded(TOOL, async move {
-        off_runtime(move || open_sessions(&home)).await?
-    })
-    .await;
-    let sessions = match listed {
-        Ok(sessions) => own::leave_out(pool, sessions, since).await,
-        Err(why) => Err(why),
-    };
+    let listing = async move { off_runtime(move || open_sessions(&home)).await? };
+    let sessions = own::list_others(TOOL, pool, since, 0, listing).await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Grok Build's sessions failed: {why}");
     }

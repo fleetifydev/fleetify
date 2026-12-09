@@ -43,8 +43,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, off_runtime, own, spawned, AccountListing, ExternalState, ExternalWhere,
-    LiveSession,
+    files, off_runtime, own, spawned, AccountListing, ExternalState, ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -70,18 +69,12 @@ const READ_BYTES: usize = 512;
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     let places = places();
-    let listed = bounded(TOOL, async move {
-        off_runtime(move || open_sessions(&places)).await?
-    })
-    .await;
-    let sessions = match listed {
+    let listing = async move {
+        let sessions = off_runtime(move || open_sessions(&places)).await??;
         // omp lets one process at a time hold a session.
-        Ok(sessions) => {
-            let sessions = own::leave_out_resumed(sessions, since);
-            own::leave_out(pool, sessions, since).await
-        }
-        Err(why) => Err(why),
+        Ok(own::leave_out_resumed(sessions, since))
     };
+    let sessions = own::list_others(TOOL, pool, since, 0, listing).await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of oh-my-pi's sessions failed: {why}");
     }
