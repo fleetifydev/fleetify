@@ -118,8 +118,10 @@ fn spawned_since(pid: Option<i64>, since: spawned::Since) -> bool {
 
 /// Whether `pid`, or one of the `generations` processes it descends from,
 /// is a process Fleetify started, registered at any moment since `since`.
-/// The walk stops where a parent can't be read ([`process::parent_of`]),
-/// and at the system's first process.
+/// The walk stops where a parent can't be read or has ended
+/// ([`process::parent_of`]): a process that got the ended one's number
+/// since, Fleetify's or not, is no ancestor. It stops at the system's
+/// first process too.
 ///
 /// This reads the system: call it from a blocking task.
 fn spawned_lineage(pid: Option<i64>, since: spawned::Since, generations: usize) -> bool {

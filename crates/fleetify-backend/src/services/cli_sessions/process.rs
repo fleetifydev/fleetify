@@ -40,13 +40,30 @@ pub(super) fn runs(pid: i64) -> bool {
         .is_some_and(|pid| start_time(pid).is_some())
 }
 
-/// The process that started process `pid`, as the system has it now. `None`
-/// when no such process runs, or that can't be read.
+/// The process that started process `pid`, while it still runs. `None`
+/// when no such process runs, the one that started it has ended, or that
+/// can't be read.
+///
+/// What the system records as a process's parent can outlast the parent:
+/// Windows keeps the number of the process that created one after that
+/// process ends, and may give the number to another since. A parent starts
+/// no later than its child, so a process with that number that started
+/// after `pid` isn't its parent.
+pub(super) fn parent_of(pid: u32) -> Option<u32> {
+    let parent = recorded_parent(pid)?;
+    let started = start_time(pid)?;
+    start_time(parent)
+        .is_some_and(|parent_started| parent_started <= started)
+        .then_some(parent)
+}
+
+/// The process the system records as the one that started process `pid`.
+/// `None` when no such process runs, or that can't be read.
 ///
 /// On Linux, field 4 of its line in `/proc/<pid>/stat`. A process whose
 /// parent ended has been handed to another (init, or a subreaper) by then.
 #[cfg(target_os = "linux")]
-pub(super) fn parent_of(pid: u32) -> Option<u32> {
+fn recorded_parent(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Counted after the name, as in `start_time`: field 3 comes first.
     let after_name = &stat[stat.rfind(')')? + 1..];
@@ -55,15 +72,15 @@ pub(super) fn parent_of(pid: u32) -> Option<u32> {
 
 /// On macOS, from the process's BSD information (`proc_pidinfo`).
 #[cfg(target_os = "macos")]
-pub(super) fn parent_of(pid: u32) -> Option<u32> {
+fn recorded_parent(pid: u32) -> Option<u32> {
     bsd_info(pid).map(|info| info.pbi_ppid)
 }
 
 /// On Windows, from a snapshot of the processes (`CreateToolhelp32Snapshot`),
 /// which names the process that created each one. That one may have ended
-/// since, and its number gone to another.
+/// since, and its number gone to another ([`parent_of`]).
 #[cfg(windows)]
-pub(super) fn parent_of(pid: u32) -> Option<u32> {
+fn recorded_parent(pid: u32) -> Option<u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -99,7 +116,7 @@ pub(super) fn parent_of(pid: u32) -> Option<u32> {
 
 /// Elsewhere no process's parent is read.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub(super) fn parent_of(_pid: u32) -> Option<u32> {
+fn recorded_parent(_pid: u32) -> Option<u32> {
     None
 }
 
