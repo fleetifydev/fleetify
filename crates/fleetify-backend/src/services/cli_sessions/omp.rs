@@ -57,10 +57,6 @@ pub(super) const LABEL: &str = "oh-my-pi";
 /// keeps the first to 256 bytes, and the second to a few hundred.
 const HEAD_BYTES: u64 = 64 * 1024;
 
-/// How much of a session's file is read at a time: little, so that hardly
-/// anything past its first two lines is.
-const READ_BYTES: usize = 512;
-
 /// What is open under the System account, the one listing: an `omp` the
 /// user runs keeps its leases in the home folder. An account added in
 /// Fleetify is a home of Fleetify's own, which only Fleetify's runs use. A
@@ -568,9 +564,12 @@ struct Line {
 /// What the file at `path`, of session `id`, says of it in its first two
 /// lines: the title, which a file of an older omp doesn't start with, and
 /// the header. `None` when they can't be read, or are another session's.
+///
+/// They are read a byte at a time: the conversation starts right after
+/// them, and no read may reach into it.
 fn read_header(path: &Path, id: &str) -> Option<Header> {
     let (file, _) = files::open(path).ok().flatten()?;
-    let mut file = BufReader::with_capacity(READ_BYTES, file.take(HEAD_BYTES));
+    let mut file = BufReader::with_capacity(1, file.take(HEAD_BYTES));
     let mut line = || {
         let mut bytes = Vec::new();
         file.read_until(b'\n', &mut bytes).ok()?;
