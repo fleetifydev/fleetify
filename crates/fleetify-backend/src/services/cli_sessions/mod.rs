@@ -7,20 +7,31 @@
 
 pub mod antigravity;
 pub mod claude;
+pub mod cline;
 pub mod codex;
+mod files;
 pub mod grok;
 pub mod guard;
+pub mod hermes;
 pub mod importer;
+pub mod kimi;
+pub mod openclaw;
 pub mod opencode;
 mod own;
 pub mod poller;
 mod process;
+pub mod qwen;
 pub mod reconcile;
 pub mod settings;
 pub mod spawned;
+mod sqlite;
 pub mod transcript;
 
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -649,6 +660,31 @@ pub const ADAPTERS: &[Adapter] = &[
         label: antigravity::LABEL,
         list: list_antigravity,
     },
+    Adapter {
+        tool: kimi::TOOL,
+        label: kimi::LABEL,
+        list: list_kimi,
+    },
+    Adapter {
+        tool: qwen::TOOL,
+        label: qwen::LABEL,
+        list: list_qwen,
+    },
+    Adapter {
+        tool: cline::TOOL,
+        label: cline::LABEL,
+        list: list_cline,
+    },
+    Adapter {
+        tool: hermes::TOOL,
+        label: hermes::LABEL,
+        list: list_hermes,
+    },
+    Adapter {
+        tool: openclaw::TOOL,
+        label: openclaw::LABEL,
+        list: list_openclaw,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -676,6 +712,26 @@ fn list_antigravity(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(antigravity::list_live(pool))
 }
 
+fn list_kimi(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(kimi::list_live(pool))
+}
+
+fn list_qwen(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(qwen::list_live(pool))
+}
+
+fn list_cline(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(cline::list_live(pool))
+}
+
+fn list_hermes(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(hermes::list_live(pool))
+}
+
+fn list_openclaw(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(openclaw::list_live(pool))
+}
+
 /// `work`, run on the blocking pool: it reads the disk. An error when it
 /// could not be finished (it panicked).
 async fn off_runtime<T, W>(work: W) -> Result<T, String>
@@ -686,6 +742,101 @@ where
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| format!("the listing's work on the disk could not be finished: {e}"))
+}
+
+/// How long the listing of a provider whose adapter reads its files and
+/// databases may take ([`bounded`]).
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `listing`, provider `tool`'s read of its files and databases, run as a
+/// task of its own, which this waits for until [`LIST_TIMEOUT`]
+/// ([`within`]).
+async fn bounded<T, F>(tool: &'static str, listing: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    within(tool, "listing", LIST_TIMEOUT, listing).await
+}
+
+/// `work`, a read of a provider's files or databases, run as a task of its
+/// own, which this waits for until `deadline`. `key` tells this work from
+/// any other in [`Overdue`], and `what` names it in an error.
+///
+/// A read the system holds up (a home on a network share that stopped
+/// answering, say) can't be stopped from here, and SQLite doesn't give up
+/// on a step it has started. So on the deadline the work fails, and its
+/// task goes on until its reads end and it has closed what it opened.
+/// Until then no other run of it starts: each fails at once ([`Overdue`]).
+/// So a stuck read holds up neither the round, which waits for every
+/// provider, nor more than the task stuck on it.
+async fn within<T, F>(
+    key: &'static str,
+    what: &str,
+    deadline: Duration,
+    work: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    let late = || format!("took longer than {} s", deadline.as_secs());
+    if Overdue::of(key) {
+        return Err(format!("the last {what} {} and hasn't ended yet", late()));
+    }
+    let mut task = tokio::spawn(work);
+    match tokio::time::timeout(deadline, &mut task).await {
+        Ok(Ok(done)) => done,
+        Ok(Err(e)) => Err(format!("the {what} could not be finished: {e}")),
+        Err(_) => {
+            let overdue = Overdue::start(key);
+            tokio::spawn(async move {
+                let _ = task.await;
+                drop(overdue);
+            });
+            Err(format!("the {what} {}", late()))
+        }
+    }
+}
+
+/// How many runs of each work ran past their deadline and haven't ended
+/// yet ([`within`]), by the work's key.
+static OVERDUE: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
+
+/// A run of some work that ran past its deadline, from then until its task
+/// ends, a panic included.
+struct Overdue(&'static str);
+
+impl Overdue {
+    /// Whether a run of the work `key` ran past its deadline and hasn't
+    /// ended.
+    fn of(key: &str) -> bool {
+        overdue().contains_key(key)
+    }
+
+    /// A run of the work `key` that just ran past its deadline.
+    fn start(key: &'static str) -> Self {
+        *overdue().entry(key).or_insert(0) += 1;
+        Self(key)
+    }
+}
+
+impl Drop for Overdue {
+    fn drop(&mut self) {
+        let mut overdue = overdue();
+        if let Some(count) = overdue.get_mut(self.0) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                overdue.remove(self.0);
+            }
+        }
+    }
+}
+
+/// [`OVERDUE`]. A panic while it was held leaves it as usable as before:
+/// nothing that changes it can panic halfway.
+fn overdue() -> MutexGuard<'static, BTreeMap<&'static str, usize>> {
+    OVERDUE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What one account's listing returned.

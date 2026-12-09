@@ -8,7 +8,10 @@
 //! things tell a run of Fleetify's:
 //!
 //! - Its process, where the listing names one: a pid Fleetify registered
-//!   when it started it ([`spawned`]).
+//!   when it started it ([`spawned`]). Some CLIs hold their sessions in a
+//!   process that the one Fleetify started started in turn (a launcher's
+//!   child, a copy the CLI relaunched itself as): their adapters look a few
+//!   generations up ([`leave_out_lineage`]).
 //! - Its conversation: an id that a row of Fleetify's own keeps, in
 //!   `claude_session_id`, which holds every provider's id. A turn stores it
 //!   when it ends, so a first turn's run is told by its process alone.
@@ -23,7 +26,7 @@ use std::collections::HashSet;
 
 use sqlx::SqlitePool;
 
-use super::{spawned, LiveSession, NOT_TERMINAL_LINKED_SQL};
+use super::{off_runtime, process, spawned, LiveSession, NOT_TERMINAL_LINKED_SQL};
 
 /// `sessions` without the runs of Fleetify's own: an entry whose process
 /// Fleetify registered at any moment since `since`, taken before the
@@ -37,18 +40,49 @@ pub(super) async fn leave_out(
     sessions: Vec<LiveSession>,
     since: spawned::Since,
 ) -> Result<Vec<LiveSession>, String> {
+    leave_out_lineage(pool, sessions, since, 0).await
+}
+
+/// [`leave_out`], where the process an entry names may also descend from
+/// one Fleetify started: a launcher starts the CLI as its child (npm's
+/// `.cmd` shims on Windows), or the CLI relaunches itself as a copy that
+/// holds the session. The entry is Fleetify's when its process, or one of
+/// the `generations` processes it descends from, was registered since
+/// `since` ([`spawned_lineage`]).
+///
+/// Never for a CLI whose sessions a process of its own holds that serves
+/// every client (a gateway, a hub): Fleetify's run may have started that
+/// one, and the user's own sessions run in it too.
+pub(super) async fn leave_out_lineage(
+    pool: &SqlitePool,
+    sessions: Vec<LiveSession>,
+    since: spawned::Since,
+    generations: usize,
+) -> Result<Vec<LiveSession>, String> {
     if sessions.is_empty() {
         return Ok(sessions);
     }
     let kept = kept_by_fleetify(pool, sessions.iter().map(|s| s.upstream_id.as_str()))
         .await
         .map_err(|e| format!("could not read which conversations are Fleetify's own: {e}"))?;
-    Ok(sessions
+    let sessions: Vec<LiveSession> = sessions
         .into_iter()
-        .filter(|session| {
-            !kept.contains(&session.upstream_id) && !spawned_since(session.pid, since)
-        })
-        .collect())
+        .filter(|session| !kept.contains(&session.upstream_id))
+        .collect();
+    if generations == 0 {
+        return Ok(sessions
+            .into_iter()
+            .filter(|session| !spawned_since(session.pid, since))
+            .collect());
+    }
+    // A parent is read from the system, as the disk is: off the runtime.
+    off_runtime(move || {
+        sessions
+            .into_iter()
+            .filter(|session| !spawned_lineage(session.pid, since, generations))
+            .collect()
+    })
+    .await
 }
 
 /// The ids among `ids` that a row of Fleetify's own keeps: a row that isn't
@@ -80,4 +114,31 @@ async fn kept_by_fleetify<'a>(
 fn spawned_since(pid: Option<i64>, since: spawned::Since) -> bool {
     pid.and_then(|pid| u32::try_from(pid).ok())
         .is_some_and(|pid| spawned::was_spawned_since(pid, since))
+}
+
+/// Whether `pid`, or one of the `generations` processes it descends from,
+/// is a process Fleetify started, registered at any moment since `since`.
+/// The walk stops where a parent can't be read or has ended
+/// ([`process::parent_of`]): a process that got the ended one's number
+/// since, Fleetify's or not, is no ancestor. It stops at the system's
+/// first process too.
+///
+/// This reads the system: call it from a blocking task.
+fn spawned_lineage(pid: Option<i64>, since: spawned::Since, generations: usize) -> bool {
+    let Some(mut pid) = pid.and_then(|pid| u32::try_from(pid).ok()) else {
+        return false;
+    };
+    for _ in 0..=generations {
+        if pid <= 1 {
+            return false;
+        }
+        if spawned::was_spawned_since(pid, since) {
+            return true;
+        }
+        match process::parent_of(pid) {
+            Some(parent) if parent != pid => pid = parent,
+            _ => return false,
+        }
+    }
+    false
 }
