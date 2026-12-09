@@ -591,7 +591,12 @@ fn read_header(path: &Path, id: &str) -> Option<Header> {
         return None;
     }
     Some(Header {
-        cwd: text(&header.cwd),
+        // As it stands: a folder's name may start or end in a space.
+        cwd: header
+            .cwd
+            .as_str()
+            .filter(|cwd| !cwd.is_empty())
+            .map(str::to_string),
         title,
         terminal: header.origin.as_str() != Some("chrome"),
     })

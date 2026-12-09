@@ -309,7 +309,10 @@ async fn described(
         .into_iter()
         .map(|(id, parent, directory, title)| {
             let session = Described {
-                cwd: text(directory).map(|folder| as_spelled_here(&folder)),
+                // As it stands: a folder's name may start or end in a space.
+                cwd: directory
+                    .filter(|folder| !folder.is_empty())
+                    .map(|folder| as_spelled_here(&folder)),
                 title: text(title).filter(|title| !is_default_title(title)),
                 child: text(parent).is_some(),
             };
