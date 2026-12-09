@@ -14,6 +14,7 @@ mod files;
 pub mod grok;
 pub mod guard;
 pub mod hermes;
+mod host;
 pub mod importer;
 pub mod kimi;
 pub mod openclaw;

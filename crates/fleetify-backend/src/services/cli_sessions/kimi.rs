@@ -45,7 +45,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, off_runtime, own, process, spawned, AccountListing, ExternalState,
+    bounded, files, host, off_runtime, own, process, spawned, AccountListing, ExternalState,
     ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
@@ -111,7 +111,7 @@ fn open_sessions(home: &Path) -> Result<Vec<LiveSession>, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(unreadable(e)),
     };
-    let host = this_host();
+    let host = host::this_host();
     let mut open = Vec::new();
     // `sessions/<project>/<session>/`. kimi's own files beside the projects
     // (`.index-cache`, `.index-dirty`) start with a dot.
@@ -222,7 +222,7 @@ fn holder(presence: &Path, host: Option<&str>) -> Result<Option<Holder>, String>
             }
             continue;
         };
-        if is_other_host(marker.hostname.as_deref(), host) {
+        if host::is_other_host(marker.hostname.as_deref(), host) {
             elsewhere = true;
             continue;
         }
@@ -233,16 +233,6 @@ fn holder(presence: &Path, host: Option<&str>) -> Result<Option<Holder>, String>
     Ok(elsewhere.then_some(Holder::Elsewhere))
 }
 
-/// Whether `named`, the machine a marker or a lock names, is another one
-/// than `host`, this one. Not when either is unknown: kimi leaves the name
-/// empty where it has none.
-fn is_other_host(named: Option<&str>, host: Option<&str>) -> bool {
-    match (named.filter(|named| !named.is_empty()), host) {
-        (Some(named), Some(host)) => named != host,
-        _ => false,
-    }
-}
-
 /// A moment as kimi writes it: milliseconds from the Unix epoch. `None` for
 /// a number that is negative, not finite, or past what the system holds as
 /// a moment (`as` saturates, and the sum is checked).
@@ -251,57 +241,6 @@ fn moment(millis: f64) -> Option<SystemTime> {
         return None;
     }
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(millis as u64))
-}
-
-/// This machine's name, as kimi writes it into a marker (`os.hostname()`).
-/// `None` where it can't be read.
-#[cfg(unix)]
-fn this_host() -> Option<String> {
-    let mut name = [0u8; 256];
-    // SAFETY: `name` has room for `name.len()` bytes, all `gethostname`
-    // writes.
-    let done = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
-    if done != 0 {
-        return None;
-    }
-    // A name cut short has no NUL: it can't be compared.
-    let end = name.iter().position(|&byte| byte == 0)?;
-    String::from_utf8(name[..end].to_vec()).ok()
-}
-
-/// On Windows, as Node reads it there (libuv's `uv_os_gethostname`):
-/// Winsock's `GetHostNameW`. Winsock is started for it once, and never
-/// stopped.
-#[cfg(windows)]
-fn this_host() -> Option<String> {
-    use std::sync::OnceLock;
-
-    use windows_sys::Win32::Networking::WinSock::{GetHostNameW, WSAStartup, WSADATA};
-
-    static STARTED: OnceLock<bool> = OnceLock::new();
-    let started = *STARTED.get_or_init(|| {
-        let mut data = std::mem::MaybeUninit::<WSADATA>::zeroed();
-        // SAFETY: `data` has room for the WSADATA the call fills in.
-        unsafe { WSAStartup(0x0202, data.as_mut_ptr()) == 0 }
-    });
-    if !started {
-        return None;
-    }
-    // libuv's buffer: room for any host name, and its NUL.
-    let mut name = [0u16; 256];
-    let room = i32::try_from(name.len()).unwrap_or(i32::MAX);
-    // SAFETY: `name` has room for `room` UTF-16 units, all the call writes.
-    if unsafe { GetHostNameW(name.as_mut_ptr(), room) } != 0 {
-        return None;
-    }
-    let end = name.iter().position(|&unit| unit == 0)?;
-    String::from_utf16(&name[..end]).ok()
-}
-
-/// Elsewhere the name isn't read, so every marker counts as this machine's.
-#[cfg(not(any(unix, windows)))]
-fn this_host() -> Option<String> {
-    None
 }
 
 /// Session `id` in `dir`, held by `holder`, as the listing has it.
@@ -475,6 +414,6 @@ fn lock_held(home: &Path, id: &str, host: Option<&str>) -> bool {
     else {
         return false;
     };
-    !is_other_host(lock.hostname.as_deref(), host)
+    !host::is_other_host(lock.hostname.as_deref(), host)
         && moment(lock.started_at).is_some_and(|at| process::started_by(lock.pid, at))
 }
