@@ -16,6 +16,7 @@ pub mod opencode;
 mod own;
 pub mod poller;
 mod process;
+pub mod qwen;
 pub mod reconcile;
 pub mod settings;
 pub mod spawned;
@@ -655,6 +656,11 @@ pub const ADAPTERS: &[Adapter] = &[
         label: kimi::LABEL,
         list: list_kimi,
     },
+    Adapter {
+        tool: qwen::TOOL,
+        label: qwen::LABEL,
+        list: list_qwen,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -684,6 +690,10 @@ fn list_antigravity(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_kimi(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(kimi::list_live(pool))
+}
+
+fn list_qwen(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(qwen::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
