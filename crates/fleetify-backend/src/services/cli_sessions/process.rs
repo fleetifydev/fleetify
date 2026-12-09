@@ -1,5 +1,6 @@
 //! The processes a provider's own files name: whether one still runs as the
-//! process that was written down ([`started_by`]).
+//! process that was written down ([`started_by`]), and which process started
+//! it ([`parent_of`]).
 //!
 //! A pid alone says little. The process may have ended without taking its
 //! entry away, and the system may have given its number to another since.
@@ -24,6 +25,80 @@ pub(super) fn started_by(pid: i64, at: SystemTime) -> bool {
         return false;
     };
     start_time(pid).is_some_and(|started| started <= at + SLACK)
+}
+
+/// Whether a process `pid` runs at all, whichever process it is. An entry
+/// that can't be read, but whose process doesn't run, can't stand for a
+/// session that is open. False for a pid that can't be one, and wherever
+/// the start of a process can't be read ([`started_by`]).
+pub(super) fn runs(pid: i64) -> bool {
+    u32::try_from(pid)
+        .ok()
+        .filter(|&pid| pid != 0)
+        .is_some_and(|pid| start_time(pid).is_some())
+}
+
+/// The process that started process `pid`, as the system has it now. `None`
+/// when no such process runs, or that can't be read.
+///
+/// On Linux, field 4 of its line in `/proc/<pid>/stat`. A process whose
+/// parent ended has been handed to another (init, or a subreaper) by then.
+#[cfg(target_os = "linux")]
+pub(super) fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Counted after the name, as in `start_time`: field 3 comes first.
+    let after_name = &stat[stat.rfind(')')? + 1..];
+    after_name.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// On macOS, from the process's BSD information (`proc_pidinfo`).
+#[cfg(target_os = "macos")]
+pub(super) fn parent_of(pid: u32) -> Option<u32> {
+    bsd_info(pid).map(|info| info.pbi_ppid)
+}
+
+/// On Windows, from a snapshot of the processes (`CreateToolhelp32Snapshot`),
+/// which names the process that created each one. That one may have ended
+/// since, and its number gone to another.
+#[cfg(windows)]
+pub(super) fn parent_of(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    // SAFETY: plain values in; INVALID_HANDLE_VALUE on failure, which is
+    // checked before any use.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(u32::MAX),
+        ..Default::default()
+    };
+    let mut parent = None;
+    // SAFETY: `snapshot` is open, and `entry` is a PROCESSENTRY32W whose
+    // `dwSize` says so, which each call fills in.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        if entry.th32ProcessID == pid {
+            parent = Some(entry.th32ParentProcessID);
+            break;
+        }
+        // SAFETY: as for `Process32FirstW`.
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: `snapshot` is open, and nothing uses it after this.
+    unsafe { CloseHandle(snapshot) };
+    parent
+}
+
+/// Elsewhere no process's parent is read.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub(super) fn parent_of(_pid: u32) -> Option<u32> {
+    None
 }
 
 /// When process `pid` started. `None` when no such process runs, or its
@@ -58,6 +133,18 @@ fn start_time(pid: u32) -> Option<SystemTime> {
 /// holds its start to the microsecond.
 #[cfg(target_os = "macos")]
 fn start_time(pid: u32) -> Option<SystemTime> {
+    let info = bsd_info(pid)?;
+    Some(
+        SystemTime::UNIX_EPOCH
+            + Duration::from_secs(info.pbi_start_tvsec)
+            + Duration::from_micros(info.pbi_start_tvusec),
+    )
+}
+
+/// The BSD information macOS keeps of process `pid` (`proc_pidinfo`).
+/// `None` when no such process runs, or it may not be asked.
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
@@ -77,12 +164,7 @@ fn start_time(pid: u32) -> Option<SystemTime> {
     }
     // SAFETY: it was zeroed, a valid `proc_bsdinfo` (plain integers and
     // byte arrays), and `proc_pidinfo` filled all of it.
-    let info = unsafe { info.assume_init() };
-    Some(
-        SystemTime::UNIX_EPOCH
-            + Duration::from_secs(info.pbi_start_tvsec)
-            + Duration::from_micros(info.pbi_start_tvusec),
-    )
+    Some(unsafe { info.assume_init() })
 }
 
 /// On Windows, from the creation time `GetProcessTimes` gives, for a

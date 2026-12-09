@@ -11,6 +11,7 @@ pub mod codex;
 pub mod grok;
 pub mod guard;
 pub mod importer;
+pub mod kimi;
 pub mod opencode;
 mod own;
 pub mod poller;
@@ -649,6 +650,11 @@ pub const ADAPTERS: &[Adapter] = &[
         label: antigravity::LABEL,
         list: list_antigravity,
     },
+    Adapter {
+        tool: kimi::TOOL,
+        label: kimi::LABEL,
+        list: list_kimi,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -674,6 +680,10 @@ fn list_grok(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_antigravity(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(antigravity::list_live(pool))
+}
+
+fn list_kimi(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(kimi::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
