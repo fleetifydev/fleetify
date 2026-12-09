@@ -11,6 +11,7 @@ pub mod cline;
 pub mod codex;
 pub mod grok;
 pub mod guard;
+pub mod hermes;
 pub mod importer;
 pub mod kimi;
 pub mod opencode;
@@ -668,6 +669,11 @@ pub const ADAPTERS: &[Adapter] = &[
         label: cline::LABEL,
         list: list_cline,
     },
+    Adapter {
+        tool: hermes::TOOL,
+        label: hermes::LABEL,
+        list: list_hermes,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -705,6 +711,10 @@ fn list_qwen(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_cline(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(cline::list_live(pool))
+}
+
+fn list_hermes(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(hermes::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
