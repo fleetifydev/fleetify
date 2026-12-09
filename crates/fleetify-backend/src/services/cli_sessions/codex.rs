@@ -325,11 +325,27 @@ fn talk<S: Read + Write>(stream: S) -> Result<Vec<(String, Option<Value>)>, Faul
                 "the Codex daemon's loaded threads aren't a list this reads".to_string(),
             ));
         };
-        ids.extend(data.iter().filter_map(Value::as_str).map(str::to_string));
-        cursor = page
-            .get("nextCursor")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        // A thread of unknown identity is loaded all the same: skipping it
+        // would close its row, so a page that names one any other way, or a
+        // cursor that is neither text nor null, makes the listing unknown.
+        for entry in data {
+            let Some(id) = entry.as_str() else {
+                return Err(Fault::Broken(
+                    "the Codex daemon named a loaded thread in a way this doesn't read".to_string(),
+                ));
+            };
+            ids.push(id.to_string());
+        }
+        cursor = match page.get("nextCursor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(next)) => Some(next.clone()),
+            Some(_) => {
+                return Err(Fault::Broken(
+                    "the Codex daemon's next page of loaded threads isn't one this reads"
+                        .to_string(),
+                ));
+            }
+        };
         if cursor.is_none() {
             break;
         }
