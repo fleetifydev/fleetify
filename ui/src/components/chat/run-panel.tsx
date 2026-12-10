@@ -57,7 +57,7 @@ type Row = "perm" | "effort" | "usage";
 
 export function RunPanel({
   tool, model, effort, groups: allGroups, onPickModel, onPickEffort, onClose, providerLock,
-  modes, mode, onPickMode, usage, usageInfo,
+  modes, mode, onPickMode, modeCap = null, usage, usageInfo,
 }: {
   tool: string;
   model: string | null;
@@ -72,6 +72,9 @@ export function RunPanel({
   modes?: PermMode[];
   mode?: string;
   onPickMode?: (id: string) => void;
+  /** A server session's cap: a mode its server's policy doesn't allow is
+   *  off, with why. */
+  modeCap?: { allowed: (mode: string) => boolean; reason: string | null } | null;
   /** The usage limits rows (UsageRows), shown when the Usage row opens. */
   usage?: ReactNode;
   /** The tightest limit, for the Usage row's ring and figure. */
@@ -79,6 +82,8 @@ export function RunPanel({
 }) {
   const autoRouting = useServerFeature("auto_routing");
   const bypassAllowed = useBypassPermissions((s) => s.allowed);
+  /** Whether the server's policy turns mode `id` off; never the one in use. */
+  const offOnServer = (id: string) => !!modeCap && !modeCap.allowed(id) && id !== mode;
   const groups = useMemo(() => (autoRouting ? allGroups : allGroups.filter((g) => g.id !== "auto")), [allGroups, autoRouting]);
   const isAuto = tool === "auto";
 
@@ -194,13 +199,14 @@ export function RunPanel({
                 label="Permission mode"
                 value={modeShown ?? null}
                 options={modes.map((m) => {
-                  const locked = !modeAllowed(m.id, bypassAllowed) && m.id !== modeShown;
-                  return { id: m.id, title: locked ? `${m.label}: turned off. Allow it in Settings → General → Permissions.` : m.label, locked, tone: modeLook(m.id).tone,
+                  const capped = offOnServer(m.id);
+                  const locked = capped || (!modeAllowed(m.id, bypassAllowed) && m.id !== modeShown);
+                  return { id: m.id, title: capped ? `${m.label}: ${modeCap?.reason ?? ""}` : locked ? `${m.label}: turned off. Allow it in Settings → General → Permissions.` : m.label, locked, tone: modeLook(m.id).tone,
                     label: <>{locked && <Lock size={10} strokeWidth={2.2} />}{MODE_WORD[m.id] ?? m.label.split(/\s+/)[0]}</> };
                 })}
-                onPick={(id, locked) => { if (locked) { openBypassSetting(); return; } onPickMode(id); }}
+                onPick={(id, locked) => { if (offOnServer(id)) return; if (locked) { openBypassSetting(); return; } onPickMode(id); }}
               />
-              <div className="rp-row__hint">Shift+Tab switches from the message box</div>
+              <div className="rp-row__hint">{modeCap?.reason ?? "Shift+Tab switches from the message box"}</div>
             </div></div>
           </div>
         )}

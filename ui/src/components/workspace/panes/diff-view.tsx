@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
+import { useRunServer } from "@/components/workspace/use-run-server";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
 import { langFromPath, highlightLines } from "@/lib/shiki";
 import { apiFile, apiGit, apiGitDiff, type DiffScope } from "./fs-api";
@@ -151,11 +152,18 @@ const VIEWED_KEY = "fleet:changes-viewed";
 
 /* ══════════════════════════════════════════════════════════ */
 export function DiffView() {
-  const activeCwd = useActiveCwd();
+  const localCwd = useActiveCwd();
   // The panel this view is in, as the branch strip names it for its requests.
   const inPane = useIsInPane();
   const paneSid = usePaneSessionId();
   const panelKey = inPane && paneSid ? paneSid : "main";
+  // A session on a server: its folder there, and the id its git calls
+  // name so the backend runs git on that server.
+  const server = useRunServer();
+  const session = server?.sessionId;
+  // A server session that names no saved server has no folder to read.
+  const onServer = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.exec_mode === "ssh");
+  const activeCwd = server ? server.workdir : onServer ? undefined : localCwd;
   const openFile = useAppStore(s => s.openFile);
   const projectName = useAppStore(s => {
     const id = s.activeSessionId;
@@ -188,9 +196,9 @@ export function DiffView() {
   useEffect(() => {
     if (!activeCwd) { setBranch(null); return; }
     let off = false;
-    apiGit(activeCwd).then(g => { if (!off) setBranch(g.branch ?? null); });
+    apiGit(activeCwd, session).then(g => { if (!off) setBranch(g.branch ?? null); });
     return () => { off = true; };
-  }, [activeCwd]);
+  }, [activeCwd, session]);
 
   // Only the latest load may show: an earlier one answering late is dropped.
   const loadGen = useRef(0);
@@ -198,13 +206,13 @@ export function DiffView() {
     if (!activeCwd) return;
     const gen = ++loadGen.current;
     setLoading(true); setErr("");
-    apiGitDiff(activeCwd, undefined, scope).then(r => {
+    apiGitDiff(activeCwd, undefined, scope, session).then(r => {
       if (gen !== loadGen.current) return;
       if (r.error) setErr(r.error);
       else setDiff({ cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null });
       setLoading(false);
     });
-  }, [activeCwd, scope]);
+  }, [activeCwd, scope, session]);
   useEffect(() => { refresh(); }, [refresh]);
   // Asked to show the branch (the branch strip's +/− counts, `fleet:diff-refresh`):
   // load it again, since a commit may have come since it last loaded, and on
@@ -249,7 +257,8 @@ export function DiffView() {
     return next;
   });
   const toggleFile = (f: string) => setCollapsed(prev => { const n = new Set(prev); if (n.has(f)) n.delete(f); else n.add(f); return n; });
-  const openInPane = (f: string) => { if (activeCwd) openFile(`${activeCwd.replace(/[\\/]+$/, "")}/${f}`); };
+  // the file is this pane's session's: on its server for a server session
+  const openInPane = (f: string) => { if (activeCwd) openFile(`${activeCwd.replace(/[\\/]+$/, "")}/${f}`, session ?? paneSid ?? undefined); };
   const jumpTo = (f: string) => {
     setActiveFile(f);
     setCollapsed(prev => { const n = new Set(prev); n.delete(f); return n; });
@@ -329,7 +338,7 @@ export function DiffView() {
           )}
           {q && files.length > 0 && shown.length === 0 && <PaneEmpty icon={<Search size={18} />} title="No match" text={`Nothing in the changes reads “${q}”.`} />}
           {shown.map(f => (
-            <FileSection key={f.file} file={f} cwd={activeCwd ?? ""} q={q}
+            <FileSection key={f.file} file={f} cwd={activeCwd ?? ""} q={q} session={session}
               collapsed={collapsed.has(f.file)} viewed={isViewed(f.file)}
               onToggle={() => toggleFile(f.file)} onViewed={() => toggleViewed(f.file)} onOpen={() => openInPane(f.file)} />
           ))}
@@ -359,9 +368,11 @@ export function DiffView() {
 }
 
 /* ─── One file ─── */
-function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOpen }: {
+function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOpen, session }: {
   file: DiffFile; cwd: string; q: string; collapsed: boolean; viewed: boolean;
   onToggle: () => void; onViewed: () => void; onOpen: () => void;
+  /** a server session's id: the file is read on its server */
+  session?: string;
 }) {
   const { dir, name } = splitPath(file.file);
   const path = `${cwd.replace(/[\\/]+$/, "")}/${file.file}`;
@@ -392,14 +403,14 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
   const [tail, setTail] = useState(0);
   const needFull = useCallback(async () => {
     if (full || file.status === "deleted") return full;
-    const r = await apiFile(path);
+    const r = await apiFile(path, session);
     if (r.content == null) return null;
     const lines = r.content.split("\n");
     const got = { lines, hl: null as string[] | null };
     setFull(got);
     highlightLines(r.content, lang, isDark).then(h => setFull({ lines, hl: h }));
     return got;
-  }, [full, file.status, path, lang, isDark]);
+  }, [full, file.status, path, lang, isDark, session]);
   const openGap = async (i: number) => { await needFull(); setOpened(prev => new Set(prev).add(i)); };
   const showMore = async () => { await needFull(); setTail(t => t + 40); };
 
@@ -470,7 +481,8 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
           ...(file.status !== "deleted" ? [{ label: "Open file", run: onOpen }] : []),
           { label: "Copy path", run: () => void navigator.clipboard.writeText(path) },
           { label: "Copy relative path", run: () => void navigator.clipboard.writeText(file.file) },
-          ...(file.status !== "deleted" ? [{ label: "Show in Finder", run: () => void window.electronAPI?.showItemInFolder?.(path) }] : []),
+          // a server's file isn't on this machine
+          ...(file.status !== "deleted" && !session ? [{ label: "Show in Finder", run: () => void window.electronAPI?.showItemInFolder?.(path) }] : []),
           "sep" as const,
           { label: viewed ? "Mark as not viewed" : "Mark as viewed", run: onViewed },
           { label: collapsed ? "Expand" : "Collapse", run: onToggle },

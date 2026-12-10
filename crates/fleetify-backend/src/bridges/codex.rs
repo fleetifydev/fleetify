@@ -73,6 +73,10 @@ pub struct CodexBridge {
     /// Builtin template id (e.g. `"reverse_engineering"`) — opts the
     /// session into extra stdio MCPs like `fleet_reveng`.
     pub agent_template: Option<String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// The Staff Agent's orchestrator prompt (incl. any global FLEET.md
     /// rules) or a template's system prompt. Codex has no
     /// system-prompt flag, so when set we prepend it to the turn's input item
@@ -170,6 +174,7 @@ impl CodexBridge {
             sandbox: None,
             is_staff,
             agent_template,
+            servers: Vec::new(),
             system_prompt: None,
             permission_handler: None,
             question_asker: None,
@@ -231,6 +236,11 @@ impl CodexBridge {
             target,
             crate::services::exec_target::ExecTarget::Container { .. }
         );
+        // A turn on a server: the context its check registered, and the
+        // CLI's path there. The agent starts through the connection, with
+        // nothing of this machine's account, routing or MCP registry.
+        let server = super::spawn::server_context(&self.session_id, &target, "codex-cli")?;
+        let on_server = server.is_some();
 
         // Everything that must hold before a container turn is worth
         // spawning: the CLI is actually installed inside (cached — the
@@ -238,13 +248,20 @@ impl CodexBridge {
         // replaced, but re-asking uncached cost a docker round trip on every
         // message), and a credential can reach it. Refusing here names the
         // fix; the alternative is the CLI's own opaque failure mid-stream.
-        let preflight =
+        // A server turn's check did this already.
+        let preflight = if on_server {
+            crate::services::container::spawn::Preflight::default()
+        } else {
             crate::services::container::spawn::preflight(&target, "codex-cli", mount_credentials)
-                .await?;
+                .await?
+        };
 
-        let bin = which::which("codex")
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "codex".to_string());
+        let bin = match &server {
+            Some((_, program)) => program.clone(),
+            None => which::which("codex")
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| "codex".to_string()),
+        };
 
         // Args and env are both collected up front. In container mode they
         // have to be known before the argv exists: env becomes `-e` flags
@@ -253,17 +270,27 @@ impl CodexBridge {
         // inside. That failure is silent — the agent just runs without its
         // key — which makes it the worst one available here.
         let mut envs: Vec<(String, String)> = Vec::new();
-        if let Some(ref url) = base_url_override {
+        // A server session uses no router (the turn clears it too): no
+        // proxy URL reaches the server.
+        if let Some(url) = base_url_override.as_ref().filter(|_| !on_server) {
             envs.push(("OPENAI_BASE_URL".to_string(), url.clone()));
         }
         // The merged MCP map (user registry + fleet builtins). Logged so a
         // missing fleet_dispatch on a non-staff session is visible without
-        // strace-ing the spawn.
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
+        // strace-ing the spawn. On a server: only the attached servers,
+        // through the tunnel, and none without one.
+        let mcp_map = match &server {
+            Some((run, _)) => run
+                .tunnel_base()
+                .map(|base| crate::services::mcp_dispatch::servers_via(&self.servers, &base))
+                .unwrap_or_default(),
+            None => crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+                &self.servers,
+            ),
+        };
         let launch = codex_launch(&self.effort, &mcp_map, in_container, &preflight.args);
         tracing::info!(
             target: "codex",
@@ -294,34 +321,67 @@ impl CodexBridge {
             .into_owned();
         // Multi-account isolation (no-op for the System account). Skipped in
         // a container: HOME/XDG overrides are host paths and the container
-        // has its own home, so forwarding them points codex at nothing.
-        if !in_container {
+        // has its own home, so forwarding them points codex at nothing. The
+        // same on a server.
+        if !in_container && !on_server {
             envs.extend(account_env.iter().cloned());
         }
         // Credentials that crossed the boundary (Tier A). Empty on the host.
         envs.extend(preflight.envs.iter().cloned());
+        // On a server: the API key it gets from this machine (§9.4), when
+        // the server's toggle allows it and the CLI isn't signed in there.
+        // It travels inside the run's 0600 launch script only.
+        if let Some((run, _)) = &server {
+            envs.extend(run.forwarded_env.iter().cloned());
+        }
 
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "codex-cli",
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                // The app-server conversation is long-lived JSON-RPC over
-                // stdin; `docker exec -i` carries it only because this is on.
-                pipe_stdin: true,
-            },
-        )?;
+        // Server → the run's ssh (`remote::run::spawn_agent`): the argv and
+        // the env are staged there in a 0600 script, and the run stops with
+        // the turn.
+        let mut cmd = match &server {
+            Some((run, program)) => {
+                let run_id = crate::services::remote::agent_run::new_run_id();
+                crate::services::remote::run::spawn_agent(
+                    &self.session_id,
+                    crate::services::remote::agent_run::AgentLaunch {
+                        run_id: &run_id,
+                        program,
+                        args: &args,
+                        envs: &envs,
+                        workdir: &run.workdir,
+                        path: Some(&run.path),
+                        files: Vec::new(),
+                    },
+                )
+                .await?
+            }
+            None => crate::services::container::spawn::command(
+                &crate::services::container::spawn::SpawnRequest {
+                    target: &target,
+                    provider_id: "codex-cli",
+                    host_program: &bin,
+                    args: &args,
+                    envs: &envs,
+                    cwd: &cwd,
+                    // The app-server conversation is long-lived JSON-RPC
+                    // over stdin; `docker exec -i` carries it only because
+                    // this is on.
+                    pipe_stdin: true,
+                },
+            )?,
+        };
         // The bridge (and with it this handle) lives for one turn: without
         // this the app-server and its MCP sidecars outlived every turn.
         cmd.kill_on_drop(true);
 
         let mut proc = cmd.spawn().map_err(|e| {
-            anyhow!(
-                "Codex CLI not found ({e}). Install: `npm install -g @openai/codex` or see https://developers.openai.com/codex/cli"
-            )
+            if on_server {
+                anyhow!("Couldn't start ssh for the agent on the server ({e}).")
+            } else {
+                anyhow!(
+                    "Codex CLI not found ({e}). Install: `npm install -g @openai/codex` or see https://developers.openai.com/codex/cli"
+                )
+            }
         })?;
         tracing::info!(target: "codex", session_id = %self.session_id, pid = ?proc.id(), "codex: subprocess spawned");
 
@@ -559,11 +619,28 @@ impl CodexBridge {
 
     pub async fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
+        // On a server the run's kill goes first: it ends the agent there
+        // even when the connection is gone, and a cold start still holding
+        // the state then fails at once. The interrupt below may then wait
+        // on a channel nobody answers, so it gets a few seconds.
+        let on_server = matches!(
+            crate::services::exec_target::parse(&self.project_path),
+            crate::services::exec_target::ExecTarget::Ssh { .. }
+        );
+        if on_server {
+            crate::services::remote::run::stop_runs(&self.session_id);
+        }
         let g = self.state.lock().await;
         if let Some(state) = g.as_ref() {
             let turn_id = state.current_turn_id.lock().await.clone();
             if let Some(tid) = turn_id {
-                let _ = state.client.turn_interrupt(&state.thread_id, &tid).await;
+                let interrupt = state.client.turn_interrupt(&state.thread_id, &tid);
+                if on_server {
+                    let _ =
+                        tokio::time::timeout(std::time::Duration::from_secs(5), interrupt).await;
+                } else {
+                    let _ = interrupt.await;
+                }
             }
         }
     }
@@ -582,6 +659,7 @@ impl CodexBridge {
         let sandbox = self.sandbox.clone();
         let is_staff = self.is_staff;
         let agent_template = self.agent_template.clone();
+        let servers = self.servers.clone();
         let system_prompt = self.system_prompt.clone();
         let state = self.state.clone();
         let permission_handler = self.permission_handler.clone();
@@ -596,6 +674,7 @@ impl CodexBridge {
                 sandbox,
                 is_staff,
                 agent_template,
+                servers,
                 system_prompt,
                 aborted: Arc::new(AtomicBool::new(false)),
                 slash_advertised: Arc::new(AtomicBool::new(false)),

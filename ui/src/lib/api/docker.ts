@@ -1,8 +1,10 @@
 /** Docker for the Container source tab: daemon status, containers, images, folders, compose scaffold, agent probe. */
 import { API_BASE, apiFetch, errorDetail } from "./client";
-import type { SshDirEntry } from "./ssh";
 
 // ── Docker (Container tab) ──────────────────────────────────────
+/** One entry of a folder listing. */
+export interface DirEntry { name: string; type: "file" | "folder"; size: number | null }
+
 export interface DockerStatus { installed: boolean; running: boolean; error: string | null }
 export async function dockerStatus(): Promise<DockerStatus> {
   const res = await apiFetch(`${API_BASE}/docker/status`);
@@ -25,7 +27,7 @@ export async function dockerContainers(): Promise<{ containers: DockerContainer[
   return res.json();
 }
 
-export async function dockerListDir(containerId: string, path: string): Promise<{ path: string; entries: SshDirEntry[] }> {
+export async function dockerListDir(containerId: string, path: string): Promise<{ path: string; entries: DirEntry[] }> {
   const res = await apiFetch(`${API_BASE}/docker/list-dir`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

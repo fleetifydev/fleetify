@@ -12,21 +12,29 @@
 //! - `hints`: provider, model, template, effort and project hints;
 //! - `perm`: permission modes and their hints;
 //! - `resolve`: a request resolved into a spec, and its defaults;
+//! - `server`: a request that names a saved server, its mode and folder;
+//! - `place`: where the agent runs, checked: here, on a server or attached;
 //! - `create`: the session and its first task.
 
 mod create;
 mod hints;
 mod perm;
+mod place;
 mod resolve;
+mod server;
 mod types;
 
 pub use create::create;
 pub use hints::{
-    default_model_for, resolve_effort, resolve_model, resolve_project, resolve_template,
-    resolve_tool, ModelResolution, ProjectResolution,
+    default_model_for, match_known, resolve_effort, resolve_mode, resolve_model, resolve_project,
+    resolve_template, resolve_tool, ModelResolution, ProjectResolution,
 };
 pub use perm::{resolve_permission, spawn_modes};
-pub use resolve::{known_project_paths, resolve, DEFAULT_KICKOFF_TASK};
+pub use place::{prepare, takes_server_tools, Placement, SpawnRefusal};
+pub use resolve::{
+    gaps_message, known_project_paths, known_server_folders, resolve, DEFAULT_KICKOFF_TASK,
+};
+pub use server::{match_server, resolve_for, server_tool, ServerMatch};
 pub use types::{Gap, GapReason, RawSpawn, ResolvedSpawn, SpawnSpec};
 
 #[cfg(test)]

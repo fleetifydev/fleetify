@@ -27,7 +27,9 @@
 //!   found no credential and Tier B is off, say so BEFORE spawning, naming
 //!   the container and the fix, instead of letting the CLI fail mid-stream.
 
-use crate::services::execution::container::providers::{spec_for, ContainerSupport};
+use crate::services::execution::container::providers::{
+    spec_for, ContainerSupport, ProviderContainerSpec,
+};
 
 /// One sign-in file to copy into a container (Tier B).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +152,43 @@ fn keyring_id_for(provider_id: &str) -> Option<&'static str> {
     }
 }
 
+/// The API key `provider_id` gets from this machine (Tier A): the first of
+/// its container profile's `auth_env` names set in the environment or the
+/// keyring, as `(name, value)`. A server session forwards it the same way
+/// (spec §9.4). None when there is none, or no profile.
+pub fn tier_a_key(provider_id: &str) -> Option<(String, String)> {
+    tier_a(provider_id, spec_for(provider_id)?).0
+}
+
+/// Tier A for `spec`: the key, and why one that was found was skipped
+/// (Copilot's Actions installation token), for when no other one is.
+fn tier_a(
+    provider_id: &str,
+    spec: &ProviderContainerSpec,
+) -> (Option<(String, String)>, Option<String>) {
+    let keyring_id = keyring_id_for(provider_id);
+    let mut skipped = None;
+    for var in spec.auth_env {
+        let Some(value) = lookup(var, keyring_id) else {
+            continue;
+        };
+        if provider_id == "github-copilot" && is_actions_installation_token(&value) {
+            // Keep looking — a later variable may hold a real PAT — but
+            // remember why this one was skipped.
+            skipped = Some(
+                "The GitHub token in your environment is an Actions installation token \
+                 (ghs_…), which Copilot CLI rejects. Set COPILOT_GITHUB_TOKEN to a \
+                 user-scoped fine-grained PAT with the \"Copilot Requests\" permission, or \
+                 run `copilot login` inside the container."
+                    .to_string(),
+            );
+            continue;
+        }
+        return (Some(((*var).to_string(), value)), None);
+    }
+    (None, skipped)
+}
+
 /// Resolve everything that crosses the boundary for one turn.
 ///
 /// `host_home` is the host's home directory, where Tier B's sign-in files
@@ -173,31 +212,10 @@ pub fn resolve(
     }
 
     // ── Tier A ──────────────────────────────────────────────────────
-    let keyring_id = keyring_id_for(provider_id);
-    let mut forwarded: Option<&str> = None;
-    for var in spec.auth_env {
-        let Some(value) = lookup(var, keyring_id) else {
-            continue;
-        };
-        if provider_id == "github-copilot" && is_actions_installation_token(&value) {
-            // Keep looking — a later variable may hold a real PAT — but
-            // remember why this one was skipped.
-            out.missing_credential = Some(
-                "The GitHub token in your environment is an Actions installation token \
-                 (ghs_…), which Copilot CLI rejects. Set COPILOT_GITHUB_TOKEN to a \
-                 user-scoped fine-grained PAT with the \"Copilot Requests\" permission, or \
-                 run `copilot login` inside the container."
-                    .to_string(),
-            );
-            continue;
-        }
-        out.envs.push(((*var).to_string(), value));
-        forwarded = Some(var);
-        break;
-    }
-    if forwarded.is_some() {
-        // A working Tier A credential clears any earlier skip note.
-        out.missing_credential = None;
+    let (key, skipped) = tier_a(provider_id, spec);
+    match key {
+        Some(pair) => out.envs.push(pair),
+        None => out.missing_credential = skipped,
     }
 
     // ── Tier B ──────────────────────────────────────────────────────

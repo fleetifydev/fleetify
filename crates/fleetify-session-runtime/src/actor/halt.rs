@@ -46,7 +46,7 @@ impl Actor {
     pub(super) async fn apply_halt(&mut self, stop: bool, done: Done) -> Option<Done> {
         if let Some(turn) = &self.turn {
             turn.interrupted.store(true, Ordering::SeqCst);
-            self.prompts.cancel_all();
+            self.cancel_prompts().await;
         }
         if stop {
             self.cancel_queued().await;

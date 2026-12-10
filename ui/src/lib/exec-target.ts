@@ -11,7 +11,7 @@
 
 /** Execution target for a session. Orthogonal to the *source* — a
  *  `docker-run` session still has a real host `project_path`. */
-export type ExecMode = "host" | "docker-attach" | "docker-run";
+export type ExecMode = "host" | "docker-attach" | "docker-run" | "ssh";
 
 /** Does host git (and host filesystem work generally) apply to this path?
  *

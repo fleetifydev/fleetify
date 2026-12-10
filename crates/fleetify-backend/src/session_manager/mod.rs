@@ -50,6 +50,11 @@ pub struct SessionManager {
     /// Cleared by run_dispatched_task on completion so reused sessions
     /// don't carry stale ancestry forward.
     pub(super) dispatch_chains: Mutex<HashMap<String, Vec<String>>>,
+    /// Per session, a hash of the attached servers its agent was last told
+    /// about in a message ([`Self::servers_announced`]), for the
+    /// agents with no system-prompt slot. In memory only: after a restart
+    /// the agent is told again, which is harmless.
+    servers_announced: Mutex<HashMap<String, u64>>,
     /// Every status change handed to telemetry, as `(session id, status)`,
     /// for a test to read.
     #[cfg(test)]
@@ -60,12 +65,14 @@ pub struct SessionManager {
     pub(super) reported_session_starts: Mutex<Vec<serde_json::Value>>,
 }
 
-/// The `exec_mode` / `container_id` / `container_workdir` triple a new
-/// session is created with.
+/// The execution-target columns a new session is created with: its
+/// `exec_mode`, and the container or the server it names.
 pub(crate) struct ExecColumns {
     pub mode: String,
     pub container_id: Option<String>,
     pub container_workdir: Option<String>,
+    pub remote_connection_id: Option<String>,
+    pub remote_workdir: Option<String>,
 }
 
 /// Resolve the execution-target columns for a create.
@@ -83,6 +90,16 @@ pub(crate) struct ExecColumns {
 pub(crate) fn resolve_exec_columns(data: &SessionCreate) -> ExecColumns {
     use crate::services::exec_target::{parse, ExecTarget};
 
+    // A server session: the create route checked the server and the folder.
+    if data.exec_mode.as_deref() == Some("ssh") {
+        return ExecColumns {
+            mode: "ssh".to_string(),
+            container_id: None,
+            container_workdir: None,
+            remote_connection_id: data.remote_connection_id.clone(),
+            remote_workdir: data.remote_workdir.clone(),
+        };
+    }
     if let Some(mode) = data
         .exec_mode
         .as_deref()
@@ -94,6 +111,8 @@ pub(crate) fn resolve_exec_columns(data: &SessionCreate) -> ExecColumns {
             // `docker-run` has no container yet — lifecycle provisioning fills
             // this in. `docker-attach` should carry it from the picker.
             container_workdir: data.container_workdir.clone(),
+            remote_connection_id: None,
+            remote_workdir: None,
         };
     }
     if let ExecTarget::Container { id, workdir } = parse(&data.project_path) {
@@ -101,12 +120,16 @@ pub(crate) fn resolve_exec_columns(data: &SessionCreate) -> ExecColumns {
             mode: "docker-attach".to_string(),
             container_id: Some(id),
             container_workdir: Some(workdir),
+            remote_connection_id: None,
+            remote_workdir: None,
         };
     }
     ExecColumns {
         mode: "host".to_string(),
         container_id: None,
         container_workdir: None,
+        remote_connection_id: None,
+        remote_workdir: None,
     }
 }
 
@@ -117,6 +140,7 @@ impl SessionManager {
             status_tx,
             session_tx: Mutex::new(HashMap::new()),
             dispatch_chains: Mutex::new(HashMap::new()),
+            servers_announced: Mutex::new(HashMap::new()),
             #[cfg(test)]
             reported_status_changes: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -139,6 +163,20 @@ impl SessionManager {
     #[cfg(any(test, feature = "test-util"))]
     pub fn for_tests() -> Self {
         Self::new()
+    }
+
+    /// The hash of the attached servers `session_id`'s agent was last told
+    /// about; none when it hasn't been told this run.
+    pub fn servers_announced(&self, session_id: &str) -> Option<u64> {
+        self.servers_announced.lock().get(session_id).copied()
+    }
+
+    /// Record that `session_id`'s agent has been told about the attached
+    /// servers hashing to `marker`.
+    pub fn set_servers_announced(&self, session_id: &str, marker: u64) {
+        self.servers_announced
+            .lock()
+            .insert(session_id.to_string(), marker);
     }
 
     pub fn subscribe_status(&self) -> broadcast::Receiver<StatusEvent> {

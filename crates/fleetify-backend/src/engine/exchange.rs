@@ -149,3 +149,24 @@ pub(super) async fn fail_turn(
     guard::end_turn(&st.auth.pool, st.sm, sid, "idle").await;
     (TurnEnd::Failed { stage, reason }, None)
 }
+
+/// A turn on a server refused before its agent started ([`prepare`]): the
+/// refusal's card goes to the session, with no `error` frame besides it,
+/// the session goes back to idle, and the turn ends with the refusal's
+/// words.
+pub(super) async fn fail_turn_refused(
+    st: &AppState,
+    ctx: &TurnContext,
+    sid: &str,
+    r: &RemoteRefusal,
+) -> (TurnEnd, Option<FollowUp>) {
+    ctx.emitter.emit(refusal_frame(sid, r)).await;
+    guard::end_turn(&st.auth.pool, st.sm, sid, "idle").await;
+    (
+        TurnEnd::Failed {
+            stage: FailStage::Preparing,
+            reason: r.message.clone(),
+        },
+        None,
+    )
+}

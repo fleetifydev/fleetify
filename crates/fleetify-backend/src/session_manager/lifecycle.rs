@@ -38,8 +38,8 @@ impl SessionManager {
              (id,title,project_path,group_path,tool,command,status,use_worktree,\
               claude_session_id,model_name,permission_mode,session_mode,\
               agent_template,account_id,origin,user_id,pinned,order_idx,created_at,notes,effort,budget_used,\
-              exec_mode,container_id,container_workdir,container_image,container_mount_credentials,\n              container_source,container_file,container_service) \
-             VALUES (?,?,?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,0,0,?,?,?,0.0,?,?,?,?,?,?,?,?)",
+              exec_mode,container_id,container_workdir,container_image,container_mount_credentials,\n              container_source,container_file,container_service,remote_connection_id,remote_workdir) \
+             VALUES (?,?,?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,0,0,?,?,?,0.0,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(&id)
         .bind(&data.title)
@@ -71,6 +71,8 @@ impl SessionManager {
         .bind(&container_source)
         .bind(&data.container_file)
         .bind(&data.container_service)
+        .bind(&exec.remote_connection_id)
+        .bind(&exec.remote_workdir)
         .execute(pool)
         .await?;
 
@@ -125,5 +127,35 @@ impl SessionManager {
         self.emit_status(session_id, status);
         self.report_status_change(pool, session_id, status).await;
         Ok(())
+    }
+
+    /// Compare-and-set a session's status: `from` becomes `to` only when
+    /// the row still holds `from`. A changed row is pushed to the status
+    /// SSE, but never reported as `status_change` telemetry: the
+    /// `waiting` moves this carries aren't in the documented set.
+    /// Returns whether a row changed.
+    pub async fn swap_status(
+        &self,
+        pool: &SqlitePool,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<bool> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let changed = sqlx::query(
+            "UPDATE sessions SET status = ?, last_accessed = ? WHERE id = ? AND status = ?",
+        )
+        .bind(to)
+        .bind(&now)
+        .bind(session_id)
+        .bind(from)
+        .execute(pool)
+        .await?
+        .rows_affected()
+            > 0;
+        if changed {
+            self.emit_status(session_id, to);
+        }
+        Ok(changed)
     }
 }

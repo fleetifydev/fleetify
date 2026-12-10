@@ -115,15 +115,23 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
       const store = useChatStore.getState();
       const s = store.sessions[sid];
       let closed = false;
+      // A queued prompt closes before it was shown.
+      mgr.dropQueuedPrompt(sid, data.id);
+      let next = false;
       if (s?.permissionRequest?.id === data.id) {
         store.setPermissionRequest(sid, null);
         closed = true;
+        next = mgr.showNextPrompt(sid);
       }
       if (s?.askQuestion?.id === data.id) {
         store.setAskQuestion(sid, null);
         closed = true;
       }
-      if (closed) useAppStore.getState().updateSession(sid, { status: "running" });
+      // A prompt Stop or the turn's end closed leaves no turn running; the
+      // status stream says what the session is now.
+      if (closed && !next && !data.cancelled) {
+        useAppStore.getState().updateSession(sid, { status: "running" });
+      }
       return true;
     }
     case "runtime_state":

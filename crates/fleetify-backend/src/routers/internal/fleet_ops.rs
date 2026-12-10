@@ -44,12 +44,20 @@ struct SpawnBody {
     /// Git worktree isolation — default OFF (work directly in the folder).
     #[serde(default)]
     use_worktree: Option<bool>,
+    /// One of the user's saved servers, by name or id; none for this machine.
+    #[serde(default)]
+    server: Option<String>,
+    /// `run` or `attach`, with `server`; the server's default when absent.
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 /// `POST /api/internal/spawn` — create a new agent on behalf of a worker
 /// (the `spawn_agent` MCP tool). Resolves the semi-structured args; a gap-free
 /// spec creates the session, otherwise returns a structured error the worker
-/// can react to. Enforces the K3 permission clamp (spawned mode ≤ caller's).
+/// can react to. Checks the folder (here or on the server) and the server's
+/// gates as the spawn card's route does, then enforces the K3 permission
+/// clamp (spawned mode ≤ caller's) on the mode the server's policy capped.
 pub(super) async fn spawn(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -68,6 +76,8 @@ pub(super) async fn spawn(
         agent_template,
         task,
         use_worktree,
+        server,
+        mode,
     } = b;
     let caller = caller_session_id.trim();
     if caller.is_empty() {
@@ -98,25 +108,30 @@ pub(super) async fn spawn(
         effort: None,
         task,
         worktree: use_worktree,
+        server,
+        mode,
     };
-    let known =
-        crate::services::spawn::known_project_paths(&st.auth.pool, caller_row.user_id.as_deref())
-            .await;
-    let mut resolved = crate::services::spawn::resolve(&raw, &known);
+    let uid = caller_row.user_id.as_deref();
+    let mut resolved = crate::services::spawn::resolve_for(&st, uid, &raw).await;
     if !resolved.gaps.is_empty() {
-        let fields: Vec<String> = resolved.gaps.iter().map(|g| g.field.clone()).collect();
-        return Err(ApiError::BadRequest(format!(
-            "spawn spec incomplete; unresolved fields: {}",
-            fields.join(", ")
+        return Err(ApiError::BadRequest(crate::services::spawn::gaps_message(
+            &resolved,
         )));
     }
+    // Where the agent runs, checked, as the spawn card's route does: the
+    // folder, and for a server its gates and its policy cap. It also picks
+    // the provider, since a mode ranks by the provider it runs on.
+    crate::services::spawn::prepare(&st, uid, &mut resolved.spec)
+        .await
+        .map_err(|e| match e {
+            crate::services::spawn::SpawnRefusal::Invalid(m) => ApiError::BadRequest(m),
+            crate::services::spawn::SpawnRefusal::Db(e) => e.into(),
+        })?;
 
     // K3 permission clamp: the spawned agent may not run with more
-    // permissions than the caller. A mode ranks by the provider it runs on,
-    // so the provider is picked here rather than inside `create`.
-    if resolved.spec.tool.is_none() {
-        resolved.spec.tool = Some(st.intelligence.pick_spawn_tool(&st).await);
-    }
+    // permissions than the caller, on the mode the server's policy capped.
+    // A run spawn's folder is the folder on the server, so it ranks as a
+    // host target.
     crate::services::permission_clamp::check_spawn(
         &caller_row,
         resolved.spec.tool.as_deref().unwrap_or("claude-code"),

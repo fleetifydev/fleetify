@@ -36,6 +36,7 @@ import { FleetDecisionCard } from "./fleet-decision-card";
 import { PlanPreviewCard } from "@/components/dashboard/fleet-panel/plan-preview-card";
 import { BatchProgressCard } from "@/components/dashboard/fleet-panel/batch-progress-card";
 import { useFleetStore, AUTO_CHAIN_CAP } from "@/stores/fleet-store";
+import { RunIndicator } from "@/components/remote/run-indicator";
 import { usePanelRows, PanelRow } from "@/components/workspace/panel-views";
 import { SessionBreadcrumb, HeaderSessionTitle, SessionDetailsPanel, TranscriptOutline, ShareMenu, DetailsToggle, useDetailsOpen } from "./session-details";
 import { isLandingLayout } from "./landing-layout";
@@ -1724,6 +1725,26 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   useEffect(() => {
     if (hasRealMessage) markSessionEstablished(activeSessionId);
   }, [hasRealMessage, activeSessionId]);
+  // A request for the source picker (`fleet:open-source-tab`, from a
+  // server's "Pick another folder") on a session past its setup phase: the
+  // picker lives in the setup toolbar, so the toolbar comes back for the
+  // pick and goes again once its source menu closes.
+  const [sourceAsk, setSourceAsk] = useState<{ sessionId: string; tab: "local" | "git" | "remote" | "container" } | null>(null);
+  useEffect(() => {
+    if (!activeSessionId || !established) return;
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<{ tab?: string; sessionId?: string }>).detail;
+      // A request for another session's picker (another pane's) isn't ours.
+      if (detail?.sessionId && detail.sessionId !== activeSessionId) return;
+      const tab = detail?.tab;
+      if (tab === "local" || tab === "git" || tab === "remote" || tab === "container") {
+        setSourceAsk({ sessionId: activeSessionId, tab });
+      }
+    };
+    window.addEventListener("fleet:open-source-tab", onOpen);
+    return () => window.removeEventListener("fleet:open-source-tab", onOpen);
+  }, [activeSessionId, established]);
+  const sourceAskTab = sourceAsk && sourceAsk.sessionId === activeSessionId ? sourceAsk.tab : null;
 
   // ── Auto-intro on folder pick ──
   // The moment a draft session gets its project_path filled in (via
@@ -2264,6 +2285,12 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   // screen.
   const isComposing = composerOpen;
   const isControlCenter = !activeSessionId && !isComposing;
+  // The server the open session (or the draft) runs its agent on, if any.
+  const runTarget: Pick<Session, "exec_mode" | "remote_connection_id"> | null = realActiveSession
+    ? (realActiveSession.exec_mode === "ssh" ? realActiveSession : null)
+    : composerOpen && composer.execMode === "ssh"
+      ? { exec_mode: "ssh", remote_connection_id: composer.remoteConnectionId }
+      : null;
   // A backend without Fleet: the hub shows a note in Fleet's place.
   const fleetAvailable = useServerFeature("fleet");
   // Fleet's question card on a provider with no question tool of its own:
@@ -2562,6 +2589,10 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 visibly larger than the PanelLeft toggle on the left
                 edge of the same row. */}
             {orbit && <div ref={setFleetHeadRight} className="fr-head-slot" />}
+            {/* A session that runs on a server: the server and its
+                connection (its folder isn't on this machine, so the
+                title's menu offers no "Open in" for it). */}
+            {!isControlCenter && runTarget && <RunIndicator session={runTarget} />}
             {/* As Claude's: share, the session's details, the workspace panel. Open in, Clear chat and the
                 rest are in the title's menu. */}
             {detailsSession && <ShareMenu session={detailsSession} />}
@@ -3228,7 +3259,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                   takes over with the full base ← branch / diff / PR
                   view. */}
               {!isControlCenter && activeSession
-                && !established && !isStreaming && (
+                && (!established || sourceAskTab) && !isStreaming && (
                 <SessionToolbar
                   // In compose mode `effectiveSessionId` is null —
                   // pass the synthetic id so the toolbar's internal
@@ -3244,6 +3275,8 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                   effort={activeSession.effort ?? "high"}
                   claudeSessionId={activeSession.claude_session_id}
                   useWorktree={activeSession.use_worktree ?? true}
+                  openSourceTab={established ? sourceAskTab ?? undefined : undefined}
+                  onSourceClosed={established ? () => setSourceAsk(null) : undefined}
                 />
               )}
             </>

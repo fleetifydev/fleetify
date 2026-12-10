@@ -3,8 +3,34 @@
  */
 import React from "react";
 import { useAppStore } from "@/stores/app-store";
+import { useChatSessionId } from "../pane-session-context";
 import { BashView, DiffView, imageOfOutput, ReadFilePreview, ReadOutputView } from "./tool-views";
 import { prettyFilePath, shortenFleetPath, stripShellWrapper } from "./tool-format";
+
+/** A tool card's file path, which opens the file in the File pane. The file
+ *  is the card's chat's session's (a split pane's own, which a click here
+ *  doesn't focus), so a session on a server opens it there. */
+function OpenFilePath({ fullPath, sessionId, children }: {
+  fullPath: string;
+  /** The session whose chat shows the call, when the caller names it;
+   *  else the chat's own ([`useChatSessionId`]). */
+  sessionId?: string | null;
+  children: React.ReactNode;
+}) {
+  const chatSid = useChatSessionId();
+  const sid = sessionId !== undefined ? sessionId : chatSid;
+  return (
+    <span
+      onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fullPath, sid); }}
+      style={{ fontSize: 12, fontFamily: "var(--font-mono)", cursor: "pointer" }}
+      title={`Open ${fullPath} in the editor`}
+      onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "underline"; }}
+      onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "none"; }}
+    >
+      {children}
+    </span>
+  );
+}
 
 export function renderToolDetail(
   toolName: string,
@@ -84,16 +110,10 @@ export function renderToolDetail(
     const pp = prettyFilePath(String(input.file_path));
     const fullPath = String(input.file_path);
     const pathHead = padBox(
-      <span
-        onClick={(e) => { e.stopPropagation(); useAppStore.getState().openFile(fullPath, sessionId); }}
-        style={{ fontSize: 12, fontFamily: "var(--font-mono)", cursor: "pointer" }}
-        title={`Open ${fullPath} in the editor`}
-        onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "underline"; }}
-        onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "none"; }}
-      >
+      <OpenFilePath fullPath={fullPath} sessionId={sessionId}>
         <span style={{ color: "var(--c-dim)" }}>{pp.dir}</span>
         <span style={{ color: "var(--c-high)", fontWeight: 500 }}>{pp.name}</span>
-      </span>,
+      </OpenFilePath>,
     );
     // When the agent captured the read output, show it. Read/View output is
     // file content — render it IDE-style (line-number gutter + Shiki colours)

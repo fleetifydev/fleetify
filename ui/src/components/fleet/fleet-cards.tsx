@@ -8,6 +8,7 @@ import { wsManager } from "@/services/ws-manager";
 
 import { providerName } from "@/components/ui/provider-logo";
 import { MessageContent, StreamingMessage } from "@/components/chat/message-content";
+import { ChatSessionProvider } from "@/components/chat/pane-session-context";
 import { apiFetch, forkSession, restartSession, stopSession } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import type { ContentBlock } from "@/types/chat";
@@ -19,7 +20,11 @@ import { AskQuestionCard } from "@/components/chat/ask-question-card";
 import { Spinner } from "@/components/ui/spinner";
 import { StateMark } from "@/components/ui/state-mark";
 import { useHistoryLoading } from "./dive-store";
-import { CardFace, kfmt, span, type FacePerf, type StepRow, type Tick } from "./card-face";
+import { CardFace, kfmt, span, type FacePerf, type FaceServer, type StepRow, type Tick } from "./card-face";
+import { pillFor } from "@/components/remote/status";
+import type { AttachmentView, ConnState, RemoteConnectionView } from "@/lib/remote-api";
+import { runServerName } from "@/lib/remote-run";
+import { useRemoteStore } from "@/stores/remote-store";
 import { liveNow, useMetricsStore, type SessionMetrics } from "@/stores/metrics-store";
 import { useUsageStore } from "@/stores/usage-store";
 import { isFleetInputMessage } from "@/lib/agent-history";
@@ -452,6 +457,32 @@ function perfOf(m: SessionMetrics | undefined, readAt: number, now: number, work
   };
 }
 
+const DISCONNECTED: ConnState = { kind: "disconnected" };
+
+/** The servers a session's agent works on, for its card's foot: the one it runs on (`exec_mode` "ssh"), else
+ *  those attached to it, each with its connection's state as the status pill shows it. */
+function cardServers(
+  session: Session,
+  attached: AttachmentView[] | undefined,
+  connections: RemoteConnectionView[],
+  states: Record<string, ConnState>,
+): FaceServer[] {
+  const stateOf = (id: string | null | undefined): ConnState =>
+    (id ? states[id] ?? connections.find(c => c.id === id)?.state : undefined) ?? DISCONNECTED;
+  const face = (name: string, state: ConnState, title: (label: string) => string): FaceServer => {
+    const pill = pillFor(state);
+    return { name, status: pill.status === "activated" ? "connected" : pill.status, title: title(pill.label) };
+  };
+  if (session.exec_mode === "ssh") {
+    const name = runServerName(session, connections);
+    return name ? [face(name, stateOf(session.remote_connection_id), label => `Runs on ${name} · ${label}`)] : [];
+  }
+  return (attached ?? []).map(a => face(a.name, stateOf(a.connection_id), label => `${a.name} attached · ${label}`));
+}
+
+/** The sessions whose attached servers a card has asked for, once per app run. */
+const attachmentsAsked = new Set<string>();
+
 export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, from }: SessionCardProps) {
   const now = useContext(NowCtx);
   const log = logOf(cs);
@@ -470,6 +501,17 @@ export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, 
   const readAt = useMetricsStore(st => st.at);
   const paid = useUsageStore(st => st.billing[session.id]) === "api";
   const perf = perfOf(figures, readAt, now, state === "working", paid);
+  const connections = useRemoteStore(st => st.connections);
+  const connStates = useRemoteStore(st => st.states);
+  const attached = useRemoteStore(st => st.attachments[session.id]);
+  // a session that runs here may have servers attached: read them once if no one has yet
+  const here = !session.exec_mode || session.exec_mode === "host";
+  useEffect(() => {
+    if (!here || attached !== undefined || attachmentsAsked.has(session.id)) return;
+    attachmentsAsked.add(session.id);
+    useRemoteStore.getState().loadAttachments(session.id).catch(() => {});
+  }, [here, attached, session.id]);
+  const servers = cardServers(session, attached, connections, connStates);
   return (
     <div className={`fr-srow fr-srow--${state}${open ? " is-open" : ""}`}>
       <div className="fr-srow-main" role="button" tabIndex={-1} title={from ? `Started by ${from}` : session.title || undefined}
@@ -477,7 +519,8 @@ export function SessionCard({ session, cs, state, open, onToggle, onOpen, talk, 
         <CardFace state={state} title={title} facts={facts} diff={diff} room={open ? CLOSED_NONE : undefined}
           time={state === "working" ? clock(now - started) : agoAt(now, session.last_accessed ?? session.created_at)}
           doing={lineOf(state, cs, now)} asked={asked} plan={todos} ticks={ticks} steps={rows}
-          files={files.map(f => ({ key: f.path, name: f.name, add: f.add, del: f.del }))} perf={perf} />
+          files={files.map(f => ({ key: f.path, name: f.name, add: f.add, del: f.del }))} perf={perf}
+          servers={servers.length ? servers : undefined} />
       </div>
       <Collapse open={open}><MissionBody session={session} cs={cs} state={state} onDive={onOpen} talk={!!talk} /></Collapse>
     </div>
@@ -573,7 +616,7 @@ export function FleetLine({ sessionId, onOpen, idle }: { sessionId: string | nul
           <div className="fr-peek-body">
             {asked && <div className="fr-rb-you"><span>{plain(textOf(asked))}</span></div>}
             {live ? <div className="fr-rb-fleet"><StreamingMessage sessionId={sessionId} text={live} thinking={cs?.streamingThinking ?? ""} /></div>
-              : reply && !waiting ? <div className="fr-rb-fleet"><MessageContent message={{ ...reply, content: reply.content.filter(b => b.type === "text") }} /></div>
+              : reply && !waiting ? <div className="fr-rb-fleet"><ChatSessionProvider sessionId={sessionId}><MessageContent message={{ ...reply, content: reply.content.filter(b => b.type === "text") }} /></ChatSessionProvider></div>
               : <div className="fr-rb-fleet is-wait">Thinking…</div>}
           </div>
           <button type="button" className="fr-peek-foot" onClick={e => { stop(e); setPeek(null); onOpen(); }}>The whole conversation<kbd>↵</kbd></button>

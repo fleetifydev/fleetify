@@ -27,6 +27,7 @@ mod detail_stats;
 mod inspect;
 mod lifecycle;
 mod memory;
+mod remote_attachments;
 mod repos;
 mod rules_budget;
 mod spawn_card;
@@ -39,6 +40,7 @@ use detail_stats::*;
 use inspect::*;
 use lifecycle::*;
 pub(crate) use memory::*;
+use remote_attachments::*;
 use repos::*;
 use rules_budget::*;
 use spawn_card::*;
@@ -72,6 +74,10 @@ pub fn router() -> Router<AppState> {
             post(next_round_worktree),
         )
         .route("/sessions/{id}/budget", patch(set_budget))
+        .route(
+            "/sessions/{id}/remote-attachments",
+            get(get_remote_attachments).put(put_remote_attachments),
+        )
         .route("/sessions/{id}/activity", get(get_activity))
         .route("/sessions/{id}/files", get(get_files))
         .route("/sessions/{id}/diff", get(get_diff))

@@ -81,12 +81,16 @@ export interface FileSearchEntry {
   type: "file" | "folder";
 }
 
+/** `session` is set only for a session that runs on a server: the backend
+ *  then searches `root` on that server. */
 export async function searchProjectFiles(
   root: string,
   q: string,
   limit = 50,
+  session?: string,
 ): Promise<FileSearchEntry[]> {
   const qs = new URLSearchParams({ root, q, limit: String(limit) });
+  if (session) qs.set("session", session);
   const res = await apiFetch(`${API_BASE}/fs/search?${qs.toString()}`);
   if (!res.ok) return [];
   return res.json();

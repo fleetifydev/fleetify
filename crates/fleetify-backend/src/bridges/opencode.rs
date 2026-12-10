@@ -64,6 +64,39 @@ struct State {
     available_models: Vec<ModelInfo>,
 }
 
+/// OpenCode's config on a server whose policy isn't Full, passed as
+/// `OPENCODE_CONFIG_CONTENT`, which outranks the user's and the project's
+/// config there: edits, shell commands and web fetches ask, in both its
+/// agents. Its plan agent runs shell commands without asking (OpenCode
+/// 1.19), so plan mode alone holds neither a read-only server, where
+/// Fleetify turns down every request that isn't a read
+/// (`AcpClient::deny_writes`), nor an ask-first one, where the user
+/// answers. With it, `build` asks too, which is why an ask-first server
+/// runs OpenCode in `build` (`policy::server_modes`).
+///
+/// One shape serves OpenCode 1 and 2, so no version check is needed (the
+/// bridge has none: Fleetify tells the two apart only where a command
+/// differs, `opencode models --standalone`). OpenCode 2 still reads OpenCode 1's
+/// `permission` keys, at the top and per agent, and turns `bash` into its
+/// own `shell` action: checked against 2.4.5's `opencode debug agents`,
+/// where this config leaves `edit`, `shell` and `webfetch` at `ask` in
+/// `build`, `plan` and the sub-agents, and its plan agent runs shell
+/// commands unasked without it, as OpenCode 1's did.
+const SERVER_ASKING_CONFIG: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"},"agent":{"build":{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}},"plan":{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}}}"#;
+
+/// The env OpenCode starts with on a server with `policy`: the asking
+/// config ([`SERVER_ASKING_CONFIG`]) unless the server lets agents act
+/// freely.
+fn server_envs(policy: crate::services::remote::model::Policy) -> Vec<(String, String)> {
+    match policy {
+        crate::services::remote::model::Policy::Full => Vec::new(),
+        _ => vec![(
+            "OPENCODE_CONFIG_CONTENT".to_string(),
+            SERVER_ASKING_CONFIG.to_string(),
+        )],
+    }
+}
+
 pub struct OpenCodeBridge {
     pub session_id: String,
     pub project_path: String,
@@ -76,6 +109,10 @@ pub struct OpenCodeBridge {
     /// permission dialog (they only call read-only tools).
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// Prior OpenCode ACP session id to resume via `session/load` instead of
     /// `session/new`. The chat router sets this from the persisted
     /// `session.claude_session_id` (which our `Init` event populated on the
@@ -116,6 +153,7 @@ impl OpenCodeBridge {
             effort,
             is_staff,
             agent_template,
+            servers: Vec::new(),
             resume_session_id: None,
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
@@ -196,18 +234,16 @@ impl OpenCodeBridge {
         if guard.is_some() {
             return Ok(());
         }
-        // Where this turn runs, and what must hold before a container turn
-        // is worth spawning (see `bridges::spawn`).
-        let super::spawn::SpawnPlan {
-            target,
-            in_container,
-            preflight,
-        } = super::spawn::prepare(&self.project_path, "opencode", mount_credentials).await?;
-
-        // Where detection and model discovery found it too: PATH, else the
-        // dir OpenCode's installer uses, which a desktop app's PATH lacks.
-        let bin = crate::providers::cli_auth::resolve_bin("opencode", "opencode")
-            .unwrap_or_else(|| "opencode".to_string());
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            "opencode",
+            mount_credentials,
+        )
+        .await?;
 
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")
@@ -220,38 +256,78 @@ impl OpenCodeBridge {
             .to_string_lossy()
             .into_owned();
 
-        // Multi-account isolation (no-op for the System account). OpenCode reads
-        // XDG paths, which `account_env` relocates alongside HOME — host paths
-        // all, so they stop at the container boundary. Inside, opencode reads
-        // its own data dir (`~/.local/share/opencode`).
-        let envs: Vec<(String, String)> = if in_container {
-            Vec::new()
-        } else {
-            account_env.clone()
+        let (mut cmd, in_container, told_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account.
+            super::spawn::Place::Server { run, program } => (
+                super::spawn::server_command(
+                    &self.session_id,
+                    run,
+                    program,
+                    &["acp".to_string()],
+                    &server_envs(run.connection.policy),
+                )
+                .await?,
+                false,
+                run.workdir.clone(),
+            ),
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                // Where detection and model discovery found it too: PATH,
+                // else the dir OpenCode's installer uses, which a desktop
+                // app's PATH lacks.
+                let bin = crate::providers::cli_auth::resolve_bin("opencode", "opencode")
+                    .unwrap_or_else(|| "opencode".to_string());
+                // Multi-account isolation (no-op for the System account).
+                // OpenCode reads XDG paths, which `account_env` relocates
+                // alongside HOME — host paths all, so they stop at the
+                // container boundary. Inside, opencode reads its own data
+                // dir (`~/.local/share/opencode`).
+                let mut envs: Vec<(String, String)> = if *in_container {
+                    Vec::new()
+                } else {
+                    account_env.clone()
+                };
+                // Credentials that crossed the boundary (Tier A). Empty on
+                // the host.
+                envs.extend(preflight.envs.iter().cloned());
+
+                let mut args = vec!["acp".to_string()];
+                args.extend(preflight.args.iter().cloned());
+
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: "opencode",
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        // ACP is long-lived JSON-RPC over stdin; `docker
+                        // exec -i` carries it only because this is on.
+                        pipe_stdin: true,
+                    },
+                )?;
+                // The cwd opencode is TOLD about, which is not the one docker
+                // got: `-w` already put the process inside; `session/new` and
+                // `session/load` name the directory a second time over the
+                // protocol, and the host path does not exist on opencode's
+                // side.
+                let told = crate::services::container::spawn::agent_workdir(target, &cwd);
+                (cmd, *in_container, told)
+            }
         };
-        // Credentials that crossed the boundary (Tier A). Empty on the host.
-        let mut envs = envs;
-        envs.extend(preflight.envs.iter().cloned());
 
-        let mut args = vec!["acp".to_string()];
-        args.extend(preflight.args.iter().cloned());
-
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "opencode",
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                // ACP is long-lived JSON-RPC over stdin; `docker exec -i`
-                // carries it only because this is on.
-                pipe_stdin: true,
-            },
-        )?;
-
+        let on_server = place.server().is_some();
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!("OpenCode CLI not found ({e}). Install: npm install -g @opencode/cli")
+            if on_server {
+                anyhow!("Couldn't start OpenCode on the server ({e}).")
+            } else {
+                anyhow!("OpenCode CLI not found ({e}). Install: npm install -g @opencode/cli")
+            }
         })?;
 
         let stdin = proc
@@ -331,8 +407,9 @@ impl OpenCodeBridge {
             }))
             .await;
 
-        // fs read/write scoped to the project dir.
-        let project = self.project_path.clone();
+        // fs read/write scoped to the project dir; none on a server, whose
+        // files aren't here (the agent uses its own tools there).
+        let project = place.fs_root(&self.project_path).to_string();
         let project_read = project.clone();
         client
             .on_fs_read(Arc::new(move |params: Value| {
@@ -375,7 +452,11 @@ impl OpenCodeBridge {
         // Handshake. OpenCode needs NO `authenticate` — free models work and
         // paid credentials come from OpenCode's own database, out of band.
         let client_caps = super::acp::fs_capabilities(&project);
-        tokio::time::timeout(
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            client.deny_writes().await;
+        }
+        let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
         )
@@ -388,13 +469,31 @@ impl OpenCodeBridge {
         // ACP. OpenCode supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field OpenCode requires on stdio entries.
-        let mcp_map = crate::services::mcp_dispatch::build_session_map(
-            &self.session_id,
-            self.is_staff,
-            self.agent_template.as_deref(),
-        );
-        let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
-        let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
+        // The attached servers' entries go only to an agent that advertises
+        // http MCP in `initialize`; with servers attached and none, the turn
+        // fails saying so. On a server: only the attached servers, through
+        // the tunnel.
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
+        super::mcp::require_http_mcp("OpenCode", !self.servers.is_empty(), &mcp_caps)?;
+        let mcp_servers = match place.server() {
+            Some(run) => crate::services::mcp_dispatch::acp_server_entries_for(
+                &mcp_caps,
+                super::mcp::server_acp_servers(&self.servers, run),
+            ),
+            None => {
+                let mcp_map = crate::services::mcp_dispatch::build_session_map(
+                    &self.session_id,
+                    self.is_staff,
+                    self.agent_template.as_deref(),
+                    &self.servers,
+                );
+                let servers = crate::services::mcp_dispatch::acp_server_entries_for(
+                    &mcp_caps,
+                    ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
+                );
+                super::mcp::host_only(&self.session_id, in_container, servers)
+            }
+        };
 
         // Resume a prior OpenCode session via `session/load` when we have its
         // id, falling back to `session/new` if the load fails (e.g. the
@@ -402,11 +501,7 @@ impl OpenCodeBridge {
         // `session/update` notifications, which we intentionally drop here:
         // cold start runs before the per-turn update handler is wired and the
         // Fleet DB already holds the transcript.
-        // The cwd opencode is TOLD about, which is not the one docker got.
-        // `-w` already put the process inside; `session/new` and
-        // `session/load` name the directory a second time over the protocol,
-        // and the host path does not exist on opencode's side.
-        let cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
+        let cwd = told_cwd;
 
         let resume = self.resume_session_id.clone().filter(|s| !s.is_empty());
         let new_session = |servers: Value| {
@@ -641,7 +736,9 @@ impl OpenCodeBridge {
                 }
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let _ = bridge_tx
                     .send(BridgeEvent::sign_in_or_error(
                         "opencode",
@@ -682,6 +779,7 @@ impl OpenCodeBridge {
             effort: self.effort.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),

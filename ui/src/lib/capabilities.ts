@@ -1,4 +1,10 @@
-import type { PermissionCapability, PermMode, ProviderTile, ToolMatrixCapability } from "@/lib/providers-api";
+import type {
+  PermissionCapability,
+  PermMode,
+  ProviderTile,
+  ServerToolsCapability,
+  ToolMatrixCapability,
+} from "@/lib/providers-api";
 
 const HTTP_FALLBACK_MODES: PermMode[] = [
   { id: "default", label: "Ask permissions" },
@@ -42,6 +48,20 @@ export function toolMatrixFor(
 ): ToolMatrixCapability | null {
   const tile = providerId ? tiles.find((t) => t.spec.id === providerId) : undefined;
   return tile?.capabilities.tool_matrix ?? null;
+}
+
+/** Why an agent with no tile (unknown, or tiles not loaded yet) gets no
+ *  server tools. */
+const UNKNOWN_AGENT_SERVER_TOOLS = "This agent can't use servers.";
+
+/** How the active provider's agent can use the servers attached to its
+ *  session: over MCP, in Fleetify's agentic loop, or not at all, with why. */
+export function serverToolsFor(
+  tiles: ProviderTile[],
+  providerId: string | null | undefined,
+): ServerToolsCapability {
+  const tile = providerId ? tiles.find((t) => t.spec.id === providerId) : undefined;
+  return tile?.capabilities.server_tools ?? { kind: "none", reason: UNKNOWN_AGENT_SERVER_TOOLS };
 }
 
 /** Parse a session's tool_overrides JSON string into a map (safe). */

@@ -34,13 +34,17 @@ export async function sendPermissionResponse(mgr: WSManager, sessionId: string, 
       });
     });
   }
+  const answerFields = mgr.takeAnswerFields(id, approved && always);
   useChatStore.getState().setPermissionRequest(sessionId, null);
-  useAppStore.getState().updateSession(sessionId, { status: "running" });
+  mgr.dropQueuedPrompt(sessionId, id);
+  if (!mgr.showNextPrompt(sessionId)) {
+    useAppStore.getState().updateSession(sessionId, { status: "running" });
+  }
   mgr.command({
     type: "permission_response",
     session_id: sessionId,
     id, approved, always,
-    ...mgr.takeAnswerFields(id, approved && always),
+    ...answerFields,
     // A denial's reason, which only another backend's session takes.
     ...(!approved && message?.trim() && isDisplayOnlySession(sessionId) ? { message: message.trim() } : {}),
   }, CONTROL_TTL_MS);
@@ -142,6 +146,7 @@ export function disconnect(mgr: WSManager, sessionId: string) {
   mgr.pending.drop(sessionId);
   mgr.awaitedSends.delete(sessionId);
   mgr.unconfirmedSends.delete(sessionId);
+  mgr.promptQueue.delete(sessionId);
   for (const [id, entry] of Array.from(mgr.digests)) {
     if (entry.sessionId === sessionId) mgr.digests.delete(id);
   }

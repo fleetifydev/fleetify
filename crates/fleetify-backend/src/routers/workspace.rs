@@ -1,43 +1,219 @@
-//! `/api/fs/*` workspace endpoints — faithful subset of
-//! routers/workspace.py for the renderer's Files / Workspace panel:
-//! directory listing + file read/write + create/delete/rename. The git
-//! status/diff endpoints and the /ws/terminal WebSocket are Phase-3
-//! follow-ups (those use the backend's own PTY subsystem; the Tauri
-//! shell exposes its own native PTY via portable-pty in shell::pty,
-//! used by the renderer's xterm-shell directly).
+//! `/api/fs/*` workspace endpoints for the renderer's Files / Workspace
+//! panel: directory listing, file read/write, create/delete/rename, git
+//! status and diff, and `@` search. There is no terminal route here: the
+//! Tauri shell runs the terminal's PTY itself (portable-pty, `shell::pty`),
+//! and the renderer's xterm talks to it directly.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use axum::extract::{DefaultBodyLimit, Query};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Query, State};
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::routers::AppState;
+use crate::auth::AuthUser;
+use crate::routers::{sessions, ApiError, AppState};
+use crate::services::remote::workspace::{self as server_files, ServerFiles};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/fs/dir", get(list_directory))
+        .route("/fs/dir", get(dir_route))
         .route(
             "/fs/file",
-            get(read_file)
-                .put(write_file)
+            get(read_route)
+                .put(write_route)
                 .layer(DefaultBodyLimit::max(MAX_SAVE_BODY_BYTES)),
         )
         .route("/fs/create", post(create_entry))
         .route("/fs/delete", axum::routing::delete(delete_entry))
         .route("/fs/rename", post(rename_entry))
-        .route("/fs/git", get(git_status))
-        .route("/fs/git/diff", get(git_diff))
-        .route("/fs/search", get(search_files))
-        .route("/fs/grep", get(grep_files))
+        .route("/fs/git", get(git_status_route))
+        .route("/fs/git/diff", get(git_diff_route))
+        .route("/fs/search", get(search_route))
+        .route("/fs/grep", get(grep_route))
         .route("/fs/task-output", get(task_output))
         .route("/net/ports", get(open_ports))
 }
 
-fn should_skip(name: &str) -> bool {
+// ── Which machine a request is for ───────────────────────────────
+// A request without `session` runs the handler for this machine, as it
+// always has. With one, the session must be the signed-in user's; a
+// session that runs on a server is answered there, and a failed
+// resolution is a 409, never this machine's files.
+
+/// The optional session of a panel's request: a query parameter on a GET.
+#[derive(Deserialize, Default)]
+struct SessionQ {
+    #[serde(default)]
+    session: Option<String>,
+}
+
+/// Where a request's files are.
+/// The server's files are boxed: they are large, and `Host` carries nothing.
+enum Place {
+    Host,
+    Server(Box<ServerFiles>),
+}
+
+/// Where the files of a request naming `session` are: this machine when
+/// it names none or a session that runs here, else the session's server.
+/// Boxed: a `Response` is large, and only the refused path carries one.
+async fn place(
+    st: &AppState,
+    parts: &mut Parts,
+    session: Option<&str>,
+) -> Result<Place, Box<Response>> {
+    let Some(id) = session else {
+        return Ok(Place::Host);
+    };
+    let AuthUser(user) = AuthUser::from_request_parts(parts, st)
+        .await
+        .map_err(|e| Box::new(e.into_response()))?;
+    let s = sessions::owned(st, id, &user.id)
+        .await
+        .map_err(|e| Box::new(e.into_response()))?;
+    if !s.runs_on_server() {
+        return Ok(Place::Host);
+    }
+    server_files::open(&st.auth.pool, &st.remote, &s)
+        .await
+        .map(|files| Place::Server(Box::new(files)))
+        .map_err(|r| Box::new(refused(r.reason, r.message)))
+}
+
+/// The 409 a request the server can't answer gets.
+fn refused(reason: &str, message: String) -> Response {
+    ApiError::Conflict(json!({ "error": message, "reason": reason })).into_response()
+}
+
+async fn dir_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<PathQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => list_directory(q).await.into_response(),
+        // A failed call is a 409, not `[]`: the tree keeps its entries.
+        Ok(Place::Server(files)) => match files.list(&q.path).await {
+            Ok(entries) => Json(Value::Array(entries)).into_response(),
+            Err(e) => refused("connection", e.to_string()),
+        },
+    }
+}
+
+async fn read_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<PathQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => read_file(q).await.into_response(),
+        Ok(Place::Server(files)) => match files.read_text(&q.path).await {
+            Ok(content) => Json(json!({ "content": content })).into_response(),
+            Err(error) => Json(json!({ "error": error })).into_response(),
+        },
+    }
+}
+
+async fn write_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<WriteBody>,
+) -> Response {
+    match place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => write_file(Json(b)).await.into_response(),
+        Ok(Place::Server(files)) => match files.write_text(&b.path, &b.content).await {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(error) => Json(json!({ "ok": false, "error": error })).into_response(),
+        },
+    }
+}
+
+async fn git_status_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<PathQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => git_status(q).await.into_response(),
+        Ok(Place::Server(files)) => Json(files.git_status(&q.path).await).into_response(),
+    }
+}
+
+async fn git_diff_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<DiffQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => git_diff(q).await.into_response(),
+        Ok(Place::Server(files)) => {
+            // As `git_diff` reads it: anything else is `auto`.
+            let scope = match q.scope.as_deref() {
+                Some("working") => "working",
+                Some("branch") => "branch",
+                _ => "auto",
+            };
+            Json(files.git_diff(&q.path, q.file.as_deref(), scope).await).into_response()
+        }
+    }
+}
+
+async fn search_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<SearchQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => search_files(q).await.into_response(),
+        Ok(Place::Server(files)) => {
+            // As `search_files` reads them.
+            let limit = q.limit.unwrap_or(50).clamp(1, 200);
+            let query = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+            let hits = files.search(&q.root, &query, limit).await;
+            Json(Value::Array(hits)).into_response()
+        }
+    }
+}
+
+async fn grep_route(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Query(s): Query<SessionQ>,
+    q: Query<SearchQ>,
+) -> Response {
+    match place(&st, &mut parts, s.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(Place::Host) => grep_files(q).await.into_response(),
+        Ok(Place::Server(files)) => {
+            // As `grep_files` reads them.
+            let limit = q.limit.unwrap_or(200).clamp(1, 500);
+            let query = q.q.as_deref().unwrap_or("").trim();
+            if query.is_empty() {
+                return Json(json!([])).into_response();
+            }
+            let hits = files.grep(&q.root, query, limit).await;
+            Json(Value::Array(hits)).into_response()
+        }
+    }
+}
+
+pub(crate) fn should_skip(name: &str) -> bool {
     matches!(
         name,
         ".git"
@@ -116,7 +292,7 @@ fn list_directory_sync(raw: &str) -> Value {
 }
 
 /// Largest file the editor and the chat preview open.
-const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Body limit for saving one: the file inside JSON, where escaping can
 /// grow it. axum's 2 MiB default made every file over 2 MB unsavable.
 pub(crate) const MAX_SAVE_BODY_BYTES: usize = 4 * MAX_EDIT_FILE_BYTES as usize;
@@ -165,6 +341,10 @@ async fn read_file(Query(q): Query<PathQ>) -> Json<Value> {
 struct WriteBody {
     path: String,
     content: String,
+    /// The session whose machine the file is on; [`write_route`] reads it,
+    /// [`write_file`] ignores it.
+    #[serde(default)]
+    session: Option<String>,
 }
 
 async fn write_file(Json(b): Json<WriteBody>) -> Json<Value> {
@@ -177,49 +357,170 @@ async fn write_file(Json(b): Json<WriteBody>) -> Json<Value> {
     }
 }
 
+// ── The Files pane's actions ─────────────────────────────────────
+// Create, delete and rename name their session, which must be the
+// signed-in user's, and act only inside its folders: on this machine its
+// worktree or project folder, on a server its folder there.
+
+/// Where a Files-pane action acts.
+enum ChangePlace {
+    /// The session's folders on this machine: its worktree, its project.
+    Host(Vec<String>),
+    Server(Box<ServerFiles>),
+}
+
+/// What an action on a path outside the session's folders is told.
+const OUTSIDE_SESSION: &str = "That path is outside this session's folder.";
+
+/// Where the action naming `session` acts; a refusal without one, or for a
+/// session that isn't the signed-in user's.
+async fn change_place(
+    st: &AppState,
+    parts: &mut Parts,
+    session: Option<&str>,
+) -> Result<ChangePlace, Box<Response>> {
+    let Some(id) = session else {
+        return Err(Box::new(
+            ApiError::BadRequest("A file action names its session.".into()).into_response(),
+        ));
+    };
+    let AuthUser(user) = AuthUser::from_request_parts(parts, st)
+        .await
+        .map_err(|e| Box::new(e.into_response()))?;
+    let s = sessions::owned(st, id, &user.id)
+        .await
+        .map_err(|e| Box::new(e.into_response()))?;
+    if s.runs_on_server() {
+        return server_files::open(&st.auth.pool, &st.remote, &s)
+            .await
+            .map(|files| ChangePlace::Server(Box::new(files)))
+            .map_err(|r| Box::new(refused(r.reason, r.message)));
+    }
+    let roots = [s.worktree_path.clone(), Some(s.project_path.clone())]
+        .into_iter()
+        .flatten()
+        .filter(|root| !root.trim().is_empty())
+        .collect();
+    Ok(ChangePlace::Host(roots))
+}
+
+/// `path` on this machine when it lies in one of the session's folders
+/// `roots`: the folder it is in, resolved through links, has to be inside
+/// a root, and the entry itself (its last name) is kept as named, so a
+/// link is acted on, never what it points at. None for anything else: a
+/// root itself, a path with `..`, a folder elsewhere.
+fn inside_roots(roots: &[String], path: &str) -> Option<std::path::PathBuf> {
+    let p = Path::new(path);
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let name = p.file_name()?;
+    let parent = p.parent()?.to_string_lossy().into_owned();
+    roots.iter().find_map(|root| {
+        let folder = crate::agentic::Workspace::new(root)
+            .ok()?
+            .resolve(&parent)
+            .ok()?;
+        Some(folder.join(name))
+    })
+}
+
 #[derive(Deserialize)]
 struct CreateBody {
     path: String,
     #[serde(default)]
     is_dir: bool,
+    /// A server session's id: the entry is made in its folder there.
+    #[serde(default)]
+    session: Option<String>,
 }
 
-async fn create_entry(Json(b): Json<CreateBody>) -> Json<Value> {
-    let res = if b.is_dir {
-        std::fs::create_dir_all(&b.path).map(|_| ())
-    } else {
-        if let Some(p) = std::path::Path::new(&b.path).parent() {
-            let _ = std::fs::create_dir_all(p);
+/// Creates an empty file at `path` (with the folders above it), or the
+/// folder `path` with its parents. Nothing that is there already is
+/// overwritten: a file the Files pane's "New file" names twice keeps its
+/// contents.
+async fn create_entry(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<CreateBody>,
+) -> Response {
+    match change_place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(ChangePlace::Host(roots)) => {
+            let Some(path) = inside_roots(&roots, &b.path) else {
+                return action_reply(Err(OUTSIDE_SESSION.into()));
+            };
+            let res = tokio::task::spawn_blocking(move || create_here(&path, b.is_dir))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            action_reply(res.map_err(|e| e.to_string()))
         }
-        std::fs::write(&b.path, "").map(|_| ())
-    };
+        Ok(ChangePlace::Server(files)) => action_reply(files.create(&b.path, b.is_dir).await),
+    }
+}
+
+/// [`create_entry`] on this machine.
+fn create_here(path: &Path, is_dir: bool) -> std::io::Result<()> {
+    if path.exists() || path.symlink_metadata().is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Something with that name is already there.",
+        ));
+    }
+    if is_dir {
+        return std::fs::create_dir_all(path);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(|_| ())
+}
+
+/// A file action's reply: `{ ok: true }`, or `{ ok: false, error }`.
+fn action_reply(res: Result<(), String>) -> Response {
     match res {
-        Ok(_) => Json(json!({ "ok": true })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => Json(json!({ "ok": false, "error": error })).into_response(),
     }
 }
 
 #[derive(Deserialize)]
 struct DeleteBody {
     path: String,
+    /// A server session's id: the entry is deleted in its folder there.
+    #[serde(default)]
+    session: Option<String>,
 }
 
-async fn delete_entry(Json(b): Json<DeleteBody>) -> Json<Value> {
-    // Off the async runtime: deleting a big tree (node_modules) takes
-    // seconds.
-    let res = tokio::task::spawn_blocking(move || {
-        let p = Path::new(&b.path);
-        if p.is_dir() {
-            std::fs::remove_dir_all(p)
-        } else {
-            std::fs::remove_file(p)
+async fn delete_entry(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<DeleteBody>,
+) -> Response {
+    match change_place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(ChangePlace::Host(roots)) => {
+            let Some(path) = inside_roots(&roots, &b.path) else {
+                return action_reply(Err(OUTSIDE_SESSION.into()));
+            };
+            // Off the async runtime: deleting a big tree (node_modules)
+            // takes seconds. A link goes alone, never what it points at.
+            let res = tokio::task::spawn_blocking(move || match path.symlink_metadata() {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(e) => Err(e),
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            action_reply(res.map_err(|e| e.to_string()))
         }
-    })
-    .await
-    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-    match res {
-        Ok(_) => Json(json!({ "ok": true })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+        Ok(ChangePlace::Server(files)) => action_reply(files.delete(&b.path).await),
     }
 }
 
@@ -227,16 +528,51 @@ async fn delete_entry(Json(b): Json<DeleteBody>) -> Json<Value> {
 struct RenameBody {
     from: String,
     to: String,
+    /// A server session's id: the entry is renamed in its folder there.
+    #[serde(default)]
+    session: Option<String>,
 }
 
-async fn rename_entry(Json(b): Json<RenameBody>) -> Json<Value> {
-    if let Some(p) = std::path::Path::new(&b.to).parent() {
-        let _ = std::fs::create_dir_all(p);
+/// Renames `from` to `to`, making the folders above `to`. A name that is
+/// taken is refused: `rename` would replace a file there on Linux and
+/// macOS.
+async fn rename_entry(
+    State(st): State<AppState>,
+    mut parts: Parts,
+    Json(b): Json<RenameBody>,
+) -> Response {
+    match change_place(&st, &mut parts, b.session.as_deref()).await {
+        Err(response) => *response,
+        Ok(ChangePlace::Host(roots)) => {
+            let (Some(from), Some(to)) =
+                (inside_roots(&roots, &b.from), inside_roots(&roots, &b.to))
+            else {
+                return action_reply(Err(OUTSIDE_SESSION.into()));
+            };
+            let res = tokio::task::spawn_blocking(move || rename_here(&from, &to))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            action_reply(res.map_err(|e| e.to_string()))
+        }
+        Ok(ChangePlace::Server(files)) => action_reply(files.rename(&b.from, &b.to).await),
     }
-    match std::fs::rename(&b.from, &b.to) {
-        Ok(_) => Json(json!({ "ok": true })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+}
+
+/// [`rename_entry`] on this machine. A rename that only changes the case
+/// of a name passes on a file system that ignores case, where `to`
+/// "exists" as `from` itself.
+fn rename_here(from: &Path, to: &Path) -> std::io::Result<()> {
+    let case_only = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+    if !case_only && (to.exists() || to.symlink_metadata().is_ok()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Something with that name is already there.",
+        ));
     }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(from, to)
 }
 
 // ── /api/fs/git — branch + porcelain status + recent commits ─────
@@ -264,10 +600,10 @@ async fn run_git(args: &[&str], cwd: &str) -> (String, i32) {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct GitStatusLists {
-    staged: Vec<String>,
-    modified: Vec<String>,
-    untracked: Vec<String>,
+pub(crate) struct GitStatusLists {
+    pub(crate) staged: Vec<String>,
+    pub(crate) modified: Vec<String>,
+    pub(crate) untracked: Vec<String>,
 }
 
 /// Parse `git status --porcelain -z`. Trimming the whole output used to
@@ -275,7 +611,7 @@ struct GitStatusLists {
 /// listed as staged, named `.rs`), and with a multi-byte name the shifted
 /// byte offsets panicked the handler. `-z` also gives raw names, not
 /// C-quoted ones, and puts a rename's old path in a field of its own.
-fn parse_porcelain_z(out: &str) -> GitStatusLists {
+pub(crate) fn parse_porcelain_z(out: &str) -> GitStatusLists {
     let mut lists = GitStatusLists::default();
     let mut fields = out.split('\0');
     while let Some(entry) = fields.next() {
@@ -303,7 +639,7 @@ fn parse_porcelain_z(out: &str) -> GitStatusLists {
 /// Parse `git log --oneline`. The abbreviated hash grows past seven
 /// characters in big repositories, so split on the first space instead
 /// of at a fixed offset.
-fn parse_oneline_log(out: &str) -> Vec<Value> {
+pub(crate) fn parse_oneline_log(out: &str) -> Vec<Value> {
     out.lines()
         .map(str::trim_end)
         .filter(|l| !l.is_empty())
@@ -373,6 +709,26 @@ fn sv(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
+/// The diff that shows the untracked `file`, whose text is `body`, as all
+/// added. The Git panel's diff of one untracked file, here and on a server.
+pub(crate) fn untracked_diff(file: &str, body: &str) -> String {
+    let mut lines: Vec<&str> = body.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    let added = lines
+        .iter()
+        .map(|l| format!("+{l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let header = format!(
+        "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    let tail = if added.is_empty() { "" } else { "\n" };
+    format!("{header}{added}{tail}")
+}
+
 async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
     let path = q.path.clone();
     let file = q.file.clone();
@@ -397,22 +753,8 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
         if so.trim_start().starts_with("??") {
             let abs = std::path::Path::new(&path).join(f);
             let body = read_text_capped(&abs, MAX_EDIT_FILE_BYTES).unwrap_or_default();
-            let mut lines: Vec<&str> = body.split('\n').collect();
-            if lines.last() == Some(&"") {
-                lines.pop();
-            }
-            let added = lines
-                .iter()
-                .map(|l| format!("+{l}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let header = format!(
-                "diff --git a/{f} b/{f}\nnew file mode 100644\n--- /dev/null\n+++ b/{f}\n@@ -0,0 +1,{} @@\n",
-                lines.len()
-            );
-            let tail = if added.is_empty() { "" } else { "\n" };
             return Json(json!({
-                "diff": format!("{header}{added}{tail}"),
+                "diff": untracked_diff(f, &body),
                 "untracked": true,
             }));
         }
@@ -567,7 +909,7 @@ struct SearchQ {
     limit: Option<usize>,
 }
 
-const SEARCH_SKIP_DIRS: &[&str] = &[
+pub(crate) const SEARCH_SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
     "__pycache__",
@@ -584,7 +926,7 @@ const SEARCH_SKIP_DIRS: &[&str] = &[
     ".vscode",
 ];
 
-fn search_should_skip_top_level(name: &str) -> bool {
+pub(crate) fn search_should_skip_top_level(name: &str) -> bool {
     should_skip(name) || SEARCH_SKIP_DIRS.contains(&name)
 }
 
@@ -621,7 +963,7 @@ async fn grep_files(Query(q): Query<SearchQ>) -> Json<Value> {
 
 /// Parse `git grep -n` lines (`path:line:text`) into `{ path, line, text }`,
 /// keeping at most `limit` and cutting long lines.
-fn parse_grep(out: &str, limit: usize) -> Vec<Value> {
+pub(crate) fn parse_grep(out: &str, limit: usize) -> Vec<Value> {
     out.lines()
         .filter_map(|l| {
             let (path, rest) = l.split_once(':')?;
@@ -688,14 +1030,7 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
         std::collections::VecDeque::new();
     stack.push_back(root.to_path_buf());
 
-    struct Scored {
-        rank: u8,
-        pos: usize,
-        len: usize,
-        rel_lower: String,
-        value: Value,
-    }
-    let mut hits: Vec<Scored> = Vec::new();
+    let mut hits: Vec<Ranked> = Vec::new();
     let mut seen = 0usize;
 
     while let Some(current) = stack.pop_front() {
@@ -729,26 +1064,11 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
             let name_lower = name.to_lowercase();
             let is_dir = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
 
-            if let Some(pos) = name_lower.find(q) {
-                let rank: u8 = if is_dir { 0 } else { 1 };
-                hits.push(Scored {
+            if let Some((rank, pos, len)) = score_hit(&name_lower, &rel_lower, is_dir, q) {
+                hits.push(Ranked {
                     rank,
                     pos,
-                    len: name_lower.len(),
-                    rel_lower: rel_lower.clone(),
-                    value: json!({
-                        "name": name,
-                        "path": ent.path().to_string_lossy(),
-                        "relative": rel_path,
-                        "type": if is_dir { "folder" } else { "file" },
-                    }),
-                });
-            } else if let Some(pos) = rel_lower.find(q) {
-                let rank: u8 = if is_dir { 2 } else { 3 };
-                hits.push(Scored {
-                    rank,
-                    pos,
-                    len: rel_lower.len(),
+                    len,
                     rel_lower: rel_lower.clone(),
                     value: json!({
                         "name": name,
@@ -771,6 +1091,41 @@ fn search_project(root: &std::path::Path, q: &str, limit: usize) -> Vec<Value> {
         }
     }
 
+    take_ranked(hits, limit)
+}
+
+/// A search hit and what ranks it ([`score_hit`]).
+pub(crate) struct Ranked {
+    pub(crate) rank: u8,
+    pub(crate) pos: usize,
+    pub(crate) len: usize,
+    pub(crate) rel_lower: String,
+    pub(crate) value: Value,
+}
+
+/// How an entry named `name_lower` at `rel_lower` (both lowercased) ranks
+/// for the lowercased query `q`: (rank, position, length), none when it
+/// doesn't match. A match in the name ranks before one in the path, and a
+/// folder before a file.
+pub(crate) fn score_hit(
+    name_lower: &str,
+    rel_lower: &str,
+    is_dir: bool,
+    q: &str,
+) -> Option<(u8, usize, usize)> {
+    if let Some(pos) = name_lower.find(q) {
+        let rank: u8 = if is_dir { 0 } else { 1 };
+        Some((rank, pos, name_lower.len()))
+    } else if let Some(pos) = rel_lower.find(q) {
+        let rank: u8 = if is_dir { 2 } else { 3 };
+        Some((rank, pos, rel_lower.len()))
+    } else {
+        None
+    }
+}
+
+/// The best `limit` of `hits`: by rank, then position, length and path.
+pub(crate) fn take_ranked(mut hits: Vec<Ranked>, limit: usize) -> Vec<Value> {
     hits.sort_by(|a, b| {
         a.rank
             .cmp(&b.rank)

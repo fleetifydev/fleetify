@@ -17,7 +17,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use serde_json::Value;
+use fleetify_session_runtime::PromptSpec;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::services::remote::attachments::AttachedServer;
+use crate::services::remote::model::Policy;
+use crate::services::remote::policy;
 
 /// Bridge-facing async callback. Returns `true` when the user approves
 /// the tool, `false` when they deny it OR when the turn ends before they
@@ -380,6 +386,124 @@ fn codex_command(command: &str, params: &Value) -> (String, Option<String>) {
     (summary, Some(compact(&keyed)))
 }
 
+/// The server a permission card is about, as the renderer labels it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ServerLabel {
+    pub connection_id: String,
+    pub name: String,
+    pub policy: Policy,
+}
+
+impl From<&AttachedServer> for ServerLabel {
+    fn from(s: &AttachedServer) -> Self {
+        Self {
+            connection_id: s.connection.id.clone(),
+            name: s.connection.name.clone(),
+            policy: s.connection.policy,
+        }
+    }
+}
+
+/// Most bytes of one string of a server call's input a card shows.
+const SHOWN_STRING_CAP: usize = 64 * 1024;
+
+/// The prompt for a server tool's call that must ask: `tool_name` is the
+/// tool as the agent knows it (`mcp__server_<slug>__<tool>`), on the server
+/// `label` names.
+///
+/// The card shows the input with every string longer than 64 KiB cut, so a
+/// large `write_file` stays out of the session's log. "Always allow" is
+/// neither offered nor recorded, and the subject carries a fresh nonce, so
+/// no earlier answer, a decision remembered from before a crash included,
+/// ever answers it: under `ask`, every call asks.
+pub fn server_prompt(label: &ServerLabel, tool_name: &str, input: &Value) -> PromptSpec {
+    let shown = shown_input(input);
+    let mut fields = Map::new();
+    fields.insert("tool_name".into(), Value::String(tool_name.to_owned()));
+    fields.insert("tool_description".into(), Value::Null);
+    fields.insert(
+        "command".into(),
+        Value::String(format_command(tool_name, &shown)),
+    );
+    fields.insert("input".into(), shown);
+    fields.insert(
+        "server".into(),
+        serde_json::to_value(label).unwrap_or(Value::Null),
+    );
+    fields.insert("can_always_allow".into(), Value::Bool(false));
+    PromptSpec {
+        wire_type: "tool_permission_request".into(),
+        id: None,
+        tool_name: tool_name.to_owned(),
+        fields,
+        subject: serde_json::json!({
+            "connection_id": label.connection_id,
+            "input": input,
+            "nonce": uuid::Uuid::new_v4().to_string(),
+        }),
+        auto_key: None,
+    }
+}
+
+/// `input` with every string longer than [`SHOWN_STRING_CAP`] cut, at a char
+/// boundary, to its first [`SHOWN_STRING_CAP`] bytes and a note of the rest.
+fn shown_input(input: &Value) -> Value {
+    match input {
+        Value::String(s) if s.len() > SHOWN_STRING_CAP => {
+            let mut end = SHOWN_STRING_CAP;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            Value::String(format!(
+                "{}\n… ({} more bytes not shown)",
+                &s[..end],
+                s.len() - end
+            ))
+        }
+        Value::Array(items) => Value::Array(items.iter().map(shown_input).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), shown_input(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Wrap a CLI bridge's permission `handler` with the one-asker rule (R48)
+/// for the session's attached `servers`: a request about one of their tools
+/// is approved unasked (the server endpoint asks instead), turned down (the
+/// tool may not run), or put to the user as any other, per
+/// [`policy::bridge_ask`]. Every other request goes to `handler`.
+pub fn apply_server_rule(
+    handler: PermissionHandler,
+    servers: Arc<Vec<AttachedServer>>,
+    plan: bool,
+) -> PermissionHandler {
+    if servers.is_empty() {
+        return handler;
+    }
+    Arc::new(move |tool_name: String, tool_input: Value| {
+        let rule = policy::server_of_request(&servers, &tool_name, &tool_input)
+            .map(|(server, class)| policy::bridge_ask(server.connection.policy, plan, class));
+        match rule {
+            Some(policy::BridgeAsk::AutoApprove) => {
+                tracing::debug!(
+                    target: "perm",
+                    tool = %tool_name,
+                    "server tool: the endpoint asks"
+                );
+                Box::pin(async { true })
+            }
+            Some(policy::BridgeAsk::Deny) => {
+                tracing::debug!(target: "perm", tool = %tool_name, "server tool: read-only");
+                Box::pin(async { false })
+            }
+            Some(policy::BridgeAsk::PassThrough) | None => handler(tool_name, tool_input),
+        }
+    })
+}
+
 /// A Codex approval's params without its bookkeeping ids, for the card.
 fn codex_details(params: &Value) -> String {
     let mut shown = params.clone();
@@ -438,7 +562,7 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
             let only_target = sig.as_object().is_some_and(|m| m.len() == 1);
             let summary = match target {
                 Some(t) if only_target => t,
-                _ => pretty(raw),
+                _ => raw_diff(raw).unwrap_or_else(|| pretty(raw)),
             };
             (summary, Some(compact(&sig)))
         }
@@ -456,11 +580,38 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
     };
     Subject {
         tool: tool.to_string(),
-        description: None,
+        // The agent's own title can be anything, such as a bare path.
+        description: (tool == title).then(|| acp_verb(kind)).flatten(),
         summary,
         input: call.get("rawInput").cloned().unwrap_or(Value::Null),
         always_key: target.map(|t| key(&[tool, kind, title, &t])),
     }
+}
+
+/// The card's verb for an ACP call of `kind`; none when the kind says
+/// nothing.
+fn acp_verb(kind: &str) -> Option<&'static str> {
+    match kind {
+        "read" => Some("read files"),
+        "edit" => Some("change files"),
+        "delete" => Some("delete files"),
+        "move" => Some("move files"),
+        "search" => Some("search files"),
+        "execute" => Some("run a command"),
+        "fetch" => Some("fetch a URL"),
+        _ => None,
+    }
+}
+
+/// An edit's path and diff, when they are all `raw` says (OpenCode's), as
+/// text rather than as JSON that escapes every line break.
+fn raw_diff(raw: &Value) -> Option<String> {
+    let fields = raw.as_object().filter(|m| m.len() == 2)?;
+    let diff = fields.get("diff")?.as_str().filter(|d| !d.is_empty())?;
+    let path = ["filepath", "filePath", "file_path", "path"]
+        .iter()
+        .find_map(|k| fields.get(*k)?.as_str())?;
+    Some(format!("{path}\n\n{}", diff.trim_end()))
 }
 
 /// The command or path an ACP agent's `rawInput` names, if any.

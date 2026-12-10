@@ -67,11 +67,18 @@ export interface ConfigTiming {
   effort: "spawn" | "live";
 }
 export interface ModelEffort { id: string; effort: EffortCapability }
+/** Whether the agent gets the tools of the servers attached to its session:
+ *  over MCP, in Fleetify's own agentic loop, or not at all (with why). */
+export type ServerToolsCapability =
+  | { kind: "mcp" }
+  | { kind: "agentic" }
+  | { kind: "none"; reason: string };
 export interface TileCapabilities {
   permission: PermissionCapability;
   tool_matrix: ToolMatrixCapability | null;
   timing: ConfigTiming;
   model_efforts: ModelEffort[];
+  server_tools: ServerToolsCapability;
 }
 
 export interface ProviderExtras {

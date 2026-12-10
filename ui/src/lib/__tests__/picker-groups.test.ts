@@ -66,6 +66,7 @@ const baseTile = (
     tool_matrix: null,
     timing: { permission: "spawn", effort: "spawn" },
     model_efforts: [],
+    server_tools: { kind: "none", reason: "" },
   },
   ...opts,
 });
@@ -159,6 +160,7 @@ describe("buildPickerGroups", () => {
           model_efforts: [
             { id: "gpt-5.5", effort: { kind: "levels", levels: ["low", "medium", "high"], default: "medium" } },
           ],
+          server_tools: { kind: "agentic" },
         },
       }),
     ];
@@ -681,6 +683,7 @@ function tile(
       tool_matrix: null,
       timing: { permission: "spawn", effort: "spawn" },
       model_efforts: [],
+      server_tools: { kind: "none", reason: "" },
     },
     ...over,
   };

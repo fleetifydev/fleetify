@@ -23,17 +23,40 @@ use crate::bridges::questions::{Answer, Asker, Question};
 /// it as `always_key`, for the answer to name: the runtime records an
 /// "Always allow" answer only when it names the prompt's own key, so a
 /// window can't widen what it covers.
-pub fn permission_handler(source: PromptSource, prompts: &PromptBook) -> PermissionHandler {
+///
+/// A turn of `session_id` on an `ask` server neither offers nor honours
+/// "Always allow" ([`without_always`]).
+pub fn permission_handler(
+    session_id: &str,
+    source: PromptSource,
+    prompts: &PromptBook,
+) -> PermissionHandler {
+    let sid = session_id.to_owned();
     let prompts = prompts.clone();
     Arc::new(move |tool_name: String, input: Value| {
-        let prompts = prompts.clone();
+        let (sid, prompts) = (sid.clone(), prompts.clone());
         Box::pin(async move {
+            let mut spec = permission_prompt(source, &tool_name, input);
+            if crate::services::remote::run::forbids_always(&sid) {
+                spec = without_always(spec);
+            }
             prompts
-                .ask(permission_prompt(source, &tool_name, input))
+                .ask(spec)
                 .await
                 .is_some_and(|answer| answer["approved"] == true)
         })
     })
+}
+
+/// `spec` with no "Always allow": the card doesn't offer it, and no
+/// remembered one answers it. A turn on an `ask` server asks every time
+/// (spec §9.3): one click would otherwise turn `ask` into `full`.
+pub(crate) fn without_always(mut spec: PromptSpec) -> PromptSpec {
+    spec.fields
+        .insert("can_always_allow".into(), Value::Bool(false));
+    spec.fields.remove("always_key");
+    spec.auto_key = None;
+    spec
 }
 
 /// The `tool_permission_request` prompt for a bridge's request to run

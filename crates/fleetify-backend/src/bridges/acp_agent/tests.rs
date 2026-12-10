@@ -126,31 +126,6 @@ fn models_switch_through_the_config_option_when_there_is_one() {
 }
 
 #[test]
-fn mcp_servers_follow_the_transports_each_agent_advertises() {
-    let servers = json!([
-        {"name": "fleet", "command": "/x/fleet-memory-mcp", "args": []},
-        {"name": "remote", "type": "http", "url": "http://127.0.0.1:1/mcp"},
-        {"name": "old", "type": "sse", "url": "http://127.0.0.1:2/sse"},
-    ]);
-    // Kilo, Qwen, omp: everything.
-    let all = mcp_servers_for(true, &json!({"http": true, "sse": true}), servers.clone());
-    assert_eq!(all.as_array().unwrap().len(), 3);
-    assert_eq!(all[0]["env"], json!([]));
-    // Goose (captured 2026-11-30): {"http": true, "sse": false}.
-    let goose = mcp_servers_for(true, &json!({"http": true, "sse": false}), servers.clone());
-    assert_eq!(goose.as_array().unwrap().len(), 2);
-    assert!(goose.as_array().unwrap().iter().all(|e| e["type"] != "sse"));
-    // Nothing advertised: the stdio baseline only.
-    let stdio = mcp_servers_for(true, &Value::Null, servers.clone());
-    assert_eq!(stdio.as_array().unwrap().len(), 1);
-    // Cline, OpenClaw: none at all.
-    assert_eq!(
-        mcp_servers_for(false, &json!({"http": true}), servers),
-        json!([])
-    );
-}
-
-#[test]
 fn a_system_prompt_rides_ahead_of_the_message() {
     assert_eq!(
         prompt_content(None, "hi"),

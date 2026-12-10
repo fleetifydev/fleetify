@@ -158,19 +158,56 @@ pub(super) async fn run_send_flow(
     // ── Reseed after /compact ── (`reseed_after_compaction`)
     let text = reseed_after_compaction(&session, text);
 
-    let agent_cwd = match user_turn_cwd(&st, &ctx, &session).await {
-        Ok(cwd) => cwd,
-        Err(e) => {
-            return fail_turn(&st, &ctx, &sid, FailStage::Container, e.clone(), e).await;
+    // A session on a server checks the server first and gets its turn's
+    // `sshrun://` marker, which it holds (with its agents) to the end of
+    // this function. It never falls back to running here.
+    let mut remote_turn: Option<RemoteTurn> = None;
+    let agent_cwd = if session.runs_on_server() {
+        let scope = crate::services::turn_scope::current(&sid);
+        let prepared = match prepare(&st.auth.pool, &st.remote, &mut session, true, scope).await {
+            Ok(Some(prepared)) => Ok(prepared),
+            Ok(None) => Err(not_ready_refusal(&session)),
+            Err(r) => Err(*r),
+        };
+        match prepared {
+            Ok(prepared) => {
+                let marker = prepared.marker.clone();
+                remote_turn = Some(prepared);
+                marker
+            }
+            // Stopped while it got ready: the turn just ends.
+            Err(r) if r.reason == STOPPED || ctx.is_interrupted() => {
+                ctx.emitter
+                    .emit(json!({"type":"status","status":"done"}))
+                    .await;
+                guard::end_turn(&st.auth.pool, st.sm, &sid, "idle").await;
+                return (TurnEnd::Completed, None);
+            }
+            Err(r) => return fail_turn_refused(&st, &ctx, &sid, &r).await,
+        }
+    } else {
+        match user_turn_cwd(&st, &ctx, &session).await {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                return fail_turn(&st, &ctx, &sid, FailStage::Container, e.clone(), e).await;
+            }
         }
     };
+    let on_server = remote_turn.is_some();
     // A container's agent keeps its own login, so what it says about signing
     // in doesn't describe this machine's (see the sign-in verdict below).
     let in_container = matches!(
         crate::services::exec_target::parse(&agent_cwd),
         crate::services::exec_target::ExecTarget::Container { .. }
     );
-    let any_bridge = match user_turn_bridge(&st, &ctx, &session, &agent_cwd).await {
+    // The servers attached to this session, read once per turn. A CLI
+    // bridge's own ask about one of their tools follows the one-asker rule
+    // (R48): `TurnServers::rule` wraps its permission handler. Claude's asks
+    // arrive over `fleet_permission`, which applies the rule itself. The
+    // bridges that take MCP get each server as a `server_<slug>` entry
+    // (Antigravity keeps one MCP list for every session, and Pi has none).
+    let servers = TurnServers::read(&st.auth.pool, Some(&st.remote), &session, in_container).await;
+    let any_bridge = match user_turn_bridge(&st, &ctx, &session, &agent_cwd, &servers).await {
         Ok(b) => b,
         Err(r) => {
             return fail_turn(&st, &ctx, &sid, FailStage::Preparing, r.error, r.reason).await;
@@ -200,6 +237,9 @@ pub(super) async fn run_send_flow(
     } else {
         text.clone()
     };
+    // The servers attached to the session are announced once, in front of
+    // the prompt (for the agents that hear of them in the message).
+    let effective_text = servers.announced(st.sm, &sid, &session.tool, effective_text);
     // What the other agents of the project are doing goes first
     // (`services::project_peers`); it counts as heard once the agent has
     // the prompt.
@@ -215,7 +255,14 @@ pub(super) async fn run_send_flow(
     };
 
     // ── Provider routing per turn ── (`user_turn_bridge_context`)
-    let (bridge_ctx, login_account_id) = user_turn_bridge_context(&st, &session, &resolution).await;
+    let (mut bridge_ctx, login_account_id) =
+        user_turn_bridge_context(&st, &session, &resolution).await;
+    if on_server {
+        // A server session uses no router: its agent talks to its provider
+        // from the server.
+        bridge_ctx.base_url_override = None;
+        bridge_ctx.extra_headers.clear();
+    }
     let decision_id_opt = resolution.decision_id.clone();
 
     // Interrupt or Stop may have come while the turn was preparing (a
@@ -245,8 +292,16 @@ pub(super) async fn run_send_flow(
             rx
         }
         Err(e) => {
+            // On a server whose connection dropped: the lost-connection
+            // line, not ssh's words.
+            let lost = if on_server {
+                lost_connection_message(&sid).await
+            } else {
+                None
+            };
+            let shown = lost.unwrap_or_else(|| format!("spawn failed: {e}"));
             ctx.emitter
-                .emit(json!({"type":"error","session_id":sid,"error":format!("spawn failed: {e}")}))
+                .emit(json!({"type":"error","session_id":sid,"error":shown}))
                 .await;
             turn.fail(format!("spawn failed: {e}"));
             metrics::record::save(&st.auth.pool, &turn.finish()).await;
@@ -334,6 +389,28 @@ pub(super) async fn run_send_flow(
             let call = call_id.clone();
             let mut fields = serde_json::Map::new();
             fields.insert("input".into(), input.clone());
+            let mut subject = input.clone();
+            // A server tool's call: the card names the server, and, as at
+            // the server's endpoint, every call asks. "Always allow" isn't
+            // offered, and the nonce keeps a decision remembered from before
+            // a crash from answering it.
+            let server = runner
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.resolve(tool_name))
+                .map(|(server, _)| crate::bridges::permission::ServerLabel::from(server));
+            if let Some(label) = server {
+                subject = json!({
+                    "connection_id": label.connection_id,
+                    "input": input,
+                    "nonce": uuid::Uuid::new_v4().to_string(),
+                });
+                fields.insert(
+                    "server".into(),
+                    serde_json::to_value(&label).unwrap_or(Value::Null),
+                );
+                fields.insert("can_always_allow".into(), Value::Bool(false));
+            }
             ctx.prompts
                 .adopt(
                     PromptSpec {
@@ -341,7 +418,7 @@ pub(super) async fn run_send_flow(
                         id: Some(call_id.clone()),
                         tool_name: tool_name.clone(),
                         fields,
-                        subject: input.clone(),
+                        subject,
                         auto_key: None,
                     },
                     Box::new(move |answer| {
@@ -351,6 +428,16 @@ pub(super) async fn run_send_flow(
                 )
                 .await;
             continue;
+        }
+
+        // On a server, a sign-in the agent asks for is the server's sign-in
+        // card, and an error once the connection is down is the
+        // lost-connection line.
+        if on_server {
+            if let Some(frame) = rewrite(&sid, &ev).await {
+                ctx.emitter.emit(frame).await;
+                continue;
+            }
         }
 
         // Forward with session_id injected (renderer demuxes on it).
@@ -491,7 +578,7 @@ pub(super) async fn run_send_flow(
     // The agent's own word on its sign-in feeds the agent scan, so Settings
     // and onboarding agree with what this chat just saw. Only for the System
     // account on this machine: that's the one the scan describes.
-    if login_account_id.is_none() && !in_container {
+    if login_account_id.is_none() && !in_container && !on_server {
         match turn_sign_in {
             Some(false) => crate::providers::cli_auth::note_sign_in_rejected(&session.tool),
             Some(true) => crate::providers::cli_auth::note_signed_in(&session.tool),
@@ -601,7 +688,7 @@ pub fn unwrap_hidden_markers(user_text: String) -> (String, bool) {
 /// name, as the composer reads it (`/review`, `/code-review high`,
 /// `/plugin:command`). A prompt that starts with a path (`/src/main.rs has
 /// a bug`) is not one: a name holds no `/` or `.`.
-fn is_slash_command(text: &str) -> bool {
+pub(super) fn is_slash_command(text: &str) -> bool {
     let head = text.split_whitespace().next().unwrap_or("");
     head.strip_prefix('/').is_some_and(|name| {
         !name.is_empty()

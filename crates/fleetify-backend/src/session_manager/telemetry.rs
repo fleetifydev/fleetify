@@ -26,12 +26,14 @@ impl SessionManager {
             "project_path": s.project_path,
             "started_at": started_at.to_rfc3339(),
         }));
+        // A server session's marker names the server and a folder on it:
+        // no folder is sent for it.
         let (sid, tool, model, status, project) = (
             s.id.clone(),
             s.tool.clone(),
             s.model_name.clone(),
             s.status.clone(),
-            s.project_path.clone(),
+            (!s.runs_on_server()).then(|| s.project_path.clone()),
         );
         let title = title.map(str::to_string);
         tokio::spawn(async move {
@@ -41,7 +43,7 @@ impl SessionManager {
                 model.as_deref(),
                 &status,
                 title.as_deref(),
-                Some(&project),
+                project.as_deref(),
                 started_at,
             )
             .await;

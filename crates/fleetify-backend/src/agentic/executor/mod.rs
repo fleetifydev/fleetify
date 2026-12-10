@@ -24,8 +24,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use super::catalog::RemoteTools;
 use super::permissions::{Disposition, Mode, PermissionGate};
 use super::workspace::Workspace;
+use crate::services::remote::policy::read_only_refusal;
+use crate::services::remote::server_tools::{self, ToolEnv};
 
 mod edit_file;
 mod glob_search;
@@ -42,6 +45,11 @@ use list_dir::*;
 use read_file::*;
 use run_command::*;
 use write_file::*;
+
+// The pieces an attached server's tools share with the local ones.
+pub(crate) use edit_file::{apply_edit, edited_text};
+pub(crate) use read_file::number_lines;
+pub(crate) use run_command::{render_output, Captured};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCall {
@@ -67,11 +75,15 @@ pub struct ToolResult {
 ///   tool error the model sees as a normal `tool_result` and can adapt
 ///   to ("user declined — here's the code instead, apply it yourself").
 /// - `Deny`: unknown tool — error out without touching the gate.
+///
+/// A tool of a server in `remote` follows that server's policy
+/// ([`RemoteTools::disposition`]) and runs on the server.
 pub async fn execute(
     call: &ToolCall,
     workspace: &Workspace,
     mode: Mode,
     gate: &dyn PermissionGate,
+    remote: Option<&RemoteTools>,
 ) -> ToolResult {
     let make_result = |content: String, is_error: bool| ToolResult {
         tool_call_id: call.id.clone(),
@@ -111,8 +123,21 @@ pub async fn execute(
         }
     }
 
-    match mode.disposition(&call.name) {
+    let server_call = remote.and_then(|r| {
+        let (server, tool) = r.resolve(&call.name)?;
+        Some((r, server, tool))
+    });
+    let disposition = remote
+        .and_then(|r| r.disposition(&call.name, mode))
+        .unwrap_or_else(|| mode.disposition(&call.name));
+    match disposition {
         Disposition::Deny => {
+            if let Some((remote, server, _)) = server_call {
+                return make_result(
+                    read_only_refusal(&server.connection.name, remote.plan_mode),
+                    true,
+                );
+            }
             return make_result(
                 format!(
                     "Tool `{}` is not in the catalog (or denied by mode {:?}).",
@@ -136,6 +161,26 @@ pub async fn execute(
                 );
             }
         }
+    }
+
+    if let Some((remote, server, tool)) = server_call {
+        let env = ToolEnv {
+            mgr: &remote.mgr,
+            server,
+            local: Some(workspace),
+        };
+        let call_on_server = server_tools::call(&env, tool, &call.input);
+        let outcome = match &remote.scope {
+            // Stop and Interrupt end the call: dropping it kills its command
+            // on the server.
+            Some(scope) => tokio::select! {
+                biased;
+                () = scope.halted() => return make_result(server_tools::STOPPED.to_owned(), true),
+                outcome = call_on_server => outcome,
+            },
+            None => call_on_server.await,
+        };
+        return make_result(outcome.text, outcome.is_error);
     }
 
     let outcome: Result<String> = match call.name.as_str() {
@@ -167,10 +212,10 @@ pub async fn execute(
 /// Most bytes of one tool result. The result goes to the renderer and back
 /// to the provider with every later turn of the loop, so one huge command
 /// output or minified line would bloat memory and each request after it.
-const MAX_TOOL_OUTPUT: usize = 100 * 1024;
+pub(crate) const MAX_TOOL_OUTPUT: usize = 100 * 1024;
 
 /// Cut `content` to [`MAX_TOOL_OUTPUT`] bytes (on a char boundary) and say so.
-fn cap_output(mut content: String) -> String {
+pub(crate) fn cap_output(mut content: String) -> String {
     if content.len() <= MAX_TOOL_OUTPUT {
         return content;
     }
@@ -196,11 +241,20 @@ fn is_noise_dir(entry: &walkdir::DirEntry) -> bool {
         return false;
     }
     let name = entry.file_name().to_string_lossy();
-    matches!(
-        name.as_ref(),
-        ".git" | "node_modules" | "target" | ".venv" | "__pycache__" | ".next" | "dist" | "build"
-    )
+    NOISE_DIRS.contains(&name.as_ref())
 }
+
+/// The folders grep and glob skip.
+pub(crate) const NOISE_DIRS: [&str; 8] = [
+    ".git",
+    "node_modules",
+    "target",
+    ".venv",
+    "__pycache__",
+    ".next",
+    "dist",
+    "build",
+];
 
 #[cfg(test)]
 mod tests;

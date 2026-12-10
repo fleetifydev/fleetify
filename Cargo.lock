@@ -1994,6 +1994,7 @@ dependencies = [
  "winreg 0.55.0",
  "wiremock",
  "xxhash-rust",
+ "zeroize",
  "zip",
 ]
 

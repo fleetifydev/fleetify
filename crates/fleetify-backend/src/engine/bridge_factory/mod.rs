@@ -16,6 +16,44 @@ pub(super) struct BridgeRefusal {
     pub(super) reason: String,
 }
 
+/// The server an API agent's turn works on, when `agent_cwd` is the turn's
+/// `sshrun://` marker: from the context the turn's check registered, which
+/// has to name the marker's server and folder. A marker alone runs nothing,
+/// so one without a matching context fails with `NOT_READY`.
+pub(super) fn run_server_of(
+    sid: &str,
+    agent_cwd: &str,
+) -> Result<Option<crate::services::remote::attachments::AttachedServer>, String> {
+    use crate::services::exec_target::{parse, ExecTarget};
+    use crate::services::remote::run;
+    let ExecTarget::Ssh {
+        connection_id,
+        workdir,
+    } = parse(agent_cwd)
+    else {
+        return Ok(None);
+    };
+    let ctx = run::current(sid).filter(|ctx| {
+        ctx.connection.id == connection_id && ctx.workdir == workdir && ctx.profile.is_none()
+    });
+    let Some(ctx) = ctx else {
+        return Err(run::NOT_READY.to_owned());
+    };
+    Ok(Some(crate::services::remote::attachments::AttachedServer {
+        connection: ctx.connection.clone(),
+        workdir: Some(ctx.workdir.clone()),
+        slug: crate::services::remote::attachments::slugify(&ctx.connection.name),
+    }))
+}
+
+/// `error` as a refusal of the turn's bridge.
+fn refusal(error: String) -> BridgeRefusal {
+    BridgeRefusal {
+        reason: error.clone(),
+        error,
+    }
+}
+
 /// Fleet's orchestrator prompt for the Fleet session; `None` for any other.
 pub async fn fleet_prompt(st: &AppState, session: &Session) -> Option<String> {
     if !session.is_fleet() {

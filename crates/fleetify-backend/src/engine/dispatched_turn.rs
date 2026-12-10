@@ -110,7 +110,8 @@ pub fn spawn_dispatched_task(st: &AppState, run: DispatchRun) -> tokio::task::Jo
     })
 }
 
-/// Hard wall-clock cap on a single dispatched run. Matches the Python
+/// Hard cap on a single dispatched run's working time: time spent waiting
+/// for approval, with a prompt open, doesn't count. Matches the Python
 /// `_DISPATCH_TIMEOUT_SECS = 12 * 60`. Beyond this we abort the bridge
 /// and surface a dispatch_result(success=false, "Task timed out…") so
 /// the caller's pending card never orphan-spinners — long-running
@@ -218,13 +219,17 @@ pub(super) async fn run_dispatched_task(
         let started = Arc::clone(&started);
         let halted = Arc::clone(&halted);
         let halt = Arc::clone(&halt);
+        let target_id = target_id.clone();
         Arc::new(move || {
             let started = Arc::clone(&started);
             let halted = Arc::clone(&halted);
             let halt = Arc::clone(&halt);
+            let target_id = target_id.clone();
             Box::pin(async move {
                 halted.store(true, Ordering::SeqCst);
                 halt.notify_one();
+                // A server call still waiting or running ends at once.
+                crate::services::turn_scope::halt(&target_id);
                 if let Some(bridge) = started.get() {
                     bridge.abort().await;
                 }
@@ -247,6 +252,21 @@ pub(super) async fn run_dispatched_task(
         ext.finish(TurnEnd::Completed).await;
         return;
     }
+    // The turn's scope, for code outside this task (a server tool's
+    // endpoint) to ask in the turn's prompts and to see Interrupt and Stop.
+    // A dispatched turn's prompts are the target session's, as a window
+    // turn's are: they reach every window subscribed to it (its own view and
+    // the Fleet map), under the same conditions as in a window. Held to the
+    // end of the run.
+    let scope = crate::services::turn_scope::register(
+        &target_id,
+        crate::services::turn_scope::TurnAsker::Dispatched {
+            rt: rt.clone(),
+            book: ext.prompts(),
+        },
+    );
+    let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
+    let _ = turn_prompts.set(scope.scope());
     // Admission control: cap how many dispatched / spawned / delegated agent
     // CLI turns run at once, on every dispatch path (Fleet's own
     // dispatches call this directly, so a permit taken only in the MCP/spawn
@@ -273,7 +293,7 @@ pub(super) async fn run_dispatched_task(
         task_message_id: &task_message_id,
         requester,
     };
-    let Some(target) =
+    let Some(mut target) =
         admit_after_the_wait(&pool, sm, &rt, dispatched, guard::shared_listing(&pool)).await
     else {
         ext.finish(TurnEnd::Completed).await;
@@ -297,25 +317,81 @@ pub(super) async fn run_dispatched_task(
     // Same worktree-aware cwd resolution as the primary chat path.
     // Dispatched tasks run inside the target's isolated worktree so a
     // staff-driven build / refactor doesn't bleed into the source repo.
-    let target_cwd = target
+    let target_cwd_host = target
         .worktree_path
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| target.project_path.clone());
+    // A server session checks its server first, as the user's own turn
+    // does, but asks the user nothing: a sign-in ssh needs refuses the run.
+    // Its `sshrun://` marker (and its agents) live to the end of the run.
+    let mut remote_turn: Option<RemoteTurn> = None;
+    if target.runs_on_server() {
+        let prepared = match crate::services::remote::RemoteManager::global() {
+            Some(mgr) => prepare(&pool, &mgr, &mut target, false, Some(scope.scope())).await,
+            None => Err(Box::new(not_ready_refusal(&target))),
+        };
+        match prepared {
+            Ok(Some(prepared)) => remote_turn = Some(prepared),
+            Err(r) if r.reason == STOPPED || halted.load(Ordering::SeqCst) => {
+                let dispatched = DispatchedTask {
+                    caller_sid: &staff_sid,
+                    target: &target,
+                    task_for_card: &task_for_card,
+                    task_message_id: &task_message_id,
+                    requester,
+                };
+                report_dispatch_without_a_turn(&pool, sm, &rt, dispatched, STOPPED_BEFORE_START)
+                    .await;
+                ext.finish(TurnEnd::Completed).await;
+                return;
+            }
+            refused => {
+                let r = match refused {
+                    Err(r) => *r,
+                    _ => not_ready_refusal(&target),
+                };
+                // The target's own view shows the card that fixes it.
+                rt.publish(&target_id, refusal_frame(&target_id, &r)).await;
+                fail_dispatch(
+                    &pool,
+                    sm,
+                    &rt,
+                    &staff_sid,
+                    &target,
+                    &task_for_card,
+                    &r.message,
+                )
+                .await;
+                ext.finish(TurnEnd::Failed {
+                    stage: FailStage::Preparing,
+                    reason: r.message,
+                })
+                .await;
+                return;
+            }
+        }
+    }
+    let on_server = remote_turn.is_some();
     // A container session runs in its container on every path. Only
     // `ensure_ready` turns its host folder into the `docker://` marker the
     // bridges choose their exec target from, and only the user's own turn
     // called it, so a dispatched turn ran the agent on the host.
-    let target_cwd = match crate::services::container::lifecycle::ensure_ready(
-        &pool,
-        &target,
-        &target_cwd,
-        None,
-    )
-    .await
-    {
+    let target_cwd = match &remote_turn {
+        Some(prepared) => Ok(Some(prepared.marker.clone())),
+        None => {
+            crate::services::container::lifecycle::ensure_ready(
+                &pool,
+                &target,
+                &target_cwd_host,
+                None,
+            )
+            .await
+        }
+    };
+    let target_cwd = match target_cwd {
         Ok(Some(marker)) => marker,
-        Ok(None) => target_cwd,
+        Ok(None) => target_cwd_host,
         Err(e) => {
             tracing::warn!(
                 target: "fleetify::container",
@@ -341,20 +417,22 @@ pub(super) async fn run_dispatched_task(
             return;
         }
     };
+    // The servers attached to the target, as the user's own turn gets them.
+    // A server tool that must ask waits in the target's prompts, through the
+    // turn's scope, like any other dispatched prompt. Told without what the
+    // probes found: the connections' manager isn't at hand here.
+    let target_in_container = matches!(
+        crate::services::exec_target::parse(&target_cwd),
+        crate::services::exec_target::ExecTarget::Container { .. }
+    );
+    let servers = TurnServers::read(&pool, None, &target, target_in_container).await;
     // A dispatched turn's prompts are the target session's, as a window
     // turn's are: they reach every window subscribed to it (its own view and
     // the Fleet map), under the same conditions as in a window.
-    let turn_prompts = crate::services::dispatch_prompts::TurnPrompts::default();
-    let _ = turn_prompts.set(ext.prompts());
     let ask = |source| {
         waits_on_user(
             &target_id,
-            crate::services::dispatch_prompts::handler(
-                rt.clone(),
-                &target_id,
-                &turn_prompts,
-                source,
-            ),
+            crate::services::dispatch_prompts::handler(&target_id, &turn_prompts, source),
         )
     };
     // The permission endpoint finds a dispatched Claude turn's handler while
@@ -362,7 +440,7 @@ pub(super) async fn run_dispatched_task(
     // just before it lets go of it, so it never takes the place of another
     // turn's handler.
     let (any_bridge, claude_prompts) =
-        match dispatched_turn_bridge(&target, &target_cwd, &rt, &turn_prompts, ask) {
+        match dispatched_turn_bridge(&target, &target_cwd, &turn_prompts, &servers, ask) {
             Ok(built) => built,
             Err(summary) => {
                 fail_dispatch(
@@ -415,9 +493,15 @@ pub(super) async fn run_dispatched_task(
     .await;
     let home_override =
         crate::services::accounts::resolve_home(&pool, target.account_id.as_deref()).await;
+    // A server session uses no router: its agent talks to its provider from
+    // the server.
     let bridge_ctx = crate::bridges::BridgeContext {
-        base_url_override: routing_res.base_url_override.clone(),
-        extra_headers: routing_res.extra_headers.clone(),
+        base_url_override: routing_res.base_url_override.clone().filter(|_| !on_server),
+        extra_headers: if on_server {
+            Default::default()
+        } else {
+            routing_res.extra_headers.clone()
+        },
         model_override: if routing_res.model.is_empty() {
             None
         } else {
@@ -462,7 +546,8 @@ pub(super) async fn run_dispatched_task(
             .filter(|m| !m.is_empty())
             .or_else(|| target.model_name.clone()),
     ));
-    let mut rx = match any_bridge.send_message(&task, bridge_ctx).await {
+    let task_for_agent = servers.announced(sm, &target_id, &target.tool, task.clone());
+    let mut rx = match any_bridge.send_message(&task_for_agent, bridge_ctx).await {
         Ok(rx) => {
             // One that came while the agent started may have found nothing
             // to abort yet.
@@ -537,14 +622,16 @@ pub(super) async fn run_dispatched_task(
     turn.set_message(&assistant_msg_id);
     let mut partial = PartialPersist::start();
 
-    // Wall-clock cap on the entire stream loop. On timeout we abort
-    // the bridge (releasing the subprocess), persist a failure card,
-    // live-push to the caller WS, and bail out with whatever partial
-    // content already accumulated.
+    // Working-time cap on the entire stream loop: time spent waiting for
+    // approval doesn't count. On timeout we abort the bridge (releasing the
+    // subprocess), persist a failure card, live-push to the caller WS, and
+    // bail out with whatever partial content already accumulated.
     let bridge_for_abort = any_bridge.clone();
     let mut running_emitted = false;
-    let stream_result = tokio::time::timeout(
+    let waits = scope.waits();
+    let stream_result = crate::services::turn_scope::within_budget(
         std::time::Duration::from_secs(DISPATCH_TIMEOUT_SECS),
+        &waits,
         async {
             loop {
                 // An Interrupt or a Stop ends the run here, whether or not
@@ -598,10 +685,31 @@ pub(super) async fn run_dispatched_task(
                     ev
                 };
 
-                let mut payload = ev.to_json();
-                if let Value::Object(ref mut m) = payload {
-                    m.insert("session_id".into(), json!(target_id));
-                }
+                // On a server, a sign-in the agent asks for is the server's
+                // sign-in card, and an error once the connection is down is
+                // the lost-connection line; the run's summary says the same.
+                let rewritten = if on_server {
+                    rewrite(&target_id, &ev).await
+                } else {
+                    None
+                };
+                let rewritten_text = rewritten.as_ref().and_then(|frame| {
+                    frame
+                        .get("error")
+                        .or_else(|| frame.get("message"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+                let payload = match rewritten {
+                    Some(frame) => frame,
+                    None => {
+                        let mut payload = ev.to_json();
+                        if let Value::Object(ref mut m) = payload {
+                            m.insert("session_id".into(), json!(target_id));
+                        }
+                        payload
+                    }
+                };
                 rt.publish(&target_id, payload).await;
 
                 // Mirror high-signal events to the STAFF session as
@@ -722,6 +830,9 @@ pub(super) async fn run_dispatched_task(
                     // `run_send_flow` (the primary chat loop).
                     BridgeEvent::Status { status } if status == "done" => break,
                     _ => {}
+                }
+                if let Some(text) = rewritten_text {
+                    bridge_error = Some(text);
                 }
 
                 // Throttled mid-stream persist so the dispatched

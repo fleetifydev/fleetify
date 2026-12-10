@@ -34,7 +34,7 @@ import {
 import {
   dockerStatus, dockerContainers, dockerListDir, dockerProbeAgent, dockerImages,
   dockerComposeScaffold,
-  type DockerContainer, type DockerImage, type SshDirEntry,
+  type DirEntry, type DockerContainer, type DockerImage,
 } from "@/lib/api";
 import { isHostPath, containerIdFromPath } from "@/lib/exec-target";
 
@@ -984,7 +984,7 @@ function ContainerBrowser({
   agentBinary: string;
 }) {
   const [path, setPath] = useState<string>("/");
-  const [entries, setEntries] = useState<SshDirEntry[]>([]);
+  const [entries, setEntries] = useState<DirEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // null = not answered yet. A failed probe stays null rather than

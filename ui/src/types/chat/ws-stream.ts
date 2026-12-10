@@ -127,6 +127,19 @@ export interface WSLoginRequired {
   login_kind?: "browser" | "api_key" | "provider_key" | "command";
 }
 
+/** A turn on a server didn't start: what is missing and the fixes offered.
+ *  No `status: done` follows. Mirrors `remote_turn::refusal_frame`. */
+export interface WSRemoteRefusal {
+  type: "remote_refusal";
+  session_id: string;
+  reason: string;
+  message: string;
+  actions: string[];
+  connection_id: string;
+  server: string;
+  provider_id: string | null;
+}
+
 /** The backend refused a send: the session is open outside Fleetify, or it
  *  couldn't tell whether it is, or, with a `reason`, for that reason alone.
  *  No turn started and nothing was stored. Mirrors `ExternalInfo` in the

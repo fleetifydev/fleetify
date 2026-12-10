@@ -39,7 +39,7 @@ pub enum TurnEvent {
     /// The executor's permission gate is asking the user to approve a
     /// tool call that the session's mode flagged as `Ask`. Renderer
     /// shows an inline approve/deny dialog tied to `call_id`; the user's
-    /// click POSTs back to `/api/chat/permission_response` which
+    /// click comes back as the `permission_response` WebSocket command, which
     /// unblocks the in-flight executor. `tool_name` + `input` are
     /// included so the dialog can summarise what's about to happen
     /// (e.g. "Write 312 bytes to README.md") without a second lookup.

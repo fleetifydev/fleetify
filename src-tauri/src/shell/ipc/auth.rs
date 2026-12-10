@@ -24,15 +24,18 @@ pub async fn auth_sign_out(app: tauri::AppHandle) -> serde_json::Value {
 }
 
 /// After a sign-in or a sign-out: the backend still holds the previous
-/// user's provider keys, router keys and GitHub clone token. Clears the
-/// token, then pushes the keys and routers of whoever is signed in now, which
-/// is none after a sign-out, and the new user's clone token.
+/// user's provider keys, router keys, GitHub clone token and connections to
+/// their servers. Clears the token, closes those connections, then pushes
+/// the keys and routers of whoever is signed in now, which is none after a
+/// sign-out, and the new user's clone token.
 pub(crate) async fn identity_changed(app: &tauri::AppHandle) {
     fleetify_backend::services::clone::set_github_token(None);
     fleetify_backend::services::mcp::github::clear();
     // On a first sign-in the backend has no row for the user until it sees
     // their token; the account keys pushed next are looked up by that row.
     crate::shell::providers_setup::ensure_backend_user(app).await;
+    // After the user's row exists: the backend keeps that user's servers.
+    crate::shell::ipc::remote::close_other_accounts_servers().await;
     crate::shell::providers_setup::reload_backend(app).await;
     crate::shell::routing_setup::reload_backend(app).await;
     if auth::get_user_id().await.is_some() {

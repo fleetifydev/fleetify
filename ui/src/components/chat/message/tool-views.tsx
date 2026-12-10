@@ -2,7 +2,7 @@
  * The expanded body of a tool call: a shell command and its output, a file
  * diff, and a read file's preview (only inside the session's folders).
  */
-import { usePaneSessionId } from "../pane-session-context";
+import { useChatSessionId, usePaneSessionId } from "../pane-session-context";
 import { backendFetch } from "@/lib/api";
 import { useState, useEffect, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
@@ -62,9 +62,10 @@ export function DiffView({ fpath, oldText, newText }: {
   oldText: string;
   newText: string;
 }) {
-  // The session whose chat shows the diff: its path opens only for one
+  // The card's chat's session (a split pane's own, or the one a caller
+  // names): the file opens on that session's machine, and only for one
   // that has files.
-  const paneSid = usePaneSessionId();
+  const paneSid = useChatSessionId();
   const filename = fpath.split("/").pop() || fpath;
   const oldLines = oldText ? oldText.split("\n") : [];
   const newLines = newText ? newText.split("\n") : [];
@@ -193,9 +194,11 @@ export function DiffView({ fpath, oldText, newText }: {
  *  folder. Empty without a session. */
 function useSessionFolders(): string[] {
   const paneSid = usePaneSessionId();
+  // A session on a server has no folder here, so its cards get no preview.
+  const onServer = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.exec_mode === "ssh");
   const worktree = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.worktree_path ?? "");
   const project = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.project_path ?? "");
-  return useMemo(() => [worktree, project].filter(Boolean), [worktree, project]);
+  return useMemo(() => (onServer ? [] : [worktree, project].filter(Boolean)), [onServer, worktree, project]);
 }
 
 /** Lazily read + preview a file's content inside a Read tool card when the

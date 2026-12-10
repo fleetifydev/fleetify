@@ -50,7 +50,7 @@ fn answering_session(
 ) {
     let (ctx, mut frames, turn) = fleetify_session_runtime::testing::detached_turn("s");
     let turn = Arc::new(turn);
-    let h = crate::services::session_runtime::permission_handler(source, &ctx.prompts);
+    let h = crate::services::session_runtime::permission_handler("s", source, &ctx.prompts);
     let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (turn2, shown2) = (Arc::clone(&turn), Arc::clone(&shown));
     tokio::spawn(async move {
@@ -999,8 +999,11 @@ async fn fail_all_pending_unblocks_awaiters() {
     // A prompt cancelled with its turn (Interrupt, Stop, the turn's end)
     // denies, so the bridge waiting on it unblocks.
     let (ctx, _frames, turn) = fleetify_session_runtime::testing::detached_turn("s");
-    let h =
-        crate::services::session_runtime::permission_handler(PromptSource::Claude, &ctx.prompts);
+    let h = crate::services::session_runtime::permission_handler(
+        "s",
+        PromptSource::Claude,
+        &ctx.prompts,
+    );
     let task = tokio::spawn(async move { h("Bash".into(), json!({})).await });
     // Give the closure a beat to open its prompt.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;

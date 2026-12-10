@@ -1,773 +1,383 @@
 /**
- * RemoteSshPanel — Remote tab of the source picker.
+ * RemoteSshPanel — the source picker's Remote tab, on the user's saved
+ * servers (Settings → Remote saves them; the remote store keeps their state
+ * live).
  *
- * MVP scope (per the user's "ilk olarak ssh bağlantısından
- * bahsediyorum sonrasında genişleteceğiz"): manage a list of saved
- * SSH targets, test the connection, browse the remote filesystem,
- * and commit a workspace path to the session as
- * `ssh://user@host:port/abs/path`.
+ * It lists the servers with their state, and "Manage servers…" opens
+ * Settings → Remote. Picking a server connects it unless it is connected
+ * (ssh's questions come up in the app's prompt dialog; "Sign in" opens one
+ * a reconnect waits on), then lists its default folder, else its home, to
+ * browse from. A folder that fails to
+ * open leaves the last one listed in view, under the error. Only the latest
+ * request's answer is shown: a slow listing for a folder or server the user
+ * has left is dropped.
  *
- * The path scheme is a frontend marker only — backend agent execution
- * over SSH isn't wired yet. The marker lets the rest of the app
- * recognise a remote workspace and decide what to do with it later
- * (display badge, gate certain UI, etc.) without us having to
- * retrofit those call sites today.
+ * The footer's switch says what the folder is for, and starts at the
+ * server's default mode. "Run on server": "Run in this folder" makes the
+ * session's agent run on the server, in the folder listed (`runRefusal`
+ * says why this session can't). "Attach to this session": "Attach this
+ * folder" attaches the server to the session with its tools starting in
+ * the folder listed, and the session's own folder is untouched. A
+ * Windows server's trail starts at "This PC", which lists its drives.
  *
- * Hosts persist in localStorage at "fleet:ssh-hosts" — a flat array
- * of {id, host, user, port, identity_file}. No backend storage yet;
- * the user can re-export hosts later if/when we move to the server.
+ * Locked to one server (`serverId`), it browses that server from its
+ * default folder, with no server list and no way back to one; a server no
+ * longer saved says so. `only` offers one mode with no switch: for run, a
+ * reason run is off is shown and nothing can be picked. `pickLabel` names
+ * the footer's button. The spawn card uses this form for a folder on the
+ * server an agent is spawned onto.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ChevronRight, ChevronDown, FolderOpen, Plus, Server,
-  Trash2, Check, AlertCircle, Loader2, ArrowLeft,
-} from "lucide-react";
-import { sshTest, sshListDir, sshKnownHosts, type SshTarget, type SshDirEntry } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ChevronRight, KeyRound, Loader2, Settings } from "lucide-react";
+import { pillFor, retryNote } from "@/components/remote/status";
+import { Choice } from "@/components/settings/remote/dialog-fields";
+import { destination } from "@/components/settings/remote/labels";
+import { ConnectionStatusPill } from "@/components/settings/shared/connection-status-pill";
+import { connectServer, listServerDir, type ConnState, type DefaultMode, type RemoteDirListing } from "@/lib/remote-api";
+import { useRemoteStore } from "@/stores/remote-store";
+import { focusRing, RemoteFolderListing, RING, rowHandlers, rowStyle } from "./remote-folder-listing";
 
-interface SshHost {
-  id: string;
-  host: string;
-  user: string;
-  port: number;
-  identity_file?: string;
-  /** Source — "manual" was added in-app, "config" was discovered
-   *  from ~/.ssh/config. Lets the UI label the latter so the user
-   *  knows where it came from. Config-sourced hosts can still be
-   *  edited / forgotten just like manual ones (forgetting just
-   *  hides them from this list, the underlying file is untouched). */
-  source?: "manual" | "config";
-  /** Display label — Host alias from ssh_config when available,
-   *  falls back to the host string. */
-  label?: string;
+/** A folder to list on a server; `null` is its default folder. `drives`:
+ *  a Windows server's drives instead. */
+interface Step { id: string; path: string | null; drives?: boolean }
+
+/** What is under way on the server browsed, or what failed. */
+type Status =
+  | { kind: "busy"; connecting: boolean }
+  | { kind: "failed"; step: Step; message: string };
+
+/** The server browsed: the last folder listed on it (null until one is),
+ *  and what is under way or failed (null when nothing is). */
+interface Browsing { id: string; listing: RemoteDirListing | null; status: Status | null }
+
+/** The footer's switch. */
+const FOOTER_MODES: { value: DefaultMode; label: string }[] = [
+  { value: "run", label: "Run on server" },
+  { value: "attach", label: "Attach to this session" },
+];
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Server `id`'s state: what the socket said last, else what the list said. */
+function liveState(id: string): ConnState | undefined {
+  const { states, connections } = useRemoteStore.getState();
+  return states[id] ?? connections.find((c) => c.id === id)?.state;
 }
 
-const STORAGE_KEY        = "fleet:ssh-hosts";
-const HIDDEN_CONFIG_KEY  = "fleet:ssh-hosts-hidden";
-
-function loadHosts(): SshHost[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveHosts(hosts: SshHost[]) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(hosts)); } catch { /* noop */ }
-}
-
-/** Stable id for a config-sourced host so React keys stay sane and
- *  so we can remember which discovered hosts the user has hidden
- *  ("forget" on a discovered host shouldn't keep adding it back on
- *  every refresh of the SSH config). */
-function configHostId(label: string, host: string, user: string, port: number): string {
-  return `cfg:${label}:${user}@${host}:${port}`;
-}
-
-function loadHiddenConfigIds(): Set<string> {
-  try {
-    const raw = localStorage.getItem(HIDDEN_CONFIG_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return new Set(Array.isArray(arr) ? arr : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function saveHiddenConfigIds(ids: Set<string>) {
-  try { localStorage.setItem(HIDDEN_CONFIG_KEY, JSON.stringify(Array.from(ids))); } catch { /* noop */ }
-}
-
-function buildRemoteUrl(host: SshHost, path: string): string {
-  const port = host.port === 22 ? "" : `:${host.port}`;
-  const cleanPath = path.startsWith("/") ? path : `/${path}`;
-  return `ssh://${host.user}@${host.host}${port}${cleanPath}`;
-}
+const openSettings = () =>
+  window.dispatchEvent(new CustomEvent("fleet:open-settings", { detail: { tab: "Remote" } }));
 
 export function RemoteSshPanel({
   onPick,
+  attachRefusal = null,
+  runRefusal = null,
+  serverId = null,
+  only,
+  pickLabel,
 }: {
-  /** Called when the user commits a remote workspace path. The string
-   *  is in `ssh://user@host:port/abs/path` form, ready to drop into
-   *  session.project_path. The caller is responsible for closing the
-   *  picker popover and patching the session. */
-  onPick: (remoteUrl: string) => void;
+  /** A folder picked on a server: to run the session there (`run`), or to
+   *  attach the server with (`attach`). The caller closes the picker; a
+   *  rejection's message is shown here. */
+  onPick: (pick: { connectionId: string; path: string; mode: DefaultMode }) => void | Promise<void>;
+  /** Why this session can't take servers; null when it can. */
+  attachRefusal?: string | null;
+  /** Why this session can't run on a server; null when it can. */
+  runRefusal?: string | null;
+  /** Browse only this server, with no server list and no way back to one. */
+  serverId?: string | null;
+  /** Offer only this mode, with no footer switch. */
+  only?: DefaultMode;
+  /** The footer button's text. */
+  pickLabel?: string;
 }) {
-  const [manualHosts, setManualHosts] = useState<SshHost[]>(() => loadHosts());
-  const [configHosts, setConfigHosts] = useState<SshHost[]>([]);
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenConfigIds());
-  const [adding, setAdding] = useState<boolean>(false);
-  const [openHostId, setOpenHostId] = useState<string | null>(null);
+  const connections = useRemoteStore((s) => s.connections);
+  const states = useRemoteStore((s) => s.states);
+  const probes = useRemoteStore((s) => s.probes);
+  const loaded = useRemoteStore((s) => s.loaded);
+  const refresh = useRemoteStore((s) => s.refresh);
+  const focusPrompt = useRemoteStore((s) => s.focusPrompt);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState<Browsing | null>(null);
+  /** The footer mode the user picked, with the server it was picked on:
+   *  another server starts at its own default. */
+  const [picked, setPicked] = useState<{ id: string; mode: DefaultMode } | null>(null);
+  const [picking, setPicking] = useState(false);
+  /** Why the last pick failed, with the server and folder it was for. */
+  const [pickError, setPickError] = useState<{ id: string; path: string; message: string } | null>(null);
+  /** Bumped by each request and by going back: an older request's answer is dropped. */
+  const latest = useRef(0);
 
-  // Pull discovered hosts from the user's ~/.ssh/config on mount.
-  // Failure is silent (returns []) so a missing or unreadable file
-  // doesn't break the panel.
-  useEffect(() => {
-    let cancelled = false;
-    sshKnownHosts().then(r => {
-      if (cancelled) return;
-      const mapped: SshHost[] = r.hosts.map(h => ({
-        id: configHostId(h.label, h.host, h.user, h.port),
-        host: h.host,
-        user: h.user,
-        port: h.port,
-        identity_file: h.identity_file ?? undefined,
-        source: "config",
-        label: h.label,
-      }));
-      setConfigHosts(mapped);
-    }).catch(() => { /* non-fatal */ });
-    return () => { cancelled = true; };
-  }, []);
+  // The list is read again when the tab opens, so a backend that can't list
+  // the servers says so here.
+  const load = useCallback(() => {
+    refresh().then(() => setLoadError(null), (e: unknown) => setLoadError(errorText(e)));
+  }, [refresh]);
+  useEffect(() => { load(); }, [load]);
 
-  // Final list = manual hosts first, then any discovered hosts the
-  // user hasn't hidden, with manual entries winning when the same
-  // user@host:port appears in both places (so a manual override of
-  // a config alias keeps its custom identity_file).
-  const hosts = useMemo(() => {
-    const seen = new Set(manualHosts.map(h => `${h.user}@${h.host}:${h.port}`));
-    const filteredConfig = configHosts.filter(h =>
-      !hiddenIds.has(h.id) && !seen.has(`${h.user}@${h.host}:${h.port}`)
-    );
-    return [...manualHosts, ...filteredConfig];
-  }, [manualHosts, configHosts, hiddenIds]);
-
-  const setAndPersist = useCallback((next: SshHost[]) => {
-    setManualHosts(next);
-    saveHosts(next);
-  }, []);
-
-  const forgetHost = useCallback((host: SshHost) => {
-    if (host.source === "config") {
-      const next = new Set(hiddenIds);
-      next.add(host.id);
-      setHiddenIds(next);
-      saveHiddenConfigIds(next);
-    } else {
-      setAndPersist(manualHosts.filter(x => x.id !== host.id));
+  const browse = useCallback(async (step: Step) => {
+    const request = ++latest.current;
+    const current = () => request === latest.current;
+    // The server's last listing stays in view; another server starts empty.
+    const show = (status: Status | null, listing?: RemoteDirListing) =>
+      setBrowsing((b) => ({ id: step.id, listing: listing ?? (b?.id === step.id ? b.listing : null), status }));
+    try {
+      if (liveState(step.id)?.kind !== "connected") {
+        show({ kind: "busy", connecting: true });
+        const state = await connectServer(step.id);
+        if (!current()) return;
+        if (state.kind === "error") {
+          show({ kind: "failed", step, message: state.message });
+          return;
+        }
+      }
+      show({ kind: "busy", connecting: false });
+      const listing = step.drives
+        ? await listServerDir(step.id, null, { drives: true })
+        : await listServerDir(step.id, step.path);
+      if (current()) show(null, listing);
+    } catch (e) {
+      if (current()) show({ kind: "failed", step, message: errorText(e) });
     }
-    if (openHostId === host.id) setOpenHostId(null);
-  }, [hiddenIds, manualHosts, openHostId, setAndPersist]);
+  }, []);
 
-  const empty = hosts.length === 0 && !adding;
+  // Locked to one server: browse it from its default folder.
+  useEffect(() => {
+    if (serverId) void browse({ id: serverId, path: null });
+  }, [serverId, browse]);
+
+  const backToServers = () => {
+    latest.current += 1;
+    setBrowsing(null);
+  };
+
+  const server = browsing && connections.find((c) => c.id === browsing.id);
+
+  if (serverId && (!browsing || !server)) {
+    if (loaded && !connections.some((c) => c.id === serverId)) {
+      return (
+        <Note>
+          {"That server isn't saved any more."}
+          <NoteButton onClick={openSettings}>Manage servers…</NoteButton>
+        </Note>
+      );
+    }
+    return loadError && connections.length === 0
+      ? <Note error>{`Couldn't load your servers: ${loadError}`}<NoteButton onClick={load}>Retry</NoteButton></Note>
+      : <Note>Loading servers…</Note>;
+  }
+
+  if (!browsing || !server) {
+    if (connections.length === 0) {
+      if (loaded) return <NoServers />;
+      return loadError
+        ? <Note error>{`Couldn't load your servers: ${loadError}`}<NoteButton onClick={load}>Retry</NoteButton></Note>
+        : <Note>Loading servers…</Note>;
+    }
+    return (
+      <div style={{ display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: 4, display: "flex", flexDirection: "column", gap: 2 }}>
+          {connections.map((v) => {
+            const state = states[v.id] ?? v.state;
+            const pill = pillFor(state);
+            const retry = retryNote(state);
+            return (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => void browse({ id: v.id, path: null })}
+                {...rowHandlers}
+                style={{ ...rowStyle, gap: 9, padding: "6px 9px", borderRadius: 5 }}
+              >
+                <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={{ display: "flex", alignItems: "baseline", gap: 7, minWidth: 0 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 500, flexShrink: 0 }}>{v.name}</span>
+                    <span style={{ fontSize: 10.5, color: "var(--c-dim)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {destination(v)}
+                    </span>
+                  </span>
+                  <ConnectionStatusPill status={pill.status} label={pill.label} wrap={state.kind === "error"} />
+                  {retry && <span style={{ fontSize: 10.5, color: "var(--c-dim)" }}>{retry}</span>}
+                </span>
+                <ChevronRight size={11} aria-hidden style={{ color: "var(--c-ghost)", flexShrink: 0 }} />
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ padding: 4, borderTop: "1px solid var(--c-brd)" }}>
+          <button type="button" onClick={openSettings} {...rowHandlers} style={{ ...rowStyle, gap: 9, padding: "6px 9px", borderRadius: 5, fontSize: 12 }}>
+            <Settings size={11} aria-hidden style={{ color: "var(--c-dim)", flexShrink: 0 }} />
+            Manage servers…
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const { listing, status } = browsing;
+  const mode: DefaultMode = only ?? (picked?.id === server.id ? picked.mode : server.default_mode);
+  const refusal = mode === "run" ? runRefusal : attachRefusal;
+  // A Windows server's drive list (an empty path) is no folder to pick.
+  const canPick = !!listing && listing.path !== "" && !status && !picking && refusal === null;
+  const pick = async () => {
+    if (!canPick) return;
+    const path = listing.path;
+    setPicking(true);
+    setPickError(null);
+    try {
+      await onPick({ connectionId: server.id, path, mode });
+    } catch (e) {
+      setPickError({ id: server.id, path, message: errorText(e) });
+    } finally {
+      setPicking(false);
+    }
+  };
+  const state = states[server.id] ?? server.state;
+  const pill = pillFor(state);
+  const retry = retryNote(state);
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
-      {/* Saved hosts — flat list, same row chrome as the Local /
-          Git tabs use elsewhere in the picker. */}
-      {hosts.length > 0 && (
-        <div style={{ padding: 4, display: "flex", flexDirection: "column", gap: 2 }}>
-          {hosts.map(h => (
-            <HostRow
-              key={h.id}
-              host={h}
-              open={openHostId === h.id}
-              onToggle={() => setOpenHostId(openHostId === h.id ? null : h.id)}
-              onDelete={() => forgetHost(h)}
-              onPick={(absPath) => onPick(buildRemoteUrl(h, absPath))}
-            />
-          ))}
-        </div>
-      )}
-
-      {/* Add-host form — sits flush against the section above so it
-          reads as part of the same chrome. */}
-      {adding && (
-        <div>
-          <AddHostForm
-            onCancel={() => setAdding(false)}
-            onSave={(h) => {
-              const id = `ssh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-              setAndPersist([...manualHosts, { id, source: "manual", ...h }]);
-              setOpenHostId(id);
-              setAdding(false);
-            }}
-          />
-        </div>
-      )}
-
-      {/* Add row — same height + chrome as the host rows so the
-          list reads as one continuous block. */}
-      {!adding && (
-        <div style={{
-          padding: 4,
-          borderTop: empty ? "none" : "1px solid var(--c-brd, rgba(255,255,255,0.05))",
-        }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", borderBottom: "1px solid var(--c-brd)" }}>
+        {!serverId && (
           <button
-            onClick={() => setAdding(true)}
-            onMouseDown={e => e.preventDefault()}
-            style={{
-              width: "100%", textAlign: "left",
-              display: "flex", alignItems: "center", gap: 9,
-              padding: empty ? "7px 9px" : "6px 9px",
-              background: "transparent",
-              border: "none", outline: "none", cursor: "pointer",
-              borderRadius: 5,
-              color: "var(--c-fg)",
-              fontFamily: "var(--font-sans)",
-              transition: "background 0.12s",
-            }}
-            onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "var(--c-srf, rgba(255,255,255,0.045))"; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
+            type="button"
+            aria-label="Back to servers"
+            title="Back to servers"
+            onClick={backToServers}
+            {...rowHandlers}
+            style={{ display: "flex", padding: 3, background: "transparent", border: "none", outline: "none", borderRadius: 4, cursor: "pointer", color: "var(--c-dim)" }}
           >
-            <Plus size={11} style={{ color: "var(--c-dim)", flexShrink: 0 }} strokeWidth={2} />
-            <span style={{ flex: 1, display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 500 }}>
-                {empty ? "Connect a remote machine" : "Add SSH host"}
-              </span>
-              {empty && (
-                <span style={{ fontSize: 10.5, color: "var(--c-dim)" }}>
-                  Point Fleet at a project that lives off your laptop
-                </span>
-              )}
-            </span>
+            <ArrowLeft size={12} aria-hidden />
           </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ─── HostRow — list row, no individual border ────────────────────
-   Earlier shape gave every host its own bordered card, which made
-   the panel look like a stack of pills. New shape is a flat list:
-   single-line row with hover background, subtle dim subtitle ONLY
-   when there's something non-default to surface (custom port or
-   identity file). Source ("config") is a quiet dim suffix on the
-   subtitle, no loud pill. */
-function HostRow({
-  host, open, onToggle, onDelete, onPick,
-}: {
-  host: SshHost;
-  open: boolean;
-  onToggle: () => void;
-  onDelete: () => void;
-  onPick: (absPath: string) => void;
-}) {
-  // Primary line — alias if the user gave it one, else user@host.
-  // The alias is the friendlier label and matches what they'd type
-  // into ssh on the command line.
-  const hasAlias = !!(host.label && host.label !== host.host);
-  const primary  = hasAlias ? host.label! : `${host.user}@${host.host}`;
-
-  // Subtitle — only renders when there's non-default info worth
-  // showing (custom port, identity file, or alias subtitle).
-  // "Default port" with nothing else was visual noise.
-  const subtitleParts: string[] = [];
-  if (hasAlias) subtitleParts.push(`${host.user}@${host.host}${host.port !== 22 ? `:${host.port}` : ""}`);
-  else if (host.port !== 22) subtitleParts.push(`port ${host.port}`);
-  if (host.identity_file) subtitleParts.push(host.identity_file);
-  const subtitle = subtitleParts.join(" · ");
-
-  return (
-    <div style={{
-      display: "flex", flexDirection: "column",
-      borderRadius: 5,
-      background: open ? "var(--c-srf, rgba(255,255,255,0.045))" : "transparent",
-      transition: "background 0.12s",
-    }}>
-      <button
-        onClick={onToggle}
-        onMouseDown={e => e.preventDefault()}
-        style={{
-          display: "flex", alignItems: "center", gap: 9,
-          width: "100%", textAlign: "left",
-          padding: subtitle ? "6px 9px" : "7px 9px",
-          background: "transparent",
-          border: "none", outline: "none", cursor: "pointer",
-          color: "var(--c-fg, #e6e6e6)",
-          fontFamily: "var(--font-sans)",
-          borderRadius: 5,
-          transition: "background 0.12s",
-        }}
-        onMouseEnter={e => {
-          if (open) return;
-          (e.currentTarget as HTMLButtonElement).style.background = "var(--c-srf, rgba(255,255,255,0.045))";
-        }}
-        onMouseLeave={e => {
-          if (open) return;
-          (e.currentTarget as HTMLButtonElement).style.background = "transparent";
-        }}
-      >
-        <span style={{
-          width: 6, height: 6, borderRadius: "50%",
-          background: "var(--c-dim, #7a7a7a)",
-          flexShrink: 0,
-        }} />
-        <span style={{ flex: 1, display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
-          <span style={{
-            fontSize: 12.5, fontWeight: 500,
-            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-            color: "var(--c-fg, #e6e6e6)",
-          }}>
-            {primary}
-          </span>
-          {(subtitle || host.source === "config") && (
-            <span style={{
-              fontSize: 10.5, color: "var(--c-dim)",
-              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-            }}>
-              {subtitle}
-              {subtitle && host.source === "config" && (
-                <span style={{ color: "var(--c-ghost, #6a6a6a)" }}> · </span>
-              )}
-              {host.source === "config" && (
-                <span style={{ color: "var(--c-ghost, #6a6a6a)" }}>from ssh config</span>
-              )}
-            </span>
-          )}
+        )}
+        <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {server.name}
         </span>
-        {open
-          ? <ChevronDown size={11} style={{ color: "var(--c-ghost, #6a6a6a)", flexShrink: 0 }} />
-          : <ChevronRight size={11} style={{ color: "var(--c-ghost, #6a6a6a)", flexShrink: 0 }} />}
-      </button>
-      {open && (
-        <HostDetail
-          host={host}
-          onDelete={onDelete}
-          onPick={onPick}
+        {/* An error's message is said below, in full. */}
+        <ConnectionStatusPill status={pill.status} label={state.kind === "error" ? "Couldn't connect" : pill.label} />
+      </div>
+      {retry && !status && <Note>{retry}</Note>}
+
+      {state.kind === "needs_you" ? (
+        <Note icon={<KeyRound size={11} aria-hidden />}>
+          Waiting for you to sign in…
+          <NoteButton onClick={() => focusPrompt(state.prompt_id)}>Sign in</NoteButton>
+        </Note>
+      ) : status?.kind === "busy" && (
+        <Note icon={<Loader2 size={11} aria-hidden className="spin" />}>{status.connecting ? "Connecting…" : "Loading…"}</Note>
+      )}
+      {status?.kind === "failed" && (
+        <Note error>
+          {status.message}
+          <NoteButton onClick={() => void browse(status.step)}>Retry</NoteButton>
+          {/* Nothing listed to stay on: the way out is back, unless the
+              panel is locked to this server. */}
+          {!listing && !serverId && <NoteButton onClick={backToServers}>Back to servers</NoteButton>}
+        </Note>
+      )}
+      {listing && (
+        <RemoteFolderListing
+          listing={listing}
+          home={(probes[server.id] ?? server.probe)?.home || null}
+          onOpen={(path) => void browse({ id: server.id, path })}
+          onOpenDrives={() => void browse({ id: server.id, path: null, drives: true })}
         />
       )}
-    </div>
-  );
-}
 
-/* ─── HostDetail — connection test, then a tiny ls-based browser ─── */
-type TestState =
-  | { kind: "idle" }
-  | { kind: "running" }
-  | { kind: "ok" }
-  | { kind: "error"; msg: string };
-
-function HostDetail({
-  host, onDelete, onPick,
-}: {
-  host: SshHost;
-  onDelete: () => void;
-  onPick: (absPath: string) => void;
-}) {
-  const [test, setTest] = useState<TestState>({ kind: "idle" });
-
-  const target: SshTarget = useMemo(() => ({
-    host: host.host, user: host.user, port: host.port,
-    identity_file: host.identity_file ?? null,
-  }), [host]);
-
-  const runTest = useCallback(async () => {
-    setTest({ kind: "running" });
-    try {
-      const r = await sshTest(target);
-      setTest(r.ok ? { kind: "ok" } : { kind: "error", msg: r.error ?? "Connection failed" });
-    } catch (e) {
-      setTest({ kind: "error", msg: e instanceof Error ? e.message : "Connection failed" });
-    }
-  }, [target]);
-
-  // Auto-test on first expand so the user gets immediate feedback.
-  useEffect(() => { void runTest(); }, [runTest]);
-
-  return (
-    <div style={{
-      display: "flex", flexDirection: "column",
-      padding: "0 9px 9px", gap: 8,
-    }}>
-      {/* Status row */}
-      <div style={{
-        display: "flex", alignItems: "center", gap: 8,
-        padding: "7px 9px",
-        borderRadius: 5,
-        background:
-          test.kind === "ok" ? "rgba(74,222,128,0.08)"
-          : test.kind === "error" ? "rgba(248,113,113,0.08)"
-          : "var(--c-srf, rgba(255,255,255,0.04))",
-        border: "1px solid " +
-          (test.kind === "ok" ? "rgba(74,222,128,0.24)"
-           : test.kind === "error" ? "rgba(248,113,113,0.30)"
-           : "var(--c-brd, rgba(255,255,255,0.08))"),
-        fontSize: 11.5,
-        color: "var(--c-fg, #e6e6e6)",
-      }}>
-        {test.kind === "running"
-          ? <Loader2 size={12} style={{ color: "var(--c-dim)", animation: "spin 0.9s linear infinite" }} />
-          : test.kind === "ok"
-            ? <Check size={12} style={{ color: "rgb(74,222,128)" }} />
-            : test.kind === "error"
-              ? <AlertCircle size={12} style={{ color: "rgb(248,113,113)" }} />
-              : <Server size={12} style={{ color: "var(--c-dim)" }} />}
-        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-          {test.kind === "running" && "Testing connection…"}
-          {test.kind === "ok"      && "Connected"}
-          {test.kind === "error"   && (test.msg || "Connection failed")}
-          {test.kind === "idle"    && "Ready"}
-        </span>
-        <button
-          onClick={runTest}
-          onMouseDown={e => e.preventDefault()}
-          disabled={test.kind === "running"}
-          style={{
-            padding: "2px 8px",
-            fontSize: 10.5, fontWeight: 600,
-            color: "var(--c-fg, #e6e6e6)",
-            background: "transparent",
-            border: "1px solid var(--c-brd, rgba(255,255,255,0.16))",
-            borderRadius: 4,
-            cursor: test.kind === "running" ? "default" : "pointer",
-            outline: "none",
-          }}
-        >
-          Re-test
-        </button>
-      </div>
-
-      {/* Browser — mounted only when we know the connection works.
-          Failed tests get a hint instead so the user can fix the
-          form before trying again. */}
-      {test.kind === "ok" && (
-        <RemoteBrowser host={host} target={target} onPick={onPick} />
+      {pickError && listing && pickError.id === server.id && pickError.path === listing.path && (
+        <Note error>{pickError.message}</Note>
       )}
-
-      {/* Footer — delete host */}
-      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <button
-          onClick={onDelete}
-          onMouseDown={e => e.preventDefault()}
-          title="Forget this host"
-          style={{
-            display: "flex", alignItems: "center", gap: 5,
-            padding: "3px 8px",
-            background: "transparent",
-            border: "none", outline: "none", cursor: "pointer",
-            borderRadius: 4,
-            color: "var(--c-dim)",
-            fontSize: 10.5,
-            transition: "color 0.12s",
-          }}
-          onMouseEnter={e => { e.currentTarget.style.color = "rgb(248,113,113)"; }}
-          onMouseLeave={e => { e.currentTarget.style.color = "var(--c-dim)"; }}
-        >
-          <Trash2 size={11} />
-          Forget host
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/* ─── RemoteBrowser — tiny ls-based directory navigator ─────────── */
-function RemoteBrowser({
-  host, target, onPick,
-}: {
-  host: SshHost;
-  target: SshTarget;
-  onPick: (absPath: string) => void;
-}) {
-  void host;
-  const [path, setPath] = useState<string>("~");
-  const [entries, setEntries] = useState<SshDirEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const load = useCallback(async (p: string) => {
-    setLoading(true); setErr(null);
-    try {
-      const r = await sshListDir({ ...target, path: p });
-      setEntries(r.entries);
-      setPath(r.path || p);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to list directory");
-      setEntries([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [target]);
-
-  useEffect(() => { void load("~"); }, [load]);
-
-  const goUp = useCallback(() => {
-    // Resolve "../" relative to the current displayed path. We can't
-    // do path.dirname here because path may be "~" or "." on first
-    // load; in that case ask the remote to evaluate `..` from the
-    // current cwd of `~`.
-    const next = path === "~" || path === "." || path === ""
-      ? "~/.."
-      : `${path.replace(/\/+$/, "")}/..`;
-    void load(next);
-  }, [path, load]);
-
-  return (
-    <div style={{
-      display: "flex", flexDirection: "column",
-      borderRadius: 5,
-      background: "var(--c-srf2, rgba(255,255,255,0.03))",
-      border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
-      overflow: "hidden",
-    }}>
-      {/* Path bar */}
-      <div style={{
-        display: "flex", alignItems: "center", gap: 6,
-        padding: "5px 8px",
-        borderBottom: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
-        background: "var(--c-srf, rgba(255,255,255,0.03))",
-      }}>
-        <button
-          onClick={goUp}
-          onMouseDown={e => e.preventDefault()}
-          title="Up"
-          disabled={loading}
-          style={{
-            padding: 2, background: "transparent", border: "none", outline: "none",
-            cursor: "pointer", color: "var(--c-dim)",
-          }}
-        >
-          <ArrowLeft size={11} />
-        </button>
-        <span style={{
-          flex: 1,
-          fontSize: 11, fontFamily: "var(--font-mono, ui-monospace, monospace)",
-          color: "var(--c-fg, #e6e6e6)",
-          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>
-          {path}
-        </span>
-        <button
-          onClick={() => onPick(path)}
-          onMouseDown={e => e.preventDefault()}
-          title="Use this folder"
-          disabled={loading || !!err}
-          style={{
-            padding: "2px 8px",
-            fontSize: 10.5, fontWeight: 600,
-            color: "#0a0a0a",
-            background: "var(--c-fg, #e6e6e6)",
-            border: "none", borderRadius: 4,
-            cursor: loading || !!err ? "default" : "pointer",
-            outline: "none",
-            opacity: loading || !!err ? 0.5 : 1,
-          }}
-        >
-          Use folder
-        </button>
-      </div>
-
-      {/* Entries */}
-      <div style={{ maxHeight: 220, overflowY: "auto" }}>
-        {loading && (
-          <div style={{ padding: "10px 12px", fontSize: 11, color: "var(--c-dim)", display: "flex", gap: 6, alignItems: "center" }}>
-            <Loader2 size={11} style={{ animation: "spin 0.9s linear infinite" }} />
-            Loading…
-          </div>
+      <div
+        style={{
+          display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8,
+          padding: "7px 10px", borderTop: "1px solid var(--c-brd)",
+        }}
+      >
+        {only ? (
+          refusal && <span style={{ fontSize: 11, color: "var(--c-dim)", lineHeight: 1.5 }}>{refusal}</span>
+        ) : (
+          <Choice<DefaultMode>
+            label="This session"
+            options={FOOTER_MODES}
+            value={mode}
+            onChange={(next) => setPicked({ id: server.id, mode: next })}
+            inline
+          />
         )}
-        {!loading && err && (
-          <div style={{ padding: "10px 12px", fontSize: 11, color: "rgb(248,113,113)" }}>
-            {err}
-          </div>
-        )}
-        {!loading && !err && entries.length === 0 && (
-          <div style={{ padding: "10px 12px", fontSize: 11, color: "var(--c-dim)" }}>
-            Empty
-          </div>
-        )}
-        {!loading && !err && entries.map(e => (
+        {/* The title is on the wrapper too: a disabled button may not get
+            the hover that shows it. */}
+        <span title={refusal ?? undefined} style={{ marginLeft: "auto" }}>
           <button
-            key={e.name}
-            onClick={() => {
-              if (e.type === "folder") {
-                const next = path === "" || path === "." || path === "~"
-                  ? `${path}/${e.name}`.replace(/^\.\//, "")
-                  : `${path.replace(/\/+$/, "")}/${e.name}`;
-                void load(next);
-              }
-            }}
-            onMouseDown={ev => ev.preventDefault()}
+            type="button"
+            disabled={!canPick}
+            title={refusal ?? undefined}
+            onClick={() => void pick()}
+            {...focusRing(`0 0 0 2px ${RING}`)}
             style={{
-              display: "flex", alignItems: "center", gap: 8,
-              width: "100%", textAlign: "left",
-              padding: "5px 9px",
-              background: "transparent",
-              border: "none", outline: "none",
-              cursor: e.type === "folder" ? "pointer" : "default",
-              color: "var(--c-fg, #e6e6e6)",
-              fontFamily: "var(--font-sans)",
-              fontSize: 11.5,
+              padding: "4px 12px", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)",
+              color: "var(--card, #0a0a0a)", background: "var(--c-fg)", border: "none", borderRadius: 4,
+              outline: "none", cursor: canPick ? "pointer" : "default", opacity: canPick ? 1 : 0.4,
+              whiteSpace: "nowrap",
             }}
-            onMouseEnter={ev => {
-              if (e.type === "folder") (ev.currentTarget as HTMLButtonElement).style.background = "var(--c-srf, rgba(255,255,255,0.05))";
-            }}
-            onMouseLeave={ev => { (ev.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
           >
-            <FolderOpen size={11} style={{
-              color: e.type === "folder" ? "var(--c-fg, #e6e6e6)" : "var(--c-dim)",
-              opacity: e.type === "folder" ? 1 : 0.4,
-              flexShrink: 0,
-            }} />
-            <span style={{
-              flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-              color: e.type === "folder" ? "var(--c-fg, #e6e6e6)" : "var(--c-dim)",
-            }}>
-              {e.name}
-            </span>
+            {pickLabel ?? (mode === "run" ? "Run in this folder" : "Attach this folder")}
           </button>
-        ))}
+        </span>
       </div>
     </div>
   );
 }
 
-/* ─── AddHostForm — minimal in-popover form, no boxed chrome ──
-   Inline rows with label-on-left so it reads as part of the popover
-   instead of a modal-within-a-modal. The earlier centered-label
-   form looked like an OS dialog dropped inside the picker, which
-   the user flagged as "kopuk". */
-function AddHostForm({
-  onCancel, onSave,
-}: {
-  onCancel: () => void;
-  onSave: (h: Omit<SshHost, "id">) => void;
-}) {
-  const [hostInput, setHostInput] = useState("");
-  const [user, setUser] = useState("");
-  const [port, setPort] = useState("22");
-  const [identityFile, setIdentityFile] = useState("");
-
-  const canSave = hostInput.trim().length > 0 && user.trim().length > 0;
+/** A line of status, above the folder listed if there is one: what is under
+ *  way, or what failed. */
+function Note({ icon, error = false, children }: { icon?: ReactNode; error?: boolean; children: ReactNode }) {
   return (
-    <div style={{
-      display: "flex", flexDirection: "column",
-      // No card chrome — inherits the popover's surface so the form
-      // visually belongs to it. The action bar at the bottom carries
-      // a single hairline separator instead of a full border.
-    }}>
-      <div style={{ display: "flex", flexDirection: "column" }}>
-        <Field label="Host">
-          <input
-            autoFocus
-            value={hostInput}
-            onChange={e => setHostInput(e.target.value)}
-            onClick={e => e.stopPropagation()}
-            spellCheck={false} autoComplete="off"
-            placeholder="example.com or 10.0.0.5"
-            style={inputStyle}
-          />
-        </Field>
-        <Field label="User">
-          <input
-            value={user}
-            onChange={e => setUser(e.target.value)}
-            onClick={e => e.stopPropagation()}
-            spellCheck={false} autoComplete="off"
-            placeholder="ubuntu"
-            style={inputStyle}
-          />
-        </Field>
-        <Field label="Port">
-          <input
-            value={port}
-            onChange={e => setPort(e.target.value.replace(/[^\d]/g, ""))}
-            onClick={e => e.stopPropagation()}
-            spellCheck={false} autoComplete="off"
-            inputMode="numeric"
-            placeholder="22"
-            style={inputStyle}
-          />
-        </Field>
-        <Field label="Key file" hint="optional">
-          <input
-            value={identityFile}
-            onChange={e => setIdentityFile(e.target.value)}
-            onClick={e => e.stopPropagation()}
-            spellCheck={false} autoComplete="off"
-            placeholder="~/.ssh/id_ed25519"
-            style={inputStyle}
-          />
-        </Field>
-      </div>
-      <div style={{
-        display: "flex", justifyContent: "flex-end", gap: 6,
-        padding: "7px 10px",
-        borderTop: "1px solid var(--c-brd, rgba(255,255,255,0.06))",
-      }}>
-        <button
-          onClick={onCancel}
-          onMouseDown={e => e.preventDefault()}
-          style={{
-            padding: "4px 10px",
-            fontSize: 11.5, fontWeight: 500,
-            color: "var(--c-dim)",
-            background: "transparent",
-            border: "none",
-            borderRadius: 4,
-            cursor: "pointer", outline: "none",
-            fontFamily: "var(--font-sans)",
-          }}
-          onMouseEnter={e => { e.currentTarget.style.color = "var(--c-fg, #e6e6e6)"; }}
-          onMouseLeave={e => { e.currentTarget.style.color = "var(--c-dim)"; }}
-        >Cancel</button>
-        <button
-          onClick={() => {
-            if (!canSave) return;
-            onSave({
-              host: hostInput.trim(),
-              user: user.trim(),
-              port: parseInt(port || "22", 10) || 22,
-              identity_file: identityFile.trim() || undefined,
-            });
-          }}
-          onMouseDown={e => e.preventDefault()}
-          disabled={!canSave}
-          style={{
-            padding: "4px 12px",
-            fontSize: 11.5, fontWeight: 600,
-            color: "#0a0a0a",
-            background: "var(--c-fg, #e6e6e6)",
-            border: "none", borderRadius: 4,
-            cursor: canSave ? "pointer" : "default",
-            opacity: canSave ? 1 : 0.4,
-            outline: "none",
-            fontFamily: "var(--font-sans)",
-          }}
-        >Save host</button>
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <label style={{
-      display: "grid",
-      gridTemplateColumns: "70px 1fr",
-      alignItems: "center",
-      gap: 10,
-      padding: "5px 10px",
-      borderBottom: "1px solid var(--c-brd, rgba(255,255,255,0.04))",
-    }}>
-      <span style={{
-        display: "flex", alignItems: "center", gap: 5,
-        fontSize: 11.5, fontWeight: 500,
-        color: "var(--c-dim, #9a9a9a)",
-      }}>
-        {label}
-        {hint && (
-          <span style={{ fontSize: 9.5, color: "var(--c-ghost, #6a6a6a)", fontWeight: 400 }}>
-            {hint}
-          </span>
-        )}
-      </span>
+    <div
+      role={error ? "alert" : undefined}
+      style={{
+        display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8,
+        padding: "12px 14px", fontSize: 11.5, lineHeight: 1.5, wordBreak: "break-word",
+        color: error ? "var(--c-err, #ef4444)" : "var(--c-dim)",
+      }}
+    >
+      {icon}
       {children}
-    </label>
+    </div>
   );
 }
 
-const inputStyle: React.CSSProperties = {
-  width: "100%", boxSizing: "border-box",
-  padding: 0,
-  background: "transparent",
-  border: "none",
-  color: "var(--c-fg, #e6e6e6)",
-  fontFamily: "var(--font-sans)",
-  fontSize: 12.5, lineHeight: 1.4,
-  outline: "none",
-};
+function NoteButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      onMouseDown={(e) => e.preventDefault()}
+      {...focusRing(`0 0 0 2px ${RING}`)}
+      style={{
+        padding: "2px 9px", fontSize: 11, fontWeight: 600, fontFamily: "var(--font-sans)",
+        color: "var(--c-fg)", background: "var(--c-srf)", border: "1px solid var(--c-brd2)", borderRadius: 5,
+        cursor: "pointer", outline: "none",
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+function NoServers() {
+  return (
+    <div style={{ padding: "20px 14px", textAlign: "center", display: "flex", flexDirection: "column", gap: 8, alignItems: "center" }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--c-fg)" }}>No saved servers yet.</div>
+      <div style={{ fontSize: 11, color: "var(--c-dim)", lineHeight: 1.5, maxWidth: 240 }}>
+        Add a server over SSH in Settings to browse its folders here.
+      </div>
+      <button
+        type="button"
+        onClick={openSettings}
+        onMouseDown={(e) => e.preventDefault()}
+        style={{ marginTop: 2, padding: "5px 11px", fontSize: 11, fontWeight: 600, borderRadius: 6, border: "1px solid var(--c-brd2)", background: "var(--c-srf)", color: "var(--c-fg)", cursor: "pointer", fontFamily: "var(--font-sans)" }}
+      >
+        Manage servers…
+      </button>
+    </div>
+  );
+}

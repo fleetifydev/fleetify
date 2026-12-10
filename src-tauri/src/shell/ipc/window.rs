@@ -50,6 +50,18 @@ pub async fn window_close(app: tauri::AppHandle) -> serde_json::Value {
     serde_json::json!({ "ok": true })
 }
 
+/// Asks the OS to draw the user to the main window: a taskbar flash on
+/// Windows, a Dock bounce on macOS, the urgency hint on Linux. `Critical`
+/// lasts until the window is focused, since an agent waiting for approval
+/// stays blocked until then.
+#[tauri::command]
+pub async fn window_request_attention(app: tauri::AppHandle) -> serde_json::Value {
+    if let Some(w) = main_window(&app) {
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+    }
+    serde_json::json!({ "ok": true })
+}
+
 #[tauri::command]
 pub async fn window_set_size(
     app: tauri::AppHandle,

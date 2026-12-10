@@ -7,11 +7,12 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import type { Components } from "react-markdown";
+import type { Components, UrlTransform } from "react-markdown";
 import { Copy, Check } from "lucide-react";
 import { useState, useCallback, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
-import { usePaneSessionId } from "../pane-session-context";
+import { isAbsoluteServerPath, isDrivePath, joinServerPath } from "@/lib/server-path";
+import { useChatSessionId } from "../pane-session-context";
 import { MarkdownLink } from "@/components/markdown-link";
 import { AskImage, markdownUrlTransform } from "@/components/marketplace/detail/markdown-image";
 import { stripShikiWrapper, useShikiHTML } from "./shiki-hooks";
@@ -275,6 +276,8 @@ const FILE_EXT_RE = new RegExp(
  *  is a candidate for the file-path heuristic. */
 function isExternalHref(href: string): boolean {
   if (!href) return false;
+  // `C:\work\app.ts` is a Windows path, not a link with a `c:` scheme.
+  if (isDrivePath(href)) return false;
   if (href.startsWith("//")) return true;
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return true; // http: https: mailto: file: ftp: etc
   if (href.startsWith("#")) return true;
@@ -327,25 +330,40 @@ function parseFileHref(href: string): { path: string; line?: number; col?: numbe
   return { path: s, line, col };
 }
 
+/** The chat's link check: a link to a drive path (`C:\work\app.ts`) stays,
+ *  where react-markdown's default would drop it for its `c:` "scheme". It
+ *  only ever opens as a file: the `a` below sends it to `openFile`, and a
+ *  drive path that isn't a file link is blocked by `MarkdownLink`. */
+const chatUrlTransform: UrlTransform = (url, key, node) =>
+  key === "href" && isDrivePath(url) ? url : markdownUrlTransform(url, key, node);
+
 function MarkdownBodyInner({ text }: { text: string }) {
   const openFile = useAppStore(s => s.openFile);
-  // The session whose chat shows the text: a file link opens only for one
-  // that has files.
-  const paneSid = usePaneSessionId();
-  const activeSession = useAppStore(s => {
-    const sid = s.activeSessionId;
-    return sid ? s.sessions.find(x => x.id === sid) ?? null : null;
+  // The chat's own session, which may not be the active one (a split pane
+  // a click here doesn't focus): its links open on its machine, and only
+  // for a session that has files. A session on a server resolves them in
+  // its folder there, not its marker.
+  const chatSessionId = useChatSessionId();
+  const chatSession = useAppStore(s => {
+    return chatSessionId ? s.sessions.find(x => x.id === chatSessionId) ?? null : null;
   });
-  const projectRoot = activeSession?.project_path ?? "";
+  // A server's paths follow its own rules: a Windows server's folder is a
+  // drive path, joined with `\`.
+  const onServer = chatSession?.exec_mode === "ssh";
+  const projectRoot = onServer
+    ? chatSession.remote_workdir ?? ""
+    : chatSession?.project_path ?? "";
 
   const components: Components = useMemo(() => ({
     ...mdComponents,
     a({ children, href }) {
       const parsed = href ? parseFileHref(href) : null;
       if (parsed) {
-        const resolved = parsed.path.startsWith("/")
-          ? parsed.path
-          : projectRoot ? `${projectRoot.replace(/\/$/, "")}/${parsed.path}` : parsed.path;
+        const resolved = onServer
+          ? isAbsoluteServerPath(parsed.path) || !projectRoot ? parsed.path : joinServerPath(projectRoot, parsed.path)
+          : parsed.path.startsWith("/") || isDrivePath(parsed.path)
+            ? parsed.path
+            : projectRoot ? `${projectRoot.replace(/\/$/, "")}/${parsed.path}` : parsed.path;
         const tip = parsed.line
           ? `Open ${parsed.path}:${parsed.line}${parsed.col ? `:${parsed.col}` : ""}`
           : `Open ${parsed.path}`;
@@ -355,7 +373,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              openFile(resolved, paneSid);
+              openFile(resolved, chatSessionId);
             }}
             title={tip}
             style={{
@@ -384,13 +402,13 @@ function MarkdownBodyInner({ text }: { text: string }) {
         </MarkdownLink>
       );
     },
-  }), [openFile, projectRoot, paneSid]);
+  }), [openFile, projectRoot, onServer, chatSessionId]);
 
   return (
     <div className="md-body" style={{ color: "var(--foreground)", fontFamily: "var(--md-font, inherit)" }}>
-      {/* markdownUrlTransform keeps a `data:` image, which react-markdown's
-          default drops. */}
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} urlTransform={markdownUrlTransform}>{stripInternalTokens(text)}</ReactMarkdown>
+      {/* chatUrlTransform keeps a `data:` image and a drive-path link, which
+          react-markdown's default drops. */}
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} urlTransform={chatUrlTransform}>{stripInternalTokens(text)}</ReactMarkdown>
     </div>
   );
 }

@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+/// The `sessions.status` values of a Fleetify turn in flight, as an SQL
+/// list: `running`, and `waiting` while the turn waits for approval.
+pub const TURN_STATUSES_SQL: &str = "('running','waiting')";
+
+/// Whether `status` is one of [`TURN_STATUSES_SQL`].
+pub fn is_turn_status(status: &str) -> bool {
+    matches!(status, "running" | "waiting")
+}
+
 /// `sessions` row. Mirrors `backend/app/models/session.py::Session` exactly.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Session {
@@ -48,10 +57,10 @@ pub struct Session {
     /// Claude Code session it found open in a terminal, or under Claude's
     /// background supervisor.
     pub origin: Option<String>,
-    /// Where this session's agent process runs: `host`, `docker-attach` or
-    /// `docker-run`. A discriminator rather than a boolean so `ssh`/`podman`/
-    /// `wsl` land later without another migration. Read through
-    /// [`Session::exec_target`], never directly.
+    /// Where this session's agent process runs: `host`, `docker-attach`,
+    /// `docker-run` or `ssh` (on a saved server). A discriminator rather
+    /// than a boolean so `podman`/`wsl` land later without another
+    /// migration. Read through [`Session::exec_target`], never directly.
     pub exec_mode: String,
     /// Container the agent execs into. Set for both docker modes; for
     /// `docker-run` it is the container Fleetify provisioned and therefore
@@ -125,6 +134,14 @@ pub struct Session {
     /// A later prompt that hangs off any other entry is a rewind.
     #[serde(default)]
     pub transcript_leaf: Option<String>,
+    /// The saved server (`remote_connections.id`) an `ssh` session runs
+    /// on. NULL for any other session.
+    #[serde(default)]
+    pub remote_connection_id: Option<String>,
+    /// The folder on that server the agent works in. For an `ssh` session
+    /// `project_path` holds only the display marker `ssh://<name><workdir>`.
+    #[serde(default)]
+    pub remote_workdir: Option<String>,
     /// When the row's newest message was written (RFC 3339): for a session
     /// another app writes, what the mirror last copied from it. Not a column:
     /// only the session list reads it (`GET /api/sessions`), for the renderer
@@ -177,8 +194,29 @@ impl Session {
                  Re-pick the container from the session toolbar."
                     .into(),
             ),
+            // A server session runs only where its columns say. Without
+            // them it refuses: its `project_path` is a display marker, not a
+            // place to run.
+            ("ssh", _) => match (
+                self.remote_connection_id.as_deref(),
+                self.remote_workdir.as_deref(),
+            ) {
+                (Some(id), Some(workdir)) if !id.is_empty() && !workdir.is_empty() => {
+                    ExecTarget::Ssh {
+                        connection_id: id.to_string(),
+                        workdir: workdir.to_string(),
+                    }
+                }
+                _ => ExecTarget::Unsupported(crate::services::exec_target::SSH_UNTIED.into()),
+            },
             _ => crate::services::exec_target::parse(&self.project_path),
         }
+    }
+
+    /// Whether this session's agent runs on a saved server (`exec_mode`
+    /// `ssh`), whether or not its target resolves.
+    pub fn runs_on_server(&self) -> bool {
+        self.exec_mode == "ssh"
     }
 
     /// True when host-side filesystem work — git, worktree carving, rule-file
@@ -261,6 +299,12 @@ pub struct SessionCreate {
     pub container_file: Option<String>,
     #[serde(default)]
     pub container_service: Option<String>,
+    /// With `exec_mode` `ssh`: the saved server the agent runs on.
+    #[serde(default)]
+    pub remote_connection_id: Option<String>,
+    /// With `exec_mode` `ssh`: the absolute folder on that server.
+    #[serde(default)]
+    pub remote_workdir: Option<String>,
 }
 
 /// PATCH /api/sessions/{id} body. All optional (partial update).
@@ -298,6 +342,12 @@ pub struct SessionUpdate {
     pub container_file: Option<Option<String>>,
     #[serde(default, deserialize_with = "nullable")]
     pub container_service: Option<Option<String>>,
+    // The server a session runs on, set with `exec_mode` `ssh`. Leaving
+    // `ssh` clears both, whatever the body says.
+    #[serde(default, deserialize_with = "nullable")]
+    pub remote_connection_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub remote_workdir: Option<Option<String>>,
 }
 
 impl SessionUpdate {

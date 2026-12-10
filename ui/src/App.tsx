@@ -10,6 +10,9 @@ import { UpdateBannerSlotContext, UpdateReadyBanner } from "@/components/layout/
 import { useAppStore } from "@/stores/app-store";
 import { usePluginStore } from "@/stores/plugin-store";
 import { useUpdateStore } from "@/stores/update-store";
+import { useRemoteStore } from "@/stores/remote-store";
+import { RemotePromptDialog } from "@/components/remote/remote-prompt-dialog";
+import { WaitingNotice } from "@/components/layout/waiting-notice";
 import { clearToken, type AuthUser } from "@/lib/api";
 import { readCachedUser } from "@/lib/cached-user";
 import { handleAuthEvent } from "@/lib/auth-events";
@@ -201,6 +204,15 @@ export function App() {
     })();
   }, [screen]);
 
+  // Saved servers: their live states and ssh's sign-in questions, once the
+  // authenticated shell shows (the list and the socket are the signed-in
+  // user's). `init` opens one socket however often it runs; each run tries
+  // a failed import of the old Remote tab's hosts again. Signing out stops
+  // it (both sign-out paths below).
+  useEffect(() => {
+    if (screen === "main") useRemoteStore.getState().init();
+  }, [screen]);
+
   // Size the window to match the active screen mode. Onboarding screens
   // share one small size; entering main grows + recenters once. The splash
   // leaves the window as it opened: the shell opens it at the last screen's
@@ -363,6 +375,7 @@ export function App() {
         onSignedOut: () => {
           authGeneration.current += 1;
           clearToken();
+          useRemoteStore.getState().stop();
           setAuthedUser(null);
           // a sign-in the welcome screen was still leaving for has ended too
           setLeavingTo(null);
@@ -526,6 +539,8 @@ export function App() {
       authGeneration.current += 1;
       try { await window.fleetify?.signOut(); } catch { /* best-effort */ }
       clearToken();
+      // The remote socket is the signed-out user's: the next one gets a new one.
+      useRemoteStore.getState().stop();
       setAuthedUser(null);
       setLeavingTo(null);
       setSettingsOpen(false);
@@ -671,6 +686,21 @@ export function App() {
           Mounted for the whole session, so an answer isn't asked again
           after signing in again. */}
       <DashboardSyncNotice signedIn={authedUser !== null} introComplete={screen === "main"} />
+
+      {/* ssh's questions while it connects to a server (trust a host key, a
+          password): over the shell, Settings and Library alike. */}
+      {screen === "main" && <RemotePromptDialog />}
+
+      {/* Sessions waiting for approval that no view shows: "Open" brings the
+          shell back from Settings or Library and shows the session. */}
+      {screen === "main" && (
+        <WaitingNotice
+          onOpen={() => {
+            setSettingsOpen(false);
+            setLibraryOpen(false);
+          }}
+        />
+      )}
 
       {/* Only mount the palette once it has actually been opened.
           Without this guard the lazy import would resolve immediately

@@ -34,8 +34,12 @@ toml_writer = "1"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2.workspace = true
-# The MCP gateway's per-session tokens (HMAC-SHA256).
+# HMAC-SHA256: the MCP gateway's per-session tokens and the attached
+# servers' per-session tool tokens.
 hmac = "0.12"
+# Wipes the key passphrases kept in memory for Windows connections (no
+# master: every command signs in again) when they drop.
+zeroize = "1"
 # MCP bundles (.mcpb): the same zip build the app shell uses.
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.22"

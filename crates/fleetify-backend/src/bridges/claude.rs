@@ -188,6 +188,20 @@ impl Drop for McpConfigFile {
     }
 }
 
+/// What the model is told about the `ask_user` tool that replaces
+/// AskUserQuestion.
+const ASK_USER_PROMPT: &str = "When you need the user to choose between options or clarify an \
+     ambiguous decision, call the `ask_user` tool \
+     (mcp__fleet_permission__ask_user) with a `questions` array (1-4 \
+     questions, each with question/header/options[label+description]). \
+     NEVER use AskUserQuestion — it is disabled here. `ask_user` renders \
+     an interactive card in the app and returns the user's selection.";
+
+/// Claude's MCP tool timeout (`MCP_TOOL_TIMEOUT`, ms) for a session with
+/// attached servers: a day, so a server tool waiting on the user's answer
+/// isn't cut off.
+const SERVER_MCP_TOOL_TIMEOUT_MS: u64 = 86_400_000;
+
 /// Drives the `claude` subprocess. `--mcp-config` injection is Phase 4.
 pub struct ClaudeBridge {
     pub session_id: String,
@@ -235,6 +249,16 @@ pub struct ClaudeBridge {
     /// (served by `fleet_permission`). Independent of `permission_handler` —
     /// staff agents ask the user too, with no per-tool approval dialog.
     pub ask_user_enabled: bool,
+    /// The MCP entries of the servers attached to the session (none for
+    /// staff or a container turn), mounted as `server_<slug>`. With any, a
+    /// server tool under the `ask` policy waits on the user inside its MCP
+    /// call, so the CLI's MCP tool timeout is raised to a day
+    /// ([`SERVER_MCP_TOOL_TIMEOUT_MS`]).
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
+    /// What the model is told about the attached servers
+    /// (`services::remote::context`), appended to the system prompt with
+    /// their MCP entries; empty for none.
+    pub servers_prompt: String,
     /// A side question (`engine::side_question`): one throwaway answer with
     /// no tools at all (`--tools ""`), none of the MCP servers
     /// (`--strict-mcp-config`), nothing saved to disk
@@ -262,6 +286,8 @@ impl ClaudeBridge {
             agent_template: None,
             permission_handler: None,
             ask_user_enabled: false,
+            servers: Vec::new(),
+            servers_prompt: String::new(),
             side_question: false,
             child: Arc::new(Mutex::new(None)),
             aborted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -304,10 +330,14 @@ impl ClaudeBridge {
         // (`127.0.0.1` inside a container is the container, not us), so
         // no MCP config is reachable. Derived from `project_path` rather
         // than passed in, so there is exactly one source of truth.
+        let target = crate::services::exec_target::parse(&self.project_path);
         let in_container = matches!(
-            crate::services::exec_target::parse(&self.project_path),
+            target,
             crate::services::exec_target::ExecTarget::Container { .. }
         );
+        // On a server the config holds only what the tunnel reaches
+        // (`server_mcp_config`): none of the fleet sidecars.
+        let on_server = matches!(target, crate::services::exec_target::ExecTarget::Ssh { .. });
         let effective_mcp_path = mcp_config_path.filter(|_| !in_container);
         if let Some(id) = &self.claude_session_id {
             c.resume(id);
@@ -349,7 +379,7 @@ impl ClaudeBridge {
             // returns None and `--mcp-config` is never passed. Advertising
             // them anyway is how the model ends up calling a server that
             // never started, and the failure reads as a hallucinated tool.
-            if effective_mcp_path.is_some() {
+            if effective_mcp_path.is_some() && !on_server {
                 for name in self.mcp_tool_names() {
                     allowed.push(name.to_string());
                 }
@@ -400,18 +430,22 @@ impl ClaudeBridge {
         // and route the model to our in-process `ask_user` MCP tool, which
         // renders the interactive card in Fleetify and blocks for the answer.
         // Wired whenever fleet_permission is mounted — staff and non-staff alike.
+        //
+        // Everything appended to the system prompt rides one
+        // `--append-system-prompt`: the ask_user instruction, then the
+        // attached servers (mounted only with the MCP config).
+        let mut appended: Vec<&str> = Vec::new();
         if self.ask_user_enabled && effective_mcp_path.is_some() {
             c.push("--disallowedTools");
             c.push("AskUserQuestion");
+            appended.push(ASK_USER_PROMPT);
+        }
+        if effective_mcp_path.is_some() && !self.servers_prompt.is_empty() {
+            appended.push(&self.servers_prompt);
+        }
+        if !appended.is_empty() {
             c.push("--append-system-prompt");
-            c.push(
-                "When you need the user to choose between options or clarify an \
-                 ambiguous decision, call the `ask_user` tool \
-                 (mcp__fleet_permission__ask_user) with a `questions` array (1-4 \
-                 questions, each with question/header/options[label+description]). \
-                 NEVER use AskUserQuestion — it is disabled here. `ask_user` renders \
-                 an interactive card in the app and returns the user's selection.",
-            );
+            c.push(appended.join("\n\n"));
         }
         c.effort(&self.effort, self.model_name.as_deref().unwrap_or(""));
         c.finish()
@@ -442,6 +476,7 @@ impl ClaudeBridge {
             &self.session_id,
             self.is_staff,
             self.agent_template.as_deref(),
+            &self.servers,
         );
         // Splice in fleet_permission whenever a handler is wired — in
         // ALL modes. Default mode uses it for every gated tool; bypass/
@@ -476,6 +511,27 @@ impl ClaudeBridge {
             servers.insert(k, v);
         }
         Some(serde_json::json!({ "mcpServers": servers }))
+    }
+
+    /// The `--mcp-config` of a turn on a server, staged there: what the
+    /// agent reaches through the tunnel at `base`. That is
+    /// `fleet_permission`, with the session's permission token, and the
+    /// attached servers. Nothing from the user's registry and no stdio
+    /// sidecars: their commands and loopback URLs are this machine's, and
+    /// their tokens would land on the server. `None` without a tunnel.
+    fn server_mcp_config(&self, base: Option<&str>) -> Option<Value> {
+        let base = base?;
+        let mut map = crate::services::mcp_dispatch::servers_via(&self.servers, base);
+        if self.permission_handler.is_some() || self.ask_user_enabled {
+            map.insert(
+                "fleet_permission".into(),
+                crate::services::mcp_dispatch::permission_entry_at(&self.session_id, base),
+            );
+        }
+        if map.is_empty() {
+            return None;
+        }
+        Some(serde_json::json!({ "mcpServers": map }))
     }
 
     /// Which `mcp__<server>__<tool>` names should this session's system
@@ -549,40 +605,61 @@ impl ClaudeBridge {
             target,
             crate::services::exec_target::ExecTarget::Container { .. }
         );
+        // A turn on a server: the context its check registered, and the
+        // CLI's path there. The agent starts through the connection, with
+        // nothing of this machine's account, routing or MCP registry.
+        let server = super::spawn::server_context(&self.session_id, &target, "claude-code")?;
+        let on_server = server.is_some();
+        let tunnel_base = server.as_ref().and_then(|(run, _)| run.tunnel_base());
         // Everything that must hold before a container turn is worth
         // spawning: the CLI is actually installed there (cached — the
         // picker's answer goes stale the moment the container is stopped or
         // replaced, but re-asking uncached cost a docker round trip on every
         // single message), a credential can reach it, and the flags the
         // container makes necessary are known. Refusing here names the fix;
-        // the alternative is the CLI's own opaque failure mid-stream.
-        let preflight = crate::services::container::spawn::preflight(
-            &target,
-            "claude-code",
-            ctx.container_mount_credentials,
-        )
-        .await?;
+        // the alternative is the CLI's own opaque failure mid-stream. A
+        // server turn's check did this already.
+        let preflight = if on_server {
+            crate::services::container::spawn::Preflight::default()
+        } else {
+            crate::services::container::spawn::preflight(
+                &target,
+                "claude-code",
+                ctx.container_mount_credentials,
+            )
+            .await?
+        };
         // Skipped entirely in a container: the stdio sidecars resolve to
         // host `.exe` paths and the HTTP loopbacks point at 127.0.0.1,
         // which inside a container is the container. Writing a temp file
-        // the CLI could never read is pure waste.
-        let mcp_config: Option<McpConfigFile> = if in_container || self.side_question {
-            None
-        } else {
-            match self.build_mcp_config() {
-                Some(value) => match McpConfigFile::create_in(&std::env::temp_dir(), &value) {
-                    Ok(file) => Some(file),
-                    Err(e) => {
-                        tracing::warn!(target: "claude-code", "mcp_config write failed: {e}; running without MCPs");
-                        None
-                    }
-                },
-                None => None,
+        // the CLI could never read is pure waste. On a server the config
+        // is staged there with the run, mode 0600 (`server_mcp_config`).
+        // A side question mounts none (`--strict-mcp-config`).
+        let run_id = crate::services::remote::agent_run::new_run_id();
+        let mut staged: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        let mut mcp_config: Option<McpConfigFile> = None;
+        let mcp_cfg_path: Option<String> = match &server {
+            Some((run, _)) => self.server_mcp_config(tunnel_base.as_deref()).map(|value| {
+                staged.push(("mcp.json", value.to_string().into_bytes()));
+                crate::services::remote::agent_run::staged_path(&run.home, &run_id, "mcp.json")
+            }),
+            None if in_container || self.side_question => None,
+            None => {
+                mcp_config = match self.build_mcp_config() {
+                    Some(value) => match McpConfigFile::create_in(&std::env::temp_dir(), &value) {
+                        Ok(file) => Some(file),
+                        Err(e) => {
+                            tracing::warn!(target: "claude-code", "mcp_config write failed: {e}; running without MCPs");
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                mcp_config
+                    .as_ref()
+                    .map(|file| file.path().to_string_lossy().into_owned())
             }
         };
-        let mcp_cfg_path = mcp_config
-            .as_ref()
-            .map(|file| file.path().to_string_lossy().into_owned());
         let mut cmd = self.build_command(mcp_cfg_path.as_deref());
         // Self-heal an orphaned `--resume` target. If the stored Claude
         // conversation no longer exists on disk (cwd changed, `~/.claude`
@@ -602,8 +679,12 @@ impl ClaudeBridge {
         // container, so the `~/.claude/projects/` lookup below would
         // always report "missing" and wrongly self-heal a perfectly good
         // --resume into --continue. Let the CLI be the authority on
-        // whether its own conversation exists.
-        if let Some(id) = self.claude_session_id.as_deref().filter(|_| !in_container) {
+        // whether its own conversation exists. The same holds on a server.
+        if let Some(id) = self
+            .claude_session_id
+            .as_deref()
+            .filter(|_| !in_container && !on_server)
+        {
             // Multi-account: when a `CLAUDE_CONFIG_DIR` override is active the
             // conversation must be checked under THAT account's config dir, not
             // the default `~/.claude` — otherwise a transcript that exists under
@@ -710,21 +791,44 @@ impl ClaudeBridge {
         // the selected account's private dir so `claude` reads that account's
         // `~/.claude` credentials. No-op for the System account. Skipped in a
         // container — those are host paths, and the container has its own HOME.
-        if !in_container {
+        // Skipped on a server too, which has its own.
+        if !in_container && !on_server {
             envs.extend(ctx.account_env.iter().cloned());
         }
         // Credentials that crossed the boundary (Tier A of the container
         // credential strategy). Empty for a host turn, where the account env
         // above already points claude at the right `~/.claude`.
         envs.extend(preflight.envs.iter().cloned());
+        // On a server: the API key it gets from this machine (§9.4), when
+        // the server's toggle allows it and the CLI isn't signed in there.
+        // It travels inside the run's 0600 launch script only.
+        if let Some((run, _)) = &server {
+            envs.extend(run.forwarded_env.iter().cloned());
+        }
         if in_container {
             // Tags this turn's processes inside the container, so Stop kills
             // them and nothing else (`lifecycle::kill_in_container`). Not a
             // secret: the session id.
             envs.push(("FLEETIFY_SESSION_ID".to_string(), self.session_id.clone()));
         }
-        if let Some(ref url) = ctx.base_url_override {
+        // A server session uses no router (the turn clears these too): no
+        // proxy URL or proxy key reaches the server.
+        if let Some(url) = ctx.base_url_override.as_ref().filter(|_| !on_server) {
             envs.push(("ANTHROPIC_BASE_URL".to_string(), url.clone()));
+        }
+        // On a server the attached servers are mounted only through the
+        // tunnel.
+        let servers_mounted = !self.servers.is_empty()
+            && if on_server {
+                tunnel_base.is_some()
+            } else {
+                !in_container
+            };
+        if servers_mounted {
+            envs.push((
+                "MCP_TOOL_TIMEOUT".to_string(),
+                SERVER_MCP_TOOL_TIMEOUT_MS.to_string(),
+            ));
         }
         // Forward proxy auth headers to claude-code via its
         // `ANTHROPIC_CUSTOM_HEADERS` env var (newline-separated
@@ -738,7 +842,7 @@ impl ClaudeBridge {
         // skipped defensively (claude-code rejects the whole env if
         // it can't parse a line).
         let mut forwarded_header_names: Vec<String> = Vec::new();
-        if !ctx.extra_headers.is_empty() {
+        if !ctx.extra_headers.is_empty() && !on_server {
             let mut lines: Vec<String> = Vec::new();
             for (name, value) in ctx.extra_headers.iter() {
                 let Ok(v) = value.to_str() else { continue };
@@ -761,19 +865,41 @@ impl ClaudeBridge {
         // being the one provider with its own container branch. The argv is
         // byte-identical either way — `spawn::tests::
         // claude_container_argv_matches_the_pre_refactor_shape` pins it.
-        let mut command = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "claude-code",
-                host_program: &cmd[0],
-                args: &cmd[1..],
-                envs: &envs,
-                cwd: &cwd.to_string_lossy(),
-                // `claude -p` with no prompt argument reads the prompt from
-                // stdin, which is where it goes (see `build_command`).
-                pipe_stdin: true,
-            },
-        )?;
+        //
+        // Server → the run's ssh (`remote::run::spawn_agent`): the argv, the
+        // env and the MCP config are staged there in 0600 files, and the run
+        // stops with the turn.
+        let mut command = match &server {
+            Some((run, program)) => {
+                crate::services::remote::run::spawn_agent(
+                    &self.session_id,
+                    crate::services::remote::agent_run::AgentLaunch {
+                        run_id: &run_id,
+                        program,
+                        args: &cmd[1..],
+                        envs: &envs,
+                        workdir: &run.workdir,
+                        path: Some(&run.path),
+                        files: std::mem::take(&mut staged),
+                    },
+                )
+                .await?
+            }
+            None => crate::services::container::spawn::command(
+                &crate::services::container::spawn::SpawnRequest {
+                    target: &target,
+                    provider_id: "claude-code",
+                    host_program: &cmd[0],
+                    args: &cmd[1..],
+                    envs: &envs,
+                    cwd: &cwd.to_string_lossy(),
+                    // `claude -p` with no prompt argument reads the prompt
+                    // from stdin, which is where it goes (see
+                    // `build_command`).
+                    pipe_stdin: true,
+                },
+            )?,
+        };
         // Fleetify may itself run inside a Claude Code session (started from
         // its terminal, say). The turn is a print-mode run of Fleetify's all
         // the same, and must not take on that session's entrypoint. In a
@@ -785,10 +911,16 @@ impl ClaudeBridge {
         // Anthropic, and which auth headers the proxy attached. Header
         // VALUES are intentionally omitted — names only (sufficient to spot
         // a misnamed-header bug like the Weave `x-weave-auth` regression).
+        // A server turn's folder names a server path: it stays out of the log.
+        let project_logged = if on_server {
+            "(server)"
+        } else {
+            self.project_path.as_str()
+        };
         tracing::info!(
             target: "fleetify::bridges::claude",
             session = %self.session_id,
-            project = %self.project_path,
+            project = %project_logged,
             model_override = ?ctx.model_override,
             base_url_override = ?ctx.base_url_override,
             proxy_headers = ?forwarded_header_names,
@@ -799,9 +931,10 @@ impl ClaudeBridge {
         // the user's terminals. This one is Fleetify's own, and says so
         // until it has exited, so the listing of sessions open elsewhere
         // leaves it out. In a container the child is the `docker exec`
-        // client, and the CLI behind it has a process id of its own.
+        // client, and the CLI behind it has a process id of its own; on a
+        // server it is the local ssh.
         let own_process = crate::services::cli_sessions::spawned::SpawnedPid::register(
-            child.id().filter(|_| !in_container),
+            child.id().filter(|_| !in_container && !on_server),
         );
         // Graceful instead of .expect("piped stdout"): a missing stdout pipe
         // (e.g. Windows handle/pipe exhaustion when ~100 child processes are
@@ -876,7 +1009,8 @@ impl ClaudeBridge {
             // id is no longer Fleetify's.
             drop(mcp_config);
             drop(own_process);
-            report_failed_exit(code, st.login_required, stderr_task, &tx).await;
+            // On a server, ssh's own errors name the host: logged at debug.
+            report_failed_exit(code, st.login_required, stderr_task, &tx, on_server).await;
             let _ = tx
                 .send(BridgeEvent::Status {
                     status: "done".into(),
@@ -894,10 +1028,17 @@ impl ClaudeBridge {
         // Killing it does NOT stop the process on the other side — docker
         // exec does not propagate client death — so Stop used to leave the
         // agent running, and billing. Kill inside first, then the client.
-        if let crate::services::exec_target::ExecTarget::Container { id, .. } =
-            crate::services::exec_target::parse(&self.project_path)
-        {
-            crate::services::container::lifecycle::kill_in_container(&id, &self.session_id).await;
+        // On a server the child is the local ssh, and killing it leaves the
+        // agent there to the watchdog: the run's kill goes first.
+        match crate::services::exec_target::parse(&self.project_path) {
+            crate::services::exec_target::ExecTarget::Container { id, .. } => {
+                crate::services::container::lifecycle::kill_in_container(&id, &self.session_id)
+                    .await;
+            }
+            crate::services::exec_target::ExecTarget::Ssh { .. } => {
+                crate::services::remote::run::stop_runs(&self.session_id);
+            }
+            _ => {}
         }
         if let Some(c) = self.child.lock().await.as_mut() {
             let _ = c.start_kill();

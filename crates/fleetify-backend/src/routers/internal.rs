@@ -34,6 +34,9 @@ use self::mcp_gateway::{mcp_gateway, MAX_BODY_BYTES};
 use self::memory::{memory_create, memory_list};
 use self::messages::{agents_list, message_send};
 use self::permission_mcp::{mcp_permission_get, mcp_permission_post, permission_prompt};
+/// The permission server behind its auth check, for the tunnel's routes
+/// (`routers::remote_tunnel`).
+pub(crate) use self::permission_mcp::{serve_permission_get, serve_permission_post};
 use self::shell_ops::{
     http_accounts, providers_reload, providers_warm_health, routing_registered, routing_reload,
     routing_test,
@@ -89,7 +92,7 @@ pub fn router() -> Router<AppState> {
 /// The secret check every route here makes: `X-Fleet-Internal` against
 /// `secret`, in constant time. Most routes take the internal secret the
 /// sidecars hold; the shell-only ones take `AppState::shell_secret`.
-fn check_internal_secret(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
+pub(super) fn check_internal_secret(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
     let presented = headers
         .get("x-fleet-internal")
         .and_then(|v| v.to_str().ok())
@@ -104,7 +107,7 @@ fn check_internal_secret(headers: &HeaderMap, secret: &str) -> Result<(), ApiErr
 /// here take the raw body rather than axum's `Json`, which parsed it before
 /// the handler ran: a request without the secret is refused before anything
 /// it sent is parsed. A body that isn't the JSON the route takes is a 400.
-fn json_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+pub(super) fn json_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     serde_json::from_slice(body)
         .map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {e}")))
 }

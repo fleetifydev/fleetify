@@ -14,7 +14,8 @@ pub use codex::{codex_policy, codex_rank, codex_session_rank, CODEX_SANDBOXES};
 pub use permission_modes::permission_capability;
 pub use rank::{permission_rank, rank_for, RankSide, AUTO_ROUTE_TOOLS};
 pub use tile::{
-    config_timing, effort_capability, tile_capabilities, tool_matrix, ModelEffort, TileCapabilities,
+    config_timing, effort_capability, server_tools, tile_capabilities, tool_matrix, ModelEffort,
+    ServerTools, TileCapabilities,
 };
 
 /// When a config change for a provider's bridge takes effect.

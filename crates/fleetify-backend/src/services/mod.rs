@@ -33,11 +33,13 @@ pub mod prompts;
 pub mod provider_caches;
 pub mod provider_sessions;
 pub mod providers_health;
+pub mod remote;
 pub mod routing;
 pub mod session_runtime;
 pub mod spawn;
 pub mod startup;
 pub mod telemetry;
+pub mod turn_scope;
 pub mod user_memory;
 
 // Old paths of the modules that moved into topic folders, kept while other

@@ -81,6 +81,9 @@ export interface WSPromptResolved {
   type: "prompt_resolved";
   session_id: string;
   id: string | null;
+  /** Set when Stop, Interrupt or the turn's end closed the prompt
+   *  unanswered: the turn is over, not running on. */
+  cancelled?: boolean;
 }
 
 /** The subscription to a session ended: nothing more of it comes until the

@@ -68,8 +68,8 @@ pub enum BridgeEvent {
     /// The agentic loop's permission gate is asking the user to approve
     /// a write/shell tool that the session's mode flagged as Ask. The
     /// renderer shows an inline approve/deny dialog tied to `call_id`;
-    /// clicking either button POSTs back to
-    /// `/api/chat/permission_response`, which resolves the gate's
+    /// clicking either button comes back as the `permission_response`
+    /// WebSocket command, which resolves the gate's
     /// pending oneshot and the loop continues. `tool_name` + `input`
     /// are included so the dialog can summarise the action.
     PermissionRequest {

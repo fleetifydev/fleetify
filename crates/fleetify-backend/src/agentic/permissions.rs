@@ -112,6 +112,38 @@ impl Mode {
     }
 }
 
+impl super::catalog::RemoteTools {
+    /// Dispatch verdict for `name` under `mode` when it is one of the
+    /// attached servers' tools; none for any other name. The server's
+    /// policy is a floor under the mode: a tool it doesn't list is denied,
+    /// one it must ask about asks (even in [`Mode::Autonomous`]), and any
+    /// other follows the mode as its local equivalent does.
+    pub fn disposition(&self, name: &str, mode: Mode) -> Option<Disposition> {
+        use crate::services::remote::policy;
+        let (server, tool) = self.resolve(name)?;
+        let class = policy::class_of(tool)?;
+        let server_policy = server.connection.policy;
+        Some(if !policy::listed(server_policy, self.plan_mode, class) {
+            Disposition::Deny
+        } else if policy::must_ask(server_policy, self.plan_mode, class) {
+            Disposition::Ask
+        } else {
+            mode.disposition(local_equivalent(tool))
+        })
+    }
+}
+
+/// The base tool whose mode rule a server tool follows: `upload` writes
+/// like `write_file`, `download` reads like `read_file`, and the rest share
+/// their names.
+fn local_equivalent(tool: &str) -> &str {
+    match tool {
+        "upload" => "write_file",
+        "download" => "read_file",
+        other => other,
+    }
+}
+
 /// Async hook the executor invokes when `Mode::disposition` returns
 /// `Ask`. Concrete impls in `StaticGate` (always allow / always deny —
 /// used by tests and the legacy no-UI dispatch path) and

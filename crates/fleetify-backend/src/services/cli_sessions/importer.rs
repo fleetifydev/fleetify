@@ -33,6 +33,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use super::settings;
 use super::transcript::{self, Cursor, ReadOutcome};
+use crate::models::session::{is_turn_status, TURN_STATUSES_SQL};
 use crate::services::claude_history::HistoryMessage;
 use crate::session_manager::SessionManager;
 
@@ -100,8 +101,9 @@ fn read(path: &Path, cursor: Option<&Cursor>) -> io::Result<Read> {
 ///
 /// So is a row Fleetify runs a turn on, whoever asks: what its transcript
 /// gains meanwhile is that turn, which Fleetify stores itself, and the
-/// turn's end moves the cursor past it ([`advance_to_end`]). `running` in
-/// `status` says so, and only a turn of Fleetify's sets it.
+/// turn's end moves the cursor past it ([`advance_to_end`]). `running` (or
+/// `waiting`, while the turn waits for approval) in `status` says so, and
+/// only a turn of Fleetify's sets it.
 ///
 /// The cursor moves only from where this import found it. When something
 /// else moved it in the meantime, it stays where that put it: the end of a
@@ -272,8 +274,8 @@ pub async fn advance_to_end(pool: &SqlitePool, session_id: &str) -> anyhow::Resu
 ///
 /// A row Fleetify runs a turn on is skipped, whoever else holds it: what its
 /// transcript gains meanwhile is that turn, which Fleetify stores itself.
-/// `running` in `status` says so, and only a turn of Fleetify's sets it.
-/// The rows are listed without those, and `import_listed` asks again
+/// `running` (or `waiting`) in `status` says so, and only a turn of
+/// Fleetify's sets it. The rows are listed without those, and `import_listed` asks again
 /// right before it reads each one: a long import of one row gives a turn
 /// time to start on the next. So it does for an archived row: the user can
 /// delete a row, or the 24 h rule archive it, after it was listed.
@@ -299,22 +301,23 @@ pub async fn import_tick(
     };
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let final_pass_from = (now - Duration::seconds(FINAL_PASS_SECS)).to_rfc3339();
-    let rows: Vec<(String, String, Option<i64>, Option<String>)> = match sqlx::query_as(
-        "SELECT id, tool, transcript_offset, transcript_leaf FROM sessions \
+    let rows: Vec<(String, String, Option<i64>, Option<String>)> =
+        match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, tool, transcript_offset, transcript_leaf FROM sessions \
          WHERE transcript_path IS NOT NULL AND archived_at IS NULL \
          AND (external_where IS NOT NULL OR external_closed_at >= ?) \
-         AND status <> 'running'",
-    )
-    .bind(final_pass_from)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!("could not list the rows to mirror: {e:#}");
-            return 0;
-        }
-    };
+         AND status NOT IN {TURN_STATUSES_SQL}"
+        )))
+        .bind(final_pass_from)
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!("could not list the rows to mirror: {e:#}");
+                return 0;
+            }
+        };
 
     let mut stored = 0;
     for (id, tool, offset, leaf) in rows {
@@ -430,7 +433,8 @@ struct Link {
     path: PathBuf,
     /// How far it has been read. A row that was never imported has none.
     cursor: Option<Cursor>,
-    /// Whether Fleetify runs a turn on the row: its `status` is `running`.
+    /// Whether Fleetify runs a turn on the row: its `status` is `running` or
+    /// `waiting`.
     running: bool,
     /// Whether the row is archived.
     archived: bool,
@@ -468,7 +472,7 @@ async fn link(pool: &SqlitePool, session_id: &str) -> anyhow::Result<Option<Link
     Ok(Some(Link {
         path: PathBuf::from(path),
         cursor,
-        running: status == "running",
+        running: is_turn_status(&status),
         archived: archived_at.is_some(),
     }))
 }
@@ -707,9 +711,10 @@ async fn still_importable(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
 ) -> anyhow::Result<bool> {
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM sessions WHERE id = ? AND archived_at IS NULL AND status <> 'running'",
-    )
+    let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM sessions WHERE id = ? AND archived_at IS NULL \
+         AND status NOT IN {TURN_STATUSES_SQL}"
+    )))
     .bind(session_id)
     .fetch_optional(&mut **tx)
     .await?;

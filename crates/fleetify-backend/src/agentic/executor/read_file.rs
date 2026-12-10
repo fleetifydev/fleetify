@@ -33,7 +33,13 @@ pub(super) async fn exec_read_file(input: &Value, ws: &Workspace) -> Result<Stri
         .await
         .map_err(|e| anyhow!("read {}: {e}", resolved.display()))?;
     let text = String::from_utf8_lossy(&bytes);
+    Ok(number_lines(&text, offset, limit))
+}
 
+/// `read_file`'s view of `text`: up to `limit` lines from line `offset`
+/// (0-based), each after its 1-based number, then a note when there is
+/// more, or `(empty file)`.
+pub(crate) fn number_lines(text: &str, offset: usize, limit: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
     let start = offset.min(total);
@@ -60,5 +66,5 @@ pub(super) async fn exec_read_file(input: &Value, ws: &Workspace) -> Result<Stri
     if total == 0 {
         out.push_str("(empty file)\n");
     }
-    Ok(out)
+    out
 }

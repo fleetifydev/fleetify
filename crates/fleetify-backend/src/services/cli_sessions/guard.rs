@@ -329,8 +329,13 @@ enum Continues<'a> {
 /// as a new one (`engine::turn_mode`). A turn that ended after the
 /// compaction may have stored an id since, and such a row is judged by that
 /// id, as the bridge resumes it.
+///
+/// A row that runs on a server continues nothing here: its conversation
+/// lives on the server, where no local listing reaches.
 fn continues(s: &Session, id_is_orphaned: bool) -> Option<Continues<'_>> {
-    if !GUARDED_TOOLS.contains(&s.tool.as_str()) {
+    if !GUARDED_TOOLS.contains(&s.tool.as_str())
+        || matches!(s.exec_target(), ExecTarget::Ssh { .. })
+    {
         return None;
     }
     let newest_in_folder = match s.claude_session_id.as_deref() {

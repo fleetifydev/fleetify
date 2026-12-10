@@ -109,8 +109,15 @@ export interface Session {
    *                      the files live inside it, so there is no host
    *                      workspace and the Git surface does not apply
    *  - `docker-run`    — Fleetify provisions a container from
-   *                      `container_image` and mounts `project_path` */
-  exec_mode?: "host" | "docker-attach" | "docker-run";
+   *                      `container_image` and mounts `project_path`
+   *  - `ssh`           — on the saved server `remote_connection_id`, in
+   *                      `remote_workdir` there; `project_path` holds only
+   *                      a display marker, `ssh://<name><workdir>` */
+  exec_mode?: "host" | "docker-attach" | "docker-run" | "ssh";
+  /** The saved server an `ssh` session runs on. */
+  remote_connection_id?: string | null;
+  /** The folder on that server the agent works in, absolute. */
+  remote_workdir?: string | null;
   container_id?: string | null;
   /** Working directory INSIDE the container. Distinct from
    *  `project_path`, which stays the HOST path for `docker-run`. */
