@@ -336,7 +336,10 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
           }).catch(() => {});
         }
       }
-      const last = chain.current;
+      // with the saves of the editor this file closed in before, which one
+      // closed while it was still loading hasn't waited for yet
+      const prior = closing.get(path);
+      const last = prior ? Promise.all([prior, chain.current]).then(() => {}) : chain.current;
       closing.set(path, last);
       void last.then(() => { if (closing.get(path) === last) closing.delete(path); });
       try { view.current?.destroy(); } catch { /* gone */ }

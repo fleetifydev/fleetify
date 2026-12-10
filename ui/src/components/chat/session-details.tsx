@@ -40,7 +40,7 @@ import { useChatInfo } from "@/lib/chat-info";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import { folderName } from "@/lib/utils";
 import { exportChat, messagesToMarkdown } from "@/lib/export-chat";
-import { getSessionRules, setSessionRules, fetchMessages } from "@/lib/api";
+import { getSessionRules, setSessionRules, fetchMessages, fetchClaudeHistory } from "@/lib/api";
 import { parseStoredMessages, type StoredMessageRow } from "@/lib/session-messages";
 import { copyText } from "@/lib/clipboard";
 import { listServers, type MCPServerRow } from "@/lib/mcp-api";
@@ -1180,7 +1180,8 @@ export function DetailsToggle() {
  *  an export. Each page starts right before the oldest message so far
  *  (`beforeId`): one that ends among messages of one timestamp leaves the rest
  *  of them for the next page, which `before` alone would skip. A session the
- *  backend doesn't have yet exports what the chat holds. */
+ *  backend doesn't have yet exports what the chat holds, and a resumed Claude
+ *  session with nothing stored yet its Claude history, as the chat shows it. */
 const HISTORY_PAGE = 200;
 async function wholeHistory(session: Session): Promise<ChatMessage[]> {
   if (session.local_only) {
@@ -1192,13 +1193,27 @@ async function wholeHistory(session: Session): Promise<ChatMessage[]> {
     const rows = await fetchMessages(session.id, oldest
       ? { limit: HISTORY_PAGE, before: oldest.timestamp, beforeId: oldest.id }
       : { limit: HISTORY_PAGE }) as StoredMessageRow[];
-    if (!Array.isArray(rows) || rows.length === 0) return all;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      // Session creation doesn't copy the CLI's transcript into the stored
+      // messages: the chat reads it with `fetchClaudeHistory` instead.
+      if (!oldest && session.claude_session_id) return claudeHistory(session.id);
+      return all;
+    }
     const seen = new Set(all.map(m => m.id));
     const older = parseStoredMessages(rows).filter(m => !seen.has(m.id));
     if (!older.length) return all;
     all = [...older, ...all];
     if (rows.length < HISTORY_PAGE) return all;
   }
+}
+
+/** A session's Claude history, as the chat takes it: what looks like a
+ *  message, since the backend can return mixed shapes during a migration. */
+async function claudeHistory(sessionId: string): Promise<ChatMessage[]> {
+  const history = await fetchClaudeHistory(sessionId);
+  return Array.isArray(history)
+    ? (history as unknown[]).flatMap(h => h && typeof h === "object" && "role" in h ? [h as ChatMessage] : [])
+    : [];
 }
 
 export function ShareMenu({ session }: { session: Session }) {

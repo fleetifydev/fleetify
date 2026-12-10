@@ -177,6 +177,36 @@ describe("FilesEditor drafts and a save in flight", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("with auto save off, still waits for that save after an editor closed again while it loaded", async () => {
+    useFilesSettings.setState({ autosave: false });
+    const path = "/proj/reopened-twice.txt";
+    disk.set(path, "A\n");
+    const first = await open(path);
+
+    type(first.view, "B\n");
+    act(() => first.ref.current!.save());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    type(first.view, "C\n");
+    first.unmount();
+
+    // reopened and closed before it built an editor, then reopened again
+    const loading = mount(path);
+    await settle();
+    loading.unmount();
+    const again = mount(path);
+    await settle();
+    expect(again.container.querySelector(".cm-editor")).toBeNull();
+
+    await land(0);
+    const view = await editorIn(again.container);
+    expect(view.state.sliceDoc()).toBe("C\n");
+    act(() => again.ref.current!.save());
+    await waitFor(() => expect(saves).toHaveLength(2));
+    await land(1);
+    expect(disk.get(path)).toBe("C\n");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("doesn't let a Reload that lands first pass a save sent before it", async () => {
     const path = "/proj/reload-after-save.txt";
     const ed = await conflicted(path);

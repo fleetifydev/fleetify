@@ -87,4 +87,37 @@ describe("archiveSessionNow, when the backend refuses", () => {
     expect(useAppStore.getState().splitPaneIds).toEqual(["a", "b"]);
     expect(useAppStore.getState().activeSessionId).toBe("b");
   });
+
+  it("makes it active again without putting it in the focused pane as well", async () => {
+    // An edge drop moved focus to C's pane and left A the active session.
+    useAppStore.setState({ sessions: [A, C], activeSessionId: "a", splitPaneIds: ["a", "c"], focusedPaneIdx: 1 });
+    const fail = archiveAThatWillFail();
+
+    await fail();
+
+    expect(useAppStore.getState().splitPaneIds).toEqual(["a", "c"]);
+    expect(useAppStore.getState().focusedPaneIdx).toBe(1);
+    expect(useAppStore.getState().activeSessionId).toBe("a");
+  });
+
+  it("keeps the older pages a split pane had read", async () => {
+    // A pane that read A back to its first message asks for no older page,
+    // so the reload must not leave it with only the latest one.
+    const at = (i: number) => new Date(Date.UTC(2026, 10, 27, 9, 0, i)).toISOString();
+    const all = Array.from({ length: 60 }, (_, i) => ({
+      id: `m${i + 1}`, session_id: "a", role: "user", timestamp: at(i),
+      content: JSON.stringify([{ type: "text", text: `message ${i + 1}` }]),
+    }));
+    api.fetchMessages.mockReset().mockResolvedValue(all.slice(-50));
+    useAppStore.setState({ sessions: [A, B], activeSessionId: "b", splitPaneIds: ["a", "b"], focusedPaneIdx: 1 });
+    useChatStore.getState().setMessages("a", all.map((m) => ({
+      id: m.id, role: "user" as const, timestamp: m.timestamp, content: [{ type: "text" as const, text: m.id }],
+    })));
+    const fail = archiveAThatWillFail();
+
+    await fail();
+
+    const ids = useChatStore.getState().sessions["a"]!.messages.map((m) => m.id);
+    expect(ids.slice(0, 60)).toEqual(all.map((m) => m.id));
+  });
 });

@@ -6,14 +6,16 @@ import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/re
 // alone skips messages that share one) and notices only the renderer drew, so
 // the export pages through the stored history itself.
 
-const { fetchMessages, exportChat } = vi.hoisted(() => ({
+const { fetchMessages, fetchClaudeHistory, exportChat } = vi.hoisted(() => ({
   fetchMessages: vi.fn(),
+  fetchClaudeHistory: vi.fn(),
   exportChat: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   fetchMessages,
+  fetchClaudeHistory,
 }));
 vi.mock("@/lib/export-chat", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/export-chat")>()),
@@ -60,6 +62,7 @@ const initialChat = useChatStore.getState();
 beforeEach(() => {
   fetchMessages.mockReset();
   fetchMessages.mockImplementation(page);
+  fetchClaudeHistory.mockReset().mockResolvedValue([]);
   exportChat.mockReset();
 });
 
@@ -68,8 +71,8 @@ afterEach(() => {
   useChatStore.setState(initialChat, true);
 });
 
-async function exportJson(): Promise<ChatMessage[]> {
-  render(<ShareMenu session={session} />);
+async function exportJson(of: Session = session): Promise<ChatMessage[]> {
+  render(<ShareMenu session={of} />);
   fireEvent.click(screen.getByRole("button", { name: "Share session" }));
   fireEvent.click(screen.getByRole("button", { name: "JSON" }));
   await waitFor(() => expect(exportChat).toHaveBeenCalledTimes(1));
@@ -107,5 +110,28 @@ describe("ShareMenu — export", () => {
     const exported = (exportChat.mock.calls[0]![0] as { messages: ChatMessage[] }).messages;
     expect(exported.map(m => m.id)).toEqual(["m000", "m001"]);
     expect(fetchMessages).not.toHaveBeenCalled();
+  });
+
+  it("exports a resumed Claude session that has nothing stored from its Claude history", async () => {
+    // Its conversation is in the CLI's transcript, which the chat shows
+    // (`fetchClaudeHistory`), and none of it is stored yet.
+    const resumed = { ...session, claude_session_id: "c-1" } as Session;
+    const history = parseStoredMessages(STORED.slice(0, 3));
+    fetchMessages.mockReset().mockResolvedValue([]);
+    fetchClaudeHistory.mockResolvedValue([...history, { not: "a message" }]);
+
+    const exported = await exportJson(resumed);
+
+    expect(exported.map(m => m.id)).toEqual(["m000", "m001", "m002"]);
+    expect(fetchClaudeHistory).toHaveBeenCalledWith(resumed.id);
+  });
+
+  it("doesn't ask for the Claude history once the stored one has messages", async () => {
+    const resumed = { ...session, claude_session_id: "c-1" } as Session;
+
+    const exported = await exportJson(resumed);
+
+    expect(exported).toHaveLength(STORED.length);
+    expect(fetchClaudeHistory).not.toHaveBeenCalled();
   });
 });
