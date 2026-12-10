@@ -101,11 +101,17 @@ impl Link {
         previous: Option<Done>,
     ) {
         // The last link closes its master before this one opens another on
-        // the same socket. One stopped meanwhile never dials.
+        // the same socket. One stopped meanwhile never dials: it tells its
+        // callers at once, but ends after the last one, as the next link
+        // waits for it alone.
         if let Some(previous) = previous {
             tokio::select! {
-                () = previous => {}
-                _ = &mut self.stop => return,
+                () = previous.clone() => {}
+                _ = &mut self.stop => {
+                    drop(first);
+                    previous.await;
+                    return;
+                }
             }
         }
         let (mut first, mut reconnecting, mut backoff) = (Some(first), false, BACKOFF_START);

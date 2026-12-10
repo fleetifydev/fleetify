@@ -537,6 +537,17 @@ impl RemoteManager {
         // use is returned if connecting fails.
         let lease = Lease::new(conn, interactive, usage);
         self.ensure(conn, interactive).await?;
+        // Forgotten meanwhile (its destination changed): what connected is
+        // a new entry, which this lease doesn't hold open.
+        let entries = self.entries.lock().await;
+        let held = entries
+            .get(&conn.id)
+            .is_some_and(|e| Arc::ptr_eq(&e.usage, &lease.usage));
+        drop(entries);
+        if !held {
+            let label = lease.dest_label();
+            return Err(ssh_error(ErrorKind::Cancelled, &label, String::new()));
+        }
         Ok(lease)
     }
 
@@ -748,13 +759,17 @@ impl RemoteManager {
     /// blocks on it. Two runs that open one at once share whichever is kept
     /// first; the other ssh is dropped.
     async fn forward_direct(&self, lease: &Lease, local_port: u16) -> Result<u16, RemoteError> {
-        {
+        let label = lease.dest.label();
+        let closed = || RemoteError::Io(format!("The connection to {label} closed."));
+        // The link it opens under: a disconnect retires it.
+        let gen = {
             let mut entries = self.entries.lock().await;
             let entry = entries
                 .get_mut(&lease.id)
                 .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
-                .filter(|e| matches!(e.state, ConnState::Connected { .. }));
-            if let Some(entry) = entry {
+                .filter(|e| !matches!(e.state, ConnState::Disconnected))
+                .ok_or_else(closed)?;
+            if matches!(entry.state, ConnState::Connected { .. }) {
                 if let Some(tunnel) = entry.tunnel.as_mut() {
                     if tunnel.serves(local_port) {
                         return Ok(tunnel.remote);
@@ -762,8 +777,8 @@ impl RemoteManager {
                 }
                 entry.tunnel = None;
             }
-        }
-        let label = lease.dest.label();
+            entry.gen
+        };
         let (mut cmd, token) = self.ssh.tunnel_command(&lease.id, &lease.dest, local_port);
         let mut child = cmd
             .spawn()
@@ -790,14 +805,10 @@ impl RemoteManager {
             }
         };
         let mut entries = self.entries.lock().await;
-        let Some(entry) = entries
+        let entry = entries
             .get_mut(&lease.id)
-            .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
-        else {
-            return Err(RemoteError::Io(format!(
-                "The connection to {label} closed."
-            )));
-        };
+            .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage) && e.gen == gen)
+            .ok_or_else(closed)?;
         if let Some(kept) = entry.tunnel.as_mut() {
             if kept.serves(local_port) {
                 return Ok(kept.remote);

@@ -50,10 +50,13 @@ pub fn classify_prompt(text: &str) -> PromptKind {
         PromptKind::HostKey {
             fingerprint: FINGERPRINT.find(text).map(|m| m.as_str().to_owned()),
         }
-    } else if lower.contains("passphrase") {
+    } else if lower.trim_start().starts_with("enter passphrase") {
         PromptKind::Passphrase
     } else if lower.contains("password") {
+        // Before a bare "passphrase": a user or a host may be called that.
         PromptKind::Password
+    } else if lower.contains("passphrase") {
+        PromptKind::Passphrase
     } else {
         PromptKind::Other
     }
@@ -117,6 +120,8 @@ struct TokenInfo {
     /// The passphrase prompt its run was given an answer to: asked again,
     /// that answer was wrong.
     answered: Option<String>,
+    /// Its connection ended while it lived: what it is told isn't kept.
+    over: bool,
 }
 
 /// Why a question went unanswered.
@@ -178,6 +183,7 @@ impl PromptBroker {
                 direct,
                 unanswered: None,
                 answered: None,
+                over: false,
             },
         );
         TokenGuard {
@@ -262,7 +268,7 @@ impl PromptBroker {
             let state = &mut *guard;
             // Only while its run lives: a connection that ended meanwhile
             // has forgotten its answers, and this one isn't proven.
-            if let Some(info) = state.tokens.get_mut(token) {
+            if let Some(info) = state.tokens.get_mut(token).filter(|info| !info.over) {
                 info.answered = Some(key.1.clone());
                 state.remembered.insert(key, Zeroizing::new(answer.clone()));
             }
@@ -270,13 +276,15 @@ impl PromptBroker {
         Ok(answer)
     }
 
-    /// Wipes the passphrases kept for `connection_id`: it ended.
+    /// Wipes the passphrases kept for `connection_id`: it ended. A question
+    /// its ssh runs still have open keeps nothing when it is answered.
     pub fn forget_answers(&self, connection_id: &str) {
-        self.shared
-            .state
-            .lock()
-            .remembered
-            .retain(|(id, _), _| id != connection_id);
+        let mut guard = self.shared.state.lock();
+        let state = &mut *guard;
+        state.remembered.retain(|(id, _), _| id != connection_id);
+        for info in state.tokens.values_mut() {
+            info.over |= info.connection_id == connection_id;
+        }
     }
 
     /// Answers prompt `prompt_id`; `None` cancels it. Whether it was
