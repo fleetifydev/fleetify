@@ -34,9 +34,10 @@ use super::store;
 use super::win;
 use crate::models::session::Session;
 use crate::routers::workspace::{
-    parse_grep, parse_oneline_log, parse_porcelain_z, score_hit, search_should_skip_top_level,
-    should_skip, take_ranked, untracked_diff, GitStatusLists, Ranked, MAX_EDIT_FILE_BYTES,
-    SEARCH_SKIP_DIRS,
+    joined_diffs, parse_grep, parse_oneline_log, parse_porcelain_z, score_hit,
+    search_should_skip_top_level, should_skip, take_ranked, untracked_diff, untracked_files,
+    GitStatusLists, Ranked, MAX_EDIT_FILE_BYTES, SEARCH_SKIP_DIRS, UNTRACKED_DIFF_BYTES,
+    UNTRACKED_FILE_BYTES, UNTRACKED_SHOWN,
 };
 use crate::routers::{list_dir_script, parse_dir_listing};
 use crate::services::exec_target::{ExecTarget, SSH_UNTIED};
@@ -54,6 +55,8 @@ const GIT_WAIT: Duration = Duration::from_secs(30);
 const GIT_CAP: usize = 16 * 1024 * 1024;
 /// What the Diff pane keys its empty state on.
 const NOT_A_REPO: &str = "Not a git repository";
+/// How many untracked files one script reads: each is a git call in it.
+const UNTRACKED_PER_SCRIPT: usize = 25;
 /// The status a git script exits with when its folder isn't one.
 const NO_FOLDER: i32 = win::files::NO_FOLDER;
 /// The candidates for the base branch after `origin/HEAD`, with the names
@@ -749,9 +752,26 @@ impl ServerFiles {
         }
         lines.push((
             "working",
-            git(&with_file(&["diff", "HEAD", "--no-color"], rel))?,
+            git(&with_file(
+                &["-c", "core.quotePath=false", "diff", "HEAD", "--no-color"],
+                rel,
+            ))?,
         ));
-        lines.push(("plain", git(&with_file(&["diff", "--no-color"], rel))?));
+        lines.push((
+            "plain",
+            git(&with_file(
+                &["-c", "core.quotePath=false", "diff", "--no-color"],
+                rel,
+            ))?,
+        ));
+        // The folder's new files: `git diff` leaves them out.
+        let with_new_files = rel.is_none() && scope != "branch";
+        if with_new_files {
+            lines.push((
+                "others",
+                git(&["ls-files", "--others", "--exclude-standard", "-z"])?,
+            ));
+        }
         lines.push((
             "origin",
             git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?,
@@ -783,18 +803,21 @@ impl ServerFiles {
                 out
             }
         };
+        let (new_files, new_left) = if with_new_files {
+            self.untracked_diffs(&dir, &overrides, &text(&a, "others"))
+                .await
+        } else {
+            Default::default()
+        };
         let base = base_branch(&a);
         let unchanged = |base: &Value| json!({ "diff": "", "scope": "empty", "baseBranch": base, "untracked": false });
 
         match scope {
             "working" => {
-                let label = if working.is_empty() {
-                    "empty"
-                } else {
-                    "working"
-                };
+                let out = joined_diffs(&working, &new_files);
+                let label = if out.is_empty() { "empty" } else { "working" };
                 Ok(
-                    json!({ "diff": working, "scope": label, "baseBranch": Value::Null, "untracked": false }),
+                    json!({ "diff": out, "scope": label, "baseBranch": Value::Null, "untracked": false, "untrackedLeft": new_left }),
                 )
             }
             "branch" => {
@@ -806,7 +829,10 @@ impl ServerFiles {
                 let spec = format!("{base}...HEAD");
                 let lines = [(
                     "branch",
-                    git(&with_file(&["diff", &spec, "--no-color"], rel))?,
+                    git(&with_file(
+                        &["-c", "core.quotePath=false", "diff", &spec, "--no-color"],
+                        rel,
+                    ))?,
                 )];
                 let b = self.run_sections(&dir, &lines).await?;
                 let out = text(&b, "branch");
@@ -816,11 +842,20 @@ impl ServerFiles {
             _ => {
                 if !working.is_empty() {
                     return Ok(
-                        json!({ "diff": working, "scope": "working", "baseBranch": Value::Null, "untracked": false }),
+                        json!({ "diff": joined_diffs(&working, &new_files), "scope": "working", "baseBranch": Value::Null, "untracked": false, "untrackedLeft": new_left }),
                     );
                 }
+                // Only new files, if anything, is uncommitted: a branch that
+                // is ahead shows its commits too.
+                let only_new = |base: &Value| {
+                    if new_files.is_empty() {
+                        unchanged(base)
+                    } else {
+                        json!({ "diff": new_files, "scope": "working", "baseBranch": base, "untracked": false, "untrackedLeft": new_left })
+                    }
+                };
                 let Some(base) = base else {
-                    return Ok(unchanged(&Value::Null));
+                    return Ok(only_new(&Value::Null));
                 };
                 let ahead_spec = format!("{base}..HEAD");
                 let spec = format!("{base}...HEAD");
@@ -828,20 +863,74 @@ impl ServerFiles {
                     ("ahead", git(&["rev-list", "--count", &ahead_spec])?),
                     (
                         "branch",
-                        git(&with_file(&["diff", &spec, "--no-color"], rel))?,
+                        git(&with_file(
+                            &["-c", "core.quotePath=false", "diff", &spec, "--no-color"],
+                            rel,
+                        ))?,
                     ),
                 ];
                 let b = self.run_sections(&dir, &lines).await?;
                 let ahead: i64 = text(&b, "ahead").trim().parse().unwrap_or(0);
                 if ahead == 0 {
-                    return Ok(unchanged(&json!(base)));
+                    return Ok(only_new(&json!(base)));
                 }
-                let out = text(&b, "branch");
+                let out = joined_diffs(&text(&b, "branch"), &new_files);
                 Ok(
-                    json!({ "diff": out, "scope": "branch", "baseBranch": base, "untracked": false }),
+                    json!({ "diff": out, "scope": "branch", "baseBranch": base, "untracked": false, "untrackedLeft": new_left }),
                 )
             }
         }
+    }
+
+    /// The diffs that show the untracked files git `listed` in `dir` as all
+    /// added, and how many files they leave out. git reads them, on either
+    /// kind of server: `--no-index` against nothing.
+    async fn untracked_diffs(
+        &self,
+        dir: &str,
+        overrides: &[Override],
+        listed: &str,
+    ) -> (String, usize) {
+        let files = untracked_files(listed);
+        let threshold = format!("core.bigFileThreshold={UNTRACKED_FILE_BYTES}");
+        let names: Vec<String> = (0..UNTRACKED_PER_SCRIPT)
+            .map(|i| format!("new{i}"))
+            .collect();
+        let (mut diffs, mut shown) = (String::new(), 0);
+        for batch in files[..files.len().min(UNTRACKED_SHOWN)].chunks(UNTRACKED_PER_SCRIPT) {
+            let calls: Result<Vec<_>, String> = names
+                .iter()
+                .zip(batch)
+                .map(|(name, file)| {
+                    let args = [
+                        "-c",
+                        &threshold,
+                        "-c",
+                        "core.quotePath=false",
+                        "diff",
+                        "--no-index",
+                        "--no-color",
+                        "--",
+                        "/dev/null",
+                        file,
+                    ];
+                    Ok((name.as_str(), self.git_in(dir, &args, overrides)?))
+                })
+                .collect();
+            let Ok(calls) = calls else { break };
+            // Too long to show, say: the files so far, and the rest counted.
+            let Ok(sections) = self.run_sections(dir, &calls).await else {
+                break;
+            };
+            for name in &names[..batch.len()] {
+                if diffs.len() >= UNTRACKED_DIFF_BYTES {
+                    return (diffs, files.len() - shown);
+                }
+                diffs.push_str(&text(&sections, name));
+                shown += 1;
+            }
+        }
+        (diffs, files.len() - shown)
     }
 
     /// The Files pane's text search (`? query`) for `q` in the folder
