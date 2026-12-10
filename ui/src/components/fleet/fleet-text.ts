@@ -1,5 +1,6 @@
 /** Text for Fleet's quiet lines: markdown marks taken out, model ids said the way people say them. */
 import { CLI_MODEL_LABELS } from "@/lib/picker-groups";
+import { stripStreamingTokens } from "@/components/chat/message/directive-text";
 
 /** Text without markdown marks, for one quiet line: **bold**, `code`, # headings, list bullets, [links](…). */
 export const plain = (s: string) => s
@@ -10,11 +11,13 @@ export const plain = (s: string) => s
   .trim();
 
 /** A reply's gist, for the one line Fleet speaks in: its last paragraph of prose (where it says what it did, or asks),
- *  without markdown marks; tables and code are left out, and `more` says there is more to read than the line. */
+ *  without markdown marks; tables and code are left out, and `more` says there is more to read than the line.
+ *  Fleet's directives come out first: a reply that ends on its question block (`[[ASK]]…[[/ASK]]`) or on a
+ *  spawn would otherwise give that block, raw, as its last paragraph. */
 export function gist(md: string): { text: string; more: boolean } {
   const paras: string[][] = [[]];
   let fence = false, more = false;
-  for (const raw of md.split("\n")) {
+  for (const raw of stripStreamingTokens(md).split("\n")) {
     const line = raw.trim();
     if (line.startsWith("```")) { fence = !fence; more = true; continue; }
     if (fence || line.startsWith("|")) { more = true; continue; }
