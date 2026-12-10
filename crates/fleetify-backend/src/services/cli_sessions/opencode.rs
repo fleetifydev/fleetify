@@ -69,15 +69,18 @@ const USER: &str = "opencode";
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
     // On the deadline the requests in flight are dropped with the listing.
-    let listed = tokio::time::timeout(LIST_TIMEOUT, open_sessions(&registration_path())).await;
-    let sessions = match listed {
-        Ok(Ok(sessions)) => own::leave_out(pool, sessions, since).await,
-        Ok(Err(why)) => Err(why),
-        Err(_) => Err(format!(
-            "OpenCode's service took longer than {} s to list its sessions",
-            LIST_TIMEOUT.as_secs()
-        )),
+    let listing = async {
+        let sessions = open_sessions(&registration_path()).await?;
+        own::leave_out(pool, sessions, since).await
     };
+    let sessions = tokio::time::timeout(LIST_TIMEOUT, listing)
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "listing OpenCode's sessions took longer than {} s",
+                LIST_TIMEOUT.as_secs()
+            ))
+        });
     if let Err(why) = &sessions {
         tracing::debug!("a listing of OpenCode's sessions failed: {why}");
     }

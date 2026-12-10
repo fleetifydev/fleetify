@@ -115,23 +115,59 @@ pub fn apply_clean_path(cmd: &mut tokio::process::Command) {
         let _ = cmd;
     }
 }
+
+/// How long [`end_process_tree`] waits for what it killed to end.
+const END_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// End `child` and everything it started. On Windows an agent installed as a
 /// `.cmd` shim runs as cmd → powershell → node, and killing cmd (all that
 /// `kill_on_drop` does) leaves the rest running. Closing the agent's stdin
 /// should end it, and does from a console process, but inside the app such an
 /// agent's node lived on until the app quit. `taskkill /T` ends the whole tree while
-/// cmd still ties it together. Elsewhere the child is the agent itself.
-pub(crate) async fn end_process_tree(child: &mut tokio::process::Child) {
+/// cmd still ties it together. Elsewhere the child is the agent itself, or a
+/// launcher that was started in a process group of its own (npm's `copilot`),
+/// which the agent it runs is in too: that whole group ends.
+///
+/// False when some of it may run on: it hadn't ended within [`END_TIMEOUT`],
+/// or `taskkill` failed, and then the child isn't killed by itself either:
+/// that would cut loose what it started.
+pub(crate) async fn end_process_tree(child: &mut tokio::process::Child) -> bool {
     #[cfg(windows)]
     if let Some(pid) = child.id() {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-        let _ = fleetify_core::process::tokio_command(format!(r"{root}\System32\taskkill.exe"))
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await;
+        let status =
+            fleetify_core::process::tokio_command(format!(r"{root}\System32\taskkill.exe"))
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await;
+        if !status.is_ok_and(|status| status.success()) {
+            return false;
+        }
     }
+    #[cfg(unix)]
+    let group = child
+        .id()
+        .and_then(|pid| libc::pid_t::try_from(pid).ok())
+        // SAFETY: plain integers, and neither call touches our memory. The
+        // child hasn't been reaped (it still has its id), so `pid` is its own.
+        .filter(|&pid| unsafe {
+            libc::getpgid(pid) == pid && libc::killpg(pid, libc::SIGKILL) == 0
+        });
     let _ = child.start_kill();
+    let ended = async {
+        let _ = child.wait().await;
+        // What it started isn't ours to wait for, and may end later.
+        #[cfg(unix)]
+        if let Some(group) = group {
+            // SAFETY: as above. Signal 0 only asks whether the group has a
+            // process left.
+            while unsafe { libc::killpg(group, 0) } == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+    };
+    tokio::time::timeout(END_TIMEOUT, ended).await.is_ok()
 }

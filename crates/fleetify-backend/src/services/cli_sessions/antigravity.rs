@@ -35,8 +35,8 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, off_runtime, own, spawned, sqlite, within, AccountListing, ExternalState,
-    ExternalWhere, LiveSession,
+    files, off_runtime, own, spawned, sqlite, within, AccountListing, ExternalState, ExternalWhere,
+    LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
 
@@ -61,10 +61,7 @@ const SUMMARIES_READ: &str = "antigravity-cli summaries";
 /// poller says it louder when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match bounded(TOOL, open_conversations(agy_dir())).await {
-        Ok(sessions) => own::leave_out(pool, sessions, since).await,
-        Err(why) => Err(why),
-    };
+    let sessions = own::list_others(TOOL, pool, since, 0, open_conversations(agy_dir())).await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Antigravity CLI's conversations failed: {why}");
     }

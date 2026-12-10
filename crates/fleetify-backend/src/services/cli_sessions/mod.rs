@@ -9,12 +9,16 @@ pub mod antigravity;
 pub mod claude;
 pub mod cline;
 pub mod codex;
+pub mod copilot;
 mod files;
 pub mod grok;
 pub mod guard;
 pub mod hermes;
+mod host;
 pub mod importer;
+pub mod kilo;
 pub mod kimi;
+pub mod omp;
 pub mod openclaw;
 pub mod opencode;
 mod own;
@@ -685,6 +689,21 @@ pub const ADAPTERS: &[Adapter] = &[
         label: openclaw::LABEL,
         list: list_openclaw,
     },
+    Adapter {
+        tool: copilot::TOOL,
+        label: copilot::LABEL,
+        list: list_copilot,
+    },
+    Adapter {
+        tool: kilo::TOOL,
+        label: kilo::LABEL,
+        list: list_kilo,
+    },
+    Adapter {
+        tool: omp::TOOL,
+        label: omp::LABEL,
+        list: list_omp,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -730,6 +749,18 @@ fn list_hermes(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_openclaw(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(openclaw::list_live(pool))
+}
+
+fn list_copilot(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(copilot::list_live(pool))
+}
+
+fn list_kilo(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(kilo::list_live(pool))
+}
+
+fn list_omp(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(omp::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it
