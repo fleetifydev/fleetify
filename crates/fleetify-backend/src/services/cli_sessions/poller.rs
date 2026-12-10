@@ -31,7 +31,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -85,51 +85,101 @@ pub(super) async fn read_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
 }
 
 /// Whether the user is still to be asked if Fleet should show the sessions
-/// open in their terminals ([`ASK_KEY`]).
+/// open in their terminals ([`ASK_KEY`]): only while the switch is still the
+/// `0` the mark came with. A build that knows no mark leaves it in place when
+/// it stores an answer, and that answer stands.
 pub async fn asking(pool: &SqlitePool) -> sqlx::Result<bool> {
     let marked: Option<i64> = sqlx::query_scalar("SELECT 1 FROM app_flags WHERE key = ?")
         .bind(ASK_KEY)
         .fetch_optional(pool)
         .await?;
-    Ok(marked.is_some() || read_stored(pool).await?.as_deref() == Some(ASK))
+    let stored = read_stored(pool).await?;
+    Ok((marked.is_some() && stored.as_deref() == Some("0")) || stored.as_deref() == Some(ASK))
+}
+
+/// Where the listing loop is with the question of a new install: not looked
+/// yet, a new install still to be marked ([`ASK_KEY`]), or done (marked, or
+/// no new install). What the first look found stands for the tries after it:
+/// a session made meanwhile doesn't make a new install an existing one.
+#[derive(Default)]
+pub(super) struct Seed(AtomicU8);
+
+const NOT_LOOKED: u8 = 0;
+const TO_MARK: u8 = 1;
+const SEEDED: u8 = 2;
+
+impl Seed {
+    pub(super) fn done(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == SEEDED
+    }
+}
+
+/// Whether this is a new install: nothing stored for the switch and no
+/// session at all.
+async fn is_new_install(pool: &SqlitePool) -> sqlx::Result<bool> {
+    if read_stored(pool).await?.is_some() {
+        return Ok(false);
+    }
+    let any: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sessions LIMIT 1")
+        .fetch_optional(pool)
+        .await?;
+    Ok(any.is_none())
+}
+
+/// The switch off and the question standing, unless something is stored for
+/// the switch by now (the user set it in Settings meanwhile): in one
+/// transaction, so a failed write never leaves it reading as on.
+async fn mark_new_install(pool: &SqlitePool) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    let done = sqlx::query(
+        "INSERT INTO app_flags (key, value) SELECT ?, '0' \
+         WHERE NOT EXISTS (SELECT 1 FROM app_flags WHERE key = ?)",
+    )
+    .bind(FLAG_KEY)
+    .bind(FLAG_KEY)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() > 0 {
+        sqlx::query("INSERT OR REPLACE INTO app_flags (key, value) VALUES (?, '1')")
+            .bind(ASK_KEY)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 /// On a new install, turn the switch off and mark it [`ASK_KEY`], so that
 /// the sessions a new user already has open in their terminals don't fill
-/// Fleet before they said they want them there. A new install is one with
-/// nothing stored for the switch and no session at all. An install that has
-/// sessions keeps the switch as it was: on, unless the user turned it off.
-/// False when it could not be found out: the listing loop then lists
-/// nothing, and tries again before its next pass.
-async fn ask_on_new_install(pool: &SqlitePool) -> bool {
-    let seeded: sqlx::Result<bool> = async {
-        let mut tx = pool.begin().await?;
-        let done = sqlx::query(
-            "INSERT INTO app_flags (key, value) SELECT ?, '0' \
-             WHERE NOT EXISTS (SELECT 1 FROM app_flags WHERE key = ?) \
-             AND NOT EXISTS (SELECT 1 FROM sessions)",
-        )
-        .bind(FLAG_KEY)
-        .bind(FLAG_KEY)
-        .execute(&mut *tx)
-        .await?;
-        let new_install = done.rows_affected() > 0;
-        if new_install {
-            sqlx::query("INSERT OR REPLACE INTO app_flags (key, value) VALUES (?, '1')")
-                .bind(ASK_KEY)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(new_install)
+/// Fleet before they said they want them there ([`is_new_install`]). An
+/// install that has sessions keeps the switch as it was: on, unless the user
+/// turned it off. False when it could not be found out or stored yet: the
+/// listing loop then lists nothing, and tries again before its next pass.
+async fn ask_on_new_install(pool: &SqlitePool, seed: &Seed) -> bool {
+    if seed.done() {
+        return true;
     }
-    .await;
-    match seeded {
-        Ok(true) => {
+    if seed.0.load(Ordering::Relaxed) == NOT_LOOKED {
+        match is_new_install(pool).await {
+            Ok(false) => {
+                seed.0.store(SEEDED, Ordering::Relaxed);
+                return true;
+            }
+            Ok(true) => seed.0.store(TO_MARK, Ordering::Relaxed),
+            Err(e) => {
+                tracing::warn!(
+                    "could not tell whether this is a new install for the terminal \
+                     sessions question, so nothing is listed until it can: {e}"
+                );
+                return false;
+            }
+        }
+    }
+    match mark_new_install(pool).await {
+        Ok(()) => {
             tracing::info!("new install: terminal sessions wait until the user is asked");
+            seed.0.store(SEEDED, Ordering::Relaxed);
             true
         }
-        Ok(false) => true,
         Err(e) => {
             tracing::warn!(
                 "could not mark a new install for the terminal sessions question, \
@@ -141,18 +191,12 @@ async fn ask_on_new_install(pool: &SqlitePool) -> bool {
 }
 
 /// Whether a pass of the listing loop may list: once a new install is known
-/// to be marked for the question (`seeded`, [`ask_on_new_install`]). Until
-/// then the mark is tried again here, before each pass, and the pass lists
-/// nothing while it fails: with nothing stored the switch reads as on, and
-/// a pass could bring in a terminal session before the user was asked.
-async fn may_list(pool: &SqlitePool, seeded: &AtomicBool) -> bool {
-    if !seeded.load(Ordering::Relaxed) {
-        if !ask_on_new_install(pool).await {
-            return false;
-        }
-        seeded.store(true, Ordering::Relaxed);
-    }
-    true
+/// to be marked for the question ([`ask_on_new_install`]). Until then the
+/// mark is tried again here, before each pass, and the pass lists nothing
+/// while it fails: with nothing stored the switch reads as on, and a pass
+/// could bring in a terminal session before the user was asked.
+async fn may_list(pool: &SqlitePool, seed: &Seed) -> bool {
+    ask_on_new_install(pool, seed).await
 }
 
 /// How many sessions are open in other apps that Fleetify has no row for,
@@ -294,14 +338,15 @@ pub fn spawn(pool: SqlitePool, sm: &'static SessionManager, cfg: Arc<AppConfig>)
     let listing_pool = pool.clone();
     tokio::spawn(async move {
         let pool = listing_pool;
-        let seeded = AtomicBool::new(ask_on_new_install(&pool).await);
+        let seed = Seed::default();
+        ask_on_new_install(&pool, &seed).await;
         let health = ListingHealth::default();
         let failures = reconcile::Failures::default();
         listing_loop(
             listing_period,
             || reconcile::backfill_adopted(&pool),
             || async {
-                if !may_list(&pool, &seeded).await {
+                if !may_list(&pool, &seed).await {
                     return;
                 }
                 listing_tick(&pool, sm, &cfg, &health, &failures, Utc::now(), || {

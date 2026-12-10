@@ -504,6 +504,28 @@ describe("BranchStrip — Create PR asked for by the session details panel", () 
     expect(createPRMock).toHaveBeenCalledWith("/repo", expect.objectContaining({ userInitiated: true }));
   });
 
+  it("drops a request that comes while a pull request is being created", async () => {
+    gitContextMock.mockResolvedValue({
+      branch: "fleet/foo-abc12345", baseBranch: null,
+      plus: 1, minus: 0, remoteHttpsUrl: "https://github.com/u/r",
+    });
+    diagnoseFailureMock.mockReturnValue(new Promise(() => {}));
+    let fail!: () => void;
+    createPRMock.mockReturnValueOnce(new Promise((resolve) => { fail = () => resolve({ ok: false, error: "push rejected" }); }));
+    const { BranchStrip } = await loadBranchStrip();
+    render(<BranchStrip projectPath="/repo" sessionId="s1" sessionTitle="t" />);
+    await screen.findByRole("button", { name: /Create PR/i });
+
+    askFor("s1");
+    fireEvent.click(within(card()!).getByRole("button", { name: /^Create PR$/ }));
+    await waitFor(() => expect(createPRMock).toHaveBeenCalledTimes(1));
+    askFor("s1");
+    await act(async () => { fail(); await new Promise((resolve) => setTimeout(resolve, 50)); });
+
+    expect(card()).toBeNull();
+    expect(createPRMock).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves a request for another session to that session's strip", async () => {
     gitContextMock.mockResolvedValue({
       branch: "fleet/foo-abc12345", baseBranch: null,

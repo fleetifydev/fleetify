@@ -139,7 +139,7 @@ async fn flag_defaults_on_and_round_trips() {
 async fn a_new_install_is_asked_before_anything_is_listed() {
     let fx = Fixture::new().await;
 
-    assert!(ask_on_new_install(&fx.pool).await);
+    assert!(ask_on_new_install(&fx.pool, &Seed::default()).await);
     assert!(asking(&fx.pool).await.unwrap());
     assert!(!read_enabled(&fx.pool).await.unwrap());
     assert!(!fx.tick(t0(), listed(Vec::new())).await);
@@ -148,7 +148,7 @@ async fn a_new_install_is_asked_before_anything_is_listed() {
     assert!(!asking(&fx.pool).await.unwrap());
     assert!(fx.tick(t0(), listed(Vec::new())).await);
 
-    assert!(ask_on_new_install(&fx.pool).await);
+    assert!(ask_on_new_install(&fx.pool, &Seed::default()).await);
     assert!(!asking(&fx.pool).await.unwrap());
 }
 
@@ -159,7 +159,7 @@ async fn an_install_with_sessions_keeps_its_switch_and_is_not_asked() {
     let fx = Fixture::new().await;
     fx.open_row("row", CONV).await;
 
-    assert!(ask_on_new_install(&fx.pool).await);
+    assert!(ask_on_new_install(&fx.pool, &Seed::default()).await);
     assert!(!asking(&fx.pool).await.unwrap());
     assert!(read_enabled(&fx.pool).await.unwrap());
 }
@@ -179,19 +179,64 @@ async fn a_new_install_that_cannot_be_marked_lists_nothing_until_it_is() {
     .await
     .unwrap();
 
-    let seeded = AtomicBool::new(ask_on_new_install(&fx.pool).await);
-    assert!(!seeded.load(Ordering::SeqCst));
+    let seed = Seed::default();
+    assert!(!ask_on_new_install(&fx.pool, &seed).await);
+    assert!(!seed.done());
     assert!(read_enabled(&fx.pool).await.unwrap());
-    assert!(!may_list(&fx.pool, &seeded).await);
+    assert!(!may_list(&fx.pool, &seed).await);
 
     sqlx::query("DROP TRIGGER no_flags")
         .execute(&fx.pool)
         .await
         .unwrap();
-    assert!(may_list(&fx.pool, &seeded).await);
-    assert!(seeded.load(Ordering::SeqCst));
+    assert!(may_list(&fx.pool, &seed).await);
+    assert!(seed.done());
     assert!(asking(&fx.pool).await.unwrap());
     assert!(!fx.tick(t0(), listed(Vec::new())).await);
+}
+
+/// A new install whose mark failed is still one when a session was made
+/// before the mark could be stored: the user is asked all the same, and
+/// nothing from the terminals is listed first.
+#[tokio::test]
+async fn a_new_install_stays_one_when_a_session_comes_before_its_mark() {
+    let fx = Fixture::new().await;
+    sqlx::query(
+        "CREATE TRIGGER no_flags BEFORE INSERT ON app_flags \
+         BEGIN SELECT RAISE(ABORT, 'the database is locked'); END",
+    )
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    let seed = Seed::default();
+    assert!(!may_list(&fx.pool, &seed).await);
+
+    fx.open_row("row", CONV).await;
+    sqlx::query("DROP TRIGGER no_flags")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+    assert!(may_list(&fx.pool, &seed).await);
+    assert!(asking(&fx.pool).await.unwrap());
+    assert!(!read_enabled(&fx.pool).await.unwrap());
+}
+
+/// An answer that a build knowing no mark stored ends the question too.
+#[tokio::test]
+async fn an_answer_stored_beside_the_mark_ends_the_question() {
+    let fx = Fixture::new().await;
+    assert!(ask_on_new_install(&fx.pool, &Seed::default()).await);
+    assert!(asking(&fx.pool).await.unwrap());
+
+    sqlx::query("UPDATE app_flags SET value = '1' WHERE key = ?")
+        .bind(FLAG_KEY)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+    assert!(!asking(&fx.pool).await.unwrap());
+    assert!(read_enabled(&fx.pool).await.unwrap());
 }
 
 #[test]

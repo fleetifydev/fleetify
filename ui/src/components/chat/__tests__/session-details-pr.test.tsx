@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
 
 // The details panel's "Mark ready" on a draft pull request. GitHub can refuse
 // the change: the panel then keeps showing the draft, with the reason, rather
@@ -61,5 +61,22 @@ describe("SessionDetailsPanel — Mark ready", () => {
     expect(markPRReady).toHaveBeenCalledWith("/work/app", 12);
     expect(screen.getByRole("button", { name: "Mark ready" })).toBeInTheDocument();
     expect(screen.getByText("draft")).toBeInTheDocument();
+  });
+
+  it("shows no pull request when the checkout's is another branch's", async () => {
+    vi.stubGlobal("electronAPI", {
+      getGitContext: async () => ({
+        branch: "fleet/ship-the-fix", baseBranch: "main", plus: 3, minus: 1, remoteHttpsUrl: "https://github.com/u/app",
+      }),
+    });
+    // the worktree was switched to another branch in a terminal meanwhile
+    prStatus.mockResolvedValue({ ok: true, pr: { ...draft, number: 13, headRefName: "fleet/other" } });
+
+    render(<SessionDetailsPanel session={{ ...session, id: "s-pr-other", project_path: "/work/other" } as Session} />);
+    await waitFor(() => expect(prStatus).toHaveBeenCalledWith("/work/other"));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.queryByRole("button", { name: "Mark ready" })).toBeNull();
+    expect(screen.queryByText("#13")).toBeNull();
   });
 });

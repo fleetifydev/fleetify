@@ -60,7 +60,8 @@ const DARK = { kw: "#c4a1ff", ctl: "#7fb4ff", str: "#b5d98a", num: "#f2b97a", fn
 const LIGHT = { kw: "#7c3aed", ctl: "#1d63d8", str: "#2f7d32", num: "#b45309", fn: "#1f5fbf", type: "#0f766e", prop: "#24292f", com: "#8b949e", punc: "#57606a", tag: "#c2410c" };
 
 /* The file's line break, so a save writes back the endings it read: CRLF
-   only when every line has it; else "\n", which keeps a stray "\r" as text. */
+   only when every line has it, else "\n". The buffer splits lines on any
+   break (what is pasted or dropped included), and a save joins them with it. */
 function lineBreakOf(text: string): string {
   const lf = text.split("\n").length - 1;
   return lf > 0 && text.split("\r\n").length - 1 === lf ? "\r\n" : "\n";
@@ -74,7 +75,7 @@ const drafts = new Map<string, { text: string; base: string | null }>();
    again once they are done, since one landing moves its draft's base on. */
 const closing = new Map<string, Promise<void>>();
 
-type Note = "conflict" | "failed" | "restored";
+type Note = "conflict" | "unreadable" | "failed" | "restored";
 
 export const FilesEditor = forwardRef<FilesEditorApi, {
   path: string;
@@ -93,7 +94,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const wrapRef = useRef<HTMLDivElement>(null);
   const view = useRef<View | null>(null);
   const comps = useRef<{
-    wrap: Compartment; tab: Compartment; theme: Compartment; br: Compartment;
+    wrap: Compartment; tab: Compartment; theme: Compartment;
     themeOf: (dark: boolean) => import("@codemirror/state").Extension;
     EditorView: typeof View; EditorState: typeof import("@codemirror/state").EditorState; indentUnit: typeof import("@codemirror/language").indentUnit;
   } | null>(null);
@@ -126,12 +127,13 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
 
   const setDirty = (d: boolean) => { if (dirty.current !== d) { dirty.current = d; onDirty(d); } };
 
+  /** the file's line break, which a save joins the buffer's lines with */
+  const br = useRef("\n");
+  const textOf = (st: View["state"]) => st.doc.sliceString(0, undefined, br.current);
+
   // Put disk text in the buffer as is, with its own line break, without marking it edited.
   const replaceDoc = (v: View, text: string) => {
-    const c = comps.current;
-    if (!c) return;
-    const br = lineBreakOf(text);
-    if (br !== v.state.lineBreak) v.dispatch({ effects: c.br.reconfigure(c.EditorState.lineSeparator.of(br)) });
+    br.current = lineBreakOf(text);
     const doc = v.state.toText(text);
     remote.current = true;
     v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: doc }, selection: { anchor: Math.min(v.state.selection.main.head, doc.length) } });
@@ -145,7 +147,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     // a server file whose connection is down keeps its edits, unsent
     if (!v || !connectedRef.current) return;
     edits.current++;
-    const text = v.state.sliceDoc();
+    const text = textOf(v.state);
     // the disk text this edit started from, as it stands when the save is
     // sent: a Reload meanwhile doesn't make the disk it reads one to write over
     const was = base.current;
@@ -159,11 +161,12 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       if (d === had || d?.text === text) drafts.delete(fileKey);
       else if (d) d.base = text;
       // edits typed while the save was on its way stay unsaved
-      if (view.current?.state.sliceDoc() === text) setDirty(false);
+      if ((view.current ? textOf(view.current.state) : null) === text) setDirty(false);
     };
     if (!force) {
       const disk = await apiFile(path, session);
-      if (typeof disk.content !== "string") { setNote("failed"); return; }
+      // gone, moved or past the read cap: Overwrite writes it anyway
+      if (typeof disk.content !== "string") { setNote("unreadable"); return; }
       if (disk.content !== was) {
         if (disk.content !== text) { setNote("conflict"); return; }
         // the disk already holds this text
@@ -209,7 +212,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const v = view.current;
       if (v) void import("@codemirror/search").then(m => m.openSearchPanel(v));
     },
-    text: () => view.current?.state.sliceDoc() ?? "",
+    text: () => (view.current ? textOf(view.current.state) : ""),
   }), []);
 
   // Build the editor for this file.
@@ -286,17 +289,16 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const wrapC = new Compartment();
       const tabC = new Compartment();
       const themeC = new Compartment();
-      const brC = new Compartment();
       const s = useFilesSettings.getState();
       // edits left unsaved when this file last closed come back
       const draft = drafts.get(fileKey);
       const disk = file.content ?? "";
       const doc = draft ? draft.text : disk;
       base.current = draft ? draft.base : disk;
+      br.current = lineBreakOf(doc);
       const state = EditorState.create({
         doc,
         extensions: [
-          brC.of(EditorState.lineSeparator.of(lineBreakOf(doc))),
           lineNumbers(), foldGutter({ openText: "⌄", closedText: "›" }), highlightActiveLineGutter(), highlightActiveLine(), highlightSpecialChars(),
           drawSelection(), dropCursor(), rectangularSelection(), crosshairCursor(), history(), indentOnInput(), bracketMatching(),
           highlightSelectionMatches(), search({ top: true }),
@@ -309,7 +311,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
           themeC.of(themeOf(isDark)),
           EditorView.updateListener.of(u => {
             if (!u.docChanged) return;
-            onTextRef.current?.(u.state.sliceDoc());
+            onTextRef.current?.(textOf(u.state));
             if (remote.current) return;
             edits.current++;
             setDirty(true);
@@ -328,10 +330,10 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       host.current.innerHTML = "";
       const v = new EditorView({ state, parent: host.current });
       view.current = v;
-      comps.current = { wrap: wrapC, tab: tabC, theme: themeC, br: brC, themeOf, EditorView, EditorState, indentUnit };
+      comps.current = { wrap: wrapC, tab: tabC, theme: themeC, themeOf, EditorView, EditorState, indentUnit };
       v.scrollDOM.addEventListener("scroll", () => setHover(null), { passive: true });
       if (draft) { setDirty(true); setNote("restored"); }
-      onTextRef.current?.(v.state.sliceDoc());
+      onTextRef.current?.(textOf(v.state));
       setLoading(false);
     })().catch(e => { if (!gone) { setErr(String(e)); setLoading(false); } });
     return () => {
@@ -344,7 +346,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       // by then isn't written.
       const v = view.current;
       if (v && dirty.current) {
-        const draft = { text: v.state.sliceDoc(), base: base.current };
+        const draft = { text: textOf(v.state), base: base.current };
         drafts.set(fileKey, draft);
         if (autosaveRef.current && connectedRef.current) {
           chain.current = chain.current.then(async () => {
@@ -418,7 +420,9 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       // an edit or save since the read began makes what it read stale
       if (!now || now !== v || dirty.current || n !== edits.current || r.error || typeof r.content !== "string") return;
       base.current = r.content;
-      if (r.content === now.state.sliceDoc()) return;
+      br.current = lineBreakOf(r.content);
+      // the same lines (a file of mixed breaks reads back as one break)
+      if (r.content === textOf(now.state) || now.state.toText(r.content).eq(now.state.doc)) return;
       replaceDoc(now, r.content);
     }, session ? 10_000 : 2500);
     return () => window.clearInterval(id);
@@ -480,7 +484,13 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       <div ref={host} className="fx-code__host" />
       {note && !loading && (
         <div className="fx-code__note" role="status">
-          <span>{note === "conflict" ? "Changed on disk since you opened it." : note === "failed" ? "Couldn’t save this file." : "Unsaved edits from before."}</span>
+          <span>{note === "conflict" ? "Changed on disk since you opened it."
+            : note === "unreadable" ? "Couldn’t read this file on disk: it may have been moved, deleted or grown too large."
+            : note === "failed" ? "Couldn’t save this file." : "Unsaved edits from before."}</span>
+          {note === "unreadable" && <>
+            <button type="button" onClick={() => void saveRef.current()}>Retry</button>
+            <button type="button" onClick={() => void saveRef.current(true)}>Overwrite</button>
+          </>}
           {note === "conflict" && <>
             <button type="button" onClick={() => void reload()}>Reload</button>
             <button type="button" onClick={() => void saveRef.current(true)}>Overwrite</button>

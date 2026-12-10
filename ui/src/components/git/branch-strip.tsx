@@ -666,6 +666,9 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   useEffect(() => {
     const onAsk = (e: Event) => {
       if ((e as CustomEvent<{ sessionId?: string }>).detail?.sessionId !== sessionId) return;
+      // one is being created: a card asked for now would show only once that
+      // ends, with nobody asking, and take the focus
+      if (autoCreatingRef.current) return;
       setCreateMenuOpen(false);
       setConfirmCreate(true);
     };
@@ -677,6 +680,8 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // dialog). The button label flips to "Creating…" and the click
   // is no-op'd until the in-flight call completes.
   const [autoCreating, setAutoCreating] = useState(false);
+  const autoCreatingRef = useRef(autoCreating);
+  autoCreatingRef.current = autoCreating;
 
   // Reactive idle gate. The next-round auto-advance (and the manual button)
   // must not fire mid-turn — carving a fresh worktree under a streaming agent
@@ -1816,6 +1821,8 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     const featureBranch = isBootstrap ? plannedBranch! : undefined;
     glog("ui", "executeCreatePR.start", { folder, branch, baseBranch, isBootstrap, featureBranch: featureBranch || null, tool: tool || null });
     setAutoCreating(true);
+    autoCreatingRef.current = true;
+    setConfirmCreate(false);
     // Clear any stale PR state from a previous round (especially a
     // just-MERGED one) so the action area doesn't briefly flash
     // "Open + Sync main" while the dispatcher runs. The new PR's

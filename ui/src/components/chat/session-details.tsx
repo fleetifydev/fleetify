@@ -79,8 +79,10 @@ function useSessionPR(folder: string | null, branch: string | null | undefined, 
     if (!folder || !key || !enabled || prInFlight.has(key)) return;
     if (hit && Date.now() - hit.at < 60_000) return;
     prInFlight.add(key);
+    // the checkout's pull request, which is this branch's only while the
+    // checkout is still on it
     git.prStatus(folder)
-      .then(r => usePRs.getState().put(key, r.ok ? r.pr : null))
+      .then(r => usePRs.getState().put(key, r.ok && r.pr?.headRefName === branch ? r.pr : null))
       .catch(() => usePRs.getState().put(key, null))
       .finally(() => prInFlight.delete(key));
   }, [folder, key, enabled, hit]);
@@ -660,7 +662,9 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
   const rulesFor = useRef(session.id);
   useEffect(() => {
     rulesFor.current = session.id;
-    // another session's draft must never be saved to this one
+    // another session's draft must never be saved to this one, nor its rules
+    // be the draft this one's editor starts from while this one's load
+    setRules(null);
     setEditing(false);
     setDraft("");
     setRulesErr(null);
@@ -765,7 +769,7 @@ export function SessionDetailsPanel({ session }: { session: Session }) {
         )}
         <Row icon={<Shield size={15} />} label={PERMISSIONS[session.permission_mode] ?? session.permission_mode ?? "Ask before edits"} note="permissions" />
         <Row icon={<ScrollText size={15} />} label="Instructions" end={rules ? <span className="sd-row__end">Set</span> : null}
-          onClick={() => { setDraft(rules ?? ""); setRulesErr(null); setEditing(v => !v); }} />
+          onClick={() => { if (rules === null) return; setDraft(rules); setRulesErr(null); setEditing(v => !v); }} />
         <Collapse open={editing}>
           <div className="sd-rules">
             <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={5} spellCheck={false}

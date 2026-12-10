@@ -207,6 +207,43 @@ describe("FilesEditor drafts and a save in flight", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("saves pasted lines with the file's own line break", async () => {
+    useFilesSettings.setState({ autosave: false });
+    const lf = "/proj/lf.txt", crlf = "/proj/crlf.txt";
+    disk.set(lf, "a\nb\n");
+    disk.set(crlf, "a\r\nb\r\n");
+
+    const one = await open(lf);
+    act(() => { one.view.dispatch({ changes: { from: 0, insert: "x\r\ny\r\n" } }); });
+    act(() => one.ref.current!.save());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]!.text).toBe("x\ny\na\nb\n");
+    await land(0);
+    one.unmount();
+
+    const two = await open(crlf);
+    act(() => { two.view.dispatch({ changes: { from: 0, insert: "p\nq\n" } }); });
+    act(() => two.ref.current!.save());
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(saves[1]!.text).toBe("p\r\nq\r\na\r\nb\r\n");
+  });
+
+  it("offers to write a file it can no longer read, such as one deleted meanwhile", async () => {
+    useFilesSettings.setState({ autosave: false });
+    const path = "/proj/deleted.txt";
+    disk.set(path, "A\n");
+    const shown = await open(path);
+    disk.delete(path);
+    type(shown.view, "B\n");
+
+    act(() => shown.ref.current!.save());
+    fireEvent.click(await screen.findByRole("button", { name: "Overwrite" }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    await land(0);
+    expect(disk.get(path)).toBe("B\n");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("doesn't let a Reload that lands first pass a save sent before it", async () => {
     const path = "/proj/reload-after-save.txt";
     const ed = await conflicted(path);
