@@ -18,8 +18,9 @@
   <a href="https://github.com/fleetifydev/fleetify/releases"><img alt="İndirme" src="https://img.shields.io/github/downloads/fleetifydev/fleetify/total"></a>
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
-  <a href="docs/LICENSING.md"><img alt="Lisans: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a><br><br>
-  <a href="https://fleetify.dev/tr/download"><b>İndir</b></a> · <a href="https://fleetify.dev">Web sitesi</a> · <a href="#kaynaktan-derleme">Kaynaktan derleme</a> · <a href="https://github.com/fleetifydev/fleetify/discussions">Discussions</a> · <a href="CONTRIBUTING.md">Katkıda bulunma</a><br>
+  <a href="docs/LICENSING.md"><img alt="Lisans: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a>
+  <a href="https://discord.gg/ZNFEVHvGWy"><img alt="Discord sunucumuza katılın" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&amp;logoColor=white"></a><br><br>
+  <a href="https://fleetify.dev/tr/download"><b>İndir</b></a> · <a href="https://fleetify.dev">Web sitesi</a> · <a href="#kaynaktan-derleme">Kaynaktan derleme</a> · <a href="https://github.com/fleetifydev/fleetify/discussions">Discussions</a> · <a href="https://discord.gg/ZNFEVHvGWy">Discord</a> · <a href="CONTRIBUTING.md">Katkıda bulunma</a><br>
   <a href="README.md">English</a> · <b>Türkçe</b>
 </p>
 
@@ -80,6 +81,7 @@ npm run dev:tauri:wt   # debug derlemesi: ayrı veri klasörü, giriş adımı y
 
 ## Topluluk ve lisans
 
+- Sohbet etmek ve diğer kullanıcılarla tanışmak için [Discord sunucumuza katılın](https://discord.gg/ZNFEVHvGWy).
 - Sorular için [Discussions → Q&A](https://github.com/fleetifydev/fleetify/discussions/categories/q-a), öneriler için [Discussions → Ideas](https://github.com/fleetifydev/fleetify/discussions/categories/ideas); hata bildirmek için [bir issue açın](https://github.com/fleetifydev/fleetify/issues/new/choose).
 - Güvenlik açıklarını herkese açık bir issue'da değil, [SECURITY.md](.github/SECURITY.md)'de anlatıldığı gibi gizlice bildirin.
 - İş birliği, basın ve kurumsal konular için: [hello@fleetify.dev](mailto:hello@fleetify.dev).

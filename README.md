@@ -21,6 +21,7 @@
   <a href="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fleetifydev/fleetify/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/fleetifydev/fleetify"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/fleetifydev/fleetify/badge"></a>
   <a href="docs/LICENSING.md"><img alt="License: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a>
+  <a href="https://discord.gg/ZNFEVHvGWy"><img alt="Join our Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&amp;logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -28,6 +29,7 @@
   <a href="https://fleetify.dev">Website</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="https://github.com/fleetifydev/fleetify/discussions">Discussions</a> ·
+  <a href="https://discord.gg/ZNFEVHvGWy">Discord</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -129,6 +131,7 @@ Fleetify is a single Tauri v2 process. Its Rust shell embeds an axum backend on 
 
 | You want to… | Go to |
 |---|---|
+| Chat with the community | [Join our Discord](https://discord.gg/ZNFEVHvGWy) |
 | Ask a question | [Discussions → Q&A](https://github.com/fleetifydev/fleetify/discussions/categories/q-a) |
 | Suggest a feature | [Discussions → Ideas](https://github.com/fleetifydev/fleetify/discussions/categories/ideas) |
 | Report a bug | [Open an issue](https://github.com/fleetifydev/fleetify/issues/new/choose) |
