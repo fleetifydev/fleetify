@@ -562,7 +562,7 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
             let only_target = sig.as_object().is_some_and(|m| m.len() == 1);
             let summary = match target {
                 Some(t) if only_target => t,
-                _ => pretty(raw),
+                _ => raw_diff(raw).unwrap_or_else(|| pretty(raw)),
             };
             (summary, Some(compact(&sig)))
         }
@@ -580,11 +580,38 @@ fn acp_subject(tool: &str, call: &Value) -> Subject {
     };
     Subject {
         tool: tool.to_string(),
-        description: None,
+        // The agent's own title can be anything, such as a bare path.
+        description: (tool == title).then(|| acp_verb(kind)).flatten(),
         summary,
         input: call.get("rawInput").cloned().unwrap_or(Value::Null),
         always_key: target.map(|t| key(&[tool, kind, title, &t])),
     }
+}
+
+/// The card's verb for an ACP call of `kind`; none when the kind says
+/// nothing.
+fn acp_verb(kind: &str) -> Option<&'static str> {
+    match kind {
+        "read" => Some("read files"),
+        "edit" => Some("change files"),
+        "delete" => Some("delete files"),
+        "move" => Some("move files"),
+        "search" => Some("search files"),
+        "execute" => Some("run a command"),
+        "fetch" => Some("fetch a URL"),
+        _ => None,
+    }
+}
+
+/// An edit's path and diff, when they are all `raw` says (OpenCode's), as
+/// text rather than as JSON that escapes every line break.
+fn raw_diff(raw: &Value) -> Option<String> {
+    let fields = raw.as_object().filter(|m| m.len() == 2)?;
+    let diff = fields.get("diff")?.as_str().filter(|d| !d.is_empty())?;
+    let path = ["filepath", "filePath", "file_path", "path"]
+        .iter()
+        .find_map(|k| fields.get(*k)?.as_str())?;
+    Some(format!("{path}\n\n{}", diff.trim_end()))
 }
 
 /// The command or path an ACP agent's `rawInput` names, if any.
