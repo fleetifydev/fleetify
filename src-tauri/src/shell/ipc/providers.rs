@@ -357,10 +357,12 @@ pub async fn agent_login_submit(pty_id: String, text: String) -> serde_json::Val
     }
 }
 
-/// Sign Hermes in with a provider key: `hermes auth add <provider>
-/// --api-key <key>` (its documented non-interactive form), for `account_id`.
-/// Only the providers in `cli_auth::HERMES_KEY_PROVIDERS` are accepted. The
-/// key is never logged; Hermes' own error text comes back on failure.
+/// Sign Hermes in with a provider key, for `account_id`: the key is saved
+/// in Hermes' own `.env`, private to this user (`cli_auth::save_hermes_key`).
+/// Hermes' `hermes auth add <provider> --api-key <key>` isn't run: it takes
+/// the key on its command line, which every local user can read. Only the
+/// providers in `cli_auth::HERMES_KEY_PROVIDERS` are accepted. The key is
+/// never logged.
 #[tauri::command]
 pub async fn agent_add_provider_key(
     id: String,
@@ -368,59 +370,46 @@ pub async fn agent_add_provider_key(
     key: String,
     account_id: Option<String>,
 ) -> serde_json::Value {
-    use fleetify_backend::providers::cli_auth::{self, LoginKind};
-    let (login, program) = match agent_login_target(&id) {
+    use fleetify_backend::providers::cli_auth::{self, AuthCtx, HermesKeyError, LoginKind};
+    let (login, _program) = match agent_login_target(&id) {
         Ok(t) => t,
         Err(e) => return e,
     };
     if login.kind != LoginKind::ProviderKey {
         return serde_json::json!({ "ok": false, "code": "NO_PROVIDER_KEYS", "error": "this agent doesn't take provider keys" });
     }
-    let Some(args) = cli_auth::hermes_key_argv(&provider, &key) else {
-        return serde_json::json!({ "ok": false, "code": "BAD_PROVIDER", "error": "pick a provider and paste its key" });
-    };
-    let (cwd, env) = match account_login_env(&id, account_id.as_deref()) {
+    let (_cwd, env) = match account_login_env(&id, account_id.as_deref()) {
         Ok(t) => t,
         Err(e) => return e,
     };
     // The System account's key goes in without an env override.
     let system = env.is_none();
-    let mut cmd = fleetify_core::process::tokio_command(&program);
-    cmd.args(&args)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(env) = env {
-        cmd.envs(env);
-    }
-    match tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => {
-            // A key Hermes took: forget an earlier "no provider configured".
+    let ctx = match env {
+        None => AuthCtx::system(),
+        Some(env) => AuthCtx::with_env(env),
+    };
+    let saved =
+        tokio::task::spawn_blocking(move || cli_auth::save_hermes_key(&ctx, &provider, &key)).await;
+    match saved {
+        Ok(Ok(_)) => {
+            // A key Hermes will read: forget an earlier "no provider configured".
             if system {
                 cli_auth::note_signed_in(&id);
             }
             serde_json::json!({ "ok": true })
         }
-        Ok(Ok(out)) => {
-            let text = String::from_utf8_lossy(&out.stderr);
-            let text = if text.trim().is_empty() {
-                String::from_utf8_lossy(&out.stdout).into_owned()
-            } else {
-                text.into_owned()
-            };
-            let last = text
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("Hermes didn't accept the key.");
-            serde_json::json!({ "ok": false, "code": "REJECTED", "error": last.trim() })
+        Ok(Err(HermesKeyError::BadProvider)) => {
+            serde_json::json!({ "ok": false, "code": "BAD_PROVIDER", "error": "pick a provider and paste its key" })
         }
-        Ok(Err(e)) => serde_json::json!({ "ok": false, "code": "SPAWN", "error": e.to_string() }),
-        Err(_) => {
-            serde_json::json!({ "ok": false, "code": "TIMEOUT", "error": "Hermes didn't answer within 60 s" })
+        Ok(Err(HermesKeyError::BadKey)) => serde_json::json!({
+            "ok": false,
+            "code": "BAD_KEY",
+            "error": "That key has a character a provider key doesn't contain: only letters, digits and . _ ~ + / = : - go through. Paste just the key.",
+        }),
+        Ok(Err(HermesKeyError::Io(e))) => {
+            serde_json::json!({ "ok": false, "code": "WRITE", "error": format!("couldn't save the key for Hermes: {e}") })
         }
+        Err(e) => serde_json::json!({ "ok": false, "code": "WRITE", "error": e.to_string() }),
     }
 }
 

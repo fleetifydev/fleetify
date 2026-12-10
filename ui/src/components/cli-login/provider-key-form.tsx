@@ -1,9 +1,9 @@
 /**
  * ProviderKeyForm — signs in an agent that runs on its own choice of model
- * provider (Hermes): pick a provider, paste its key, and Fleetify runs the
- * agent's own non-interactive command (`hermes auth add <provider>
- * --api-key`), then checks the agent is signed in. Shown in place, like
- * every other sign-in: the provider card, an account's row, the chat.
+ * provider (Hermes): pick a provider, paste its key, and Fleetify saves it
+ * in the agent's own key file (Hermes' `.env`, private to the user), then
+ * checks the agent is signed in. Shown in place, like every other sign-in:
+ * the provider card, an account's row, the chat.
  */
 import { useState } from "react";
 import { AlertCircle, ChevronDown, KeyRound, Loader2 } from "lucide-react";

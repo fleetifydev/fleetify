@@ -714,14 +714,106 @@ fn every_agent_that_needs_a_sign_in_has_a_way_to_sign_in() {
     assert!(login_spec("opencode").is_none());
 }
 
+/// Hermes' `.env` under `home`, as `save_hermes_key` writes it.
+fn hermes_env(home: &Path) -> PathBuf {
+    home.join(HERMES_HOME_DIR_FOR_TESTS).join(".env")
+}
+
+#[test]
+fn a_hermes_key_is_saved_in_its_env_file_and_signs_hermes_in() {
+    let t = tempfile::tempdir().unwrap();
+    let c = ctx(t.path(), &[]);
+    assert!(!fires("hermes-agent", &c));
+
+    let path = save_hermes_key(&c, "openrouter", " sk-or-1 ").unwrap();
+
+    assert_eq!(path, hermes_env(t.path()));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "OPENROUTER_API_KEY=sk-or-1\n"
+    );
+    assert!(fires("hermes-agent", &c), "Hermes counts as signed in");
+}
+
+#[cfg(unix)]
+#[test]
+fn hermes_env_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let env = hermes_env(t.path());
+    write(&env, "OPENAI_API_KEY=sk-old\n");
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    save_hermes_key(&ctx(t.path(), &[]), "anthropic", "sk-ant-1").unwrap();
+
+    let mode = std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn saving_a_hermes_key_replaces_its_line_and_keeps_the_rest() {
+    let t = tempfile::tempdir().unwrap();
+    let env = hermes_env(t.path());
+    write(
+        &env,
+        "# Hermes keys\nOPENAI_API_KEY=sk-old\nexport OPENROUTER_API_KEY=\"sk-or-old\"\nHERMES_X=1",
+    );
+
+    save_hermes_key(&ctx(t.path(), &[]), "openrouter", "sk-or-new").unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&env).unwrap(),
+        "# Hermes keys\nOPENAI_API_KEY=sk-old\nOPENROUTER_API_KEY=sk-or-new\nHERMES_X=1\n"
+    );
+}
+
+#[test]
+fn a_hermes_key_follows_hermes_home() {
+    let t = tempfile::tempdir().unwrap();
+    let hermes_home = t.path().join("elsewhere");
+    let c = ctx(t.path(), &[("HERMES_HOME", hermes_home.to_str().unwrap())]);
+    let path = save_hermes_key(&c, "zai", "glm-1").unwrap();
+    assert_eq!(path, hermes_home.join(".env"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "GLM_API_KEY=glm-1\n"
+    );
+}
+
 #[test]
 fn hermes_keys_go_to_known_providers_only() {
+    let t = tempfile::tempdir().unwrap();
+    let c = ctx(t.path(), &[]);
     assert_eq!(
-        hermes_key_argv("openrouter", " sk-or-1 ").unwrap(),
-        ["auth", "add", "openrouter", "--api-key", "sk-or-1"]
+        save_hermes_key(&c, "--help", "x"),
+        Err(HermesKeyError::BadProvider)
     );
-    assert!(hermes_key_argv("--help", "x").is_none());
-    assert!(hermes_key_argv("openrouter", "  ").is_none());
+    assert_eq!(
+        save_hermes_key(&c, "openrouter", "  "),
+        Err(HermesKeyError::BadProvider)
+    );
+    for bad in [
+        "sk or", "sk\"1", "sk'1", "sk#1", "sk$1", "sk`1", "sk\\1", "sk\n1", "sk!1", "sk@1", "sk%1",
+        "sk,1", "sk;1", "sk&1", "sk(1)", "skı1",
+    ] {
+        assert_eq!(
+            save_hermes_key(&c, "openrouter", bad),
+            Err(HermesKeyError::BadKey),
+            "{bad:?}"
+        );
+    }
+    assert!(!hermes_env(t.path()).exists(), "nothing written");
+    // What provider keys are made of goes through.
+    let good = "sk-or-v1_AZaz09.~+/=:";
+    save_hermes_key(&c, "openrouter", good).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(hermes_env(t.path())).unwrap(),
+        format!("OPENROUTER_API_KEY={good}\n")
+    );
+    // Every provider offered has a variable.
+    for (id, _) in HERMES_KEY_PROVIDERS {
+        assert!(hermes_key_var(id).is_some(), "{id}");
+    }
 }
 
 #[test]
