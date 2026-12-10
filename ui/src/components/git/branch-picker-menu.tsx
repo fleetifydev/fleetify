@@ -312,6 +312,7 @@ export function BranchPickerMenu({
   return (
     <div
       ref={wrapperRef}
+      className="fz-menu"
       style={{
         position: "absolute",
         bottom: "calc(100% + 6px)",
@@ -331,7 +332,7 @@ export function BranchPickerMenu({
         animation: "fleet-popover-up 0.14s ease-out both",
       }}
     >
-      <div style={{
+      <div className="fz-head" style={{
         padding: "3px 8px 3px",
         fontSize: 10,
         fontWeight: 600,
@@ -372,6 +373,7 @@ export function BranchPickerMenu({
               key={branch}
               onClick={() => handlePick(branch)}
               disabled={isBusy || creating || pinning}
+              className={`fz-item${isCurrent ? " is-current" : ""}`}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -409,8 +411,7 @@ export function BranchPickerMenu({
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
-                fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                fontWeight: isCurrent ? 600 : 400,
+                fontWeight: isCurrent ? 500 : 400,
               }}>
                 {branch}
               </span>
@@ -442,7 +443,7 @@ export function BranchPickerMenu({
         })}
       </div>
 
-      <div style={{
+      <div className="fz-foot" style={{
         borderTop: "1px solid rgba(255,255,255,0.06)",
         padding: 3, marginTop: 2,
       }}>
@@ -450,6 +451,7 @@ export function BranchPickerMenu({
           <button
             onClick={handleCreateWorking}
             disabled={busy !== null || creating || pinning}
+            className="fz-item"
             style={createButtonStyle(busy !== null || creating || pinning)}
             onMouseEnter={e => {
               if (busy !== null || creating || pinning) return;
@@ -472,6 +474,7 @@ export function BranchPickerMenu({
           <button
             onClick={() => { setNewBaseDraft(""); setError(null); }}
             disabled={busy !== null || creating || pinning}
+            className="fz-item"
             style={createButtonStyle(busy !== null || creating || pinning)}
             onMouseEnter={e => {
               if (busy !== null || creating || pinning) return;

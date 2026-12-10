@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ProviderLogo, providerName } from "@/components/ui/provider-logo";
 import Lenis from "lenis";
 import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
+import { groupTurns, TurnView, foldsTurns, type TurnItem } from "./message/turn-fold";
 import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError, isRendererOnlyMessage } from "@/stores/chat-store";
 import { wsManager, compactionOptimisticId, type FleetTurn, type SendOrigin } from "@/services/ws-manager";
 import { ChatInput, type Attachment } from "./chat-input";
@@ -25,7 +26,7 @@ import { runGoalOnFreshAgent } from "@/lib/fleet-hub";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { useEscapeToStop, claimEscape } from "@/hooks/use-escape-to-stop";
 import { useMarkViewed } from "@/hooks/use-mark-viewed";
-import { isTerminalLinked, isRosterEligible } from "@/lib/cli-sessions";
+import { isTerminalLinked, isRosterEligible, refreshFleetSeesElsewhere, sessionsElsewhere } from "@/lib/cli-sessions";
 import { resolveStartupDefault, hermesHealModel, HERMES_DEFAULT_SENTINEL, contextWindowForModel, buildPickerGroups, resolveDispatchTool } from "@/lib/picker-groups";
 import { providers } from "@/lib/providers-api";
 import { lineupUnverified, useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -59,7 +60,7 @@ import { fleetAnswerText, fleetAskOf, isFleetAsk } from "@/lib/fleet-ask";
 import { capture } from "@/lib/posthog";
 import { messageSentProps } from "@/lib/product-facts";
 import { useUsageStore } from "@/stores/usage-store";
-import { isDisplayOnlySession, isLiveState, stopBackendSession, useBackendLinkStore, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
+import { isDisplayOnlySession, isLiveState, isStoppableState, isStoppedState, stopBackendSession, useBackendLinkStore, useBackendSession, useSessionCapabilities } from "@/lib/session-backends";
 import { BackendComposer } from "./backend-composer";
 
 /** Memoised message list — the filter + lastUserIdx + map() block
@@ -135,9 +136,12 @@ export function resolveChipModel(
 const MessageList = memo(function MessageList({
   messages,
   latestUserMsgRef,
+  scope,
 }: {
   messages: ChatMessage[];
   latestUserMsgRef: React.RefObject<HTMLDivElement | null>;
+  /** Which transcript this is (its session), for the outline's reveal. */
+  scope?: string;
 }) {
   const [windowCount, setWindowCount] = useState(MESSAGE_WINDOW);
 
@@ -156,11 +160,41 @@ const MessageList = memo(function MessageList({
   })), [messages]);
 
   const hiddenCount = Math.max(0, visible.length - windowCount);
-  const shown = hiddenCount > 0 ? visible.slice(-windowCount) : visible;
+  const shown = useMemo(() => (hiddenCount > 0 ? visible.slice(-windowCount) : visible), [visible, hiddenCount, windowCount]);
+  // The transcript outline can jump to a message older than the window:
+  // it asks for it (`fleet:reveal-message`) and the window opens to reach
+  // it. `all` opens everything (the outline's "Session start").
+  useEffect(() => {
+    const onReveal = (e: Event) => {
+      const d = (e as CustomEvent<{ id?: string; all?: boolean; scope?: string }>).detail ?? {};
+      // `all` names the transcript it is for (`scope`), so a second open
+      // pane keeps its own window.
+      if (d.all) {
+        if (d.scope && d.scope === scope) setWindowCount((c) => Math.max(c, visible.length));
+        return;
+      }
+      const idx = d.id ? visible.findIndex((m) => m.id === d.id) : -1;
+      if (idx < 0) return;
+      const need = visible.length - idx + 1;
+      setWindowCount((c) => Math.max(c, need));
+    };
+    window.addEventListener("fleet:reveal-message", onReveal);
+    return () => window.removeEventListener("fleet:reveal-message", onReveal);
+  }, [visible, scope]);
   // The agent histories Fleet read and the reports its agents handed back are
   // user rows too, each shown as a one-line note (`AgentHistoryNote`,
   // `AgentResultsNote`): the scroll anchor stays on what the user said.
   const lastUserIdx = shown.findLastIndex((m) => m.role === "user" && !isFleetInputMessage(m));
+  const lastUserId = lastUserIdx >= 0 ? shown[lastUserIdx]!.id : undefined;
+  // Reading and Focused fold each agent turn's steps into one "Worked for…"
+  // row in the Normal view (foldsTurns); otherwise the steps show as is.
+  const chatStyle = useAppStore((s) => s.chatStyle);
+  const transcriptView = useAppStore((s) => s.transcriptView);
+  const fold = foldsTurns(chatStyle, transcriptView);
+  const items = useMemo<TurnItem[]>(
+    () => (fold ? groupTurns(shown) : shown.map((message) => ({ kind: "msg" as const, message }))),
+    [fold, shown],
+  );
 
   return (
     <>
@@ -182,27 +216,28 @@ const MessageList = memo(function MessageList({
           {hiddenCount > MESSAGE_WINDOW_STEP ? ` · ${hiddenCount} hidden` : ""}
         </button>
       )}
-      {shown.map((m, i) => (
+      {items.map((it) => {
         // Native virtualization: off-screen messages skip layout + paint
         // entirely (content-visibility: auto), so scroll + initial layout cost
         // stay flat no matter how long the chat is. `contain-intrinsic-size`
         // reserves an estimated height for unrendered rows (the browser then
         // remembers each real size once measured), keeping the scrollbar stable.
-        <div
-          key={m.id}
-          data-msg-id={m.id}
-          data-msg-role={m.role}
-          style={{
-            contentVisibility: "auto",
-            containIntrinsicSize: "auto 140px",
-          } as React.CSSProperties}
-        >
-          <MessageContent
-            message={m}
-            msgRef={i === lastUserIdx ? latestUserMsgRef : undefined}
-          />
-        </div>
-      ))}
+        const cv = { contentVisibility: "auto", containIntrinsicSize: "auto 140px" } as React.CSSProperties;
+        if (it.kind === "msg") {
+          const m = it.message;
+          return (
+            <div key={m.id} data-msg-id={m.id} data-msg-role={m.role} style={cv}>
+              <MessageContent message={m} msgRef={m.id === lastUserId ? latestUserMsgRef : undefined} />
+            </div>
+          );
+        }
+        // An agent turn: its answer, the steps folded into a "Worked for…" chip under it.
+        return (
+          <div key={it.key} data-msg-id={it.answer?.message.id ?? it.work[0]?.message.id} data-msg-role="assistant" style={cv}>
+            <TurnView item={it} />
+          </div>
+        );
+      })}
     </>
   );
 });
@@ -299,6 +334,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   const paneAddView        = useAppStore((s) => s.paneAddWorkspaceView);
   const paneRemoveView     = useAppStore((s) => s.paneRemoveWorkspaceView);
   const transcriptFontScale = useAppStore((s) => s.transcriptFontScale);
+  const chatStyle = useAppStore((s) => s.chatStyle);
   const rightPanelOpen     = useAppStore((s) => s.rightPanelOpen);
   // workspaceView (single-active legacy field) is no longer read here —
   // PanelViewMenu drives off the openWorkspaceViews multi-pick array.
@@ -549,6 +585,10 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   const closeChatCtxMenu = useCallback(() => setChatCtxMenu(null), []);
 
   useEffect(() => { staffIdRef.current = staffSessionId; }, [staffSessionId]);
+
+  // Whether what goes to Fleet may carry the sessions open in other apps
+  // (`sessionsElsewhere`): read once here, kept current by Settings.
+  useEffect(() => { void refreshFleetSeesElsewhere(); }, []);
 
   // ── Prune the per-session ref Sets when sessions go away ──
   // Without this, autoIntroFiredRef / autoIntroTitleParsedRef /
@@ -1441,13 +1481,20 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
     // that is open in a terminal right now, and nothing of one that was only
     // surfaced from a terminal, which the user has not brought into Fleetify.
     // Fleet picks the agents it gives work to from this block, by id.
-    // The message goes as typed, with the mode and the roster as data: the
+    // The sessions open in another app right now go apart, in `elsewhere`
+    // (`sessionsElsewhere`), with what they do there: Fleet knows what the
+    // user has open, and is told it may not give them work, read them or
+    // message them. They are never merged into the roster, and the backend
+    // refuses a dispatch to one on its own. None go while the user keeps
+    // them from Fleet in Settings, and the backend drops them then anyway.
+    // The message goes as typed, with the mode and the lists as data: the
     // backend writes them into the text Fleet gets, and the block stays in
     // the stored message, which the chat leaves out when it shows it.
     // Titles and folder names are agent-chosen text (a spawned agent names
     // itself): they go as they are, and the backend neutralises their double
     // brackets, so no directive can ride in the block for Fleet to repeat.
     const rosterSessions = currentAgentSessions.filter(isRosterEligible);
+    const elsewhere = sessionsElsewhere(currentAgentSessions);
     const fleetTurn: FleetTurn = {
       auto_mode: fleetAutoMode,
       roster: rosterSessions.map(s => ({
@@ -1456,6 +1503,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         project: s.project_path ? (folderName(s.project_path) || s.project_path) : "none",
         status: s.status ?? "idle",
       })),
+      ...(elsewhere.length > 0 ? { elsewhere } : {}),
     };
 
     // ── Broadcast shortcut (kept — pure UI feature, not dispatch logic) ──
@@ -2396,7 +2444,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
   return (
     // data-chat-surface marks this chat's extent for the permission cards: a
     // key typed in a field outside it isn't theirs (cardKeyOwnedElsewhere).
-    <div ref={surfaceRef} data-chat-surface="" style={{
+    <div ref={surfaceRef} data-chat-surface="" data-chat-style={chatStyle} style={{
       flex: 1, display: "flex", background: "var(--card)", overflow: "hidden", position: "relative",
       // Transcript font scale — exposed as a CSS variable so any
       // descendant that opts in (`font-size: calc(13px * var(--chat-font-scale))`)
@@ -2673,7 +2721,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
           ? <div className="sd-float"><SessionDetailsPanel session={detailsSession} /></div>
           // docked: the column's title stays put in the header's row, and only what is under it scrolls
           : <div className="sd-dock"><div className="sd-dock__head">Environment</div><SessionDetailsPanel session={detailsSession} /></div>)}
-        {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} />}
+        {!landing && !orbit && !emptyMap && <TranscriptOutline scrollRef={scrollRef} messages={messages} scope={effectiveSessionId ?? "fleet"} />}
         {(bare || orbit || emptyMap) && <div aria-hidden data-chat-fade="" style={{
           position: "absolute", left: 0, right: 0, top: bare ? 0 : 44,
           height: 16, zIndex: 1, pointerEvents: "none",
@@ -2762,13 +2810,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               }}
             >
             <div ref={contentRef}>
-              <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: headOver ? "68px 32px 8px" : "24px 32px 8px" }}>
+              <div className="chat-column" style={{ margin: "0 auto", width: "100%", padding: headOver ? "68px 32px 8px" : "24px 32px 8px" }}>
                 {/* Landing collapses this surface to zero height, so anything
                     handed to it would only sit clipped behind the centered
                     composer — hand it nothing. (Compose mode gets here with
                     the welcome line already in `messages`; it re-appears above
                     the transcript the moment the surface docks.) */}
-                <MessageList key={effectiveSessionId ?? "fleet"} messages={landing ? NO_MESSAGES : messages} latestUserMsgRef={latestUserMsgRef} />
+                <MessageList key={effectiveSessionId ?? "fleet"} scope={effectiveSessionId ?? "fleet"} messages={landing ? NO_MESSAGES : messages} latestUserMsgRef={latestUserMsgRef} />
                 {/* Suppress StreamingMessage while a compaction pill is
                     active — /compact runs entirely server-side (no agent
                     turn, no thinking, no tools), so the idle "Thinking…"
@@ -2850,7 +2898,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 });
               }}
               onStop={handleStop}
-          disabled={isStreaming}
+          // Streaming isn't a restriction: text written during a turn queues.
           streaming={isStreaming}
           locked={!!permissionRequest}
           askQuestion={shownAsk}
@@ -3690,9 +3738,18 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   // Escape interrupts the turn, as in a local session's view.
   const surfaceRef = useRef<HTMLDivElement>(null);
   const interrupt = useCallback(() => { void wsManager.abort(sessionId); }, [sessionId]);
-  usePaneEscapeToStop(surfaceRef, paneIdx, isStreaming && capabilities.compose, interrupt);
+  // A session that has stopped takes nothing more: no message, no
+  // interrupt, no stop. One whose last turn failed takes the next message.
+  const stopped = session ? isStoppedState(session.state) : false;
+  const lastTurnFailed = session?.state === "failed";
+  usePaneEscapeToStop(surfaceRef, paneIdx, isStreaming && capabilities.compose && !stopped, interrupt);
 
   const live = isStreaming || (session ? isLiveState(session.state) : false);
+  // Stop isn't only for a turn in flight: an idle session can be ended too.
+  // A listed session's state decides, so a stopped one never offers Stop,
+  // even while a turn's stream that ended early still reads as streaming;
+  // the stream decides only for a session the listing doesn't hold yet.
+  const stoppable = session ? isStoppableState(session.state) : isStreaming;
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const stop = () => {
@@ -3738,7 +3795,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
             </span>
           </div>
           <div className="no-drag" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {capabilities.compose && live && (
+            {capabilities.compose && stoppable && (
               <button
                 type="button"
                 onClick={stop}
@@ -3772,7 +3829,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
           style={{ flex: 1, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "none", minHeight: 0 }}
         >
           <div style={{ maxWidth: 920, margin: "0 auto", width: "100%", padding: "24px 32px 8px" }}>
-            <MessageList key={sessionId} messages={messages} latestUserMsgRef={latestUserMsgRef} />
+            <MessageList key={sessionId} scope={sessionId} messages={messages} latestUserMsgRef={latestUserMsgRef} />
             {isStreaming && (
               <StreamingMessage text={streamingText} thinking={streamingThinking} sessionId={sessionId} />
             )}
@@ -3818,7 +3875,19 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
               </div>
             </div>
           )}
-          {capabilities.compose ? (
+          {capabilities.compose && lastTurnFailed && (
+            <div role="status" style={{ marginBottom: 8, fontSize: 12, lineHeight: "16px", color: "var(--c-dim)" }}>
+              The last turn failed. A new message goes on with the session.
+            </div>
+          )}
+          {capabilities.compose && stopped ? (
+            <div role="status" style={{
+              padding: "12px 14px", borderRadius: 12, border: "1px solid var(--c-brd)",
+              fontSize: 13, color: "var(--c-dim)", background: "rgba(var(--fg-rgb),0.02)",
+            }}>
+              This session has stopped.
+            </div>
+          ) : capabilities.compose ? (
             <BackendComposer sessionId={sessionId} streaming={isStreaming} locked={answerable !== null} />
           ) : (
             <div style={{

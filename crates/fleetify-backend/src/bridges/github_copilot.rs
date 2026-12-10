@@ -20,6 +20,7 @@ use super::acp::AcpClient;
 use super::mcp::ensure_stdio_env;
 use super::BridgeEvent;
 use crate::providers::cli_auth::resolve_copilot_bin;
+use crate::services::cli_sessions::spawned::SpawnedPid;
 
 const INIT_TIMEOUT_SECS: u64 = 30;
 
@@ -175,9 +176,13 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    lead_a_group(&mut cmd);
 
     let mut proc =
         super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
+    // Copilot marks the probe's session as one it holds: the sessions
+    // listing leaves it out by this process (`cli_sessions::copilot`).
+    let _own_process = SpawnedPid::register(proc.id());
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -253,6 +258,25 @@ fn copilot_models_to_json(models: &[CopilotModel]) -> Value {
     )
 }
 
+/// Start `cmd`'s process in a process group of its own, for
+/// `end_process_tree` to end with what it starts: npm's `copilot` runs the
+/// program as its child. Windows keeps track of what a process started.
+fn lead_a_group(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// The `copilot` a turn runs on.
+struct Running {
+    proc: Child,
+    /// `proc` registered as Fleetify's own while it is kept, so the sessions
+    /// listing never takes this session for one open in a terminal
+    /// (`cli_sessions::copilot`).
+    _own_process: SpawnedPid,
+}
+
 pub struct GitHubCopilotBridge {
     pub session_id: String,
     pub project_path: String,
@@ -274,7 +298,7 @@ pub struct GitHubCopilotBridge {
 
     pub(crate) acp_session_id: Arc<Mutex<Option<String>>>,
     aborted: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Arc<Mutex<Option<Running>>>,
 }
 
 impl GitHubCopilotBridge {
@@ -508,6 +532,7 @@ impl GitHubCopilotBridge {
         };
 
         let on_server = place.server().is_some();
+        lead_a_group(&mut cmd);
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
             if on_server {
                 anyhow!("Couldn't start GitHub Copilot CLI on the server ({e}).")
@@ -520,6 +545,7 @@ impl GitHubCopilotBridge {
                 )
             }
         })?;
+        let own_process = SpawnedPid::register(proc.id());
 
         let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
@@ -531,7 +557,10 @@ impl GitHubCopilotBridge {
             });
         }
 
-        *self.child.lock().await = Some(proc);
+        *self.child.lock().await = Some(Running {
+            proc,
+            _own_process: own_process,
+        });
 
         // Construct AcpClient (no-arg), then attach the stdio pipes.
         // Mirrors Gemini's `AcpClient::new()` + `client.attach(stdout, stdin)`.
@@ -773,9 +802,22 @@ impl GitHubCopilotBridge {
 
     pub async fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
-        if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
+        let running = self.child.lock().await.take();
+        let Some(mut running) = running else {
+            return;
+        };
+        if matches!(running.proc.try_wait(), Ok(Some(_))) {
+            return;
         }
+        // The program that holds the session's lock ends with the launcher,
+        // and the launcher stays registered until it has ended.
+        if super::end_process_tree(&mut running.proc).await {
+            return;
+        }
+        // It may run on. While its launcher does too, and is registered, the
+        // sessions listing can tell that it is Fleetify's.
+        tracing::warn!("could not end a Copilot turn's processes");
+        self.child.lock().await.get_or_insert(running);
     }
 }
 

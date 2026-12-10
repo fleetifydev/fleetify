@@ -175,23 +175,23 @@ const mdComponents: Components = {
     return <CodeBlock language={lang}>{raw.replace(/\n$/, "")}</CodeBlock>;
   },
   p({ children }) {
-    return <p style={{ margin: "0 0 14px", lineHeight: 1.65, fontSize: 14, color: "var(--c-high)" }}>{children}</p>;
+    return <p style={{ margin: "0 0 var(--md-gap, 14px)", lineHeight: "var(--md-lh, 1.65)", fontSize: "var(--md-size, 14px)", color: "var(--md-color, var(--c-high))" }}>{children}</p>;
   },
-  ul({ children }) { return <ul style={{ paddingLeft: 20, margin: "0 0 14px", listStyleType: "disc" }}>{children}</ul>; },
-  ol({ children }) { return <ol style={{ paddingLeft: 20, margin: "0 0 14px" }}>{children}</ol>; },
-  li({ children }) { return <li style={{ marginBottom: 5, lineHeight: 1.65, fontSize: 14, color: "var(--c-high)" }}>{children}</li>; },
+  ul({ children }) { return <ul style={{ paddingLeft: 20, margin: "0 0 var(--md-gap, 14px)", listStyleType: "disc" }}>{children}</ul>; },
+  ol({ children }) { return <ol style={{ paddingLeft: 20, margin: "0 0 var(--md-gap, 14px)" }}>{children}</ol>; },
+  li({ children }) { return <li style={{ marginBottom: 5, lineHeight: "var(--md-lh, 1.65)", fontSize: "var(--md-size, 14px)", color: "var(--md-color, var(--c-high))" }}>{children}</li>; },
   h1({ children }) {
-    return <h1 style={{ fontSize: 18, fontWeight: 700, margin: "8px 0 12px", letterSpacing: "-0.025em", color: "var(--c-high)" }}>{children}</h1>;
+    return <h1 style={{ fontFamily: "var(--md-head-font, inherit)", fontSize: "var(--md-h1, 18px)", fontWeight: 700, margin: "8px 0 12px", letterSpacing: "-0.025em", color: "var(--c-high)" }}>{children}</h1>;
   },
   h2({ children }) {
     return (
-      <h2 style={{ fontSize: 15.5, fontWeight: 650, margin: "24px 0 10px", letterSpacing: "-0.018em", color: "var(--c-high)" }}>
+      <h2 style={{ fontFamily: "var(--md-head-font, inherit)", fontSize: "var(--md-h2, 15.5px)", fontWeight: 650, margin: "24px 0 10px", letterSpacing: "-0.018em", color: "var(--c-high)" }}>
         {children}
       </h2>
     );
   },
   h3({ children }) {
-    return <h3 style={{ fontSize: 14, fontWeight: 600, margin: "18px 0 8px", letterSpacing: "-0.01em", color: "var(--c-high)" }}>{children}</h3>;
+    return <h3 style={{ fontFamily: "var(--md-head-font, inherit)", fontSize: "var(--md-h3, 14px)", fontWeight: 600, margin: "18px 0 8px", letterSpacing: "-0.01em", color: "var(--c-high)" }}>{children}</h3>;
   },
   blockquote({ children }) {
     return (
@@ -405,7 +405,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
   }), [openFile, projectRoot, onServer, chatSessionId]);
 
   return (
-    <div style={{ color: "var(--foreground)" }}>
+    <div className="md-body" style={{ color: "var(--foreground)", fontFamily: "var(--md-font, inherit)" }}>
       {/* chatUrlTransform keeps a `data:` image and a drive-path link, which
           react-markdown's default drops. */}
       <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} urlTransform={chatUrlTransform}>{stripInternalTokens(text)}</ReactMarkdown>

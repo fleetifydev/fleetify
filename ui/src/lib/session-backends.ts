@@ -221,6 +221,40 @@ export function isLiveState(state: string): boolean {
   return state === "running" || state === "preparing" || state === "queued" || isAwaitingAnswer(state);
 }
 
+/** A runtime state a Stop still ends: every one but stopped and archived. A
+ *  session that sits idle between turns still holds what its backend runs for
+ *  it, so it can be stopped too. */
+export function isStoppableState(state: string): boolean {
+  return state !== "stopped" && state !== "archived";
+}
+
+/** A session that has stopped: it takes no more messages. A session whose
+ *  last turn failed (`failed`) still takes the next one. */
+export function isStoppedState(state: string): boolean {
+  return state === "stopped";
+}
+
+/** The backend session `id`'s state, as its stream just told it, in the
+ *  listing at once, ahead of the next poll. A listing asked for before the
+ *  change can't undo it; the next one asked for after replaces it as usual.
+ *  A session the listing doesn't hold yet is left to the poll. */
+export function noteBackendState(id: string, state: string): void {
+  const backend = backendIdOf(id);
+  if (!backend) return;
+  const listed = useSessionBackendsStore.getState().backends
+    .find((b) => b.id === backend)?.sessions.find((x) => x.id === id);
+  if (!listed || listed.state === state) return;
+  // A listing asked for before this frame may still hold the old state:
+  // only one asked for after it may write.
+  latest++;
+  useSessionBackendsStore.setState((s) => ({
+    backends: s.backends.map((b) => b.id !== backend ? b : {
+      ...b,
+      sessions: b.sessions.map((x) => x.id === id && x.state !== state ? { ...x, state } : x),
+    }),
+  }));
+}
+
 /** Puts `session`, which its backend just answered, in the listing at once,
  *  ahead of the next poll; that poll's answer replaces it as usual. */
 function putListed(session: BackendSession): void {

@@ -40,6 +40,8 @@ interface Props {
   align?: "left" | "right";
   /** Visual styles for the menu surface (background, border, padding, …). */
   style?: CSSProperties;
+  /** Class for the menu surface (the shared menu look: .fz-menu). */
+  className?: string;
   /** ARIA role for the surface (default "menu"; the fleet chip uses "listbox"). */
   role?: string;
   ariaLabel?: string;
@@ -48,7 +50,7 @@ interface Props {
 
 type Pos = { bottom: number; left?: number; right?: number };
 
-export function ComposerDropMenu({ anchorRef, open, onClose, align = "left", style, role = "menu", ariaLabel, children }: Props) {
+export function ComposerDropMenu({ anchorRef, open, onClose, align = "left", style, className, role = "menu", ariaLabel, children }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<Pos | null>(null);
 
@@ -115,6 +117,7 @@ export function ComposerDropMenu({ anchorRef, open, onClose, align = "left", sty
   return createPortal(
     <div
       ref={menuRef}
+      className={className}
       role={role}
       aria-label={ariaLabel}
       style={{

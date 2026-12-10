@@ -15,6 +15,7 @@
  * stubs for the rest). Dark/light theme switching lives on the
  * sidebar's user row and in the Theme section.
  */
+import { ChatStyleCards } from "@/components/chat/chat-style-picker";
 import { useState, useEffect, useCallback } from "react";
 import {
   Settings, Cpu, Plug, Route, Mic,
@@ -601,6 +602,17 @@ function ThemeSection() {
         follows your operating system&apos;s appearance and updates automatically.
       </div>
       <ThemeModeCards />
+
+      <div style={{ height: 32 }} />
+      <SectionHeader>Chat style</SectionHeader>
+      <div style={{
+        fontSize: 12.5, color: "var(--c-low)", lineHeight: 1.6,
+        marginTop: -6, marginBottom: 16, maxWidth: 540,
+      }}>
+        Choose how conversations read. You can also switch from the{" "}
+        <strong style={{ color: "var(--c-med)", fontWeight: 600 }}>⋯</strong> menu in the chat.
+      </div>
+      <ChatStyleCards />
     </>
   );
 }

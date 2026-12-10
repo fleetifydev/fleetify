@@ -6,6 +6,7 @@
  */
 import { addNotice, ANSWER_TYPES, SEND_CANCELLED, SEND_EMPTY, SEND_EXPIRED, SEND_REFUSED, SEND_UNSUPPORTED, STOP_EXPIRED, STOP_REFUSED, STOP_UNSUPPORTED } from "./support";
 import type { CommandFrame } from "@/services/ws-resume";
+import { isDisplayOnlySession, noteBackendState } from "@/lib/session-backends";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
 import type { WSServerMessage } from "@/types/chat";
@@ -140,6 +141,9 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
       if (data.state === "stopped" && useChatStore.getState().sessions[sid]?.isStreaming) {
         mgr.endTurnView(sid);
       }
+      // Another backend's session: its view shows the state as soon as the
+      // stream says it, not at the listing's next poll.
+      if (isDisplayOnlySession(sid) && typeof data.state === "string") noteBackendState(sid, data.state);
       return true;
     case "subscription_ended":
       mgr.subscriptionEnded(sid);

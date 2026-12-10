@@ -590,6 +590,16 @@ impl Conn {
                     }
                     self.follow(&sid, None).await;
                 }
+                // The sessions open in other apps reach Fleet's text only
+                // while the user lets Fleet see them, whatever the window
+                // sent.
+                let mut frame = frame;
+                crate::services::cli_sessions::settings::withhold_elsewhere(
+                    &self.st.auth.pool,
+                    &mut frame,
+                    "fleet_turn",
+                )
+                .await;
                 let text =
                     crate::intelligence::send_text(&*crate::intelligence::installed(), &frame)
                         .trim()

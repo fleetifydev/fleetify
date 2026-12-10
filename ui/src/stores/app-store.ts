@@ -245,6 +245,10 @@ interface AppState {
    *  cards, etc. all respond. Three steps matches the popover's
    *  Aa / Aa / Aa control. */
   transcriptFontScale: number;
+  /** How the chat reads: "reading" (serif prose, narrow column, steps
+   *  folded into one line), "clean" (sans, quiet step list) or "focused"
+   *  (each turn's work in one "Worked for…" card). */
+  chatStyle: ChatStyle;
   sidebarCollapsed: boolean;
   /** Shared left-sidebar width (px). Lifted out of app-shell's local
    *  useState so the Settings and Library routes — which are
@@ -453,6 +457,18 @@ interface AppState {
   paneSetWorkspaceView: (sessionId: string, view: WorkspaceView) => void;
   setTranscriptView: (v: AppState["transcriptView"]) => void;
   setTranscriptFontScale: (n: number) => void;
+  setChatStyle: (s: ChatStyle) => void;
+}
+
+export type ChatStyle = "reading" | "clean" | "focused";
+export const CHAT_STYLES: ChatStyle[] = ["reading", "clean", "focused"];
+
+function readChatStyle(): ChatStyle {
+  try {
+    const v = localStorage.getItem("fleet:chatStyle");
+    if (v === "reading" || v === "clean" || v === "focused") return v;
+  } catch { /* ignore */ }
+  return "clean";
 }
 
 /** Add a session, or replace the row with its id if the list already has it.
@@ -476,6 +492,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   paneWorkspaceViews: {},
   transcriptView: (localStorage.getItem("fleet:transcriptView") as AppState["transcriptView"]) || "normal",
   transcriptFontScale: parseFloat(localStorage.getItem("fleet:transcriptFontScale") || "1"),
+  chatStyle: readChatStyle(),
   sidebarCollapsed: false,
   // Wider than SIDEBAR_DEFAULT_WIDTH (224, Settings / Library, sidebar-shell.tsx):
   // Fleet's sidebar holds the window buttons, back / forward and the Map / Chat
@@ -794,6 +811,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   setTranscriptFontScale: (n) => {
     try { localStorage.setItem("fleet:transcriptFontScale", String(n)); } catch { /* ignore */ }
     set({ transcriptFontScale: n });
+  },
+  setChatStyle: (v) => {
+    try { localStorage.setItem("fleet:chatStyle", v); } catch { /* ignore */ }
+    set({ chatStyle: v });
   },
   setStaffSessionId: (id) => {
     // Fleet's own session is a local one: a display-only session's ID is

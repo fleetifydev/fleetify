@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::models::session::Session;
+use crate::services::cli_sessions::SessionElsewhere;
 
 /// The features a build has. The renderer hides what is off.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -76,6 +77,47 @@ pub struct FollowUp {
     pub session_ids: Vec<String>,
     /// What it read, one block per session.
     pub block: String,
+}
+
+/// What a message to Fleet carries beside its text: `fleet_turn` in the
+/// chat's `send` frame, which [`super::FleetIntelligence::fleet_turn_text`]
+/// is given as JSON, and reads with `FleetTurn::deserialize`. It mirrors
+/// `FleetTurn` in `ui/src/services/ws/support.ts`.
+///
+/// A list the frame leaves out reads as empty, so a frame from before the
+/// list existed still parses, and keys this doesn't know are ignored.
+/// Titles and folders come as the sessions have them: whoever writes them
+/// into Fleet's text neutralises their double brackets first
+/// (`services::brackets::neutralize`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetTurn {
+    /// Whether the user has Fleet act on its own.
+    #[serde(default)]
+    pub auto_mode: bool,
+    /// The sessions Fleet may give work to
+    /// (`services::cli_sessions::ROSTER_ELIGIBLE_SQL`).
+    #[serde(default)]
+    pub roster: Vec<RosterEntry>,
+    /// The sessions open in another app right now
+    /// (`services::cli_sessions::OPEN_ELSEWHERE_SQL`), for Fleet to know
+    /// about and never to use: none of them is in `roster`, and nothing may
+    /// dispatch to, read or message one. The renderer leaves the key out
+    /// when there is none.
+    #[serde(default)]
+    pub elsewhere: Vec<SessionElsewhere>,
+}
+
+/// One of the sessions Fleet may give work to, as [`FleetTurn::roster`]
+/// lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RosterEntry {
+    pub title: String,
+    pub id: String,
+    /// The name of its folder, `none` without one.
+    pub project: String,
+    /// Its status, `idle` without one.
+    pub status: String,
 }
 
 /// A rewritten draft.

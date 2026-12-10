@@ -2,7 +2,8 @@
 //! Fleet has no prompt, a turn's answer asks for nothing, tasks go out as
 //! they were written, nothing is remembered or recalled, Auto runs the
 //! default agent with its default model, there is no enhancer and no
-//! built-in persona, and a message to Fleet goes as it was typed.
+//! built-in persona, and a message to Fleet goes as it was typed, whatever
+//! the renderer sends beside it (`FleetTurn`).
 
 use super::FleetIntelligence;
 

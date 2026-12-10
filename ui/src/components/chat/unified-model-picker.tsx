@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useServerFeature } from "@/lib/features/server-features";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { ProviderLogo } from "@/components/ui/provider-logo";
 import type { PickerGroup, PickerModel } from "@/lib/picker-groups";
 import { resolveDispatchTool } from "@/lib/picker-groups";
@@ -65,6 +65,11 @@ export interface UnifiedModelPickerProps {
   contextPercent?: number;
   contextUsedTokens?: number;
   contextMaxTokens?: number;
+  /** Above the columns: the session's permission modes (the composer puts
+   *  how a message runs, all of it, in this one panel). */
+  header?: React.ReactNode;
+  /** Below the columns: the usage limits and Compact. */
+  footer?: React.ReactNode;
   /** Auto only: what the last message was routed to, as display text. */
   autoRouted?: { model: string; agent: string; effort: string; requested?: string };
 }
@@ -84,10 +89,13 @@ export function UnifiedModelPicker({
   providerLock,
   anchor,
   align = "left",
-  contextPercent = 0,
-  contextUsedTokens,
-  contextMaxTokens,
+  // Context usage now lives in the composer's limits line (composer-limits.tsx).
+  contextPercent: _contextPercent,
+  contextUsedTokens: _contextUsedTokens,
+  contextMaxTokens: _contextMaxTokens,
   autoRouted,
+  header,
+  footer,
 }: UnifiedModelPickerProps) {
   // A backend without Auto routing: no "Auto" row; the user picks a model.
   const autoRouting = useServerFeature("auto_routing");
@@ -255,7 +263,7 @@ export function UnifiedModelPicker({
         flexDirection: "column",
         background: "var(--popover, #1a1a1a)",
         border: "1px solid var(--c-brd, rgba(255,255,255,0.10))",
-        borderRadius: 7,
+        borderRadius: 12,
         boxShadow:
           anchor === "bottom"
             ? "0 -14px 36px rgba(0,0,0,0.45)"
@@ -266,6 +274,7 @@ export function UnifiedModelPicker({
         maxWidth: "calc(100vw - 32px)",
       }}
     >
+      {header && <div className="ump-head">{header}</div>}
       {/* Columns row */}
       <div style={{ display: "flex" }}>
       {/* Providers column */}
@@ -274,7 +283,7 @@ export function UnifiedModelPicker({
           display: "flex",
           flexDirection: "column",
           padding: 4,
-          width: 152,
+          width: 196,
           height: 272,
           overflowY: "auto",
           borderRight: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
@@ -313,49 +322,22 @@ export function UnifiedModelPicker({
               onMouseEnter={locked ? undefined : () => setActiveGroupId(g.id)}
               onFocus={locked ? undefined : () => setActiveGroupId(g.id)}
               onClick={locked ? undefined : () => (isAuto ? onPickModel("auto", "auto") : setActiveGroupId(g.id))}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 9,
-                width: "100%",
-                textAlign: "left",
-                padding: "4px 9px",
-                background: isHovered ? "var(--c-srf, rgba(255,255,255,0.06))" : "transparent",
-                border: "none",
-                outline: "none",
-                cursor: locked ? "not-allowed" : "pointer",
-                opacity: locked ? 0.4 : 1,
-                borderRadius: 5,
-                // `--c-fg` is never defined in globals.css — the literal
-                // fallback `#e6e6e6` made provider names invisible on
-                // the light-theme white popover. Route through `--c-high`
-                // which IS themed (dark text in light, light text in dark).
-                color: "var(--c-high)",
-                fontFamily: "var(--font-sans)",
-                fontSize: 12,
-                fontWeight: isActiveProvider ? 600 : 500,
-              }}
+              className={`ump-prov${isHovered ? " is-hover" : ""}${isActiveProvider ? " is-active" : ""}`}
             >
-              <ProviderLogo tool={resolveDispatchTool(g.id)} size={12} />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {g.label}
-                </div>
-                {g.subtitle && (
-                  <div style={{ fontSize: 10, color: "var(--c-dim, #7a7a7a)" }}>{g.subtitle}</div>
-                )}
-              </div>
-              {isActiveProvider && (
-                <span
-                  style={{
-                    width: 5,
-                    height: 5,
-                    borderRadius: "50%",
-                    background: "var(--c-high)",
-                    flexShrink: 0,
-                  }}
-                />
-              )}
+              <span className="ump-prov__logo"><ProviderLogo tool={resolveDispatchTool(g.id)} size={14} /></span>
+              <span className="ump-prov__text">
+                <span className="ump-prov__name">{g.label}</span>
+                {/* What the row holds: its own note, or the model in use here,
+                    or how many models it offers. */}
+                <span className="ump-prov__sub">
+                  {g.subtitle
+                    ?? (isActiveProvider && !isAuto ? (g.models.find((m) => m.id === model)?.label ?? `${g.models.length} models`)
+                    : `${g.models.length} model${g.models.length === 1 ? "" : "s"}`)}
+                </span>
+              </span>
+              {isActiveProvider
+                ? <Check size={13} strokeWidth={2.2} className="ump-prov__mark" />
+                : !isAuto && isHovered ? <ChevronRight size={13} strokeWidth={2} className="ump-prov__go" /> : null}
             </button>
           );
         })}
@@ -663,42 +645,7 @@ export function UnifiedModelPicker({
       </div>
       </div>
 
-      {/* Context-window footer — moved here from the toolbar. Shows the
-          conversation's token usage as a thin bar + numbers; hidden when
-          there's nothing to report yet (fresh session). */}
-      {(() => {
-        const used = contextUsedTokens ?? 0;
-        const max = contextMaxTokens ?? 0;
-        const ratio = max > 0 ? Math.min(1, used / max) : Math.min(1, contextPercent);
-        if (used <= 0 && contextPercent <= 0) return null;
-        // 1M windows read "1M" (as in the model list above), not "1000k"
-        const fmt = (n: number) =>
-          n >= 1_000_000 ? `${Number((n / 1_000_000).toFixed(1))}M`
-          : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`
-          : String(n);
-        const pctNum = Math.round(ratio * 100);
-        const barColor = ratio > 0.9 ? "rgb(216,110,118)" : ratio > 0.7 ? "rgb(210,170,90)" : "rgb(64,180,120)";
-        return (
-          <div style={{
-            borderTop: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
-            padding: "8px 11px 9px",
-            display: "flex", flexDirection: "column", gap: 6,
-          }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: 10, fontWeight: 500, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--c-dim)" }}>
-                Context window
-              </span>
-              <span style={{ fontSize: 11, color: "var(--c-low)", fontFamily: "var(--font-mono)" }}>
-                {max > 0 ? `${fmt(used)} / ${fmt(max)}` : `${pctNum}%`}
-                <span style={{ color: "var(--c-dim)", marginLeft: 6 }}>{pctNum}%</span>
-              </span>
-            </div>
-            <div style={{ height: 4, borderRadius: 2, background: "rgba(var(--fg-rgb),0.08)", overflow: "hidden" }}>
-              <div style={{ width: `${pctNum}%`, height: "100%", background: barColor, borderRadius: 2, transition: "width 0.3s" }} />
-            </div>
-          </div>
-        );
-      })()}
+      {footer && <div className="ump-foot">{footer}</div>}
     </div>
   );
 }
@@ -707,11 +654,9 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
   return (
     <div
       style={{
-        padding: "3px 9px 4px",
-        fontSize: 10,
+        padding: "5px 9px 6px",
+        fontSize: 11,
         fontWeight: 500,
-        letterSpacing: 0.3,
-        textTransform: "uppercase",
         color: "var(--c-dim, #7a7a7a)",
       }}
     >

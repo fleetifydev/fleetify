@@ -58,7 +58,7 @@ import type { Session } from "@/types/session";
 import { folderName } from "@/lib/utils";
 import { humanizeToolName, parseServerTool, serverNameFor } from "@/lib/tool-names";
 import { useRemoteStore } from "@/stores/remote-store";
-import { externalStatusCell, isRosterEligible } from "@/lib/cli-sessions";
+import { externalStatusCell, isRosterEligible, sessionsElsewhere } from "@/lib/cli-sessions";
 import { formatAgo, formatSpend, formatTokens } from "@/lib/format";
 import { useServerFeature } from "@/lib/features/server-features";
 import { FleetUnavailable } from "@/components/fleet/fleet-unavailable";
@@ -1378,8 +1378,12 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
     // brought into Fleetify. The counts, the spend and the decisions are
     // those of the sessions it lists. They go as data, formatted as the
     // panel shows them; the backend writes the snapshot from them.
+    // The sessions open in another app right now go apart, in `elsewhere`,
+    // with what they do there: for Fleet to know about, read-only, and never
+    // in the roster or its counts.
     const leftOut = new Set(sessions.filter(s => !isRosterEligible(s)).map(s => s.id));
     const roster = agents.filter(s => !leftOut.has(s.id));
+    const elsewhere = sessionsElsewhere(agents).slice(0, 30);
     const pending = decisions.filter(d => !leftOut.has(d.sessionId));
     const spent = roster.reduce((sum, s) => sum + (details[s.id]?.total_cost_usd ?? s.budget_used ?? 0), 0);
     return {
@@ -1407,6 +1411,7 @@ export function FleetPanel({ sessions, onSelectAgent }: Props) {
         const txt = d.kind === "ask" ? d.question : d.kind === "continue" ? d.nextPrompt : d.summary;
         return { kind: d.kind, title: s?.title ?? null, text: `${txt ?? d.reasoning}` };
       }),
+      ...(elsewhere.length > 0 ? { elsewhere } : {}),
     };
   }, [sessions, agents, fleetSessions, details, activityBySession, decisions]);
 

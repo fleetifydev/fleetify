@@ -142,6 +142,15 @@ pub struct Session {
     /// `project_path` holds only the display marker `ssh://<name><workdir>`.
     #[serde(default)]
     pub remote_workdir: Option<String>,
+    /// When the row's newest message was written (RFC 3339): for a session
+    /// another app writes, what the mirror last copied from it. Not a column:
+    /// only the session list reads it (`GET /api/sessions`), for the renderer
+    /// to give Fleet the last activity of a session open elsewhere as
+    /// `cli_sessions::sessions_open_elsewhere` does. `None` everywhere else,
+    /// and on a row without messages, and then left out of the JSON.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_at: Option<String>,
 }
 
 /// The title of the Fleet hub's own session. Until sessions carry a kind,

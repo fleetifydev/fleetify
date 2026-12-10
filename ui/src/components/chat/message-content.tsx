@@ -100,7 +100,13 @@ function AgentMessageCard({ message }: { message: AgentMessage }) {
   );
 }
 
-function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef?: React.RefObject<HTMLDivElement | null> }) {
+function MessageContentInner({ message, msgRef, range, slim }: {
+  message: ChatMessage;
+  msgRef?: React.RefObject<HTMLDivElement | null>;
+  /** Passed to AssistantMessage: the part of a turn folded into "Worked for…". */
+  range?: { from?: number; to?: number };
+  slim?: boolean;
+}) {
   if (message.role === "user") {
     const firstText = message.content.find(b => b.type === "text") as { text?: string } | undefined;
     const text = firstText?.text ?? "";
@@ -209,7 +215,7 @@ function MessageContentInner({ message, msgRef }: { message: ChatMessage; msgRef
   }
   return message.role === "user"
     ? <UserMessage content={message.content} msgRef={msgRef} />
-    : <AssistantMessage message={message} />;
+    : <AssistantMessage message={message} range={range} slim={slim} />;
 }
 
 /**
@@ -233,5 +239,7 @@ export const MessageContent = React.memo(MessageContentInner, (prev, next) => {
   if (prev.message.cost_usd !== next.message.cost_usd) return false;
   if (prev.message.duration_ms !== next.message.duration_ms) return false;
   if (prev.message.usage !== next.message.usage) return false;
+  if (prev.range?.from !== next.range?.from || prev.range?.to !== next.range?.to) return false;
+  if (prev.slim !== next.slim) return false;
   return true;
 });
