@@ -36,8 +36,8 @@ use crate::models::session::Session;
 use crate::routers::workspace::{
     joined_diffs, parse_grep, parse_oneline_log, parse_porcelain_z, score_hit,
     search_should_skip_top_level, should_skip, take_ranked, untracked_diff, untracked_files,
-    GitStatusLists, Ranked, MAX_EDIT_FILE_BYTES, SEARCH_SKIP_DIRS, UNTRACKED_FILE_BYTES,
-    UNTRACKED_SHOWN,
+    GitStatusLists, Ranked, MAX_EDIT_FILE_BYTES, SEARCH_SKIP_DIRS, UNTRACKED_DIFF_BYTES,
+    UNTRACKED_FILE_BYTES, UNTRACKED_SHOWN,
 };
 use crate::routers::{list_dir_script, parse_dir_listing};
 use crate::services::exec_target::{ExecTarget, SSH_UNTIED};
@@ -923,9 +923,12 @@ impl ServerFiles {
                 break;
             };
             for name in &names[..batch.len()] {
+                if diffs.len() >= UNTRACKED_DIFF_BYTES {
+                    return (diffs, files.len() - shown);
+                }
                 diffs.push_str(&text(&sections, name));
+                shown += 1;
             }
-            shown += batch.len();
         }
         (diffs, files.len() - shown)
     }

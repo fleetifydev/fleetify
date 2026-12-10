@@ -732,10 +732,10 @@ pub(crate) fn untracked_diff(file: &str, body: &str) -> String {
 /// Most untracked files a diff shows.
 pub(crate) const UNTRACKED_SHOWN: usize = 100;
 /// Most bytes of one untracked file a diff shows: a bigger one counts as
-/// binary.
-pub(crate) const UNTRACKED_FILE_BYTES: u64 = 512 * 1024;
+/// binary. Every line of it is a row in the Changes panel.
+pub(crate) const UNTRACKED_FILE_BYTES: u64 = 256 * 1024;
 /// Once the untracked files' diffs are this long, the rest are left out.
-const UNTRACKED_DIFF_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const UNTRACKED_DIFF_BYTES: usize = 1024 * 1024;
 
 /// The files `git ls-files --others -z` listed, without the repositories
 /// among them (a nested worktree), which it lists as folders.
