@@ -292,9 +292,9 @@ fn thinking(text: &str) -> serde_json::Value {
 
 /// How many rows of `table` the session `s1` has.
 async fn rows(h: &Harness, table: &str) -> i64 {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM {table} WHERE session_id = 's1'"
-    ))
+    )))
     .fetch_one(h.store.pool())
     .await
     .unwrap()

@@ -50,18 +50,18 @@ async fn terminal_linked_rule_matches_sql_and_rust() {
         .await
         .expect("mark c as seen open elsewhere");
 
-    let ids: Vec<String> = sqlx::query_scalar(&format!(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM sessions WHERE {TERMINAL_LINKED_SQL} ORDER BY id"
-    ))
+    )))
     .fetch_all(&pool)
     .await
     .unwrap();
     assert_eq!(ids, vec!["a", "b", "c"]);
     // The other way round, a row of Fleetify's own with a NULL origin
     // included.
-    let ids: Vec<String> = sqlx::query_scalar(&format!(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM sessions WHERE {NOT_TERMINAL_LINKED_SQL} ORDER BY id"
-    ))
+    )))
     .fetch_all(&pool)
     .await
     .unwrap();
@@ -88,7 +88,7 @@ async fn only_a_surfaced_row_nobody_sent_to_is_unadopted() {
         // One of Fleetify's own that was open in a terminal.
         "external_seen_at = '2026-11-27T00:00:00Z' WHERE id = 'e'",
     ] {
-        sqlx::query(&format!("UPDATE sessions SET {set}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE sessions SET {set}")))
             .execute(&pool)
             .await
             .expect("update row");
@@ -103,18 +103,19 @@ async fn only_a_surfaced_row_nobody_sent_to_is_unadopted() {
 
     // The same rule in SQL, as a filter and as a value. It is never
     // NULL, also not for a row whose origin is.
-    let ids: Vec<String> = sqlx::query_scalar(&format!(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM sessions WHERE {UNADOPTED_SQL} ORDER BY id"
-    ))
+    )))
     .fetch_all(&pool)
     .await
     .unwrap();
     assert_eq!(ids, vec!["a", "b"]);
-    let values: Vec<Option<i64>> =
-        sqlx::query_scalar(&format!("SELECT {UNADOPTED_SQL} FROM sessions ORDER BY id"))
-            .fetch_all(&pool)
-            .await
-            .unwrap();
+    let values: Vec<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {UNADOPTED_SQL} FROM sessions ORDER BY id"
+    )))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(values, [1, 1, 0, 0, 0].map(Some));
 }
 
@@ -129,15 +130,15 @@ async fn untouched_rule_excludes_adopted_viewed_and_pinned_rows() {
         "viewed_at = '2026-11-27T00:00:00Z' WHERE id = 'c'",
         "pinned = 1 WHERE id = 'd'",
     ] {
-        sqlx::query(&format!("UPDATE sessions SET {set}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE sessions SET {set}")))
             .execute(&pool)
             .await
             .expect("touch row");
     }
 
-    let ids: Vec<String> = sqlx::query_scalar(&format!(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM sessions WHERE {UNTOUCHED_SQL} ORDER BY id"
-    ))
+    )))
     .fetch_all(&pool)
     .await
     .unwrap();
@@ -164,15 +165,15 @@ async fn roster_leaves_out_rows_open_elsewhere_and_surfaced_rows_nobody_sent_to(
         "external_where = 'terminal' WHERE id = 'out-own-open'",
         "external_where = 'background' WHERE id = 'out-adopted-open'",
     ] {
-        sqlx::query(&format!("UPDATE sessions SET {set}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE sessions SET {set}")))
             .execute(&pool)
             .await
             .expect("update row");
     }
 
-    let ids: Vec<String> = sqlx::query_scalar(&format!(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM sessions WHERE {ROSTER_ELIGIBLE_SQL} ORDER BY id"
-    ))
+    )))
     .fetch_all(&pool)
     .await
     .unwrap();
@@ -207,7 +208,7 @@ async fn the_folder_of_a_terminal_linked_row_is_told_apart() {
         "external_seen_at = '2026-11-27T00:00:00Z' WHERE id = 'seen-open'",
         "archived_at = '2026-11-28T00:00:00Z', archived_by = 'auto' WHERE id = 'archived'",
     ] {
-        sqlx::query(&format!("UPDATE sessions SET {set}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE sessions SET {set}")))
             .execute(&pool)
             .await
             .expect("update row");
@@ -335,11 +336,13 @@ async fn upstream_uuid_is_unique_per_session_only() {
 
 /// The row `id`, after `set` is applied to it.
 async fn row(pool: &SqlitePool, id: &str, set: &str) -> Session {
-    sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
-        .bind(id)
-        .execute(pool)
-        .await
-        .expect("update row");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE sessions SET {set} WHERE id = ?"
+    )))
+    .bind(id)
+    .execute(pool)
+    .await
+    .expect("update row");
     sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
         .bind(id)
         .fetch_one(pool)

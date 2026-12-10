@@ -235,9 +235,9 @@ fn insert_sql(verb: &str, tail: &str) -> String {
 }
 
 fn bind<'q>(
-    q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
     r: &'q TurnRecord,
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
     let n = |v: Option<u64>| v.map(|x| x as i64);
     let t = r.tokens;
     q.bind(&r.id)
@@ -273,7 +273,11 @@ fn bind<'q>(
 /// its messages before it was saved).
 pub async fn save(pool: &SqlitePool, r: &TurnRecord) {
     let sql = insert_sql("INSERT OR REPLACE", "");
-    if let Err(e) = bind(sqlx::query(&sql), r).execute(pool).await {
+    // Safe: only names from `COLUMNS` and `?` placeholders are formatted in.
+    if let Err(e) = bind(sqlx::query(sqlx::AssertSqlSafe(sql)), r)
+        .execute(pool)
+        .await
+    {
         tracing::warn!(target: "metrics", session = %r.session_id, turn = %r.id, "turn not saved: {e}");
     }
 }
@@ -293,7 +297,11 @@ pub(super) async fn upsert_derived(
         "INSERT",
         &format!(" ON CONFLICT(id) DO UPDATE SET {set} WHERE session_turns.source = 'derived'"),
     );
-    bind(sqlx::query(&sql), r).execute(conn).await.map(|_| ())
+    // Safe: only names from `COLUMNS` and `?` placeholders are formatted in.
+    bind(sqlx::query(sqlx::AssertSqlSafe(sql)), r)
+        .execute(conn)
+        .await
+        .map(|_| ())
 }
 
 pub fn from_row(row: &sqlx::sqlite::SqliteRow) -> Option<TurnRecord> {

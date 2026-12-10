@@ -1075,9 +1075,9 @@ async fn the_bridge_of_a_row_whose_reseed_waits_starts_a_new_conversation() {
     let set = |assignment: &'static str| {
         let pool = &pool;
         async move {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE sessions SET {assignment} WHERE id = 'compacted'"
-            ))
+            )))
             .execute(pool)
             .await
             .unwrap();

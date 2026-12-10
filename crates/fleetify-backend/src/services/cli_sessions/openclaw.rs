@@ -360,7 +360,8 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
         i64,
     );
     let rows = sqlite::read(db, async |conn| {
-        sqlx::query_as::<_, Row>(&sql)
+        // Safe: only expressions written here are formatted in.
+        sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
             .fetch_all(conn)
             .await
             .map_err(|e| e.to_string())

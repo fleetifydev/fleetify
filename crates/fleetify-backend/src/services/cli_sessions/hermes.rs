@@ -467,7 +467,8 @@ async fn describe_all(
         } else {
             &by_id
         };
-        let row: Option<Row> = sqlx::query_as(sql)
+        // Safe: only names from `COLUMNS` are formatted in; the id is bound.
+        let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&lease.session_id)
             .fetch_optional(&mut *conn)
             .await

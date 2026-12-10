@@ -44,12 +44,13 @@ pub(super) async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
 /// one. A terminal-linked session can't: it mirrors a conversation of the
 /// user's CLI and has to stay on it, so it keeps its upstream id.
 pub async fn reset_errored_sessions(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query(&format!(
+    // Safe: only a constant is formatted in.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = \
          CASE WHEN {linked} THEN claude_session_id ELSE NULL END, status = 'idle' \
          WHERE status = 'error'",
         linked = services::cli_sessions::TERMINAL_LINKED_SQL
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())

@@ -146,11 +146,13 @@ impl Fixture {
 
     /// `UPDATE sessions SET <assignment>` on one row.
     async fn set(&self, id: &str, assignment: &str) {
-        let done = sqlx::query(&format!("UPDATE sessions SET {assignment} WHERE id = ?"))
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .expect("update session row");
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE sessions SET {assignment} WHERE id = ?"
+        )))
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .expect("update session row");
         assert_eq!(done.rows_affected(), 1, "no row {id}");
     }
 
@@ -611,11 +613,11 @@ async fn an_import_leaves_a_cursor_that_moved_while_it_ran() {
         assistant("F", Some("E"), "10:06"),
     ];
     let end = len(&transcript) + turn.concat().len() as i64;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER turn_ends AFTER INSERT ON messages WHEN NEW.upstream_uuid = 'C' \
              BEGIN UPDATE sessions SET transcript_offset = {end}, transcript_leaf = 'F' \
              WHERE id = NEW.session_id; END"
-    ))
+    )))
     .execute(&fx.pool)
     .await
     .expect("create the trigger");
@@ -670,13 +672,13 @@ async fn a_row_archived_while_the_tick_imports_it_stays_as_the_archive_left_it()
     let fx = Fixture::new().await;
     fx.linked(ROW, &chain(BATCH + 200)).await;
     let last_of_the_first_batch = format!("u{}", BATCH - 1);
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER deleted_meanwhile AFTER INSERT ON messages \
              WHEN NEW.upstream_uuid = '{last_of_the_first_batch}' BEGIN \
              UPDATE sessions SET archived_at = '2026-11-27T12:00:00+00:00', archived_by = 'user', \
              transcript_offset = NULL, transcript_leaf = NULL WHERE id = NEW.session_id; \
              DELETE FROM messages WHERE session_id = NEW.session_id; END"
-    ))
+    )))
     .execute(&fx.pool)
     .await
     .expect("create the trigger");
@@ -701,11 +703,11 @@ async fn a_turn_that_starts_while_the_tick_imports_the_row_stops_the_import() {
     let fx = Fixture::new().await;
     fx.linked(ROW, &chain(BATCH + 200)).await;
     let last_of_the_first_batch = format!("u{}", BATCH - 1);
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER turn_starts AFTER INSERT ON messages \
              WHEN NEW.upstream_uuid = '{last_of_the_first_batch}' BEGIN \
              UPDATE sessions SET status = 'running' WHERE id = NEW.session_id; END"
-    ))
+    )))
     .execute(&fx.pool)
     .await
     .expect("create the trigger");
@@ -859,10 +861,10 @@ async fn an_import_cut_short_keeps_its_full_batches_and_resumes() {
     // One entry more than a batch, and the database refuses that one.
     fx.linked(ROW, &chain(BATCH + 1)).await;
     let last = format!("u{BATCH}");
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.upstream_uuid = '{last}' \
              BEGIN SELECT RAISE(ABORT, 'refused'); END"
-    ))
+    )))
     .execute(&fx.pool)
     .await
     .expect("create the trigger");
@@ -1171,10 +1173,10 @@ async fn a_row_that_keeps_failing_the_same_way_is_warned_about_once() {
         (count(" WARN "), count("DEBUG "))
     };
     let refuse_its_messages = || async {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.session_id = '{ROW}' \
                  BEGIN SELECT RAISE(ABORT, 'refused'); END"
-        ))
+        )))
         .execute(&fx.pool)
         .await
         .expect("create the trigger");

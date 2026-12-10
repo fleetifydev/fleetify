@@ -4,17 +4,10 @@
 # vulnerability. Each one mirrors an ignore in deny.toml, where cargo-deny's
 # triage lives, and scripts/ci/check-advisory-ignores.test.mjs keeps the two
 # files in step.
-#
-# Not here, so OSV keeps counting it: RUSTSEC-2026-0459 (sqlx-sqlite 0.8's
-# bundled SQLite), which the sqlx 0.9 bump fixes.
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2023-0071"
-reason = "rsa 0.9 is only in Cargo.lock as a dependency of sqlx 0.8's sqlx-mysql, which nothing builds; every crate that is built uses rsa 0.10, where the advisory is fixed"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
-reason = "chrono is unmaintained, with no fixed release; no known vulnerability, used directly and through sqlx 0.8's chrono feature"
+reason = "chrono is unmaintained, with no fixed release; no known vulnerability, used directly and through sqlx's chrono feature"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2017-0008"

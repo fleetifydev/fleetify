@@ -480,11 +480,13 @@ async fn dispatch_refuses_a_target_that_runs_with_more_permissions() {
 
 /// Set columns on a seeded session with one `UPDATE … SET <assignments>`.
 async fn update_session(pool: &sqlx::SqlitePool, id: &str, assignments: &str) {
-    sqlx::query(&format!("UPDATE sessions SET {assignments} WHERE id = ?"))
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE sessions SET {assignments} WHERE id = ?"
+    )))
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// What a dispatched turn really does counts: a docker session gets its
