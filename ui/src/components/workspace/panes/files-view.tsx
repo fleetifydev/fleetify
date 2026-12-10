@@ -241,17 +241,10 @@ export function FilesView() {
     return () => window.clearTimeout(t);
   }, [path]);
 
-  // markdown opens as its page; the page reads what the editor holds, saved or not
+  // markdown opens as its page; the page shows what the editor holds, saved or not,
+  // as it loads and as it changes (typed, or from disk)
   useEffect(() => { setMd({ on: isMd, src: "" }); }, [path, isMd]);
-  useEffect(() => {
-    if (!md.on || !path) return;
-    let n = 0;
-    const id = window.setInterval(() => {
-      const t = editor.current?.text() ?? "";
-      if (t || ++n > 20) { window.clearInterval(id); setMd(m => (m.src === t ? m : { ...m, src: t })); }
-    }, 60);
-    return () => window.clearInterval(id);
-  }, [md.on, path]);
+  const onText = useCallback((t: string) => setMd(m => (!m.on || m.src === t ? m : { ...m, src: t })), []);
 
   const toggle = useCallback((p: string) => setOpen(prev => {
     const next = new Set(prev);
@@ -347,7 +340,7 @@ export function FilesView() {
             : <NameResults root={root} q={filter.trim()} marks={marks} active={path} onOpen={p => openFile(p)} session={session} />
           : (
             <TreeCtx.Provider value={{ root, open, toggle, marks, active: path, openFile: p => openFile(p), session, version: actions.version, menu: (e, entry) => { e.preventDefault(); e.stopPropagation(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry }); } }}>
-              <Dir path={root} depth={0} />
+              <Dir key={`${session ?? ""}:${root}`} path={root} depth={0} />
             </TreeCtx.Provider>
           )}
       </div>
@@ -411,7 +404,7 @@ export function FilesView() {
             {path ? (
               <>
                 <FilesEditor key={`${fileSession ?? ""}:${path}`} ref={editor} path={path} root={root} jump={jump} onDirty={setDirty}
-                  session={fileSession} connected={fileConnected} />
+                  onText={isMd && md.on ? onText : undefined} session={fileSession} connected={fileConnected} />
                 {isMd && md.on && <div className="fx-md scroll-subtle"><MarkdownPreview source={md.src} /></div>}
               </>
             ) : (

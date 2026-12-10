@@ -150,8 +150,16 @@ export function apiRename(from: string, to: string, session?: string): Promise<s
 }
 
 /* ─── Save API ─── */
+/* Saves to one file go one after another, so the last one sent is the last
+   one written: the backend writes each request as it comes, unordered. */
+const saving = new Map<string, Promise<boolean>>();
 export async function apiSave(path: string, content: string, session?: string): Promise<boolean> {
-  return fileAction("/api/fs/file", "PUT", session ? { path, content, session } : { path, content }, session);
+  const key = `${session ?? ""}\0${path}`;
+  const run = (saving.get(key) ?? Promise.resolve(true))
+    .then(() => fileAction("/api/fs/file", "PUT", session ? { path, content, session } : { path, content }, session));
+  saving.set(key, run);
+  void run.finally(() => { if (saving.get(key) === run) saving.delete(key); });
+  return run;
 }
 
 /* ─── Text search (the Files pane's "? query") ─── */

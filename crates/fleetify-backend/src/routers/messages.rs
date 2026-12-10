@@ -1,7 +1,8 @@
 //! Faithful port of `app/routers/messages.py` — paginated history with
 //! cursor `before` (timestamp strictly older), DESC+reverse → chronological,
 //! ownership enforced (legacy user_id NULL accessible). Messages with one
-//! timestamp come in the order they were stored. A session of another
+//! timestamp come in the order they were stored, and `before_id` (the oldest
+//! message the caller has) pages back through them. A session of another
 //! backend gets that backend's page instead ([`crate::session_backends`]).
 
 use axum::extract::{Path, Query, State};
@@ -26,6 +27,10 @@ struct MsgQ {
     #[serde(default = "default_limit")]
     limit: i64,
     before: Option<String>,
+    /// The id of the oldest message the caller has. When it names one of the
+    /// session's, the page is the messages stored before it, those of its
+    /// timestamp included, and `before` is not read.
+    before_id: Option<String>,
 }
 fn default_limit() -> i64 {
     50
@@ -51,13 +56,21 @@ async fn get_messages(
         }
     }
     let limit = q.limit.clamp(1, 200);
-    let rows = page(&st.auth.pool, &session_id, limit, q.before.as_deref()).await?;
+    let rows = page(
+        &st.auth.pool,
+        &session_id,
+        limit,
+        q.before.as_deref(),
+        q.before_id.as_deref(),
+    )
+    .await?;
     Ok(Json(rows).into_response())
 }
 
 /// The page of a backend session's history: its backend's answer, which
 /// never touches the database. Not found when no installed backend has the
-/// session.
+/// session. Its cursor is the timestamp alone ([`MessagesPage`]): `before_id`
+/// names a row of this database, and a backend keeps its own order.
 async fn backend_messages(st: &AppState, id: &str, q: MsgQ) -> Response {
     let page = MessagesPage {
         limit: u32::try_from(q.limit.clamp(1, 200)).unwrap_or(50),
@@ -77,19 +90,46 @@ async fn backend_messages(st: &AppState, id: &str, q: MsgQ) -> Response {
 }
 
 /// One page of a session's messages, oldest first: the newest `limit` of
-/// them, or with `before` the newest `limit` that are older than that
-/// timestamp.
+/// them, or the newest `limit` before a cursor. The cursor is the message
+/// `before_id` when it names one of the session's, else the `before`
+/// timestamp, with only older messages.
 ///
 /// Messages that share a timestamp keep the order they were stored in.
 /// Entries imported from a CLI transcript often share one, and without the
-/// `rowid` in the order SQLite is free to return them either way round.
+/// `rowid` in the order SQLite is free to return them either way round. A
+/// page can end among them: the next one by `before` alone would skip the
+/// rest of them, the next one by `before_id` starts right before it.
 async fn page(
     pool: &sqlx::SqlitePool,
     session_id: &str,
     limit: i64,
     before: Option<&str>,
+    before_id: Option<&str>,
 ) -> Result<Vec<Message>, sqlx::Error> {
-    let mut rows = if let Some(before) = before {
+    let cursor: Option<(String, i64)> = match before_id {
+        Some(id) => {
+            sqlx::query_as("SELECT timestamp, rowid FROM messages WHERE session_id = ? AND id = ?")
+                .bind(session_id)
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
+        None => None,
+    };
+    let mut rows = if let Some((timestamp, rowid)) = cursor {
+        sqlx::query_as::<_, Message>(
+            "SELECT * FROM messages WHERE session_id = ? \
+             AND (timestamp < ? OR (timestamp = ? AND rowid < ?)) \
+             ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+        )
+        .bind(session_id)
+        .bind(&timestamp)
+        .bind(&timestamp)
+        .bind(rowid)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+    } else if let Some(before) = before {
         sqlx::query_as::<_, Message>(
             "SELECT * FROM messages WHERE session_id = ? AND timestamp < ? \
              ORDER BY timestamp DESC, rowid DESC LIMIT ?",
@@ -145,7 +185,16 @@ mod tests {
     }
 
     async fn ids(pool: &sqlx::SqlitePool, limit: i64, before: Option<&str>) -> Vec<String> {
-        page(pool, "s1", limit, before)
+        ids_before_id(pool, limit, before, None).await
+    }
+
+    async fn ids_before_id(
+        pool: &sqlx::SqlitePool,
+        limit: i64,
+        before: Option<&str>,
+        before_id: Option<&str>,
+    ) -> Vec<String> {
+        page(pool, "s1", limit, before, before_id)
             .await
             .expect("read the page")
             .into_iter()
@@ -206,6 +255,38 @@ mod tests {
             assert_eq!(ids(&pool, 2, Some(T3)).await, ["m5", "m2"]);
             // Strictly older: none of the messages at the cursor's time.
             assert_eq!(ids(&pool, 50, Some(T2)).await, ["m-first"]);
+        }
+    }
+
+    /// An export walks back a page at a time from the oldest message it
+    /// has, and a page can end among messages that share a timestamp. Named
+    /// by `before_id`, that message is where the next page starts: the ones
+    /// stored before it at its timestamp come next, none is left out.
+    #[tokio::test]
+    async fn a_walk_back_from_the_oldest_message_keeps_the_ones_that_share_its_timestamp() {
+        let timestamp = |id: &str| STORED.iter().find(|(m, _)| *m == id).expect("stored").1;
+        for pool in with_and_without_the_index().await {
+            let mut walked = ids(&pool, 2, None).await;
+            loop {
+                let oldest = walked[0].clone();
+                let older = ids_before_id(&pool, 2, Some(timestamp(&oldest)), Some(&oldest)).await;
+                if older.is_empty() {
+                    break;
+                }
+                walked.splice(0..0, older);
+            }
+            assert_eq!(walked, STORED.map(|(id, _)| id));
+
+            assert_eq!(
+                ids_before_id(&pool, 50, Some(T2), Some("m5")).await,
+                ["m-first", "m3", "m1"]
+            );
+            // An id that names none of the session's messages: by the
+            // timestamp, as without one.
+            assert_eq!(
+                ids_before_id(&pool, 50, Some(T2), Some("elsewhere")).await,
+                ["m-first"]
+            );
         }
     }
 }
