@@ -183,7 +183,8 @@ async fn close_gone(
         if listed || !listed_for_certain(speaking, account_id.as_deref()) {
             continue;
         }
-        match sqlx::query(&close_one)
+        // Safe: only a constant is formatted in; every value is bound.
+        match sqlx::query(sqlx::AssertSqlSafe(close_one.as_str()))
             .bind(stamp)
             .bind(&id)
             .execute(pool)
@@ -277,9 +278,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// starts the listings, for [`reconcile`]: a turn that ends while they run
 /// may still be in them.
 pub async fn running_turns(pool: &SqlitePool) -> anyhow::Result<HashSet<String>> {
-    let ids: Vec<String> = sqlx::query_scalar(&format!(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM sessions WHERE status IN {TURN_STATUSES_SQL}"
-    ))
+    )))
     .fetch_all(pool)
     .await?;
     Ok(ids.into_iter().collect())
@@ -316,7 +317,8 @@ pub async fn close_provider(
     tool: &str,
     now: DateTime<Utc>,
 ) -> anyhow::Result<usize> {
-    let done = sqlx::query(&format!("{CLOSE_SQL} AND tool = ?"))
+    // Safe: only a constant is formatted in; every value is bound.
+    let done = sqlx::query(sqlx::AssertSqlSafe(format!("{CLOSE_SQL} AND tool = ?")))
         .bind(now.to_rfc3339())
         .bind(tool)
         .execute(pool)
@@ -713,13 +715,14 @@ async fn mark_open(
     } else {
         ""
     };
-    sqlx::query(&format!(
+    // Safe: only one of two constants is formatted in; every value is bound.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET {unarchive}external_where = ?, external_state = ?, \
          external_pid = ?, external_short_id = ?, external_seen_at = ?, \
          external_closed_at = NULL, transcript_path = COALESCE(transcript_path, ?), \
          status = CASE WHEN status IN {TURN_STATUSES_SQL} THEN status ELSE 'idle' END \
          WHERE id = ?"
-    ))
+    )))
     .bind(live.where_.as_str())
     .bind(live.state.as_str())
     .bind(live.pid)
@@ -763,13 +766,14 @@ async fn archive_untouched(pool: &SqlitePool, now: DateTime<Utc>) -> anyhow::Res
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let cutoff = (now - Duration::hours(AUTO_ARCHIVE_AFTER_HOURS)).to_rfc3339();
     let mut tx = pool.begin().await?;
-    let archived: Vec<String> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in; every value is bound.
+    let archived: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET archived_at = ?, archived_by = 'auto', \
          transcript_offset = NULL, transcript_leaf = NULL \
          WHERE origin IN ('cli','claude-bg') AND archived_at IS NULL \
          AND external_where IS NULL AND {UNTOUCHED_SQL} AND external_closed_at <= ? \
          RETURNING id"
-    ))
+    )))
     .bind(&stamp)
     .bind(cutoff)
     .fetch_all(&mut *tx)

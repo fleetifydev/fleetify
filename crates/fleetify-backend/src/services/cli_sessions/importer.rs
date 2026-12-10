@@ -301,22 +301,23 @@ pub async fn import_tick(
     };
     // Both sides are `to_rfc3339` of a UTC time, which sorts as text.
     let final_pass_from = (now - Duration::seconds(FINAL_PASS_SECS)).to_rfc3339();
-    let rows: Vec<(String, String, Option<i64>, Option<String>)> = match sqlx::query_as(&format!(
-        "SELECT id, tool, transcript_offset, transcript_leaf FROM sessions \
+    let rows: Vec<(String, String, Option<i64>, Option<String>)> =
+        match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, tool, transcript_offset, transcript_leaf FROM sessions \
          WHERE transcript_path IS NOT NULL AND archived_at IS NULL \
          AND (external_where IS NOT NULL OR external_closed_at >= ?) \
          AND status NOT IN {TURN_STATUSES_SQL}"
-    ))
-    .bind(final_pass_from)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!("could not list the rows to mirror: {e:#}");
-            return 0;
-        }
-    };
+        )))
+        .bind(final_pass_from)
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!("could not list the rows to mirror: {e:#}");
+                return 0;
+            }
+        };
 
     let mut stored = 0;
     for (id, tool, offset, leaf) in rows {
@@ -517,10 +518,11 @@ async fn move_cursor(
         Archived::Read => "",
         Archived::Skip => " AND archived_at IS NULL",
     };
-    let moved = sqlx::query(&format!(
+    // Safe: only one of two constants is formatted in; every value is bound.
+    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET transcript_offset = ?, transcript_leaf = ? \
          WHERE id = ? AND transcript_offset IS ? AND transcript_leaf IS ?{unarchived}"
-    ))
+    )))
     .bind(i64::try_from(to.offset)?)
     .bind(&to.leaf)
     .bind(session_id)
@@ -709,10 +711,10 @@ async fn still_importable(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
 ) -> anyhow::Result<bool> {
-    let found: Option<i64> = sqlx::query_scalar(&format!(
+    let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT 1 FROM sessions WHERE id = ? AND archived_at IS NULL \
          AND status NOT IN {TURN_STATUSES_SQL}"
-    ))
+    )))
     .bind(session_id)
     .fetch_optional(&mut **tx)
     .await?;

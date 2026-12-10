@@ -125,10 +125,11 @@ where
     on_progress(92, "persist");
     let now = chrono::Utc::now().to_rfc3339();
     let mut tx = pool.begin().await?;
-    let changed = sqlx::query(&format!(
+    // Safe: only a constant is formatted in; every value is bound.
+    let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET compact_summary = ?, compact_at = ?, compacted_message_count = COALESCE(compacted_message_count, 0) + ?, claude_session_id = NULL, compact_reseed_pending = 1 WHERE id = ? AND {}",
         crate::services::cli_sessions::NOT_TERMINAL_LINKED_SQL
-    ))
+    )))
     .bind(&summary)
     .bind(&now)
     .bind(msg_count)

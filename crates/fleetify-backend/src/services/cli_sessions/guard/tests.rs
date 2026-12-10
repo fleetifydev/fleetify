@@ -30,11 +30,13 @@ async fn row(pool: &SqlitePool, id: &str, set: &str) -> Session {
     .await
     .expect("insert session row");
     if !set.is_empty() {
-        sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
-            .bind(id)
-            .execute(pool)
-            .await
-            .expect("update session row");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE sessions SET {set} WHERE id = ?"
+        )))
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("update session row");
     }
     reload(pool, id).await
 }

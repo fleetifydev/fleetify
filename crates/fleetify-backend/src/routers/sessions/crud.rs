@@ -30,7 +30,8 @@ pub(super) async fn list_sessions(
              AND archived_at IS NULL ORDER BY pinned DESC, group_path, order_idx"
         )
     };
-    let mut rows = sqlx::query_as::<_, Session>(&sql)
+    // Safe: only a constant is formatted in; the user is bound.
+    let mut rows = sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .fetch_all(&st.auth.pool)
         .await?;
@@ -45,7 +46,8 @@ pub(super) async fn list_sessions(
     if !unclaimed.is_empty() {
         let placeholders = vec!["?"; unclaimed.len()].join(",");
         let update_sql = format!("UPDATE sessions SET user_id = ? WHERE id IN ({placeholders})");
-        let mut q = sqlx::query(&update_sql).bind(&user.id);
+        // Safe: only `?` placeholders are formatted in; the ids are bound.
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(update_sql)).bind(&user.id);
         for sid in &unclaimed {
             q = q.bind(sid);
         }

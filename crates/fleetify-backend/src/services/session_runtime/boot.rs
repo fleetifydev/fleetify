@@ -25,10 +25,11 @@ pub(super) const BUSY_STATUSES: &str = "('running','compacting','starting','wait
 /// agents are stopped (each `docker exec` is bounded), since the stop finds
 /// the agent by its session's ID, which the session's next agent has too.
 pub async fn reconcile_at_boot(pool: &SqlitePool, rt: &Supervisor) {
-    let busy: Vec<String> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in.
+    let busy: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM sessions WHERE status IN {BUSY_STATUSES} \
          AND COALESCE(origin, '') <> 'claude-bg'"
-    ))
+    )))
     .fetch_all(pool)
     .await
     .unwrap_or_else(|e| {
@@ -79,9 +80,10 @@ pub async fn reconcile_at_boot(pool: &SqlitePool, rt: &Supervisor) {
     while kills.join_next().await.is_some() {}
     // What is left busy has no turn of this process: background rows, and
     // rows whose log shows their last turn ended.
-    let _ = sqlx::query(&format!(
+    // Safe: only a constant is formatted in.
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET status = 'idle' WHERE status IN {BUSY_STATUSES}"
-    ))
+    )))
     .execute(pool)
     .await;
 }

@@ -123,10 +123,10 @@ fn map_unique(e: sqlx::Error) -> StoreError {
 
 /// The owner's connections, by name ignoring case.
 pub async fn list(pool: &SqlitePool, user_id: Option<&str>) -> sqlx::Result<Vec<RemoteConnection>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM remote_connections WHERE user_id IS ? \
          ORDER BY name COLLATE NOCASE, id"
-    ))
+    )))
     .bind(user_id)
     .fetch_all(pool)
     .await
@@ -137,9 +137,9 @@ pub async fn get(
     user_id: Option<&str>,
     id: &str,
 ) -> sqlx::Result<Option<RemoteConnection>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM remote_connections WHERE id = ? AND user_id IS ?"
-    ))
+    )))
     .bind(id)
     .bind(user_id)
     .fetch_optional(pool)
@@ -171,9 +171,9 @@ pub async fn insert(
         created_at: now.clone(),
         updated_at: now,
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO remote_connections ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-    ))
+    )))
     .bind(&c.id)
     .bind(&c.user_id)
     .bind(&c.name)

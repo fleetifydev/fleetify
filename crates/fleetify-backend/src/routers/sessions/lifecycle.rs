@@ -73,12 +73,13 @@ pub(super) async fn reset_row(
     pool: &sqlx::SqlitePool,
     id: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    let upstream: Option<Option<String>> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in; the id is bound.
+    let upstream: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = \
          CASE WHEN {linked} THEN claude_session_id ELSE NULL END, status = 'idle' \
          WHERE id = ? RETURNING claude_session_id",
         linked = cli_sessions::TERMINAL_LINKED_SQL
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?;
@@ -174,10 +175,11 @@ pub(super) async fn clear_unlinked(
     id: &str,
 ) -> Result<Cleared, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let changed = sqlx::query(&format!(
+    // Safe: only a constant is formatted in; the id is bound.
+    let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = NULL WHERE id = ? AND {}",
         cli_sessions::NOT_TERMINAL_LINKED_SQL
-    ))
+    )))
     .bind(id)
     .execute(&mut *tx)
     .await?

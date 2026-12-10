@@ -159,11 +159,13 @@ impl Fixture {
 
     /// `UPDATE sessions SET <assignment>` on one row.
     async fn set(&self, id: &str, assignment: &str) {
-        let done = sqlx::query(&format!("UPDATE sessions SET {assignment} WHERE id = ?"))
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .expect("update session row");
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE sessions SET {assignment} WHERE id = ?"
+        )))
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .expect("update session row");
         assert_eq!(done.rows_affected(), 1, "no row {id}");
     }
 
@@ -521,10 +523,10 @@ async fn the_oldest_row_that_is_not_archived_holds_the_external_state() {
 /// Refuse every write to row `id`, with `refusal` as the database's
 /// message, until [`accept_writes`] is called for it.
 async fn refuse_writes(fx: &Fixture, id: &str, refusal: &str) {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER refuse_{id} BEFORE UPDATE ON sessions WHEN OLD.id = '{id}' \
              BEGIN SELECT RAISE(ABORT, '{refusal}'); END"
-    ))
+    )))
     .execute(&fx.pool)
     .await
     .expect("make the row refuse writes");
@@ -532,7 +534,7 @@ async fn refuse_writes(fx: &Fixture, id: &str, refusal: &str) {
 
 /// Take back [`refuse_writes`] for row `id`.
 async fn accept_writes(fx: &Fixture, id: &str) {
-    sqlx::query(&format!("DROP TRIGGER refuse_{id}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER refuse_{id}")))
         .execute(&fx.pool)
         .await
         .expect("let the row be written again");
@@ -621,10 +623,10 @@ async fn a_row_that_cannot_be_closed_does_not_stop_the_tick() {
         .await;
     // Its id is no name for a trigger.
     let broken = fx.only_row_for(CONV).await.id;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER refuse_close BEFORE UPDATE ON sessions WHEN OLD.id = '{broken}' \
              BEGIN SELECT RAISE(ABORT, 'this row cannot be closed'); END"
-    ))
+    )))
     .execute(&fx.pool)
     .await
     .unwrap();
@@ -676,10 +678,10 @@ async fn a_row_whose_close_keeps_failing_is_warned_about_once() {
                 .execute(pool)
                 .await
                 .unwrap();
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER refuse_close BEFORE UPDATE ON sessions WHEN OLD.id = '{row}' \
                      BEGIN SELECT RAISE(ABORT, '{why}'); END"
-            ))
+            )))
             .execute(pool)
             .await
             .unwrap();

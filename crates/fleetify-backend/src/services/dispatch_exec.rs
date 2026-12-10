@@ -207,10 +207,11 @@ async fn resolve_target(
         crate::services::cli_sessions::ROSTER_ELIGIBLE_SQL
     );
     match user_id {
-        Some(uid) => sqlx::query_as::<_, Session>(&format!(
+        // Safe: only constants are formatted in; every value is bound.
+        Some(uid) => sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(format!(
             "SELECT * FROM sessions WHERE user_id = ? AND archived_at IS NULL \
              AND (id = ? OR LOWER(title) = ?) {order}"
-        ))
+        )))
         .bind(uid)
         .bind(agent_ref)
         .bind(&lower_ref)
@@ -219,10 +220,11 @@ async fn resolve_target(
         .await
         .ok()
         .flatten(),
-        None => sqlx::query_as::<_, Session>(&format!(
+        // Safe: only constants are formatted in; every value is bound.
+        None => sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(format!(
             "SELECT * FROM sessions WHERE archived_at IS NULL \
              AND (id = ? OR LOWER(title) = ?) {order}"
-        ))
+        )))
         .bind(agent_ref)
         .bind(&lower_ref)
         .bind(agent_ref)

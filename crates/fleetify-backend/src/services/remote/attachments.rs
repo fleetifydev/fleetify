@@ -128,14 +128,14 @@ pub async fn load_for_session(
     session_id: &str,
     user_id: Option<&str>,
 ) -> sqlx::Result<Vec<AttachedServer>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {}, a.workdir AS attach_workdir \
          FROM session_remote_attachments a \
          JOIN remote_connections c ON c.id = a.connection_id \
          WHERE a.session_id = ? AND c.user_id IS ? \
          ORDER BY c.name COLLATE NOCASE, c.id",
         columns_of("c")
-    ))
+    )))
     .bind(session_id)
     .bind(user_id)
     .fetch_all(pool)
