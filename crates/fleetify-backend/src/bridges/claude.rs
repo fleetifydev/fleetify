@@ -197,9 +197,10 @@ const ASK_USER_PROMPT: &str = "When you need the user to choose between options 
      NEVER use AskUserQuestion — it is disabled here. `ask_user` renders \
      an interactive card in the app and returns the user's selection.";
 
-/// Claude's MCP tool timeout (`MCP_TOOL_TIMEOUT`, ms) for a session with
-/// attached servers: a day, so a server tool waiting on the user's answer
-/// isn't cut off.
+/// Claude's MCP tool timeout (`MCP_TOOL_TIMEOUT`, ms) for a session whose
+/// MCP tools wait on the user (`fleet_permission`'s `ask_user` and
+/// `permission_prompt`, an attached server's tool under the `ask` policy): a
+/// day, so a tool waiting on the user's answer isn't cut off.
 const SERVER_MCP_TOOL_TIMEOUT_MS: u64 = 86_400_000;
 
 /// Drives the `claude` subprocess. `--mcp-config` injection is Phase 4.
@@ -824,7 +825,14 @@ impl ClaudeBridge {
             } else {
                 !in_container
             };
-        if servers_mounted {
+        // `fleet_permission` rides every MCP config of a session that asks
+        // (`build_mcp_config`, `server_mcp_config`). Its `ask_user` and
+        // `permission_prompt` wait for the user inside the call, which the
+        // CLI's default tool timeout cut at a minute: Fleet's question timed
+        // out while the user was still reading it.
+        let asks_mounted =
+            mcp_cfg_path.is_some() && (self.permission_handler.is_some() || self.ask_user_enabled);
+        if servers_mounted || asks_mounted {
             envs.push((
                 "MCP_TOOL_TIMEOUT".to_string(),
                 SERVER_MCP_TOOL_TIMEOUT_MS.to_string(),
