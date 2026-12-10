@@ -24,6 +24,7 @@ import {
   ArrowUpRight, ArrowRight, FileText, File as FileIcon, Globe, Code2, Image as ImageIcon, StickyNote, Check, X,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
+import { useChatStore } from "@/stores/chat-store";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { useRunServer } from "@/components/workspace/use-run-server";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
@@ -172,7 +173,7 @@ export function DiffView() {
     return p.replace(/\/+$/, "").split("/").pop() || "";
   });
 
-  const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null } | null>(null);
+  const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null; untrackedLeft: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [scope, setScopeState] = useState<DiffScope>(() => {
@@ -209,11 +210,19 @@ export function DiffView() {
     apiGitDiff(activeCwd, undefined, scope, session).then(r => {
       if (gen !== loadGen.current) return;
       if (r.error) setErr(r.error);
-      else setDiff({ cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null });
+      else setDiff({ cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null, untrackedLeft: r.untrackedLeft ?? 0 });
       setLoading(false);
     });
   }, [activeCwd, scope, session]);
   useEffect(() => { refresh(); }, [refresh]);
+  // the session's agent just finished a turn: what it changed is here now
+  const turnSession = useAppStore(s => paneSid ?? s.activeSessionId);
+  const working = useChatStore(s => (turnSession ? s.sessions[turnSession]?.isStreaming ?? false : false));
+  const wasWorking = useRef(working);
+  useEffect(() => {
+    if (wasWorking.current && !working) refresh();
+    wasWorking.current = working;
+  }, [working, refresh]);
   // Asked to show the branch (the branch strip's +/− counts, `fleet:diff-refresh`):
   // load it again, since a commit may have come since it last loaded, and on
   // Automatic show the branch's changes, which those counts are, for this
@@ -342,6 +351,9 @@ export function DiffView() {
               collapsed={collapsed.has(f.file)} viewed={isViewed(f.file)}
               onToggle={() => toggleFile(f.file)} onViewed={() => toggleViewed(f.file)} onOpen={() => openInPane(f.file)} />
           ))}
+          {current && current.untrackedLeft > 0 && (
+            <div className="cg-loading">{fmt(current.untrackedLeft)} more new {current.untrackedLeft === 1 ? "file isn't" : "files aren't"} shown here.</div>
+          )}
         </div>
         {listOpen && files.length > 0 && (
           <div className="cg-list scroll-subtle" role="list" aria-label="Changed files">

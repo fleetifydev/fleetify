@@ -89,6 +89,8 @@ type DiffResult = {
   untracked?: boolean;
   scope?: "working" | "branch" | "empty";
   baseBranch?: string | null;
+  /** new files the diff leaves out, when there are too many to show */
+  untrackedLeft?: number;
   error?: string;
 };
 export async function apiGitDiff(p: string, file?: string, scope: DiffScope = "auto", session?: string): Promise<DiffResult> {

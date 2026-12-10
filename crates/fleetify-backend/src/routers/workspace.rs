@@ -729,6 +729,79 @@ pub(crate) fn untracked_diff(file: &str, body: &str) -> String {
     format!("{header}{added}{tail}")
 }
 
+/// Most untracked files a diff shows.
+pub(crate) const UNTRACKED_SHOWN: usize = 100;
+/// Most bytes of one untracked file a diff shows: a bigger one counts as
+/// binary.
+pub(crate) const UNTRACKED_FILE_BYTES: u64 = 512 * 1024;
+/// Once the untracked files' diffs are this long, the rest are left out.
+const UNTRACKED_DIFF_BYTES: usize = 4 * 1024 * 1024;
+
+/// The files `git ls-files --others -z` listed, without the repositories
+/// among them (a nested worktree), which it lists as folders.
+pub(crate) fn untracked_files(listed: &str) -> Vec<String> {
+    listed
+        .split('\0')
+        .filter(|f| !f.is_empty() && !f.ends_with('/'))
+        .map(String::from)
+        .collect()
+}
+
+/// The diffs that show the untracked files in the folder `path` as all
+/// added, and how many files they leave out.
+async fn untracked_diffs(path: &str) -> (String, usize) {
+    let (listed, rc) = run_git_keep_out(
+        sv(&["ls-files", "--others", "--exclude-standard", "-z"]),
+        path.to_string(),
+    )
+    .await;
+    if rc != 0 {
+        return Default::default();
+    }
+    let files = untracked_files(&listed);
+    let root = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        let mut diffs = String::new();
+        let mut shown = 0;
+        for file in files.iter().take(UNTRACKED_SHOWN) {
+            if diffs.len() >= UNTRACKED_DIFF_BYTES {
+                break;
+            }
+            diffs.push_str(&untracked_file_diff(&root.join(file), file));
+            shown += 1;
+        }
+        (diffs, files.len() - shown)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The diff of the untracked `file`, at `abs`: its text as all added, a
+/// link's target as git shows it, and no text for a binary or a big file.
+fn untracked_file_diff(abs: &Path, file: &str) -> String {
+    let body = match std::fs::read_link(abs) {
+        Ok(target) => Some(target.to_string_lossy().into_owned()),
+        Err(_) => read_text_capped(abs, UNTRACKED_FILE_BYTES).ok(),
+    };
+    match body.filter(|text| !text.contains('\0')) {
+        Some(text) => untracked_diff(file, &text),
+        None => format!(
+            "diff --git a/{file} b/{file}\nnew file mode 100644\n\
+             Binary files /dev/null and b/{file} differ\n"
+        ),
+    }
+}
+
+/// The diffs `tracked` and then `untracked`.
+pub(crate) fn joined_diffs(tracked: &str, untracked: &str) -> String {
+    let gap = if tracked.is_empty() || tracked.ends_with('\n') || untracked.is_empty() {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{tracked}{gap}{untracked}")
+}
+
 async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
     let path = q.path.clone();
     let file = q.file.clone();
@@ -761,14 +834,14 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
     }
 
     let working_diff = |path: String, file: Option<String>| async move {
-        let mut args = sv(&["diff", "HEAD", "--no-color"]);
+        let mut args = sv(&["-c", "core.quotePath=false", "diff", "HEAD", "--no-color"]);
         if let Some(f) = file.clone() {
             args.push("--".into());
             args.push(f);
         }
         let (out, rc) = run_git_keep_out(args, path.clone()).await;
         if rc != 0 && out.is_empty() {
-            let mut args2 = sv(&["diff", "--no-color"]);
+            let mut args2 = sv(&["-c", "core.quotePath=false", "diff", "--no-color"]);
             if let Some(f) = file.clone() {
                 args2.push("--".into());
                 args2.push(f);
@@ -825,7 +898,7 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
 
     let branch_diff = |path: String, file: Option<String>, base: String| async move {
         let spec = format!("{base}...HEAD");
-        let mut args = sv(&["diff"]);
+        let mut args = sv(&["-c", "core.quotePath=false", "diff"]);
         args.push(spec);
         args.push("--no-color".into());
         if let Some(f) = file {
@@ -836,12 +909,20 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
         out
     };
 
+    // The folder's new files: `git diff` leaves them out.
+    let (new_files, new_left) = if file.is_none() && scope != "branch" {
+        untracked_diffs(&path).await
+    } else {
+        Default::default()
+    };
+
     match scope.as_str() {
         "working" => {
             let out = working_diff(path.clone(), file.clone()).await;
+            let out = joined_diffs(&out, &new_files);
             let scope_label = if out.is_empty() { "empty" } else { "working" };
             Json(
-                json!({ "diff": out, "scope": scope_label, "baseBranch": Value::Null, "untracked": false }),
+                json!({ "diff": out, "scope": scope_label, "baseBranch": Value::Null, "untracked": false, "untrackedLeft": new_left }),
             )
         }
         "branch" => {
@@ -866,13 +947,20 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
             let working = working_diff(path.clone(), file.clone()).await;
             if !working.is_empty() {
                 return Json(
-                    json!({ "diff": working, "scope": "working", "baseBranch": Value::Null, "untracked": false }),
+                    json!({ "diff": joined_diffs(&working, &new_files), "scope": "working", "baseBranch": Value::Null, "untracked": false, "untrackedLeft": new_left }),
                 );
             }
+            // Only new files, if anything, is uncommitted: a branch that is
+            // ahead shows its commits too.
+            let uncommitted = if new_files.is_empty() {
+                "empty"
+            } else {
+                "working"
+            };
             let base = resolve_base(path.clone()).await;
             let Some(base) = base else {
                 return Json(
-                    json!({ "diff": "", "scope": "empty", "baseBranch": Value::Null, "untracked": false }),
+                    json!({ "diff": new_files, "scope": uncommitted, "baseBranch": Value::Null, "untracked": false, "untrackedLeft": new_left }),
                 );
             };
             let spec = format!("{base}..HEAD");
@@ -887,11 +975,13 @@ async fn git_diff(Query(q): Query<DiffQ>) -> Json<Value> {
             let ahead: i64 = ahead_out.trim().parse().unwrap_or(0);
             if ahead == 0 {
                 return Json(
-                    json!({ "diff": "", "scope": "empty", "baseBranch": base, "untracked": false }),
+                    json!({ "diff": new_files, "scope": uncommitted, "baseBranch": base, "untracked": false, "untrackedLeft": new_left }),
                 );
             }
             let out = branch_diff(path.clone(), file.clone(), base.clone()).await;
-            Json(json!({ "diff": out, "scope": "branch", "baseBranch": base, "untracked": false }))
+            Json(
+                json!({ "diff": joined_diffs(&out, &new_files), "scope": "branch", "baseBranch": base, "untracked": false, "untrackedLeft": new_left }),
+            )
         }
     }
 }
