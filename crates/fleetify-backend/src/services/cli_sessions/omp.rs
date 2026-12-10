@@ -86,7 +86,7 @@ pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let sessions = bounded(TOOL, async move {
         let open = off_runtime(move || open_sessions(&places)).await??;
         // First: it has to see all that is open, what a row keeps included.
-        let sessions = theirs(open.sessions, &open.moved, spawned::resumed_since(since))?;
+        let sessions = theirs(open, spawned::resumed_since(since))?;
         let mut sessions = own::leave_out(&rows, sessions, since).await?;
         // One of these may be Fleetify's, and it isn't known which.
         if spawned::was_starting_since(TOOL, since) {
@@ -162,6 +162,11 @@ struct Open {
     sessions: Vec<LiveSession>,
     /// Those of them that continue another.
     moved: Vec<Moved>,
+    /// Whether one has a file whose header can't be read, so that it may
+    /// continue another. One with no file yet may too, for the moment omp
+    /// takes to write it, but isn't counted: so is every new session until
+    /// its first message, and one left there would keep all of them unknown.
+    unread: bool,
 }
 
 /// A session an omp made to continue another, which it couldn't write to.
@@ -179,6 +184,7 @@ fn open_sessions(places: &Places) -> Result<Open, String> {
     let mut open = Open::default();
     for (id, files) in held_sessions(places)? {
         let header = files.iter().find_map(|file| read_header(file, &id));
+        open.unread |= header.is_none() && !files.is_empty();
         if let Some((from, at)) = header.as_ref().and_then(|header| header.continues.clone()) {
             let id = id.clone();
             open.moved.push(Moved { id, from, at });
@@ -188,9 +194,8 @@ fn open_sessions(places: &Places) -> Result<Open, String> {
     Ok(open)
 }
 
-/// `sessions` without those an omp of Fleetify's holds of the ones it
-/// `resumed` ([`spawned::resumed_since`]). `moved` are the sessions open now
-/// that continue another.
+/// What is `open` without those an omp of Fleetify's holds of the ones it
+/// `resumed` ([`spawned::resumed_since`]).
 ///
 /// An error when one of those is open, and it can't be told whether
 /// Fleetify's omp holds it or one in a terminal does:
@@ -202,11 +207,17 @@ fn open_sessions(places: &Places) -> Result<Open, String> {
 ///   When this one is let go and Fleetify's omp runs on, it was Fleetify's,
 ///   and that session is left out instead. Any made later is a terminal's:
 ///   Fleetify's holds this one.
+/// - Fleetify's was found to, and a session may continue this one, but its
+///   header can't be read.
 fn theirs(
-    mut sessions: Vec<LiveSession>,
-    moved: &[Moved],
+    open: Open,
     resumed: BTreeMap<String, Option<RangeInclusive<SystemTime>>>,
 ) -> Result<Vec<LiveSession>, String> {
+    let Open {
+        mut sessions,
+        moved,
+        unread,
+    } = open;
     for (id, held) in resumed {
         let is_open = sessions.iter().any(|session| session.upstream_id == id);
         let moved_off = held.as_ref().and_then(|held| {
@@ -215,7 +226,7 @@ fn theirs(
                 .find(|moved| moved.from == id && held.contains(&moved.at))
         });
         let ours = match (is_open, held.is_some(), moved_off) {
-            (true, true, None) => id.as_str(),
+            (true, true, None) if !unread => id.as_str(),
             (false, _, Some(moved)) => moved.id.as_str(),
             (false, _, None) => continue,
             (true, _, _) => {
