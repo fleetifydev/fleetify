@@ -6,7 +6,10 @@ use super::*;
 use crate::bridges::permission::PermissionHandler;
 use crate::services::mcp_dispatch::ServerEntry;
 use crate::services::remote::attachments::AttachedServer;
-use crate::services::remote::context::{announcement_marker, attached_servers_block};
+use crate::services::remote::context::{
+    announcement_marker, attached_servers_block, read_only_block,
+};
+use crate::services::remote::model::Policy;
 use crate::services::remote::probe::ProbeResult;
 
 /// The servers attached to a turn's session, read once per turn.
@@ -22,6 +25,9 @@ pub(super) struct TurnServers {
     /// Whether the session is in plan mode, which makes every server
     /// read-only.
     pub(super) plan_mode: bool,
+    /// Whether the agent itself runs on a read-only server, which `block`
+    /// then says.
+    pub(super) on_read_only: bool,
 }
 
 impl TurnServers {
@@ -41,9 +47,19 @@ impl TurnServers {
             None => HashMap::new(),
         };
         // A session on a server: the agent's own tools act there.
-        let run_server = crate::services::remote::run::current(&session.id)
-            .map(|run| run.connection.name.clone());
-        let block = attached_servers_block(&servers, &probes, run_server.as_deref());
+        let run = crate::services::remote::run::current(&session.id);
+        let run_server = run.as_ref().map(|run| run.connection.name.as_str());
+        let mut block = attached_servers_block(&servers, &probes, run_server);
+        // Fleetify's own agent isn't offered what it can't use there.
+        let read_only_server = run_server.filter(|_| {
+            run.as_ref().is_some_and(|run| {
+                run.profile.is_some() && run.connection.policy == Policy::ReadOnly
+            })
+        });
+        if let Some(server) = read_only_server {
+            let told = read_only_block(server);
+            block = with_servers_block(Some(told), &block).unwrap_or_default();
+        }
         let plan_mode =
             crate::services::remote::policy::plan_mode(Some(session.permission_mode.as_str()));
         Self {
@@ -52,6 +68,7 @@ impl TurnServers {
             probes,
             block,
             plan_mode,
+            on_read_only: read_only_server.is_some(),
         }
     }
 
@@ -76,7 +93,8 @@ impl TurnServers {
         text: String,
     ) -> String {
         if announces_servers_in_message(tool) {
-            announce_servers(sm, sid, &self.servers, &self.block, text)
+            let marker = announcement_marker(&self.servers, self.on_read_only);
+            announce_servers(sm, sid, marker, &self.block, text)
         } else {
             text
         }
@@ -155,16 +173,15 @@ fn announces_servers_in_message(tool: &str) -> bool {
 }
 
 /// `text` with `servers_block` in front when session `sid`'s agent hasn't
-/// been told about `servers` yet this run, which it then has; `text` as it
-/// is otherwise, and when there is nothing to tell.
+/// been told what `marker` stands for yet this run, which it then has;
+/// `text` as it is otherwise, and when there is nothing to tell.
 fn announce_servers(
     sm: &crate::session_manager::SessionManager,
     sid: &str,
-    servers: &[AttachedServer],
+    marker: u64,
     servers_block: &str,
     text: String,
 ) -> String {
-    let marker = announcement_marker(servers);
     if sm.servers_announced(sid) == Some(marker) {
         return text;
     }
