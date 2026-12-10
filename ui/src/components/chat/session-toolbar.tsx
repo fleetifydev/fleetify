@@ -44,7 +44,7 @@ import type { Session } from "@/types/session";
 import { RemoteSshPanel } from "./remote-ssh-panel";
 import { DockerContainerPanel } from "./docker-container-panel";
 import { SessionRulesChip } from "./session-rules-chip";
-import { attachServer, ServersChip, useServersRefusal } from "@/components/remote/servers-chip";
+import { attachServer, useServersRefusal } from "@/components/remote/servers-chip";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useProvidersConfig } from "@/hooks/use-providers-config";
 import { cappedMode, displayMarker, runRefusal as runRefusalFor, runServerName } from "@/lib/remote-run";
@@ -1665,10 +1665,6 @@ export function SessionToolbar({
             session's working-dir rule file. Only for a committed session;
             a draft has no row or working dir to materialize into yet. ── */}
       {!isDraft && <SessionRulesChip sessionId={sessionId} />}
-
-      {/* ── Attached servers. A draft keeps them in the composer until
-            its first message creates the session. ── */}
-      <ServersChip sessionId={isDraft ? null : sessionId} providerId={tool} variant="toolbar" />
 
       {/* ── Add slot — placeholder for future "add another worktree /
             additional folder" affordance. Visible but inert for now

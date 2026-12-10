@@ -4,11 +4,10 @@
  * session's agent, under the server's policy.
  *
  * It sits in the composer's control row, which stays after the first
- * message, and in the pre-message toolbar. A session's change is saved at
- * once and registered as a config patch, so the next message waits for it:
- * that turn is the first to get the new tools. A draft keeps its servers in
- * the composer until its first message creates the session
- * (`commitComposer` attaches them then).
+ * message. A session's change is saved at once and registered as a config
+ * patch, so the next message waits for it: that turn is the first to get
+ * the new tools. A draft keeps its servers in the composer until its first
+ * message creates the session (`commitComposer` attaches them then).
  *
  * The chip is off, saying why, for an agent that can't take server tools
  * and for a container session. A session that runs on a server takes
@@ -95,13 +94,10 @@ interface Shown {
 export function ServersChip({
   sessionId,
   providerId,
-  variant = "composer",
 }: {
   /** The session; null, or an id with no row, for a draft. */
   sessionId: string | null;
   providerId: string;
-  /** Where it sits: the composer's control row, or the pre-message toolbar. */
-  variant?: "composer" | "toolbar";
 }) {
   const session = useAppStore((s) => (sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined));
   const draftItems = useAppStore((s) => s.composer.remoteAttachments);
@@ -183,7 +179,6 @@ export function ServersChip({
   const detach = (id: string) => void change(current.filter((a) => a.connection_id !== id));
 
   const disabled = reason !== null;
-  const toolbar = variant === "toolbar";
   const trigger = (
     <button
       ref={btnRef}
@@ -209,20 +204,24 @@ export function ServersChip({
         cursor: disabled ? "default" : "pointer",
         opacity: disabled ? 0.5 : 1,
         transition: "color 0.12s, background 0.12s, opacity 0.12s",
-        background: open ? `rgba(var(--fg-rgb),${toolbar ? 0.1 : 0.05})` : "none",
-        ...(toolbar
-          ? { height: 24, padding: "0 8px", borderRadius: 6, fontSize: 11.5, fontWeight: 500, lineHeight: 1, color: "var(--c-fg, #e6e6e6)" }
-          : { padding: "3px 8px", marginRight: 1, borderRadius: 5, fontSize: 12, fontWeight: 500, letterSpacing: "0.005em", color: "var(--c-low)" }),
+        background: open ? "rgba(var(--fg-rgb),0.05)" : "none",
+        padding: "3px 8px",
+        marginRight: 1,
+        borderRadius: 5,
+        fontSize: 12,
+        fontWeight: 500,
+        letterSpacing: "0.005em",
+        color: "var(--c-low)",
       }}
       onMouseEnter={(e) => {
         if (disabled || open) return;
-        e.currentTarget.style.background = `rgba(var(--fg-rgb),${toolbar ? 0.06 : 0.05})`;
-        if (!toolbar) e.currentTarget.style.color = "var(--c-high)";
+        e.currentTarget.style.background = "rgba(var(--fg-rgb),0.05)";
+        e.currentTarget.style.color = "var(--c-high)";
       }}
       onMouseLeave={(e) => {
         if (disabled || open) return;
         e.currentTarget.style.background = "none";
-        if (!toolbar) e.currentTarget.style.color = "var(--c-low)";
+        e.currentTarget.style.color = "var(--c-low)";
       }}
     >
       <Server size={11} aria-hidden style={{ color: "var(--c-dim, #9a9a9a)" }} />

@@ -3891,9 +3891,8 @@ export function ChatInput({
                     />
                   );
                 })()}
-                {/* Attached servers: their tools go to this agent. Here,
-                    not only in the pre-message toolbar, because they can
-                    change mid-session. */}
+                {/* Attached servers: their tools go to this agent. They
+                    can change mid-session. */}
                 <ServersChip sessionId={sessionId ?? null} providerId={chipDispatchTool} />
                 <RoutingChip />
                 <AttachMenu
