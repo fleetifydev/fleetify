@@ -2574,8 +2574,6 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 {/* SessionRoutingChip removed — too noisy above chat */}
               </>
             )}
-            {/* The page's name, as the approved draft has it: "Fleet" beside the Map / Chat control */}
-            {orbit && !fleetDived && <span className="fr-pagetitle">Fleet</span>}
             {orbit && <div ref={setFleetHeadLeft} className="fr-head-slot" />}
             {/* Fleet hub: header reads as empty wordmark space — the
                 "Fleet" label + running/idle stat strip were removed

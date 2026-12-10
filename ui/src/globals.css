@@ -3424,9 +3424,6 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 /* the centre lockup in the system face, like the sign-in page's */
 .fr-wordmark { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -.025em; }
 
-/* the page's title beside the Map / Chat control */
-.fr-pagetitle { font: 600 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; letter-spacing: -.01em; color: var(--c-high); margin-right: 10px; white-space: nowrap; }
-
 /* ── The empty Fleet hub: the mark, the title and one line, then ways to
    start and the agents on this Mac under the composer (chat-view.tsx
    LandingHeadline, landing-extras.tsx). Same type as the sign-in pages. ── */
