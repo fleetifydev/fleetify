@@ -132,25 +132,24 @@ fn policy_words(policy: Policy) -> &'static str {
     }
 }
 
-/// What a CLI agent is told about the read-only server it runs on. Its own
-/// words for a refusal are that the user said no, and the user was never
-/// asked.
+/// What a CLI agent is told about the read-only server its turn runs on.
+/// Its own words for a refusal are that the user said no, and the user was
+/// never asked.
 pub fn read_only_block(server: &str) -> String {
     format!(
-        "You work on {server}, which the user made read only. Whatever could change it is \
+        "This turn runs on {server}, which the user made read only. Whatever could change it is \
          turned down, without the user being asked. When a task needs that, say so in your reply."
     )
 }
 
-/// A hash of what the agent is told about `servers` (their attachment
-/// views) and about the server it runs on. Marks the last list an agent with no system-prompt slot was told
+/// A hash of what the agent is told about `servers`: their attachment
+/// views. Marks the last list an agent with no system-prompt slot was told
 /// about (`SessionManager::servers_announced`).
-pub fn announcement_marker(servers: &[AttachedServer], on_read_only: bool) -> u64 {
+pub fn announcement_marker(servers: &[AttachedServer]) -> u64 {
     let views: Vec<AttachmentView> = servers.iter().map(AttachmentView::from).collect();
     let mut hasher = DefaultHasher::new();
     serde_json::to_string(&views)
         .unwrap_or_default()
         .hash(&mut hasher);
-    on_read_only.hash(&mut hasher);
     hasher.finish()
 }

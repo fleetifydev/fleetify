@@ -391,10 +391,24 @@ impl ServerFiles {
         let Some(file) = self.within(&self.workdir, path) else {
             return Err(self.outside());
         };
-        let guard = posix_target_inside(&self.workdir, &file, &self.linked_out());
+        let guard = posix_target_inside(
+            &self.workdir,
+            &file,
+            &self.linked_out(),
+            &self.folder_gone(),
+        );
         write_remote_if(&self.mgr, &self.lease, &file, content.as_bytes(), &guard)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// What a file action or a save says when the session's folder isn't
+    /// there (any more), or can't be entered.
+    fn folder_gone(&self) -> String {
+        format!(
+            "This session's folder isn't on {} any more, or can't be opened.",
+            self.server
+        )
     }
 
     /// Why a path that a link takes out of the session's folder is refused.
@@ -495,6 +509,7 @@ impl ServerFiles {
             Some(win::files::MISSING) => Err("No such file or directory".into()),
             Some(win::files::TAKEN) => Err("Something with that name is already there.".into()),
             Some(LINKED_OUT) => Err(self.linked_out()),
+            Some(NO_FOLDER) => Err(self.folder_gone()),
             _ => {
                 let tail = stderr_tail(&String::from_utf8_lossy(&out.stderr));
                 Err(if tail.is_empty() {
@@ -519,18 +534,22 @@ fn posix_inside(root: &str, path: &str) -> String {
     format!(
         "fl_p={}\n{}",
         sh_quote(posix_parent(path)),
-        posix_folder_inside(root, &format!("exit {LINKED_OUT}"))
+        posix_folder_inside(
+            root,
+            &format!("exit {LINKED_OUT}"),
+            &format!("exit {NO_FOLDER}")
+        )
     )
 }
 
 /// [`posix_inside`] for a write to the file `path`, which goes through a
 /// link to what it points at: that file's folder must be inside `root` too.
-/// Refuses with `why` on stderr.
-fn posix_target_inside(root: &str, path: &str, why: &str) -> String {
-    let refuse = format!(
-        "{{ printf '%s\\n' {} >&2; exit {LINKED_OUT}; }}",
-        sh_quote(why)
-    );
+/// Refuses with `why` on stderr, or with `gone` when `root` isn't there.
+fn posix_target_inside(root: &str, path: &str, why: &str, gone: &str) -> String {
+    let say = |why: &str, status: i32| {
+        format!("{{ printf '%s\\n' {} >&2; exit {status}; }}", sh_quote(why))
+    };
+    let refuse = say(why, LINKED_OUT);
     format!(
         "fl_f={}\nfl_n=0\n\
          while [ -L \"$fl_f\" ]; do\n\
@@ -540,15 +559,16 @@ fn posix_target_inside(root: &str, path: &str, why: &str) -> String {
          done\n\
          fl_p=$(dirname -- \"$fl_f\")\n{}",
         sh_quote(path),
-        posix_folder_inside(root, &refuse)
+        posix_folder_inside(root, &refuse, &say(gone, NO_FOLDER))
     )
 }
 
 /// Shell lines that run `refuse` unless the folder `$fl_p` (its deepest
-/// existing ancestor) is inside `root` once links are followed.
-fn posix_folder_inside(root: &str, refuse: &str) -> String {
+/// existing ancestor) is inside `root` once links are followed, and `gone`
+/// when `root` can't be entered.
+fn posix_folder_inside(root: &str, refuse: &str, gone: &str) -> String {
     format!(
-        "fl_root=$(cd -P -- {} 2>/dev/null && pwd -P) || {refuse}\n\
+        "fl_root=$(cd -P -- {} 2>/dev/null && pwd -P) || {gone}\n\
          while [ ! -d \"$fl_p\" ]; do fl_p=$(dirname -- \"$fl_p\"); done\n\
          fl_dir=$(cd -P -- \"$fl_p\" 2>/dev/null && pwd -P) || {refuse}\n\
          if [ \"$fl_root\" != / ]; then\n\

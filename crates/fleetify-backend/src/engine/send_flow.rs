@@ -688,7 +688,7 @@ pub fn unwrap_hidden_markers(user_text: String) -> (String, bool) {
 /// name, as the composer reads it (`/review`, `/code-review high`,
 /// `/plugin:command`). A prompt that starts with a path (`/src/main.rs has
 /// a bug`) is not one: a name holds no `/` or `.`.
-fn is_slash_command(text: &str) -> bool {
+pub(super) fn is_slash_command(text: &str) -> bool {
     let head = text.split_whitespace().next().unwrap_or("");
     head.strip_prefix('/').is_some_and(|name| {
         !name.is_empty()

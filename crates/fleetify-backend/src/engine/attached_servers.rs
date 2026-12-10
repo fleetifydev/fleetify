@@ -25,9 +25,8 @@ pub(super) struct TurnServers {
     /// Whether the session is in plan mode, which makes every server
     /// read-only.
     pub(super) plan_mode: bool,
-    /// Whether the agent itself runs on a read-only server, which `block`
-    /// then says.
-    pub(super) on_read_only: bool,
+    /// The read-only server a CLI agent itself runs on this turn, by name.
+    pub(super) read_only_on: Option<String>,
 }
 
 impl TurnServers {
@@ -49,17 +48,12 @@ impl TurnServers {
         // A session on a server: the agent's own tools act there.
         let run = crate::services::remote::run::current(&session.id);
         let run_server = run.as_ref().map(|run| run.connection.name.as_str());
-        let mut block = attached_servers_block(&servers, &probes, run_server);
+        let block = attached_servers_block(&servers, &probes, run_server);
         // Fleetify's own agent isn't offered what it can't use there.
-        let read_only_server = run_server.filter(|_| {
-            run.as_ref().is_some_and(|run| {
-                run.profile.is_some() && run.connection.policy == Policy::ReadOnly
-            })
-        });
-        if let Some(server) = read_only_server {
-            let told = read_only_block(server);
-            block = with_servers_block(Some(told), &block).unwrap_or_default();
-        }
+        let read_only_on = run
+            .as_ref()
+            .filter(|run| run.profile.is_some() && run.connection.policy == Policy::ReadOnly)
+            .map(|run| run.connection.name.clone());
         let plan_mode =
             crate::services::remote::policy::plan_mode(Some(session.permission_mode.as_str()));
         Self {
@@ -68,7 +62,7 @@ impl TurnServers {
             probes,
             block,
             plan_mode,
-            on_read_only: read_only_server.is_some(),
+            read_only_on,
         }
     }
 
@@ -84,7 +78,8 @@ impl TurnServers {
 
     /// `text` as the agent of session `sid` running `tool` gets it: with
     /// the servers' block in front when the agent has no system-prompt slot
-    /// and hasn't been told about them yet this run.
+    /// and hasn't been told about them yet this run. On a read-only server
+    /// every message says so, as the user may change that between two.
     pub(super) fn announced(
         &self,
         sm: &crate::session_manager::SessionManager,
@@ -92,11 +87,19 @@ impl TurnServers {
         tool: &str,
         text: String,
     ) -> String {
-        if announces_servers_in_message(tool) {
-            let marker = announcement_marker(&self.servers, self.on_read_only);
-            announce_servers(sm, sid, marker, &self.block, text)
+        // A slash command must reach the agent as typed.
+        let read_only_on = self
+            .read_only_on
+            .as_ref()
+            .filter(|_| !send_flow::is_slash_command(&text));
+        let text = if announces_servers_in_message(tool) {
+            announce_servers(sm, sid, &self.servers, &self.block, text)
         } else {
             text
+        };
+        match read_only_on {
+            Some(server) => format!("{}\n\n---\n\n{text}", read_only_block(server)),
+            None => text,
         }
     }
 }
@@ -173,15 +176,16 @@ fn announces_servers_in_message(tool: &str) -> bool {
 }
 
 /// `text` with `servers_block` in front when session `sid`'s agent hasn't
-/// been told what `marker` stands for yet this run, which it then has;
-/// `text` as it is otherwise, and when there is nothing to tell.
+/// been told about `servers` yet this run, which it then has; `text` as it
+/// is otherwise, and when there is nothing to tell.
 fn announce_servers(
     sm: &crate::session_manager::SessionManager,
     sid: &str,
-    marker: u64,
+    servers: &[AttachedServer],
     servers_block: &str,
     text: String,
 ) -> String {
+    let marker = announcement_marker(servers);
     if sm.servers_announced(sid) == Some(marker) {
         return text;
     }

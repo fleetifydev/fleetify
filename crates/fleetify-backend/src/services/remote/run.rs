@@ -304,14 +304,15 @@ fn windows_launch(
     Ok((how.program.clone(), args, envs))
 }
 
-/// Stops the runs of `session_id`'s turn, which the user aborted, and all
-/// they started; the turn stays registered.
+/// Stops the runs of `session_id`'s turn, which was aborted: by the user,
+/// or by its time limit. The turn stays registered.
 pub fn stop_runs(session_id: &str) {
-    let runs = entries()
+    let stopped = entries()
         .get_mut(session_id)
-        .map(|e| std::mem::take(&mut e.runs))
-        .unwrap_or_default();
-    stop_all(runs, Reach::Everything);
+        .map(|e| (std::mem::take(&mut e.runs), e.reach()));
+    if let Some((runs, reach)) = stopped {
+        stop_all(runs, reach);
+    }
 }
 
 /// Stops every run on connection `connection_id`, and all they started, and

@@ -694,19 +694,26 @@ impl RemoteManager {
         let Some(sock) = self.ssh.socket(&lease.id, &lease.dest) else {
             return self.forward_direct(lease, local_port).await;
         };
-        {
+        // When this entry's master came up: a later one holds no forward
+        // opened on it.
+        let up_since = |e: &Entry| match &e.state {
+            ConnState::Connected { since, .. } => Some(since.clone()),
+            _ => None,
+        };
+        let opened_on = {
             let entries = self.entries.lock().await;
-            let open = entries
+            let entry = entries
                 .get(&lease.id)
-                .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
-                .filter(|e| matches!(e.state, ConnState::Connected { .. }))
-                .and_then(|e| e.forward);
+                .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage));
+            let since = entry.and_then(up_since);
+            let open = entry.filter(|_| since.is_some()).and_then(|e| e.forward);
             if let Some((local, remote)) = open {
                 if local == local_port {
                     return Ok(remote);
                 }
             }
-        }
+            since
+        };
         let spec = format!("127.0.0.1:0:127.0.0.1:{local_port}");
         let out = self
             .ssh
@@ -746,6 +753,7 @@ impl RemoteManager {
         if let Some(entry) = entries
             .get_mut(&lease.id)
             .filter(|e| Arc::ptr_eq(&e.usage, &lease.usage))
+            .filter(|e| opened_on.is_some() && up_since(e) == opened_on)
         {
             entry.forward = Some((local_port, remote));
         }

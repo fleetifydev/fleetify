@@ -201,13 +201,14 @@ pub(crate) fn translate_acp_tool_call(update: &Value) -> (String, Value) {
 /// The name an attached server's tool goes by
 /// (`mcp__server_<slug>__<tool>`), read from the call's title: ACP has no
 /// kind for it, and OpenCode's title joins the server's name and the
-/// tool's with one `_`. None for any other tool.
+/// tool's with one `_`, where others use two. None for any other tool.
 fn server_tool_name(update: &Value) -> Option<String> {
     let rest = update.get("title")?.as_str()?.strip_prefix("server_")?;
     crate::services::remote::server_tools::TOOLS
         .iter()
         .find_map(|tool| {
-            let slug = rest.strip_suffix(tool)?.strip_suffix('_')?;
+            let slug = rest.strip_suffix(tool)?;
+            let slug = slug.strip_suffix("__").or_else(|| slug.strip_suffix('_'))?;
             (!slug.is_empty()).then(|| format!("mcp__server_{slug}__{tool}"))
         })
 }
