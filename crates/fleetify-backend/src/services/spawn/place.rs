@@ -98,7 +98,7 @@ pub async fn prepare(
     if mode == "run" {
         let tool = match spec.tool.clone() {
             Some(t) => t,
-            None => server_tool(st, &connection.id).await,
+            None => server_tool(st, &connection).await,
         };
         check_tool(&tool).map_err(SpawnRefusal::Invalid)?;
         if connection.policy == crate::services::remote::model::Policy::ReadOnly
@@ -159,8 +159,9 @@ pub async fn prepare(
     Ok(Placement::Attach(Box::new(connection)))
 }
 
-/// Whether agent `tool`'s sessions can take attached servers' tools.
-fn takes_server_tools(tool: &str) -> bool {
+/// Whether agent `tool`'s sessions can take attached servers' tools: what
+/// an attach spawn needs of the agent picked for it.
+pub fn takes_server_tools(tool: &str) -> bool {
     find_provider(tool).is_some_and(|p| !matches!(server_tools(p), ServerTools::None { .. }))
 }
 

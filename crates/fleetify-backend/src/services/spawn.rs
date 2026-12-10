@@ -30,7 +30,7 @@ pub use hints::{
     resolve_template, resolve_tool, ModelResolution, ProjectResolution,
 };
 pub use perm::{resolve_permission, spawn_modes};
-pub use place::{prepare, Placement, SpawnRefusal};
+pub use place::{prepare, takes_server_tools, Placement, SpawnRefusal};
 pub use resolve::{
     gaps_message, known_project_paths, known_server_folders, resolve, DEFAULT_KICKOFF_TASK,
 };

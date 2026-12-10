@@ -7,10 +7,10 @@ use super::hints::{match_known, norm, ProjectResolution};
 use super::resolve::{known_project_paths, known_server_folders, local_project, resolve};
 use super::types::{Gap, GapReason, RawSpawn, ResolvedSpawn};
 use crate::app_state::AppState;
-use crate::services::remote::model::RemoteConnection;
+use crate::services::remote::model::{Policy, RemoteConnection};
 use crate::services::remote::probe::{Platform, ProbeResult};
 use crate::services::remote::win::paths::{is_drive_path, join as win_join};
-use crate::services::remote::{store, summary};
+use crate::services::remote::{policy, store, summary};
 
 /// The saved server a spawn's hint names.
 #[derive(Debug)]
@@ -168,12 +168,16 @@ pub async fn resolve_for(st: &AppState, user_id: Option<&str>, raw: &RawSpawn) -
     r
 }
 
-/// The agent a spawn on server `connection_id` gets when it names none:
-/// the first one installed and signed in there that can run there; the
-/// turn's own check says what's missing otherwise.
-pub async fn server_tool(st: &AppState, connection_id: &str) -> String {
-    summary::ready_agents(st.remote.last_probe(connection_id).await.as_ref())
-        .first()
+/// The agent a spawn on server `connection` gets when it names none: the
+/// first one installed and signed in there that can run there and that
+/// the server's policy allows (a read-only server runs only the agents
+/// known to stay read only); the turn's own check says what's missing
+/// otherwise.
+pub async fn server_tool(st: &AppState, connection: &RemoteConnection) -> String {
+    let read_only = connection.policy == Policy::ReadOnly;
+    summary::ready_agents(st.remote.last_probe(&connection.id).await.as_ref())
+        .into_iter()
+        .find(|id| !read_only || policy::stays_read_only(id))
         .map(|id| id.to_string())
         .unwrap_or_else(|| crate::intelligence::DEFAULT_TOOL.to_string())
 }
