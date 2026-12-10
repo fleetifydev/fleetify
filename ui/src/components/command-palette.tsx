@@ -4,7 +4,7 @@ import {
   Search, Square, Send,
   LayoutGrid, StopCircle, Plus, Zap, Repeat, Plug, Library,
   MessageSquareX, PanelLeft, Settings, Sun, Moon, Monitor,
-  ChevronRight, Network, MessageSquare,
+  ChevronRight, Map as MapIcon, MessageSquare,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { useFleetView } from "@/lib/fleet-nav";
@@ -164,7 +164,7 @@ export function CommandPalette({ open, onClose, onAction }: Props) {
     // ── View
     cmds.push({
       kind: "action", id: "view-switch", section: "View",
-      icon: fleetView === "map" ? MessageSquare : Network,
+      icon: fleetView === "map" ? MessageSquare : MapIcon,
       title: fleetView === "map" ? "Chat view" : "Map view",
       description: fleetView === "map" ? "Talk to Fleet without the map" : "See the fleet as a map",
       execute: () => { setFleetView(fleetView === "map" ? "chat" : "map"); setMainView("fleet"); setActiveSession(null); onClose(); },
