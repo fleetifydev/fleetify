@@ -46,7 +46,8 @@ import { FleetRoots } from "@/components/fleet/fleet-roots";
 import { TerminalSessionsAsk } from "@/components/fleet/terminal-sessions-ask";
 import { FleetCockpit, FleetConversation } from "@/components/fleet/cockpit";
 import { useFleetDive } from "@/components/fleet/dive-store";
-import { ChevronDown, PanelLeft, PanelRight, X, FolderOpen, Copy, Sparkles, HelpCircle, Globe, Scissors, Loader2 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ChevronDown, PanelLeft, PanelRight, X, FolderOpen, Copy, Sparkles, HelpCircle, Globe, Scissors, Loader2, Trash2 } from "lucide-react";
 import type { ContentBlock, ChatMessage } from "@/types/chat";
 import type { Session } from "@/types/session";
 import type { WorkspaceView } from "@/stores/app-store";
@@ -2389,6 +2390,14 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
     return () => window.removeEventListener("fleet:dive", dive);
   }, []);
   const target = orbit && fleetTarget?.ids.length ? fleetTarget : null;
+  // Fleet's chat history goes for good: its trash button asks first
+  const [confirmClear, setConfirmClear] = useState(false);
+  const clearConfirmed = () => {
+    setConfirmClear(false);
+    // Fleet's conversation page has nothing left to show: back to the map
+    setFleetPanel(p => (p === "fleet" ? null : p));
+    void handleClearChat();
+  };
   // the hub selected: the composer talks to Fleet itself
   const fleetFocused = orbit && !target && fleetTarget?.label === "Fleet";
 
@@ -2601,6 +2610,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 streaming, so the duplicate red square in the
                 top-right was just clutter. Restart is rare enough
                 that it lives in the sidebar right-click menu. */}
+            {/* Clear Fleet's chat history. Not while dived into an agent: the header is that agent's then. */}
+            {isControlCenter && !(fleetDived && fleetPanel !== "fleet") && messages.length > 0 && (
+              <button type="button" className="chat-head-btn" onClick={() => setConfirmClear(true)}
+                title="Clear chat history" aria-label="Clear chat history">
+                <Trash2 size={16} strokeWidth={1.75} />
+              </button>
+            )}
             {/* Right-panel toggle.
                 Control-center (Fleet hub, no agent open) → plain
                 toggle: the right panel just IS the Fleet hub sidebar,
@@ -3333,6 +3349,15 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
           onClose={closeChatCtxMenu}
         />
       )}
+      {confirmClear && isControlCenter && createPortal(
+        <ConfirmDialog
+          title="Clear Fleet's chat history?"
+          message={`Fleet forgets this conversation and starts a new one.${isStreaming ? " It also stops what it is doing now." : ""} Your agents and their chats stay. This can't be undone.`}
+          confirmLabel="Clear history"
+          destructive
+          onConfirm={clearConfirmed}
+          onCancel={() => setConfirmClear(false)}
+        />, document.body)}
     </div>
   );
 }
