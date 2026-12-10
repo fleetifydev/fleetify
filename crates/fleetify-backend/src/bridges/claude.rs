@@ -197,10 +197,13 @@ const ASK_USER_PROMPT: &str = "When you need the user to choose between options 
      NEVER use AskUserQuestion — it is disabled here. `ask_user` renders \
      an interactive card in the app and returns the user's selection.";
 
-/// Claude's MCP tool timeout (`MCP_TOOL_TIMEOUT`, ms) for a session whose
-/// MCP tools wait on the user (`fleet_permission`'s `ask_user` and
-/// `permission_prompt`, an attached server's tool under the `ask` policy): a
-/// day, so a tool waiting on the user's answer isn't cut off.
+/// Claude's MCP tool timeouts (ms) for a session whose MCP tools wait on the
+/// user (`fleet_permission`'s `ask_user` and `permission_prompt`, an attached
+/// server's tool under the `ask` policy): a day, so a tool waiting on the
+/// user's answer isn't cut off. It sets both of the CLI's limits: the whole
+/// call (`MCP_TOOL_TIMEOUT`) and the silence within it
+/// (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`, five minutes by default), since a
+/// tool waiting on the user sends nothing until the answer comes.
 const SERVER_MCP_TOOL_TIMEOUT_MS: u64 = 86_400_000;
 
 /// Drives the `claude` subprocess. `--mcp-config` injection is Phase 4.
@@ -253,7 +256,7 @@ pub struct ClaudeBridge {
     /// The MCP entries of the servers attached to the session (none for
     /// staff or a container turn), mounted as `server_<slug>`. With any, a
     /// server tool under the `ask` policy waits on the user inside its MCP
-    /// call, so the CLI's MCP tool timeout is raised to a day
+    /// call, so the CLI's MCP tool timeouts are raised to a day
     /// ([`SERVER_MCP_TOOL_TIMEOUT_MS`]).
     pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// What the model is told about the attached servers
@@ -829,12 +832,18 @@ impl ClaudeBridge {
         // (`build_mcp_config`, `server_mcp_config`). Its `ask_user` and
         // `permission_prompt` wait for the user inside the call, which the
         // CLI's default tool timeout cut at a minute: Fleet's question timed
-        // out while the user was still reading it.
+        // out while the user was still reading it. The call is silent while
+        // it waits, so the CLI's idle limit, which cut it at five minutes, is
+        // raised as well.
         let asks_mounted =
             mcp_cfg_path.is_some() && (self.permission_handler.is_some() || self.ask_user_enabled);
         if servers_mounted || asks_mounted {
             envs.push((
                 "MCP_TOOL_TIMEOUT".to_string(),
+                SERVER_MCP_TOOL_TIMEOUT_MS.to_string(),
+            ));
+            envs.push((
+                "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT".to_string(),
                 SERVER_MCP_TOOL_TIMEOUT_MS.to_string(),
             ));
         }
