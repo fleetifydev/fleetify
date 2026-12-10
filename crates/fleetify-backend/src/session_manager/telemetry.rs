@@ -26,12 +26,14 @@ impl SessionManager {
             "project_path": s.project_path,
             "started_at": started_at.to_rfc3339(),
         }));
+        // A server session's marker names the server and a folder on it:
+        // no folder is sent for it.
         let (sid, tool, model, status, project) = (
             s.id.clone(),
             s.tool.clone(),
             s.model_name.clone(),
             s.status.clone(),
-            s.project_path.clone(),
+            (!s.runs_on_server()).then(|| s.project_path.clone()),
         );
         let title = title.map(str::to_string);
         tokio::spawn(async move {
@@ -41,7 +43,7 @@ impl SessionManager {
                 model.as_deref(),
                 &status,
                 title.as_deref(),
-                Some(&project),
+                project.as_deref(),
                 started_at,
             )
             .await;
@@ -96,13 +98,15 @@ impl SessionManager {
     /// can't be read, nothing is: a status change that goes missing costs
     /// less than one that is sent for a session of the user's own.
     async fn is_reported(pool: &SqlitePool, session_id: &str) -> bool {
-        let unadopted: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(&format!(
-            "SELECT {} FROM sessions WHERE id = ?",
-            crate::services::cli_sessions::UNADOPTED_SQL
-        ))
-        .bind(session_id)
-        .fetch_optional(pool)
-        .await;
+        // Safe: only a constant is formatted in; the id is bound.
+        let unadopted: Result<Option<i64>, sqlx::Error> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT {} FROM sessions WHERE id = ?",
+                crate::services::cli_sessions::UNADOPTED_SQL
+            )))
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await;
         match unadopted {
             Ok(unadopted) => unadopted != Some(1),
             Err(e) => {

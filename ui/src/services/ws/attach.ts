@@ -167,6 +167,7 @@ export function clearPromptCards(mgr: WSManager, sid: string) {
   const store = useChatStore.getState();
   store.setPermissionRequest(sid, null);
   store.setAskQuestion(sid, null);
+  mgr.promptQueue.delete(sid);
   for (const [id, entry] of Array.from(mgr.digests)) {
     if (entry.sessionId === sid) mgr.digests.delete(id);
   }

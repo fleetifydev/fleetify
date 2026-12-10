@@ -84,6 +84,10 @@ pub struct KimiBridge {
     /// No MCP servers at all, not even Fleet's built-ins: a side question's
     /// read-only turn. Off for every other turn.
     pub no_mcp: bool,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// Live tool-permission callback. When set AND the ACP approval mode is
     /// `"default"`, the ACP client's `on_permission_request` routes through
     /// this handler (the renderer's permission dialog). Unset → auto-deny.
@@ -113,6 +117,7 @@ impl KimiBridge {
             is_staff,
             agent_template,
             no_mcp: false,
+            servers: Vec::new(),
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
@@ -141,18 +146,6 @@ impl KimiBridge {
         if guard.is_some() {
             return Ok(());
         }
-        // Where this turn runs, and what must hold before a container turn
-        // is worth spawning (see `bridges::spawn`).
-        let super::spawn::SpawnPlan {
-            target,
-            in_container,
-            preflight,
-        } = super::spawn::prepare(&self.project_path, "kimi-code", mount_credentials).await?;
-
-        let bin = which::which("kimi")
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "kimi".to_string());
-
         // Strip any `\\?\` verbatim prefix before handing the cwd to kimi —
         // some ACP agents choke on it. New session rows are normalized at
         // create time, but pre-existing rows could still carry it.
@@ -166,40 +159,91 @@ impl KimiBridge {
         let cwd = fleetify_core::strip_verbatim_prefix(std::path::Path::new(&cwd_raw))
             .to_string_lossy()
             .into_owned();
-        // Multi-account isolation (no-op for the System account). Host-only:
-        // the HOME/XDG overrides are host paths, and the container has its
-        // own home — forwarding them points kimi at nothing.
-        let envs: Vec<(String, String)> = if in_container {
-            Vec::new()
-        } else {
-            account_env.clone()
+
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            "kimi-code",
+            mount_credentials,
+        )
+        .await?;
+
+        let (mut cmd, in_container, agent_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account.
+            super::spawn::Place::Server { run, program } => (
+                super::spawn::server_command(
+                    &self.session_id,
+                    run,
+                    program,
+                    &["acp".to_string()],
+                    &[],
+                )
+                .await?,
+                false,
+                run.workdir.clone(),
+            ),
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                let bin = which::which("kimi")
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| "kimi".to_string());
+                // Multi-account isolation (no-op for the System account).
+                // Host-only: the HOME/XDG overrides are host paths, and the
+                // container has its own home — forwarding them points kimi
+                // at nothing.
+                let mut envs: Vec<(String, String)> = if *in_container {
+                    Vec::new()
+                } else {
+                    account_env.clone()
+                };
+                // Credentials that crossed the boundary (Tier A). Empty on
+                // the host.
+                envs.extend(preflight.envs.iter().cloned());
+
+                let mut args = vec!["acp".to_string()];
+                args.extend(preflight.args.iter().cloned());
+
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: "kimi-code",
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        // ACP is a long-lived JSON-RPC conversation over
+                        // stdin; `docker exec -i` carries it only because
+                        // this is on.
+                        pipe_stdin: true,
+                    },
+                )?;
+                // The cwd kimi is TOLD about, which is not the one docker
+                // got. `-w` already put the process inside; `session/new`
+                // names the directory a second time over the protocol, and
+                // the host path does not exist on kimi's side of the
+                // boundary.
+                let told = crate::services::container::spawn::agent_workdir(target, &cwd);
+                (cmd, *in_container, told)
+            }
         };
-        // Credentials that crossed the boundary (Tier A). Empty on the host.
-        let mut envs = envs;
-        envs.extend(preflight.envs.iter().cloned());
 
-        let mut args = vec!["acp".to_string()];
-        args.extend(preflight.args.iter().cloned());
-
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "kimi-code",
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                // ACP is a long-lived JSON-RPC conversation over stdin;
-                // `docker exec -i` carries it only because this is on.
-                pipe_stdin: true,
-            },
-        )?;
-
+        let on_server = place.server().is_some();
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!(
-                "Kimi Code CLI not found ({e}). Install it (see \
-                 https://moonshotai.github.io/kimi-cli), then run `kimi` and `/login` to authenticate."
-            )
+            if on_server {
+                anyhow!("Couldn't start Kimi Code on the server ({e}).")
+            } else {
+                anyhow!(
+                    "Kimi Code CLI not found ({e}). Install it (see \
+                     https://moonshotai.github.io/kimi-cli), then run `kimi` and `/login` to authenticate."
+                )
+            }
         })?;
         // kimi writes a presence marker for the session this process opens:
         // the sessions listing leaves it out by this process.
@@ -283,8 +327,9 @@ impl KimiBridge {
             .await;
 
         // fs read / write: scope to project_path. Outside-project paths are
-        // refused with -32000.
-        let project = self.project_path.clone();
+        // refused with -32000. None on a server, whose files aren't here
+        // (the agent uses its own tools there).
+        let project = place.fs_root(&self.project_path).to_string();
         let project_for_read = project.clone();
         client
             .on_fs_read(Arc::new(move |params: Value| {
@@ -327,6 +372,10 @@ impl KimiBridge {
 
         // ACP handshake.
         let client_caps = super::acp::fs_capabilities(&project);
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            client.deny_writes().await;
+        }
         let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
@@ -356,22 +405,40 @@ impl KimiBridge {
 
         // Materialize merged MCP map (user registry + fleet built-ins) for ACP
         // session/new — same wiring as the OpenCode / Hermes / Grok bridges.
-        let mcp_map = self.mcp_map();
-        let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
-        let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
-        tracing::info!(
-            target: "kimi",
-            session_id = %self.session_id,
-            is_staff = self.is_staff,
-            agent_template = self.agent_template.as_deref().unwrap_or(""),
-            mcp_mounted = ?mcp_map.keys().collect::<Vec<_>>(),
-            "kimi MCP servers built"
-        );
-        // The cwd kimi is TOLD about, which is not the one docker got.
-        // `-w` already put the process inside; `session/new` names the
-        // directory a second time over the protocol, and the host path does
-        // not exist on kimi's side of the boundary.
-        let agent_cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
+        // The attached servers' entries go only to an agent that advertises
+        // http MCP in `initialize`; with servers attached and none, the turn
+        // fails saying so. On a server: only the attached servers, through
+        // the tunnel.
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
+        super::mcp::require_http_mcp(
+            "Kimi Code",
+            !self.no_mcp && !self.servers.is_empty(),
+            &mcp_caps,
+        )?;
+        let mcp_servers = match place.server() {
+            // a side question gets none
+            _ if self.no_mcp => Value::Array(Vec::new()),
+            Some(run) => crate::services::mcp_dispatch::acp_server_entries_for(
+                &mcp_caps,
+                super::mcp::server_acp_servers(&self.servers, run),
+            ),
+            None => {
+                let mcp_map = self.mcp_map();
+                let servers = crate::services::mcp_dispatch::acp_server_entries_for(
+                    &mcp_caps,
+                    ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
+                );
+                tracing::info!(
+                    target: "kimi",
+                    session_id = %self.session_id,
+                    is_staff = self.is_staff,
+                    agent_template = self.agent_template.as_deref().unwrap_or(""),
+                    mcp_mounted = ?mcp_map.keys().collect::<Vec<_>>(),
+                    "kimi MCP servers built"
+                );
+                super::mcp::host_only(&self.session_id, in_container, servers)
+            }
+        };
         let acp_session_id = client
             .session_new(&agent_cwd, mcp_servers)
             .await
@@ -531,7 +598,9 @@ impl KimiBridge {
                     .await;
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let _ = bridge_tx
                     .send(BridgeEvent::sign_in_or_error(
                         "kimi-code",
@@ -571,6 +640,7 @@ impl KimiBridge {
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),
+                &self.servers,
             )
         }
     }
@@ -587,6 +657,7 @@ impl KimiBridge {
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
             no_mcp: self.no_mcp,
+            servers: self.servers.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),
             aborted: Arc::new(AtomicBool::new(false)),

@@ -7,7 +7,8 @@
 //! A provider that writes down its process also says when (a session's
 //! opening, a service's registration), so a pid counts as that process
 //! only while a process with that number runs that started no later than
-//! that.
+//! that. One that has ended and that its parent hasn't taken note of yet (a
+//! zombie) doesn't run: it holds nothing any more.
 
 use std::time::{Duration, SystemTime};
 
@@ -125,15 +126,20 @@ fn recorded_parent(_pid: u32) -> Option<u32> {
 ///
 /// On Linux, from its line in `/proc/<pid>/stat`: field 22 is the start in
 /// clock ticks since the system booted, and `/proc/stat` says when that
-/// was (`btime`).
+/// was (`btime`). Field 3 is what it is doing, which tells one that has
+/// ended (`Z`, or `X` while it is taken away) from one that is stopped.
 #[cfg(target_os = "linux")]
 fn start_time(pid: u32) -> Option<SystemTime> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Field 2 is the process's name in parentheses, which may hold spaces
     // and parentheses itself: the fields are counted after the last `)`,
     // where field 3 comes first.
-    let after_name = &stat[stat.rfind(')')? + 1..];
-    let ticks: u64 = after_name.split_whitespace().nth(19)?.parse().ok()?;
+    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+    if matches!(fields.next()?, "Z" | "X") {
+        return None;
+    }
+    // Field 22, with the first three taken.
+    let ticks: u64 = fields.nth(18)?.parse().ok()?;
     // SAFETY: `sysconf` takes a plain integer and touches none of our memory.
     let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let per_second = u64::try_from(per_second).ok().filter(|&t| t > 0)?;
@@ -149,7 +155,8 @@ fn start_time(pid: u32) -> Option<SystemTime> {
 }
 
 /// On macOS, from the process's BSD information (`proc_pidinfo`), which
-/// holds its start to the microsecond.
+/// holds its start to the microsecond, and which it keeps back for one that
+/// has ended.
 #[cfg(target_os = "macos")]
 fn start_time(pid: u32) -> Option<SystemTime> {
     let info = bsd_info(pid)?;

@@ -3,14 +3,18 @@
  * handle, close and exit animation, and the router from a pane's view to
  * its component.
  */
-import { useState, useEffect, useRef, useCallback, useMemo, createContext } from "react";
-import { Hourglass } from "lucide-react";
+import { useState, useEffect, useRef, useCallback, useMemo, createContext, type ReactNode } from "react";
+import { Hourglass, Server } from "lucide-react";
 import { useAppStore, type WorkspaceView } from "@/stores/app-store";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { PanelLauncher } from "@/components/workspace/panel-views";
 import { PaneHeader, PaneEmpty } from "./pane-kit";
 import { BrowserView } from "@/components/workspace/views/browser-view";
+import { useRunServer, useServerConnState, type RunServer } from "@/components/workspace/use-run-server";
+import { paneGateCopy, retryNote } from "@/components/remote/status";
+import { connectServer } from "@/lib/remote-api";
+import { useRemoteStore } from "@/stores/remote-store";
 import { TerminalView } from "./terminal-view";
 import { DiffView } from "./diff-view";
 import { FilesView } from "./files-view";
@@ -368,8 +372,18 @@ function DraggableHandleScope({
 /* Routes a single view id to its renderer. Each renderer is
    responsible for its own header (TerminalView / DiffView already
    have one); placeholder views get a tiny empty-card with a close
-   button so the user can still remove them from the grid. */
+   button so the user can still remove them from the grid. A session
+   that runs on a server has its files there: the Files and Changes
+   panes read them through its connection, each gated on that
+   connection being up (the Files pane's editor reads the open file on
+   the machine of the session that opened it). */
 export function WorkspacePane({ view }: { view: WorkspaceView }) {
+  const runServer = useRunServer();
+  const openFilePath = useAppStore(s => s.openFilePath);
+  if (runServer && view === "diff") return <ServerPaneGate view={view} server={runServer}><DiffView /></ServerPaneGate>;
+  if (runServer && (view === "files" || view === "file")) {
+    return <ServerPaneGate view={view} server={runServer} holdKey={openFilePath}><FilesView /></ServerPaneGate>;
+  }
   if (view === "terminal")  return <TerminalView />;
   if (view === "browser")   return <BrowserView />;
   if (view === "diff")      return <DiffView />;
@@ -406,16 +420,62 @@ function TasksPaneRouter() {
 }
 
 
-function PlaceholderView({ view }: { view: WorkspaceView }) {
-  const labels: Record<WorkspaceView, string> = {
-    preview: "Preview", browser: "Browser", diff: "Changes", terminal: "Terminal",
-    files: "Files", file: "File", tasks: "Tasks",
-    memories: "Memories",
-    side: "Side chat",
-    process: "Agent",
-    editor: "Editor",
+/* A pane that reads a server session's files: the pane while the
+   connection is up, else the connection's state and the button that
+   fixes it. It never connects on its own. When the connection comes
+   back, the pane mounts again and reads fresh.
+
+   `holdKey` is the Files pane's open file: once the pane has shown that
+   file while connected, it stays mounted through a drop so the editor
+   keeps unsaved edits; the pane then says the connection is down, and
+   holds saves of a server file until it's back. */
+function ServerPaneGate({ view, server, holdKey, children }: {
+  view: WorkspaceView;
+  server: RunServer;
+  holdKey?: string | null;
+  children: ReactNode;
+}) {
+  const id = server.connectionId;
+  const { state } = useServerConnState(id);
+  const focusPrompt = useRemoteStore(s => s.focusPrompt);
+  const connected = state.kind === "connected";
+  const [held, setHeld] = useState<string | null>(null);
+  useEffect(() => { if (connected && holdKey) setHeld(holdKey); }, [connected, holdKey]);
+
+  if (connected || (holdKey != null && held === holdKey)) return <>{children}</>;
+
+  const label = PANE_LABELS[view] ?? view;
+  const copy = paneGateCopy(state, server.name);
+  const note = state.kind === "disconnected" ? "Its files show here once it's connected." : retryNote(state);
+  const act = () => {
+    if (state.kind === "needs_you") focusPrompt(state.prompt_id);
+    else connectServer(id).catch(() => {});
   };
-  const label = labels[view] ?? view;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      <PaneHeader title={label} view={view} />
+      <PaneEmpty
+        icon={<Server size={18} />}
+        title={copy?.line ?? server.name}
+        text={note ?? undefined}
+        action={copy?.action ? <button type="button" className="sd-btn" onClick={act}>{copy.action}</button> : undefined}
+      />
+    </div>
+  );
+}
+
+/* Each view's name, as its pane's header shows it. */
+const PANE_LABELS: Record<WorkspaceView, string> = {
+  preview: "Preview", browser: "Browser", diff: "Changes", terminal: "Terminal",
+  files: "Files", file: "File", tasks: "Tasks",
+  memories: "Memories",
+  side: "Side chat",
+  process: "Agent",
+  editor: "Editor",
+};
+
+function PlaceholderView({ view }: { view: WorkspaceView }) {
+  const label = PANE_LABELS[view] ?? view;
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <PaneHeader title={label} view={view} />

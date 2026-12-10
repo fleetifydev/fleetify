@@ -86,11 +86,13 @@ async fn hard_delete_removes_session_and_all_child_rows() {
         ("session_activity", "session_id"),
         ("session_memory", "session_id"),
     ] {
-        let (n,): (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {table} WHERE {col} = ?"))
-            .bind(sid)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE {col} = ?"
+        )))
+        .bind(sid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(n, 0, "{table} still holds rows for the deleted session");
     }
 }
@@ -205,11 +207,13 @@ async fn deleting_a_row_that_is_open_elsewhere_dismisses_it() {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(&format!("UPDATE sessions SET {external} WHERE id = ?"))
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE sessions SET {external} WHERE id = ?"
+        )))
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let s = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
             .bind(id)
             .fetch_one(&pool)
@@ -282,11 +286,13 @@ async fn session_in_worktree(
         .await
         .unwrap();
     if !set.is_empty() {
-        sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
-            .bind(id)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE sessions SET {set} WHERE id = ?"
+        )))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
     }
     let s = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
         .bind(id)
@@ -374,11 +380,13 @@ async fn row_with_children(pool: &sqlx::SqlitePool, id: &str, set: &str) -> Sess
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE sessions SET {set} WHERE id = ?"
+    )))
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
     for sql in [
         "INSERT INTO messages (id,session_id,role,content,timestamp,upstream_uuid) \
              VALUES (?1 || '-m1',?1,'user','hi','2026-01-01T00:00:01Z','u1')",
@@ -409,9 +417,9 @@ async fn children(pool: &sqlx::SqlitePool, id: &str) -> Vec<(&'static str, i64)>
         "session_activity",
         "session_memory",
     ] {
-        let (n,): (i64,) = sqlx::query_as(&format!(
+        let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM {table} WHERE session_id = ?"
-        ))
+        )))
         .bind(id)
         .fetch_one(pool)
         .await
@@ -681,11 +689,13 @@ async fn row_on_a_conversation(pool: &sqlx::SqlitePool, id: &str, set: &str) {
     .await
     .unwrap();
     if !set.is_empty() {
-        sqlx::query(&format!("UPDATE sessions SET {set} WHERE id = ?"))
-            .bind(id)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE sessions SET {set} WHERE id = ?"
+        )))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 }
 

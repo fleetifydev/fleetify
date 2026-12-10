@@ -110,6 +110,10 @@ async fn build_state(secret: &str) -> AppState {
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: crate::routers::providers::AgentScanCache::default(),
         http_health_cache: crate::routers::providers::HttpHealthCache::default(),
+        remote: crate::services::remote::RemoteManager::new(
+            pool.clone(),
+            crate::services::remote::RemoteManagerConfig::for_tests(),
+        ),
         session_rt: crate::test_support::session_rt().await,
         intelligence: crate::intelligence::installed(),
         session_backends: Default::default(),
@@ -480,11 +484,13 @@ async fn dispatch_refuses_a_target_that_runs_with_more_permissions() {
 
 /// Set columns on a seeded session with one `UPDATE … SET <assignments>`.
 async fn update_session(pool: &sqlx::SqlitePool, id: &str, assignments: &str) {
-    sqlx::query(&format!("UPDATE sessions SET {assignments} WHERE id = ?"))
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE sessions SET {assignments} WHERE id = ?"
+    )))
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// What a dispatched turn really does counts: a docker session gets its

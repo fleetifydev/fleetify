@@ -60,6 +60,9 @@ pub struct AppState {
     /// by `providers_test_connection` IPC after a manual Test. See
     /// services::provider_caches::HttpHealthCache.
     pub http_health_cache: crate::services::provider_caches::HttpHealthCache,
+    /// Saved servers' live connections (one ssh master each), their states,
+    /// and the ssh questions waiting for the user.
+    pub remote: std::sync::Arc<crate::services::remote::RemoteManager>,
     /// Every session's turn, queue of sends and prompts, with their event
     /// log. A turn belongs to it, not to the connection that started it:
     /// connections subscribe to a session and send it commands.

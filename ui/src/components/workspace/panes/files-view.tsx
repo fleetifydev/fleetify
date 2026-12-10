@@ -4,6 +4,14 @@
  * tree toggle and the settings menu. The tree marks what git sees changed
  * (M, U), folders holding changes, and the open file; its filter finds files
  * by name across the project, and "?" before a word searches inside files.
+ * Right-clicking an entry (or the tree's empty space) also offers new files
+ * and folders, rename and delete (`file-tree-actions`).
+ *
+ * A session that runs on a server is rooted at its folder there, and the
+ * tree's listings, marks and searches name the session so the backend reads
+ * that server. The open file is read and saved on the machine of the session
+ * that opened it; while its server's connection is down the editor keeps its
+ * edits and a banner says why.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -16,13 +24,16 @@ import { usePaneSessionId } from "@/components/chat/pane-session-context";
 import { useFilesSettings, type TreePos } from "@/lib/files-settings";
 import { searchProjectFiles, type FileSearchEntry } from "@/lib/api/session-info";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
+import { useRunServer, useServerConnState, useSessionServer } from "@/components/workspace/use-run-server";
 import { apiDir, apiGit, apiGrep, entriesEqual, sortEntries, type FsEntry, type GrepHit } from "./fs-api";
-import { FilesEditor, type FilesEditorApi } from "./files-editor";
+import { FilesEditor, ServerFileBanner, type FilesEditorApi } from "./files-editor";
+import { useFileTreeActions, type TreeTarget } from "./file-tree-actions";
 import { MarkdownPreview } from "./markdown-preview";
 import { PaneEmpty } from "./pane-kit";
 
-/* ── where the pane is rooted: the session's worktree, else its folder ── */
-function useFilesRoot(): string | undefined {
+/* ── where the pane is rooted: the session's worktree, else its folder; a
+   server session's folder there (none for one that names no saved server) ── */
+function useFilesRoot(serverWorkdir: string | undefined): string | undefined {
   const sidPane = usePaneSessionId();
   const worktree = useAppStore(s => {
     const id = sidPane ?? s.activeSessionId;
@@ -32,16 +43,21 @@ function useFilesRoot(): string | undefined {
     const id = sidPane ?? s.activeSessionId;
     return id ? s.sessions.find(x => x.id === id)?.project_path || undefined : undefined;
   });
-  const preferred = worktree || project;
+  const onServer = useAppStore(s => {
+    const id = sidPane ?? s.activeSessionId;
+    return !!id && s.sessions.find(x => x.id === id)?.exec_mode === "ssh";
+  });
+  const preferred = onServer ? serverWorkdir || undefined : worktree || project;
   const [root, setRoot] = useState(preferred);
   useEffect(() => { setRoot(preferred); }, [preferred]);
-  // a worktree that lists empty (removed under us) falls back to the project folder
+  // a worktree that lists empty (removed under us) falls back to the project
+  // folder; a server session has no worktree here, so it skips this
   useEffect(() => {
-    if (!worktree || !project || worktree === project) return;
+    if (onServer || !worktree || !project || worktree === project) return;
     let off = false;
     apiDir(worktree).then(r => { if (!off && r.length === 0) setRoot(project); });
     return () => { off = true; };
-  }, [worktree, project]);
+  }, [onServer, worktree, project]);
   return root?.replace(/[\\/]+$/, "");
 }
 
@@ -50,14 +66,15 @@ type Mark = "M" | "U";
 interface GitMarks { files: Map<string, Mark>; dirs: Map<string, Mark>; untrackedDirs: string[] }
 const NO_MARKS: GitMarks = { files: new Map(), dirs: new Map(), untrackedDirs: [] };
 
-function useGitMarks(root: string | undefined): GitMarks {
+function useGitMarks(root: string | undefined, session?: string): GitMarks {
   const [marks, setMarks] = useState<GitMarks>(NO_MARKS);
   const last = useRef("");
   useEffect(() => {
     if (!root) { setMarks(NO_MARKS); return; }
     let off = false;
-    const pull = () => apiGit(root).then(g => {
-      if (off) return;
+    const pull = () => apiGit(root, session).then(g => {
+      // a server that can't be reached keeps the marks it had
+      if (off || (session && g.error)) return;
       const files = new Map<string, Mark>(), dirs = new Map<string, Mark>(), untrackedDirs: string[] = [];
       const put = (raw: string, m: Mark) => {
         const isDir = raw.endsWith("/");
@@ -77,9 +94,10 @@ function useGitMarks(root: string | undefined): GitMarks {
       if (sig !== last.current) { last.current = sig; setMarks({ files, dirs, untrackedDirs }); }
     });
     void pull();
-    const id = window.setInterval(pull, 4000);
+    // on a server each look costs ssh round trips: every 10 s there
+    const id = window.setInterval(pull, session ? 10_000 : 4000);
     return () => { off = true; window.clearInterval(id); };
-  }, [root]);
+  }, [root, session]);
   return marks;
 }
 
@@ -102,6 +120,10 @@ interface TreeCtxT {
   active: string | null;
   openFile: (p: string) => void;
   menu: (e: React.MouseEvent, entry: FsEntry) => void;
+  /** a server session's id: its listings are read on its server */
+  session?: string;
+  /** bumps after a file action, so every open folder lists again */
+  version: number;
 }
 const TreeCtx = createContext<TreeCtxT | null>(null);
 const ROW_INDENT = 12;
@@ -151,18 +173,37 @@ function FloatMenu({ at, items, onClose, width = 250 }: { at: { top: number; lef
 
 /* ══════════════════════════════════════════════════════════ */
 export function FilesView() {
-  const root = useFilesRoot();
-  const path = useAppStore(s => s.openFilePath);
+  // A session on a server: its folder there, and the id its listings name.
+  const server = useRunServer();
+  const session = server?.sessionId;
+  const root = useFilesRoot(server?.workdir);
+  const paneSid = usePaneSessionId();
+  const openPath = useAppStore(s => s.openFilePath);
+  // The open file is read and saved on the machine of the session that
+  // opened it: through that session on its server, else here. Once that
+  // session is gone or runs somewhere else, no file shows rather than the
+  // same path on another machine.
+  const fileServer = useSessionServer(useAppStore(s => s.openFileSessionId));
+  const openServerId = useAppStore(s => s.openFileServerId);
+  const path = openServerId !== (fileServer?.connectionId ?? null) ? null : openPath;
+  const fileSession = fileServer?.sessionId;
+  const fileConn = useServerConnState(fileServer?.connectionId).state;
+  const fileConnected = !fileServer || fileConn.kind === "connected";
+  const treeConn = useServerConnState(server?.connectionId).state;
   const openFileStore = useAppStore(s => s.openFile);
+  // The file actions name the pane's session wherever it runs: the backend
+  // keeps them inside its folders, here or on its server.
+  const actionSession = useAppStore(s => paneSid ?? s.activeSessionId) ?? undefined;
+  const actions = useFileTreeActions(root, actionSession);
   const settings = useFilesSettings();
-  const marks = useGitMarks(root);
+  const marks = useGitMarks(root, session);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [filter, setFilter] = useState("");
   const [dirty, setDirty] = useState(false);
   const [jump, setJump] = useState<{ line: number; n: number } | null>(null);
   const [md, setMd] = useState<{ on: boolean; src: string }>({ on: false, src: "" });
   const [menuAt, setMenuAt] = useState<{ top: number; right: number } | null>(null);
-  const [rowMenu, setRowMenu] = useState<{ at: { top: number; left: number }; entry: FsEntry } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ at: { top: number; left: number }; entry: TreeTarget } | null>(null);
   const [width, setWidth] = useState(0);
   const pane = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -211,12 +252,16 @@ export function FilesView() {
     return next;
   }), []);
   const openFile = useCallback((p: string, line?: number) => {
-    openFileStore(p);
+    // the file is this pane's session's: on its server for a server session
+    openFileStore(p, session ?? paneSid ?? undefined);
     if (line) { setMd(m => ({ ...m, on: false })); setJump({ line, n: Date.now() }); }
-  }, [openFileStore]);
+  }, [openFileStore, session, paneSid]);
 
   const copy = (t: string) => { void navigator.clipboard?.writeText(t).catch(() => {}); };
   const reveal = (p: string) => { void window.electronAPI?.showItemInFolder?.(p).catch(() => {}); };
+  // A server's paths aren't on this machine: nothing here can reveal them.
+  const canRevealTree = !session;
+  const canRevealFile = !fileSession;
   const focusFilter = () => {
     if (!settings.tree) settings.set({ tree: true });
     requestAnimationFrame(() => { filterRef.current?.focus(); filterRef.current?.select(); });
@@ -249,6 +294,10 @@ export function FilesView() {
   const posLabel: Record<TreePos, string> = { auto: "Automatic", left: "Left", right: "Right" };
   const menuItems: MenuItem[] = [
     { label: "Go to file or search", keys: formatShortcut(["Mod", "P"]), run: focusFilter },
+    ...(root ? [
+      { label: "New file…", run: () => actions.newIn(root, false) },
+      { label: "New folder…", run: () => actions.newIn(root, true) },
+    ] : []),
     "sep",
     { label: "Show file tree", on: settings.tree, run: () => settings.set({ tree: !settings.tree }) },
     { label: "File tree position", note: posLabel[settings.pos], page: (["auto", "left", "right"] as TreePos[]).map(p => ({ label: posLabel[p], on: settings.pos === p, run: () => settings.set({ pos: p, tree: true }) })) },
@@ -259,12 +308,12 @@ export function FilesView() {
     { label: "Auto save", on: settings.autosave, run: () => settings.set({ autosave: !settings.autosave }) },
     { label: "Tab size", note: String(settings.tab), page: [2, 4, 8].map(n => ({ label: `${n} spaces`, on: settings.tab === n, run: () => settings.set({ tab: n }) })) },
     { label: "More settings", page: [
-      { label: "Save now", keys: formatShortcut(["Mod", "S"]), disabled: !path || !dirty, run: () => editor.current?.save() },
+      { label: "Save now", keys: formatShortcut(["Mod", "S"]), disabled: !path || !dirty || !fileConnected, run: () => editor.current?.save() },
       { label: "Find in file", keys: formatShortcut(["Mod", "F"]), disabled: !path || md.on, run: () => editor.current?.find() },
       "sep",
       { label: "Copy path", disabled: !path, run: () => path && copy(path) },
       { label: "Copy relative path", disabled: !path, run: () => path && copy(relOf(root, path)) },
-      { label: "Reveal in Finder", disabled: !path && !root, run: () => reveal(path ?? root!) },
+      { label: "Reveal in Finder", disabled: path ? !canRevealFile : !root || !canRevealTree, run: () => reveal(path ?? root!) },
       "sep",
       { label: "Close file", disabled: !path, run: () => useAppStore.setState({ openFilePath: null }) },
     ] },
@@ -283,14 +332,15 @@ export function FilesView() {
           }} />
         {filter && <button type="button" className="fx-filter__x" title="Clear" aria-label="Clear filter" onClick={() => setFilter("")}><X size={12} /></button>}
       </div>
-      <div className="fx-tree__list scroll-subtle" role="tree" onKeyDown={treeKeys}>
+      <div className="fx-tree__list scroll-subtle" role="tree" onKeyDown={treeKeys}
+        onContextMenu={filter.trim() ? undefined : e => { e.preventDefault(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry: { path: root, name: root, type: "folder", root: true } }); }}>
         {filter.trim()
           ? filter.trimStart().startsWith("?")
-            ? <GrepResults root={root} q={filter.trimStart().slice(1).trim()} onOpen={openFile} />
-            : <NameResults root={root} q={filter.trim()} marks={marks} active={path} onOpen={p => openFile(p)} />
+            ? <GrepResults root={root} q={filter.trimStart().slice(1).trim()} onOpen={openFile} session={session} />
+            : <NameResults root={root} q={filter.trim()} marks={marks} active={path} onOpen={p => openFile(p)} session={session} />
           : (
-            <TreeCtx.Provider value={{ root, open, toggle, marks, active: path, openFile: p => openFile(p), menu: (e, entry) => { e.preventDefault(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry }); } }}>
-              <Dir key={root} path={root} depth={0} />
+            <TreeCtx.Provider value={{ root, open, toggle, marks, active: path, openFile: p => openFile(p), session, version: actions.version, menu: (e, entry) => { e.preventDefault(); e.stopPropagation(); setRowMenu({ at: { top: e.clientY, left: e.clientX }, entry }); } }}>
+              <Dir key={`${session ?? ""}:${root}`} path={root} depth={0} />
             </TreeCtx.Provider>
           )}
       </div>
@@ -338,6 +388,14 @@ export function FilesView() {
         </div>
       </div>
 
+      {/* A server whose connection dropped: the open file's (its edits are
+          kept, saving waits), else the tree's (it shows what it last read). */}
+      {path && fileServer && !fileConnected
+        ? <ServerFileBanner server={fileServer} state={fileConn} />
+        : server && treeConn.kind !== "connected"
+          ? <ServerFileBanner server={server} state={treeConn} kept="Its files show what was last read until it's connected." />
+          : null}
+
       {!root ? (
         <PaneEmpty icon={<Folder size={18} />} title="No folder" text="Open a session to browse its files." />
       ) : (
@@ -345,7 +403,8 @@ export function FilesView() {
           <div className="fx-editor">
             {path ? (
               <>
-                <FilesEditor key={path} ref={editor} path={path} root={root} jump={jump} onDirty={setDirty} onText={isMd && md.on ? onText : undefined} />
+                <FilesEditor key={`${fileSession ?? ""}:${path}`} ref={editor} path={path} root={root} jump={jump} onDirty={setDirty}
+                  onText={isMd && md.on ? onText : undefined} session={fileSession} connected={fileConnected} />
                 {isMd && md.on && <div className="fx-md scroll-subtle"><MarkdownPreview source={md.src} /></div>}
               </>
             ) : (
@@ -364,15 +423,20 @@ export function FilesView() {
       {menuAt && <FloatMenu at={menuAt} items={menuItems} onClose={() => setMenuAt(null)} />}
       {rowMenu && root && (
         <FloatMenu at={rowMenu.at} width={220} onClose={() => setRowMenu(null)} items={[
-          rowMenu.entry.type === "file"
-            ? { label: "Open", run: () => openFile(rowMenu.entry.path) }
-            : { label: open.has(rowMenu.entry.path) ? "Collapse" : "Expand", run: () => toggle(rowMenu.entry.path) },
+          ...(rowMenu.entry.root ? [] : [
+            rowMenu.entry.type === "file"
+              ? { label: "Open", run: () => openFile(rowMenu.entry.path) }
+              : { label: open.has(rowMenu.entry.path) ? "Collapse" : "Expand", run: () => toggle(rowMenu.entry.path) },
+            "sep" as const,
+          ]),
+          ...actions.itemsFor(rowMenu.entry),
           "sep",
           { label: "Copy path", run: () => copy(rowMenu.entry.path) },
-          { label: "Copy relative path", run: () => copy(relOf(root, rowMenu.entry.path)) },
-          { label: "Reveal in Finder", run: () => reveal(rowMenu.entry.path) },
+          ...(rowMenu.entry.root ? [] : [{ label: "Copy relative path", run: () => copy(relOf(root, rowMenu.entry.path)) }]),
+          ...(canRevealTree ? [{ label: "Reveal in Finder", run: () => reveal(rowMenu.entry.path) }] : []),
         ]} />
       )}
+      {actions.ui}
     </div>
   );
 }
@@ -400,21 +464,27 @@ function treeKeys(e: React.KeyboardEvent<HTMLDivElement>) {
 
 /* A folder's children, loaded when it first opens and polled while shown. */
 function Dir({ path, depth }: { path: string; depth: number }) {
+  const ctx = useContext(TreeCtx);
+  const session = ctx?.session;
+  const version = ctx?.version ?? 0;
   const [entries, setEntries] = useState<FsEntry[] | null>(null);
   const req = useRef(0);
   useEffect(() => {
     const pull = () => {
       const id = ++req.current;
-      apiDir(path).then(res => {
-        if (id !== req.current) return;
+      apiDir(path, session).then(res => {
+        // null: the backend couldn't reach the server. Keep what shows
+        // rather than an empty folder.
+        if (id !== req.current || res === null) return;
         const sorted = sortEntries(res);
         setEntries(prev => (entriesEqual(prev, sorted) ? prev : sorted));
       });
     };
     pull();
-    const t = window.setInterval(pull, 4000);
+    // on a server each listing costs ssh round trips: every 10 s there
+    const t = window.setInterval(pull, session ? 10_000 : 4000);
     return () => window.clearInterval(t);
-  }, [path]);
+  }, [path, session, version]);
   if (entries === null) return depth === 0 ? <div className="fx-note">Loading…</div> : null;
   if (entries.length === 0) {
     return depth === 0
@@ -461,16 +531,16 @@ function Row({ entry, depth }: { entry: FsEntry; depth: number }) {
 }
 
 /* Filter text: files whose name holds it, anywhere in the project. */
-function NameResults({ root, q, marks, active, onOpen }: { root: string; q: string; marks: GitMarks; active: string | null; onOpen: (p: string) => void }) {
+function NameResults({ root, q, marks, active, onOpen, session }: { root: string; q: string; marks: GitMarks; active: string | null; onOpen: (p: string) => void; session?: string }) {
   const [hits, setHits] = useState<FileSearchEntry[] | null>(null);
   useEffect(() => {
     let off = false;
     setHits(null);
     const t = window.setTimeout(() => {
-      searchProjectFiles(root, q, 120).then(r => { if (!off) setHits(r.filter(h => h.type === "file")); }).catch(() => { if (!off) setHits([]); });
+      searchProjectFiles(root, q, 120, session).then(r => { if (!off) setHits(r.filter(h => h.type === "file")); }).catch(() => { if (!off) setHits([]); });
     }, 120);
     return () => { off = true; window.clearTimeout(t); };
-  }, [root, q]);
+  }, [root, q, session]);
   if (hits === null) return <div className="fx-note">Searching…</div>;
   if (!hits.length) return <div className="fx-note">No file name has “{q}” in it.</div>;
   return (
@@ -493,15 +563,15 @@ function NameResults({ root, q, marks, active, onOpen }: { root: string; q: stri
 }
 
 /* "?" and a word: the lines that hold it, grouped by file. */
-function GrepResults({ root, q, onOpen }: { root: string; q: string; onOpen: (p: string, line?: number) => void }) {
+function GrepResults({ root, q, onOpen, session }: { root: string; q: string; onOpen: (p: string, line?: number) => void; session?: string }) {
   const [hits, setHits] = useState<GrepHit[] | null>(null);
   useEffect(() => {
     if (!q) { setHits([]); return; }
     let off = false;
     setHits(null);
-    const t = window.setTimeout(() => { apiGrep(root, q).then(r => { if (!off) setHits(r); }); }, 200);
+    const t = window.setTimeout(() => { apiGrep(root, q, 200, session).then(r => { if (!off) setHits(r); }); }, 200);
     return () => { off = true; window.clearTimeout(t); };
-  }, [root, q]);
+  }, [root, q, session]);
   const groups = useMemo(() => {
     const m = new Map<string, GrepHit[]>();
     for (const h of hits ?? []) { const a = m.get(h.path); if (a) a.push(h); else m.set(h.path, [h]); }

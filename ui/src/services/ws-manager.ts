@@ -8,9 +8,9 @@ import { onSubagentStart, onSubagentProgress, onSubagentEnd, onToolStart, onTool
 import { onEnv, onTurnStats, onLive, onRouted, onContext, onUsage, onCost } from "./ws/events/usage";
 import { onDispatchAck, onSpawnForm, onDispatchProgress, onDispatchStream } from "./ws/events/fleet-dispatch";
 import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onAgentMessageInjected, onDispatchResult, onAgentStopped, onAgentRestarted, onAgentReport } from "./ws/events/fleet-results";
-import { onToolPermissionRequest, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved } from "./ws/events/prompts";
+import { onToolPermissionRequest, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved, offerPermissionPrompt, showNextPrompt, dropQueuedPrompt, type PermissionFrame } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
-import { onAuthRequired, onLoginRequired, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
+import { onAuthRequired, onLoginRequired, onRemoteRefusal, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
 import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
 import { ensureConnected, subscribeFrame, ensureSocket, _sendOrQueue, command, touch, startIdleReaper, openSharedSocket, scheduleReconnect } from "./ws/socket";
 import { handleSharedEvent, onAttach, reattach, subscriptionEnded, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
@@ -81,6 +81,11 @@ export class WSManager {
    *  shown for. A permission prompt that can be always-allowed also keeps
    *  its always-allow key, which an "Always allow" answer names. */
   digests = new Map<string, { sessionId: string; digest: string; alwaysKey?: string }>();
+  /** Per session, the permission frames waiting behind the card shown, in
+   *  the order they came. A session's turn can ask again before its first
+   *  question is answered (a server call and the agent's own tool, say):
+   *  each waits its turn instead of hiding the one on screen. */
+  promptQueue = new Map<string, PermissionFrame[]>();
   /** Per session, the send whose turn the streaming view waits for. A send
    *  refused, expired or cancelled ends that wait. */
   awaitedSends = new Map<string, string>();
@@ -484,6 +489,23 @@ export class WSManager {
     return noteDigest(this, sid, promptId, digest, alwaysKey);
   }
 
+  /** Shows a permission frame, or queues it when the card shows another
+   *  prompt. */
+  offerPermissionPrompt(sid: string, data: PermissionFrame) {
+    return offerPermissionPrompt(this, sid, data);
+  }
+
+  /** Shows the session's next queued permission frame, if it has one.
+   *  Returns whether it did. */
+  showNextPrompt(sid: string): boolean {
+    return showNextPrompt(this, sid);
+  }
+
+  /** Takes prompt `id` out of the session's queue. */
+  dropQueuedPrompt(sid: string, id: string) {
+    return dropQueuedPrompt(this, sid, id);
+  }
+
   /** The digest the answer to `promptId` echoes, as a frame field. */
   takeDigest(promptId: string): { digest?: string } {
     return takeDigest(this, promptId);
@@ -554,10 +576,12 @@ export class WSManager {
           return;
         case "error":
         case "external_open":
+        case "remote_refusal":
           // Reject the pending promise so the chat-input shows a
           // failure toast instead of hanging. A refused send
-          // (`external_open`) ends the wait the same way: no turn
-          // ran, so no `enhance_done` follows it.
+          // (`external_open`, or a server that isn't ready) ends the
+          // wait the same way: no turn ran, so no `enhance_done`
+          // follows it.
           {
             const p = this.enhancePending.get(sessionId);
             if (p) {
@@ -565,7 +589,9 @@ export class WSManager {
               this.enhancePending.delete(sessionId);
               p.reject(new Error(data.type === "external_open"
                 ? refusalText(data)
-                : String((data as { error?: string }).error ?? "Enhance failed")));
+                : data.type === "remote_refusal"
+                  ? data.message
+                  : String((data as { error?: string }).error ?? "Enhance failed")));
             }
           }
           return;
@@ -729,6 +755,10 @@ export class WSManager {
 
       case "login_required":
         onLoginRequired(this, sessionId, data, store);
+        break;
+
+      case "remote_refusal":
+        onRemoteRefusal(this, sessionId, data, store);
         break;
 
       case "external_open":

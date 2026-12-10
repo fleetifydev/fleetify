@@ -3,11 +3,13 @@
  * the collapsible group a turn's calls fold into.
  */
 import { usePaneSessionId } from "../pane-session-context";
-import { ChevronRight, Bot, Layers, Loader2, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
+import { ChevronRight, Bot, Layers, Loader2, Server, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { revealInChat } from "@/lib/reveal-in-chat";
 import { useChatStore, selectSession } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
+import { parseServerTool } from "@/lib/tool-names";
+import { useServerNames } from "@/stores/remote-store";
 import { getToolMeta, rowParts, rowSummary, shellCommandLine, type RowParts } from "./tool-format";
 import { commandLook, toolLook } from "@/lib/command-icons";
 import { renderToolDetail } from "./tool-detail";
@@ -77,8 +79,10 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
   // Opened by the user: the chat follows the output down as it opens.
   useEffect(() => { if (openLocal) revealInChat(wrapRef.current); }, [openLocal]);
   const paneSid = usePaneSessionId();
-  const parts = rowParts(toolName, input);
-  const summary = rowSummary(toolName, input);
+  const serverName = useServerNames(paneSid);
+  const server = parseServerTool(toolName);
+  const parts = rowParts(toolName, input, serverName);
+  const summary = rowSummary(toolName, input, serverName);
   const icon = stepIconEl(stepIcon(toolName, toolKind, input));
 
   return (
@@ -93,6 +97,23 @@ export function ToolCallRow({ toolName, toolKind, input, output, isError, done, 
         <span className="step__icon">
           {running ? <Loader2 size={13} className="animate-spin" /> : icon}
         </span>
+        {/* An attached server's tool: a small badge says the call ran on a
+            server, not here. */}
+        {server && (
+          <span
+            role="img"
+            aria-label={`Server ${serverName(server.slug)}`}
+            title={serverName(server.slug)}
+            style={{
+              display: "inline-flex", alignItems: "center", justifyContent: "center",
+              width: 16, height: 16, borderRadius: 4, flexShrink: 0,
+              background: "var(--c-srf)", border: "1px solid var(--c-brd)",
+              color: "var(--c-dim)",
+            }}
+          >
+            <Server size={9} aria-hidden />
+          </span>
+        )}
         {/* The whole line once for screen readers (and text queries); the
             styled parts are for the eye. */}
         <span className="step__sr">{summary}</span>

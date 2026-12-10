@@ -15,12 +15,13 @@ use crate::services;
 /// transcript first, as it does at every other end of a turn
 /// (`cli_sessions::guard::end_turn`): otherwise the mirror would take the
 /// turn for the terminal's and store it a second time. This has to come
-/// before the reset, because `running` is all that tells which rows those
-/// are.
+/// before the reset, because `running` (or `waiting`) is all that tells
+/// which rows those are.
 pub(super) async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
-    let cut_off: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM sessions WHERE status = 'running' AND transcript_path IS NOT NULL",
-    )
+    let cut_off: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM sessions WHERE status IN {} AND transcript_path IS NOT NULL",
+        crate::models::session::TURN_STATUSES_SQL
+    )))
     .fetch_all(pool)
     .await
     .unwrap_or_else(|e| {
@@ -44,12 +45,13 @@ pub(super) async fn reset_stale_session_state(pool: &sqlx::SqlitePool) {
 /// one. A terminal-linked session can't: it mirrors a conversation of the
 /// user's CLI and has to stay on it, so it keeps its upstream id.
 pub async fn reset_errored_sessions(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query(&format!(
+    // Safe: only a constant is formatted in.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = \
          CASE WHEN {linked} THEN claude_session_id ELSE NULL END, status = 'idle' \
          WHERE status = 'error'",
         linked = services::cli_sessions::TERMINAL_LINKED_SQL
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())

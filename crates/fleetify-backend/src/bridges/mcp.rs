@@ -51,6 +51,40 @@ pub(crate) fn host_only(session_id: &str, in_container: bool, servers: Value) ->
     }
 }
 
+/// The ACP `mcpServers` of an agent that runs on the server of `run`: the
+/// servers attached to the session (`servers`), reached through the tunnel
+/// when it is open. Nothing of this machine's: the user's registry and the
+/// built-in sidecars are commands and loopback URLs here.
+pub(crate) fn server_acp_servers(
+    servers: &[crate::services::mcp_dispatch::ServerEntry],
+    run: &crate::services::remote::run::RunContext,
+) -> Value {
+    match run.tunnel_base() {
+        Some(base) => crate::services::mcp_dispatch::to_acp_servers(
+            &crate::services::mcp_dispatch::servers_via(servers, &base),
+        ),
+        None => Value::Array(Vec::new()),
+    }
+}
+
+/// Fails the turn of ACP agent `label` when servers are attached
+/// (`attached`) but its `initialize` (`mcp_caps`, from `acp_mcp_caps`)
+/// takes no http MCP, which is how attached servers are reached: the turn
+/// would otherwise run without them and never say so.
+pub(crate) fn require_http_mcp(
+    label: &str,
+    attached: bool,
+    mcp_caps: &Value,
+) -> anyhow::Result<()> {
+    if attached && !crate::services::mcp_dispatch::acp_takes_http(mcp_caps) {
+        anyhow::bail!(
+            "{label} can't reach servers here: it doesn't take HTTP MCP servers. \
+             Detach the server or pick another agent."
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,4 +9,9 @@ describe("SettingsSidebar", () => {
     expect(screen.getByText("Account")).toBeTruthy();      // a NAV tab
     expect(screen.getByText("General")).toBeTruthy();
   });
+
+  it("adds Remote to the Settings sidebar", () => {
+    render(<SettingsSidebar active="General" setActive={vi.fn()} onClose={vi.fn()} setFeedbackOpen={vi.fn()} />);
+    expect(screen.getByText("Remote")).toBeTruthy();
+  });
 });

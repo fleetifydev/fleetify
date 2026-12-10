@@ -44,6 +44,9 @@ pub const PROTECTED_NAMES: &[&str] = &[
     ".kimi",
 ];
 
+/// Why a path is refused in [`Workspace::remote_only`].
+const REMOTE_ONLY: &str = "This session's files are on its server.";
+
 #[derive(Debug, Clone)]
 pub struct Workspace {
     /// Canonical absolute path of the workspace root. Set once at session
@@ -75,6 +78,22 @@ impl Workspace {
         Ok(Self { root: canonical })
     }
 
+    /// The workspace of a session whose files are on its server: no root,
+    /// and every path refused. Its agent's tools act on the server
+    /// (`RemoteTools::run_server`), and the executor resolves those before
+    /// it touches the workspace, so this is only a floor.
+    pub fn remote_only() -> Self {
+        Self {
+            root: PathBuf::new(),
+        }
+    }
+
+    /// Whether this is [`Workspace::remote_only`]: nothing here is the
+    /// session's.
+    pub fn is_remote_only(&self) -> bool {
+        self.root.as_os_str().is_empty()
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -88,6 +107,9 @@ impl Workspace {
     /// ancestor, so a symlink near the root can't be used as a stepping
     /// stone to write outside.
     pub fn resolve(&self, input: &str) -> Result<PathBuf> {
+        if self.is_remote_only() {
+            return Err(anyhow!(REMOTE_ONLY));
+        }
         let p = Path::new(input);
         let joined = if p.is_absolute() {
             p.to_path_buf()
@@ -142,6 +164,9 @@ impl Workspace {
     /// `.husky/`). Empty when there's no repo, no such setting, or it points
     /// outside the workspace.
     pub async fn hooks_folders(&self) -> Vec<PathBuf> {
+        if self.is_remote_only() {
+            return Vec::new();
+        }
         let Some(value) = self
             .git_lines(&[
                 "config",

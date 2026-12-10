@@ -49,6 +49,32 @@ export function usePaneSessionId(): string | null {
   return ctx === undefined ? storeId : ctx;
 }
 
+/** The session whose messages a subtree shows, when a caller renders a
+ *  given session's chat outside its own pane (a card on Fleet's map). */
+const ChatSessionContext = createContext<string | null | undefined>(undefined);
+
+export function ChatSessionProvider({
+  sessionId, children,
+}: {
+  sessionId: string | null | undefined;
+  children: React.ReactNode;
+}) {
+  return (
+    <ChatSessionContext.Provider value={sessionId}>
+      {children}
+    </ChatSessionContext.Provider>
+  );
+}
+
+/** The session of the chat a message is in: the one a caller names with
+ *  ChatSessionProvider, else the pane's (as `usePaneSessionId`). A file a
+ *  message links to is that session's, on that session's machine. */
+export function useChatSessionId(): string | null {
+  const own = useContext(ChatSessionContext);
+  const pane = usePaneSessionId();
+  return own ?? pane;
+}
+
 /** Whether the chat in pane `paneIdx` owns input that names no pane: Escape
  *  (stop the stream, answer a permission card) and the composer's broadcast
  *  events (`fleet:focus-input`, `fleet:add-element-ref`). A split view mounts

@@ -321,10 +321,14 @@ pub(crate) fn side_cwd(session: &Session) -> String {
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| session.project_path.clone());
-    let local = matches!(
-        crate::services::exec_target::parse(&dir),
-        crate::services::exec_target::ExecTarget::Local
-    ) && std::path::Path::new(&dir).is_dir();
+    // A session on a server keeps a server's path, which may name a folder
+    // here too: not its folder.
+    let local = !session.runs_on_server()
+        && matches!(
+            crate::services::exec_target::parse(&dir),
+            crate::services::exec_target::ExecTarget::Local
+        )
+        && std::path::Path::new(&dir).is_dir();
     if local {
         dir
     } else {

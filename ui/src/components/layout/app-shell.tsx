@@ -384,12 +384,13 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
       const es = new EventSource(url);
       sseRef.current = es;
       es.onopen = () => { backoffMs = 1000; }; // reset on success
-      es.onmessage = (event) => {
+      // The backend names its events `status`, which `onmessage` never gets.
+      es.addEventListener("status", (event) => {
         try {
           const data = JSON.parse(event.data) as { session_id: string; status: SessionStatus };
           updateSession(data.session_id, { status: data.status });
         } catch { /* ignore malformed events */ }
-      };
+      });
       es.onerror = () => {
         // Browser already moved the connection toward CLOSED. Tear it
         // down explicitly and schedule a reconnect with backoff capped

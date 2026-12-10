@@ -9,7 +9,9 @@ import {
 import { folderName, getPlatform } from "@/lib/utils";
 import { UsageRows, UsageRing, useUsage } from "./composer-limits";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
-import { humanizeToolName } from "@/lib/tool-names";
+import { humanizeToolName, parseServerTool, serverToolAction } from "@/lib/tool-names";
+import { useRemoteStore, useServerNames } from "@/stores/remote-store";
+import { modeCap, serverOf } from "@/lib/remote-run";
 import { searchProjectFiles, apiFetch, type FileSearchEntry, updateSession as apiUpdateSession, enhancePrompt } from "@/lib/api";
 import { registerConfigPatch } from "@/lib/session-config-sync";
 import { useDiscoveredModelsStore } from "@/stores/discovered-models-store";
@@ -47,6 +49,7 @@ import { decideModeCommand } from "@/lib/permission-modes";
 import { ToolMatrixEditor } from "./tool-matrix-editor";
 import { PermissionDetail } from "./permission-detail";
 import { SandboxControl } from "./sandbox-control";
+import { ServersChip } from "@/components/remote/servers-chip";
 import { PromptsPicker } from "./prompts-picker";
 import { HelpDialog } from "./help-dialog";
 import { listPrompts, resolvePromptArg } from "@/lib/prompts-api";
@@ -1008,6 +1011,21 @@ export function ChatInput({
     if (sessionId && _sessionUsage) useChatInfo.getState().setUsage(sessionId, _sessionUsage);
   }, [sessionId, _sessionUsage]);
   const [value, setValue]       = useState("");
+  // A session (or draft) that runs on a server: the modes its server's
+  // policy allows, and why the others are off. Null for one that runs here.
+  const runSession = useAppStore((s) => (sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined));
+  const composerRunServer = useAppStore((s) => (s.composer.execMode === "ssh" ? s.composer.remoteConnectionId : null));
+  const composerTool = useAppStore((s) => s.composer.tool);
+  const remoteConnections = useRemoteStore((s) => s.connections);
+  const runCap = useMemo(() => {
+    const target = sessionId
+      ? runSession
+      : composerRunServer ? { exec_mode: "ssh" as const, remote_connection_id: composerRunServer } : null;
+    const server = serverOf(target, remoteConnections);
+    // Each agent's own modes: Copilot asks in `ask`, OpenCode in `build`.
+    const tool = sessionId ? runSession?.tool : composerTool;
+    return server ? modeCap(server.policy, server.name, tool) : null;
+  }, [sessionId, runSession, composerRunServer, composerTool, remoteConnections]);
   // Inline AskUserQuestion selection — per-question chosen option labels.
   // Reset whenever a new question arrives (keyed on its id).
   const [askSelected, setAskSelected] = useState<Record<number, string[]>>({});
@@ -1047,8 +1065,18 @@ export function ChatInput({
     TodoWrite: "update the task list", NotebookEdit: "edit a notebook", NotebookRead: "read a notebook",
     EnterPlanMode: "switch to planning mode", ExitPlanMode: "exit planning mode and begin execution",
   }), []);
+  // An attached server's tool names its server: the request's own name for
+  // it, else this session's attachment's, else the slug.
+  const serverName = useServerNames(sessionId);
+  const permServer = permissionRequest ? parseServerTool(permTool) : null;
+  const permServerName = permServer ? (permissionRequest?.server?.name ?? serverName(permServer.slug)) : null;
+  const permLabel = permissionRequest
+    ? humanizeToolName(permTool, permServerName ? () => permServerName : undefined)
+    : "";
   const permVerb = permissionRequest
-    ? (permissionRequest.tool_description ?? PERM_VERB[permTool] ?? humanizeToolName(permTool).toLowerCase())
+    ? (permServer && permServerName
+        ? serverToolAction(permServer.tool, permServerName)
+        : (permissionRequest.tool_description ?? PERM_VERB[permTool] ?? humanizeToolName(permTool).toLowerCase()))
     : "";
   // Keyboard: Esc → deny, Mod+Enter → allow, Mod+Shift+Enter → always
   // allow, with Mod as the labels show it: ⌘ on macOS, Ctrl elsewhere
@@ -1067,6 +1095,7 @@ export function ChatInput({
       // Other keys return first, so typing never pays for the style walk.
       const shortcut = cardShortcut(e, platform);
       if (!shortcut) return;
+      if (shortcut === "allowAlways" && permissionRequest.can_always_allow === false) return;
       if (cardShortcutOwnedElsewhere(e, shortcut, wrapperRef.current)) return;
       if (!paneOwnsInput(paneIdx, useAppStore.getState().focusedPaneIdx)) return;
       if (!isOnScreen(wrapperRef.current)) return;
@@ -1548,13 +1577,20 @@ export function ChatInput({
     if (tokenChanged) setMentionIndex(0);
   }, [projectPath, agentMentions, detectMention, mentionOpen, agentMentionOpen, closeMention, closeAgentMention]);
 
+  // A session that runs on a server finds its `@` mentions in its folder
+  // there; its project path is only the server's marker. A draft has no
+  // row, so it searches here as before.
+  const mentionSession = runSession?.exec_mode === "ssh" ? runSession.id : undefined;
+  const mentionServerRoot = mentionSession ? (runSession?.remote_workdir ?? "") : "";
   useEffect(() => {
     if (!mentionOpen || !projectPath) return;
     const reqId = ++mentionReqRef.current;
     setMentionLoading(true);
     const t = setTimeout(async () => {
       try {
-        const res = await searchProjectFiles(projectPath, mentionQuery, 50);
+        const res = mentionSession
+          ? await searchProjectFiles(mentionServerRoot, mentionQuery, 50, mentionSession)
+          : await searchProjectFiles(projectPath, mentionQuery, 50);
         if (reqId !== mentionReqRef.current) return;
         setMentionResults(res);
       } catch {
@@ -1565,7 +1601,7 @@ export function ChatInput({
       }
     }, 120);
     return () => clearTimeout(t);
-  }, [mentionOpen, mentionQuery, projectPath]);
+  }, [mentionOpen, mentionQuery, projectPath, mentionSession, mentionServerRoot]);
 
   useEffect(() => {
     if (mentionIndex >= mentionResults.length)
@@ -1916,6 +1952,10 @@ export function ChatInput({
         pushInfo("Unknown mode", "Pick one of: default, acceptEdits, plan, auto, bypassPermissions.", "warn");
         return true;
       }
+      if (runCap && !runCap.allowed(arg)) {
+        pushInfo("Permissions", runCap.reason ?? "", "warn");
+        return true;
+      }
       if (!modeAllowed(arg, useBypassPermissions.getState().allowed)) {
         pushInfo(
           "Bypass permissions is off",
@@ -1985,7 +2025,7 @@ export function ChatInput({
     }
 
     return false;
-  }, [sessionId, tool, effort, setEffortLocal, onEffortChange, contextUsedTokens, contextMaxTokens, contextPercent, providerTiles, setOpenDrop]);
+  }, [sessionId, tool, effort, setEffortLocal, onEffortChange, contextUsedTokens, contextMaxTokens, contextPercent, providerTiles, setOpenDrop, runCap]);
 
   /** `/prompts` — app-owned. No argument opens the picker; `/prompts <slug>`
    *  resolves and sends the prompt's body, or toasts on an unknown slug. Works
@@ -2576,7 +2616,8 @@ export function ChatInput({
   };
   const cycleMode = () => {
     const allowed = useBypassPermissions.getState().allowed;
-    const usable = permModes.filter((m) => modeAllowed(m.id, allowed));
+    // A server's policy caps it too: the modes it doesn't allow are skipped.
+    const usable = permModes.filter((m) => modeAllowed(m.id, allowed) && (runCap?.allowed(m.id) ?? true));
     if (usable.length < 2) return;
     const at = usable.findIndex((m) => m.id === currentMode);
     pickMode(usable[(at + 1) % usable.length]!.id);
@@ -2594,9 +2635,10 @@ export function ChatInput({
     const running = Object.entries(ses.activeToolCalls).filter(([id]) => !done.has(id));
     const cur = running.at(-1)?.[1] as { name: string; input?: Record<string, unknown> } | undefined;
     if (cur) {
-      const cmd = typeof cur.input?.command === "string" ? shellCommandLine(cur.input.command) : "";
+      // An attached server's tool names the server, whatever it runs there.
+      const cmd = typeof cur.input?.command === "string" && !parseServerTool(cur.name) ? shellCommandLine(cur.input.command) : "";
       if (cmd) return `work|Running ${cmd}`;
-      const v = liveVerb(cur.name, cur.input);
+      const v = liveVerb(cur.name, cur.input, serverName);
       return `work|${v.charAt(0).toUpperCase()}${v.slice(1)}`;
     }
     return ses.contentSoFar.some((b) => b.type === "text") ? "think|Writing the answer…" : "think|Thinking…";
@@ -2963,6 +3005,7 @@ export function ChatInput({
             modes={!controlCenter ? permModes : undefined}
             mode={currentMode}
             onPickMode={pickMode}
+            modeCap={runCap}
             usageInfo={!controlCenter ? usage : undefined}
             usage={!controlCenter && usage.known ? (
               <UsageRows sessionId={sessionId ?? null} used={contextUsedTokens} max={contextMaxTokens} fraction={contextPercent}
@@ -3488,7 +3531,7 @@ export function ChatInput({
                   {/* It asks, in its own words, with the tool named quietly. */}
                   <div className="cz-perm__q">
                     <span className="cz-perm__ask">{permIsPlan ? `Ready to ${permVerb}?` : `Can I ${permVerb}?`}</span>
-                    <span className="cz-perm__tool">{humanizeToolName(permissionRequest.tool_name)}</span>
+                    <span className="cz-perm__tool">{permLabel}</span>
                   </div>
 
                   {/* What you approve, in full (expand for long text and the
@@ -3848,6 +3891,9 @@ export function ChatInput({
                     />
                   );
                 })()}
+                {/* Attached servers: their tools go to this agent. They
+                    can change mid-session. */}
+                <ServersChip sessionId={sessionId ?? null} providerId={chipDispatchTool} />
                 <RoutingChip />
                 <AttachMenu
               onAttachFile={() => fileRef.current?.click()}

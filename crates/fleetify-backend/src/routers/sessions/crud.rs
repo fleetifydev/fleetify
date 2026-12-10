@@ -30,7 +30,8 @@ pub(super) async fn list_sessions(
              AND archived_at IS NULL ORDER BY pinned DESC, group_path, order_idx"
         )
     };
-    let mut rows = sqlx::query_as::<_, Session>(&sql)
+    // Safe: only a constant is formatted in; the user is bound.
+    let mut rows = sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .fetch_all(&st.auth.pool)
         .await?;
@@ -45,7 +46,8 @@ pub(super) async fn list_sessions(
     if !unclaimed.is_empty() {
         let placeholders = vec!["?"; unclaimed.len()].join(",");
         let update_sql = format!("UPDATE sessions SET user_id = ? WHERE id IN ({placeholders})");
-        let mut q = sqlx::query(&update_sql).bind(&user.id);
+        // Safe: only `?` placeholders are formatted in; the ids are bound.
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(update_sql)).bind(&user.id);
         for sid in &unclaimed {
             q = q.bind(sid);
         }
@@ -87,11 +89,17 @@ pub(super) async fn update_session(
             "a session title can't contain [[ or ]]".into(),
         ));
     }
+    // Where the row runs after this patch. Moving onto a server, or to
+    // another server or folder there, goes through the checks a create
+    // does; leaving a server clears its columns. Either move clears the
+    // CLI's upstream id: the conversation lives where it ran.
+    let server = server_patch(&st, &user.id, &s, &mut p).await?;
     // PATCH was the only way to reach the DB with an unvalidated path, and
     // for a container session it was the only way in at all — so the one
     // endpoint that most needed a guard had none. Now that create accepts
-    // container markers directly, this validates on equal terms.
-    if let Some(raw) = p.project_path.as_deref() {
+    // container markers directly, this validates on equal terms. A server
+    // row's marker was set above, and is never a host path.
+    if let Some(raw) = p.project_path.as_deref().filter(|_| !server.on_server) {
         let raw = raw.trim();
         if raw.is_empty() {
             return Err(ApiError::BadRequest("project_path cannot be blank".into()));
@@ -145,6 +153,12 @@ pub(super) async fn update_session(
     set!("project_path", p.project_path.clone());
     set!("tool", p.tool.clone());
     set!("claude_session_id", p.claude_session_id.clone());
+    if server.clear_upstream {
+        sqlx::query("UPDATE sessions SET claude_session_id = NULL WHERE id = ?")
+            .bind(&id)
+            .execute(&st.auth.pool)
+            .await?;
+    }
     set!("use_worktree", p.use_worktree);
     set!("account_id", p.account_id.clone());
     set!("exec_mode", p.exec_mode.clone());
@@ -164,6 +178,8 @@ pub(super) async fn update_session(
     set!("container_source", p.container_source.clone());
     set!("container_file", p.container_file.clone());
     set!("container_service", p.container_service.clone());
+    set!("remote_connection_id", p.remote_connection_id.clone());
+    set!("remote_workdir", p.remote_workdir.clone());
     // Manual picker selection wins over any prior routing decision.
     // `pinned_agent` / `pinned_model` are sticky across the session's
     // lifetime (Branch 1 of `resolve_routing_for_turn`), so without
@@ -199,10 +215,11 @@ pub(super) async fn update_session(
     // Same idempotent worktree/branch logic the create_session flow
     // runs, so the user's first PATCH lands a fleet/<slug>-<id> branch
     // exactly like a brand-new agent.
-    let upgraded_project = matches!(
-        (&p.project_path, s.project_path.is_empty()),
-        (Some(new_path), true) if !new_path.trim().is_empty(),
-    );
+    let upgraded_project = !server.on_server
+        && matches!(
+            (&p.project_path, s.project_path.is_empty()),
+            (Some(new_path), true) if !new_path.trim().is_empty(),
+        );
     if upgraded_project {
         // Re-fetch the row so attach_git_setup sees the new path.
         let refreshed = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
@@ -218,6 +235,180 @@ pub(super) async fn update_session(
         .fetch_one(&st.auth.pool)
         .await?;
     Ok(Json(updated))
+}
+
+/// What a PATCH does about the server a row runs on.
+struct ServerPatch {
+    /// The row runs on a server once the patch is written.
+    on_server: bool,
+    /// The row moves between this machine and a server, or to another
+    /// server or folder: its upstream id is cleared.
+    clear_upstream: bool,
+}
+
+/// Fits `p` to where the row runs, refusing what a server doesn't allow
+/// before anything is written.
+///
+/// - **Onto a server, or to another server or folder there** (`exec_mode`
+///   `ssh`, or a remote field on a row already there): the checks a create
+///   makes, then the server's columns, the display marker, no worktree and
+///   the mode within the policy.
+/// - **Off a server** (another `exec_mode`): a folder on this machine is
+///   required, then both server columns are cleared.
+/// - **Staying on a server:** a raw `project_path`, an agent that can't run
+///   there, or a mode or sandbox above the policy is refused.
+/// - **Not on a server:** the remote fields are left alone.
+async fn server_patch(
+    st: &AppState,
+    user_id: &str,
+    s: &Session,
+    p: &mut SessionUpdate,
+) -> Result<ServerPatch, ApiError> {
+    use crate::services::remote::policy::{cap_mode, cap_reason, cap_sandbox};
+
+    let names_target = p.remote_connection_id.is_some() || p.remote_workdir.is_some();
+    let retarget = match p.exec_mode.as_deref() {
+        Some("ssh") => true,
+        Some(_) => false,
+        None => s.runs_on_server() && names_target,
+    };
+    let tool = p.tool.clone().unwrap_or_else(|| s.tool.clone());
+
+    if retarget {
+        if s.is_fleet() {
+            return Err(ApiError::BadRequest(
+                crate::services::remote::run_target::FLEET_HERE.into(),
+            ));
+        }
+        // A field the body leaves out keeps the row's own value.
+        let current = |patched: &Option<Option<String>>, row: &Option<String>| match patched {
+            Some(v) => v.clone(),
+            None if s.runs_on_server() => row.clone(),
+            None => None,
+        };
+        let connection_id = current(&p.remote_connection_id, &s.remote_connection_id);
+        let workdir = current(&p.remote_workdir, &s.remote_workdir);
+        let target = checked_run_target(
+            st,
+            user_id,
+            &tool,
+            connection_id.as_deref(),
+            workdir.as_deref(),
+        )
+        .await?;
+        let policy = target.connection.policy;
+        let mode = p
+            .permission_mode
+            .clone()
+            .unwrap_or_else(|| s.permission_mode.clone());
+        if let Some(capped) = cap_mode(policy, &tool, &mode) {
+            p.permission_mode = Some(capped.to_string());
+        }
+        let sandbox = p.sandbox.clone().or_else(|| s.sandbox.clone());
+        if let Some(Some(capped)) = cap_sandbox(policy, sandbox.as_deref()) {
+            p.sandbox = Some(capped.to_string());
+        }
+        let moved = !s.runs_on_server()
+            || s.remote_connection_id.as_deref() != Some(target.connection.id.as_str())
+            || s.remote_workdir.as_deref() != Some(target.workdir.as_str());
+        p.exec_mode = Some("ssh".into());
+        p.project_path = Some(crate::services::remote::run_target::display_marker(
+            &target.connection.name,
+            &target.workdir,
+        ));
+        p.use_worktree = Some(false);
+        p.remote_connection_id = Some(Some(target.connection.id));
+        p.remote_workdir = Some(Some(target.workdir));
+        return Ok(ServerPatch {
+            on_server: true,
+            clear_upstream: moved,
+        });
+    }
+
+    if p.exec_mode.is_some() {
+        // Leaving a server, or a row that was never on one.
+        let left = s.runs_on_server();
+        // Leaving needs a folder here, else the server's marker stays the folder.
+        let no_folder = p
+            .project_path
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if left && no_folder {
+            return Err(ApiError::BadRequest(
+                crate::services::remote::run_target::PICK_LOCAL_FOLDER.into(),
+            ));
+        }
+        if left {
+            p.remote_connection_id = Some(None);
+            p.remote_workdir = Some(None);
+        } else {
+            p.remote_connection_id = None;
+            p.remote_workdir = None;
+        }
+        return Ok(ServerPatch {
+            on_server: false,
+            clear_upstream: left,
+        });
+    }
+
+    if !s.runs_on_server() {
+        p.remote_connection_id = None;
+        p.remote_workdir = None;
+        return Ok(ServerPatch {
+            on_server: false,
+            clear_upstream: false,
+        });
+    }
+
+    // Staying on the server. Its own marker sent back changes nothing.
+    if p.project_path.as_deref().map(str::trim) == Some(s.project_path.as_str()) {
+        p.project_path = None;
+    }
+    if p.project_path.is_some() {
+        return Err(ApiError::BadRequest(
+            crate::services::remote::run_target::STAYS_ON_SERVER.into(),
+        ));
+    }
+    if p.tool.is_some() {
+        crate::services::remote::profiles::check_tool(&tool).map_err(ApiError::BadRequest)?;
+    }
+    if p.permission_mode.is_some() || p.tool.is_some() || p.sandbox.is_some() {
+        let connection = match s.remote_connection_id.as_deref() {
+            Some(cid) => {
+                crate::services::remote::store::get(&st.auth.pool, Some(user_id), cid).await?
+            }
+            None => None,
+        };
+        // A server that's gone refuses the next turn with its own reason.
+        if let Some(connection) = connection {
+            let refused = || {
+                ApiError::BadRequest(
+                    cap_reason(connection.policy, &connection.name).unwrap_or_default(),
+                )
+            };
+            let mode = p
+                .permission_mode
+                .clone()
+                .unwrap_or_else(|| s.permission_mode.clone());
+            if let Some(capped) = cap_mode(connection.policy, &tool, &mode) {
+                if p.permission_mode.is_some() {
+                    return Err(refused());
+                }
+                // Only the agent changed: its mode drops to what the
+                // server allows it.
+                p.permission_mode = Some(capped.to_string());
+            }
+            if p.sandbox.is_some() && cap_sandbox(connection.policy, p.sandbox.as_deref()).is_some()
+            {
+                return Err(refused());
+            }
+        }
+    }
+    Ok(ServerPatch {
+        on_server: true,
+        clear_upstream: false,
+    })
 }
 
 #[derive(Deserialize, Default)]

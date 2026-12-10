@@ -92,6 +92,7 @@ What the fields hold:
   `/home/you/code/fleetify`, never the full path. Your home folder itself
   is sent as `~` (also when you reach it through a symlink), so the Fleet
   hub's own session, which runs there, does not send your OS user name.
+  For a session that runs on a server, it is left out.
 - **`activity_kind`**: one of `file_edit`, `file_read`, `command`,
   `web_fetch`, `plan`, `todo`, `tool` or `error`. Activity summaries (the
   command, file path, URL, search query, prompt or to-do text behind an

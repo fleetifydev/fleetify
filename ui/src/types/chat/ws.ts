@@ -1,5 +1,5 @@
 /** Every frame the server can send on a session's socket. */
-import type { WSAuthRequired, WSAvailableModels, WSCitation, WSCompactionDone, WSCompactionProgress, WSCompactionStatus, WSContainerSetup, WSContainerSetupDone, WSContext, WSCost, WSEnhanceDone, WSEnv, WSError, WSExternalOpen, WSLive, WSLoginRequired, WSMessageDelta, WSRouted, WSSearchResult, WSSlashCommands, WSStatus, WSSubagentEnd, WSSubagentProgress, WSSubagentStart, WSThinking, WSToolEnd, WSToolStart, WSToolUpdate, WSTranscriptImported, WSTurnStats, WSUsage } from "./ws-stream";
+import type { WSAuthRequired, WSAvailableModels, WSCitation, WSCompactionDone, WSCompactionProgress, WSCompactionStatus, WSContainerSetup, WSContainerSetupDone, WSContext, WSCost, WSEnhanceDone, WSEnv, WSError, WSExternalOpen, WSLive, WSLoginRequired, WSMessageDelta, WSRemoteRefusal, WSRouted, WSSearchResult, WSSlashCommands, WSStatus, WSSubagentEnd, WSSubagentProgress, WSSubagentStart, WSThinking, WSToolEnd, WSToolStart, WSToolUpdate, WSTranscriptImported, WSTurnStats, WSUsage } from "./ws-stream";
 import type { WSCommandAccepted, WSCommandRejected, WSInitMessage, WSPromptResolved, WSResync, WSRuntimeState, WSSendCancelled, WSSubscriptionEnded } from "./ws-runtime";
 import type { WSAgentContextInjected, WSAgentMessageInjected, WSAgentReport, WSAgentRestarted, WSAgentResultsInjected, WSAgentStopped, WSDispatchAck, WSDispatchIncoming, WSDispatchPermissionRequest, WSDispatchPermissionResolved, WSDispatchProgress, WSDispatchResult, WSDispatchStream, WSSpawnForm } from "./ws-fleet";
 import type { WSAgenticPermissionRequest, WSAskUserQuestion, WSPermissionRequest } from "./ws-prompts";
@@ -58,6 +58,7 @@ export type WSServerMessage =
   | WSAskUserQuestion
   | WSAuthRequired
   | WSLoginRequired
+  | WSRemoteRefusal
   | WSExternalOpen
   | WSTranscriptImported
   | WSSpawnForm;

@@ -2,18 +2,27 @@
 
 use super::*;
 
-/// The bridge for a user's turn of `session`, run in `agent_cwd`.
+/// The bridge for a user's turn of `session`, run in `agent_cwd`, with the
+/// `servers` attached to the session.
 pub(in crate::engine) async fn user_turn_bridge(
     st: &AppState,
     ctx: &TurnContext,
     session: &Session,
     agent_cwd: &str,
+    servers: &TurnServers,
 ) -> Result<AnyBridge, BridgeRefusal> {
     let sid = session.id.clone();
     let agent_cwd = agent_cwd.to_string();
+    let server_entries = &servers.entries;
+    let servers_block = &servers.block;
+    let server_rule = |handler| servers.rule(handler);
     let any_bridge: AnyBridge = match session.tool.as_str() {
         "claude-code" => {
             let mut b = claude_bridge_for(session, agent_cwd.clone());
+            // Claude mounts each attached server and waits as long as the
+            // user takes to answer a server tool's ask.
+            b.servers = server_entries.clone();
+            b.servers_prompt = servers_block.clone();
             b.effort = session.effort.clone().unwrap_or_default();
             // Staff vs non-staff (parity with chat.py: title gates the
             // orchestrator role). Staff gets the dispatch-protocol
@@ -45,8 +54,10 @@ pub(in crate::engine) async fn user_turn_bridge(
             // session; claude.rs only adds --permission-prompt-tool when a
             // handler is present.
             if !is_staff {
-                let handler =
-                    waits_on_user(&sid, permission_handler(PromptSource::Claude, &ctx.prompts));
+                let handler = waits_on_user(
+                    &sid,
+                    permission_handler(&sid, PromptSource::Claude, &ctx.prompts),
+                );
                 st.permission_registry
                     .lock()
                     .await
@@ -130,15 +141,50 @@ pub(in crate::engine) async fn user_turn_bridge(
                 })
             };
 
+            // A session on a server: the agent runs here, and its tools act
+            // on the server. One with no tools has nothing to work there with.
+            let run_server = super::run_server_of(&sid, &agent_cwd).map_err(super::refusal)?;
+            if run_server.is_some() && agentic_mode.is_none() {
+                return Err(super::refusal(
+                    crate::services::remote::profiles::no_tools_reason(&model),
+                ));
+            }
+
             if let Some(mode) = agentic_mode {
-                let workspace = match crate::agentic::Workspace::new(&agent_cwd) {
-                    Ok(w) => w,
-                    Err(e) => {
-                        return Err(BridgeRefusal {
-                            error: format!("agentic workspace init failed: {e}"),
-                            reason: format!("agentic workspace init failed: {e}"),
-                        });
+                let workspace = if run_server.is_some() {
+                    crate::agentic::Workspace::remote_only()
+                } else {
+                    match crate::agentic::Workspace::new(&agent_cwd) {
+                        Ok(w) => w,
+                        Err(e) => {
+                            return Err(BridgeRefusal {
+                                error: format!("agentic workspace init failed: {e}"),
+                                reason: format!("agentic workspace init failed: {e}"),
+                            });
+                        }
                     }
+                };
+                // The run server's last probe describes it to the agent and
+                // in its tools.
+                let mut probes = servers.probes.clone();
+                if let Some(server) = &run_server {
+                    if let Some(probe) = st.remote.last_probe(&server.connection.id).await {
+                        probes.insert(server.connection.id.clone(), probe);
+                    }
+                }
+                let servers_text = match &run_server {
+                    Some(server) => {
+                        let block = crate::services::remote::context::run_server_block(
+                            server,
+                            probes.get(&server.connection.id),
+                        );
+                        if servers_block.is_empty() {
+                            block
+                        } else {
+                            format!("{block}\n\n{servers_block}")
+                        }
+                    }
+                    None => servers_block.clone(),
                 };
                 let mut tool_ctx = crate::bridges::BridgeContext {
                     account_id: session.account_id.clone(),
@@ -181,18 +227,43 @@ pub(in crate::engine) async fn user_turn_bridge(
                 // instead of the generic coding-assistant header; <environment> +
                 // <tool_usage> still follow.
                 let staff = fleet_prompt(st, session).await;
-                let system_prompt =
-                    crate::agentic::build_system_context(&workspace, staff.as_deref()).await;
-                AnyBridge::Agentic(Arc::new(
-                    crate::bridges::agentic_runner::AgenticBridgeRunner::new(
-                        sid.clone(),
-                        model,
-                        std::sync::Arc::new(adapter),
-                        workspace,
-                        mode,
-                        system_prompt,
-                    ),
-                ))
+                let system_prompt = crate::agentic::build_system_context(
+                    &workspace,
+                    staff.as_deref(),
+                    Some(&servers_text),
+                )
+                .await;
+                let mut runner = crate::bridges::agentic_runner::AgenticBridgeRunner::new(
+                    sid.clone(),
+                    model,
+                    std::sync::Arc::new(adapter),
+                    workspace,
+                    mode,
+                    system_prompt,
+                );
+                // The attached servers' tools join this turn's catalog; the
+                // runner is built anew each turn, so a change of attachments,
+                // policy or plan mode applies on the next one. On a server
+                // the run server's tools replace the base catalog, under the
+                // same names.
+                if run_server.is_some() || !servers.servers.is_empty() {
+                    let on_server = run_server.is_some();
+                    let remote = crate::agentic::RemoteTools {
+                        mgr: st.remote.clone(),
+                        run_server,
+                        servers: servers.servers.to_vec(),
+                        plan_mode: servers.plan_mode,
+                        probes,
+                        scope: crate::services::turn_scope::current(&sid),
+                    };
+                    if on_server {
+                        runner.catalog = remote.catalog();
+                    } else {
+                        runner.catalog.extend(remote.catalog());
+                    }
+                    runner.remote = Some(Arc::new(remote));
+                }
+                AnyBridge::Agentic(Arc::new(runner))
             } else {
                 // Legacy path — single-shot chat, no tools, identical to
                 // pre-agentic behaviour. Ollama always lands here for now
@@ -229,6 +300,15 @@ pub(in crate::engine) async fn user_turn_bridge(
                 .model_name
                 .clone()
                 .unwrap_or_else(|| "sonar".to_string());
+            // No tools: nothing to work on a server with.
+            if super::run_server_of(&sid, &agent_cwd)
+                .map_err(super::refusal)?
+                .is_some()
+            {
+                return Err(super::refusal(
+                    crate::services::remote::profiles::no_tools_reason(&model),
+                ));
+            }
             AnyBridge::Perplexity(Arc::new(crate::bridges::perplexity::PerplexityBridge::new(
                 sid.clone(),
                 model,
@@ -247,6 +327,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             );
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(session.tool_overrides.as_deref());
+            b.servers = server_entries.clone();
             // ACP has no system-prompt slot — staff gets the orchestrator
             // prompt, non-staff inherits its
             // template prompt; KimiBridge prepends it onto the turn. Parity
@@ -257,11 +338,12 @@ pub(in crate::engine) async fn user_turn_bridge(
             // Live permission dialog only in `default` mode (the one mode ACP
             // routes through on_permission_request); staff sessions skip it.
             if !is_staff && session.permission_mode == "default" {
-                b = b.with_permission_handler(waits_on_user(
+                b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
-                ));
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
+                )));
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
             AnyBridge::Kimi(Arc::new(b))
         }
         "antigravity-sdk" => {
@@ -288,7 +370,8 @@ pub(in crate::engine) async fn user_turn_bridge(
             // its Fleet prompt and can't delegate.
             let system_prompt = system_prompt_for(st, session).await;
             let mut b = codex_bridge_for(session, agent_cwd.clone(), is_staff);
-            b.system_prompt = system_prompt;
+            b.system_prompt = with_servers_block(system_prompt, servers_block);
+            b.servers = server_entries.clone();
             // Codex V2 surfaces approvals through `on_approval_request`
             // in every mode except bypass/dontAsk/never. Wire the handler
             // for all ask-like modes (default, acceptEdits, untrusted,
@@ -300,10 +383,10 @@ pub(in crate::engine) async fn user_turn_bridge(
                     "never" | "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(waits_on_user(
+                b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Codex, &ctx.prompts),
-                ));
+                    permission_handler(&sid, PromptSource::Codex, &ctx.prompts),
+                )));
             }
             // Its own questions (request_user_input), on the session's card.
             b.question_asker = Some(crate::services::session_runtime::question_asker(
@@ -328,6 +411,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             // Resume the prior OpenCode ACP session if we persisted one
             // (our Init event stamped it into session.claude_session_id).
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // Fleet's own session runs the orchestrator prompt, as on the
             // other providers: without it the model is a plain coding agent
             // that never dispatches.
@@ -343,10 +427,10 @@ pub(in crate::engine) async fn user_turn_bridge(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(waits_on_user(
+                b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
-                ));
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
+                )));
             }
             AnyBridge::OpenCode(Arc::new(b))
         }
@@ -363,6 +447,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             );
             // Resume the prior Hermes ACP session if we persisted one.
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // Staff gets the orchestrator prompt; non-staff inherits its
             // template prompt. Hermes prepends it as a leading ACP text block.
             if let Some(prompt) = system_prompt_for(st, session).await {
@@ -375,11 +460,12 @@ pub(in crate::engine) async fn user_turn_bridge(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(waits_on_user(
+                b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
-                ));
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
+                )));
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
             AnyBridge::Hermes(Arc::new(b))
         }
         "grok-build" => {
@@ -398,6 +484,7 @@ pub(in crate::engine) async fn user_turn_bridge(
             // Resume the prior Grok ACP session if we persisted one (our Init
             // event stamped it into session.claude_session_id).
             b.resume_session_id = session.claude_session_id.clone();
+            b.servers = server_entries.clone();
             // Grok routes tool approvals over ACP `session/request_permission`
             // in every mode except the bypass modes — wire the dialog whenever
             // the user-facing mode could ask (mirrors the OpenCode gate).
@@ -407,10 +494,10 @@ pub(in crate::engine) async fn user_turn_bridge(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b = b.with_permission_handler(waits_on_user(
+                b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
-                    permission_handler(PromptSource::Acp, &ctx.prompts),
-                ));
+                    permission_handler(&sid, PromptSource::Acp, &ctx.prompts),
+                )));
             }
             AnyBridge::GrokCli(Arc::new(b))
         }
@@ -426,11 +513,13 @@ pub(in crate::engine) async fn user_turn_bridge(
                         &sid,
                         session.is_fleet(),
                         session.agent_template.as_deref(),
+                        server_entries,
                     )
                 })),
             );
             b.tool_overrides =
                 crate::bridges::parse_tool_overrides(session.tool_overrides.as_deref());
+            b.servers = server_entries.clone();
             AnyBridge::GitHubCopilot(Arc::new(b))
         }
         // Every agent the generic ACP bridge drives (Kilo, Cline, Qwen Code,
@@ -452,6 +541,13 @@ pub(in crate::engine) async fn user_turn_bridge(
             // Resume the agent's own session: our Init event stamped its id
             // into session.claude_session_id.
             b.resume_session_id = session.claude_session_id.clone();
+            // An agent that takes no MCP servers gets no server tools either.
+            let servers_block = if profile.mcp_servers {
+                b.servers = server_entries.clone();
+                servers_block.as_str()
+            } else {
+                ""
+            };
             // ACP has no system-prompt slot: staff gets the orchestrator
             // prompt, anyone else their template's, as a leading text block.
             if let Some(prompt) = system_prompt_for(st, session).await {
@@ -460,15 +556,17 @@ pub(in crate::engine) async fn user_turn_bridge(
             // The dialog for the modes that can ask; the bypass modes are
             // answered by the bridge without it.
             if !is_staff && !crate::bridges::acp_agent::is_bypass(&session.permission_mode) {
-                b = b.with_permission_handler(waits_on_user(
+                b = b.with_permission_handler(server_rule(waits_on_user(
                     &sid,
                     permission_handler(
+                        &sid,
                         // Its prompts are translated to Claude Code's tool shapes.
                         PromptSource::Claude,
                         &ctx.prompts,
                     ),
-                ));
+                )));
             }
+            b.system_prompt = with_servers_block(b.system_prompt.take(), servers_block);
             AnyBridge::AcpAgent(Arc::new(b))
         }
         "pi-agent" => {
@@ -487,14 +585,15 @@ pub(in crate::engine) async fn user_turn_bridge(
                     "bypassPermissions" | "dontAsk"
                 )
             {
-                b.permission_handler = Some(waits_on_user(
+                b.permission_handler = Some(server_rule(waits_on_user(
                     &sid,
                     permission_handler(
+                        &sid,
                         // Pi's own tool names: an unknown shape always asks.
                         PromptSource::Claude,
                         &ctx.prompts,
                     ),
-                ));
+                )));
             }
             if let Some(prompt) = system_prompt_for(st, session).await {
                 b.system_prompt = Some(prompt);

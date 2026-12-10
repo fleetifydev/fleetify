@@ -6,7 +6,7 @@
 import React from "react";
 import { ChevronRight, Terminal, FileText, Globe, Search, Cpu, CheckSquare, FolderSearch, Pencil, Wrench, Brain, MoveHorizontal, Trash2, MessagesSquare, Users } from "lucide-react";
 import { formatTokens } from "@/lib/format";
-import { humanizeToolName } from "@/lib/tool-names";
+import { humanizeToolName, parseServerTool } from "@/lib/tool-names";
 import { useAppStore } from "@/stores/app-store";
 
 /* ── Formatters ── */
@@ -187,7 +187,22 @@ export function prettyFilePath(full: string): { dir: string; name: string } {
  *    WebSearch  → "Searched the web for" "sqlite WAL"
  *    TodoWrite  → "Updated the plan"
  */
-export function rowParts(toolName: string, input: Record<string, unknown>): RowParts {
+export function rowParts(
+  toolName: string,
+  input: Record<string, unknown>,
+  serverName?: (slug: string) => string,
+): RowParts {
+  // An attached server's tool: "staging · run_command" and its key
+  // argument. Before the MCP branch, which would read it as a plain MCP
+  // server, and the "command" one, which would drop the server.
+  if (parseServerTool(toolName)) {
+    const verb = humanizeToolName(toolName, serverName);
+    const arg = [input?.command, input?.path, input?.pattern, input?.remote_path].find(
+      (v): v is string => typeof v === "string" && v.length > 0,
+    );
+    if (!arg) return { verb };
+    return { verb, target: (arg.split("\n")[0] ?? "").slice(0, 80), mono: true };
+  }
   // The fleet dispatch tools agents write to each other with: the agent a
   // message went to, by its title when the id names a session here.
   if (/(^|__)send_message$/.test(toolName)) {
@@ -257,8 +272,12 @@ export function rowParts(toolName: string, input: Record<string, unknown>): RowP
 }
 
 /** One step as a single line of text: rowParts joined. */
-export function rowSummary(toolName: string, input: Record<string, unknown>): string {
-  const p = rowParts(toolName, input);
+export function rowSummary(
+  toolName: string,
+  input: Record<string, unknown>,
+  serverName?: (slug: string) => string,
+): string {
+  const p = rowParts(toolName, input, serverName);
   const target = p.target ? (p.verb.endsWith("for") && !p.mono ? ` "${p.target}"` : ` ${p.target}`) : "";
   const stats = p.add || p.del ? `  +${p.add ?? 0}${p.del !== undefined ? ` -${p.del}` : ""}` : "";
   return `${p.verb}${target}${stats}`;
@@ -303,6 +322,16 @@ export function getToolMeta(toolName: string, toolKind?: string): { icon: React.
     run_command: { icon: <Terminal size={11} />,     color: "var(--c-med)",          verb: "Run"    },
   };
   if (agenticTools[toolName]) return agenticTools[toolName];
+  // An attached server's tools read as their local counterparts, so a
+  // group says "ran 2 commands"; a transfer moves a file.
+  const server = parseServerTool(toolName);
+  if (server) {
+    if (server.tool === "upload" || server.tool === "download") {
+      return { icon: <MoveHorizontal size={11} />, color: "var(--c-ghost)", verb: "Move" };
+    }
+    const meta = agenticTools[server.tool];
+    if (meta) return meta;
+  }
 
   // Gemini tools — keyed by ACP `kind`
   const kindMap: Record<string, { icon: React.ReactNode; color: string; verb: string }> = {

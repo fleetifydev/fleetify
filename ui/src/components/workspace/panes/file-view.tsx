@@ -8,11 +8,13 @@ import { Code2, Search, Pencil, FileText, Copy, FolderOpen, AlertCircle, Eye, Sa
 import { useAppStore } from "@/stores/app-store";
 import { formatShortcut } from "@/lib/keyboard-shortcuts";
 import { useActiveCwd } from "@/components/workspace/use-active-cwd";
+import { useServerConnState, useSessionServer } from "@/components/workspace/use-run-server";
 import { useThemeStore } from "@/stores/theme-store";
 import { apiFile, apiSave } from "./fs-api";
 import { buildEditorExtensions } from "./editor-setup";
 import { PaneHeader, PaneBtn, PaneEmpty } from "./pane-kit";
 import { MarkdownPreview } from "./markdown-preview";
+import { ServerFileBanner } from "./files-editor";
 
 /* ══════════════════════════════════════════════════════════
    FileView — singleton CodeMirror editor pane.
@@ -37,8 +39,22 @@ import { MarkdownPreview } from "./markdown-preview";
    terminal or diff card.
    ══════════════════════════════════════════════════════════ */
 export function FileView() {
-  const path = useAppStore(s => s.openFilePath);
+  const openPath = useAppStore(s => s.openFilePath);
   const activeCwd = useActiveCwd();
+  // The file is read and saved on the machine of the session that opened
+  // it: through that session on its server, else here. Once that session
+  // is gone or runs somewhere else, the pane shows no file rather than
+  // the same path on another machine.
+  const fileServer = useSessionServer(useAppStore(s => s.openFileSessionId));
+  const openServerId = useAppStore(s => s.openFileServerId);
+  const stranded = openServerId !== (fileServer?.connectionId ?? null);
+  const path = stranded ? null : openPath;
+  const fileSession = fileServer?.sessionId;
+  // A server file whose connection dropped: the editor and its edits stay,
+  // and nothing is saved (no request goes out) until it's back.
+  const connState = useServerConnState(fileServer?.connectionId).state;
+  const connected = !fileServer || connState.kind === "connected";
+  const [reloadKey, setReloadKey] = useState(0);
   const colorTheme = useThemeStore(s => s.colorTheme);
   const isDark     = useThemeStore(s => s.theme) === "dark";
 
@@ -63,10 +79,10 @@ export function FileView() {
 
   const save = useCallback(async () => {
     const view = viewRef.current;
-    if (!view || !path) return;
-    const ok = await apiSave(path, view.state.doc.toString());
+    if (!view || !path || !connected) return;
+    const ok = await apiSave(path, view.state.doc.toString(), fileSession);
     if (ok) setSaved(true);
-  }, [path]);
+  }, [path, fileSession, connected]);
 
   const toggleEdit = useCallback(async () => {
     const view = viewRef.current;
@@ -87,10 +103,10 @@ export function FileView() {
   }, []);
 
   const revealInFolder = useCallback(() => {
-    if (!path) return;
+    if (!path || fileSession) return;
     const api = window.electronAPI;
     if (api?.showItemInFolder) api.showItemInFolder(path).catch(() => {});
-  }, [path]);
+  }, [path, fileSession]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -126,7 +142,7 @@ export function FileView() {
     (async () => {
       try {
         if (isMd) {
-          const r = await apiFile(path);
+          const r = await apiFile(path, fileSession);
           if (destroyed) return;
           if (r.error) { setErr(r.error); setLoading(false); return; }
           setMdSource(r.content ?? "");
@@ -134,7 +150,7 @@ export function FileView() {
         } else {
           const onUpdate = (u: ViewUpdate) => { if (u.docChanged) setSaved(false); };
           const [r, { extensions, EditorView, EditorState, readonlyComp }] = await Promise.all([
-            apiFile(path),
+            apiFile(path, fileSession),
             buildEditorExtensions(colorTheme, isDark, fileExt, onUpdate),
           ]);
           if (destroyed || !editorRef.current) return;
@@ -153,7 +169,17 @@ export function FileView() {
 
     return () => { destroyed = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, colorTheme, viewMode]);
+  }, [path, colorTheme, viewMode, fileSession, reloadKey]);
+
+  // Back from a drop with no file to show (the read failed while it was
+  // down): read it again. A file that did load is left as it is, edits
+  // and all.
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const back = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (back && err) setReloadKey(k => k + 1);
+  }, [connected, err]);
 
   // Rebuild CodeMirror when switching from preview → code on a markdown file
   useEffect(() => {
@@ -166,7 +192,7 @@ export function FileView() {
       try {
         const onUpdate = (u: ViewUpdate) => { if (u.docChanged) setSaved(false); };
         const [r, { extensions, EditorView, EditorState, readonlyComp }] = await Promise.all([
-          apiFile(path),
+          apiFile(path, fileSession),
           buildEditorExtensions(colorTheme, isDark, ext, onUpdate),
         ]);
         if (destroyed || !editorRef.current) return;
@@ -190,7 +216,8 @@ export function FileView() {
   const fileName = path ? (path.split(/[\\/]/).pop() || path) : "File";
   let folder = "";
   if (path) {
-    const root = activeCwd?.replace(/[\\/]+$/, "");
+    // A server file's folder is shown from its session's folder there.
+    const root = (fileServer ? fileServer.workdir : activeCwd)?.replace(/[\\/]+$/, "");
     const rel = root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
     const cut = Math.max(rel.lastIndexOf("/"), rel.lastIndexOf("\\"));
     folder = cut > 0 ? rel.slice(0, cut) : "";
@@ -234,7 +261,7 @@ export function FileView() {
             <Pencil size={13} />
           </PaneBtn>
         )}
-        {path && (
+        {path && !fileSession && (
           <PaneBtn title="Reveal in Finder" onClick={revealInFolder}>
             <FolderOpen size={13} />
           </PaneBtn>
@@ -245,6 +272,8 @@ export function FileView() {
           </PaneBtn>
         )}
       </PaneHeader>
+
+      {path && fileServer && !connected && <ServerFileBanner server={fileServer} state={connState} />}
 
       {/* Body */}
       {!path ? (

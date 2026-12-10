@@ -25,7 +25,8 @@
  *     the existing per-session worktree creation on PATCH).
  */
 import { useState, useEffect, useRef, useCallback } from "react";
-import { claimEscape } from "@/hooks/use-escape-to-stop";
+import { createPortal } from "react-dom";
+import { claimEscape, modalOpen } from "@/hooks/use-escape-to-stop";
 import {
   FolderOpen, Monitor, History, Plus, Check, ChevronDown,
   GitBranch, Search as SearchIcon,
@@ -43,6 +44,12 @@ import type { Session } from "@/types/session";
 import { RemoteSshPanel } from "./remote-ssh-panel";
 import { DockerContainerPanel } from "./docker-container-panel";
 import { SessionRulesChip } from "./session-rules-chip";
+import { attachServer, useServersRefusal } from "@/components/remote/servers-chip";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useProvidersConfig } from "@/hooks/use-providers-config";
+import { cappedMode, displayMarker, runRefusal as runRefusalFor, runServerName } from "@/lib/remote-run";
+import { isSessionEstablished } from "@/lib/session-established";
+import { useRemoteStore } from "@/stores/remote-store";
 import { folderName as folderNameUtil } from "@/lib/utils";
 import { isTerminalLinked, LINKED_REFUSAL } from "@/lib/cli-sessions";
 import { formatAgo } from "@/lib/format";
@@ -60,6 +67,8 @@ export function SessionToolbar({
   tool,
   claudeSessionId,
   useWorktree,
+  openSourceTab,
+  onSourceClosed,
 }: {
   sessionId: string;
   projectPath: string | null;
@@ -78,9 +87,15 @@ export function SessionToolbar({
    *  (Conductor-style isolated checkout) or directly in project_path
    *  (single-tree mode). Drives the Worktree chip's on/off state. */
   useWorktree: boolean;
+  /** Opens the source picker on this tab as the toolbar mounts: a session
+   *  past its setup phase shows the toolbar only for such a pick. */
+  openSourceTab?: "local" | "git" | "remote" | "container";
+  /** The source picker closed, after `openSourceTab` opened it. */
+  onSourceClosed?: () => void;
 }) {
   const updateSessionLocal = useAppStore(s => s.updateSession);
   const setDraftField      = useAppStore(s => s.setDraftField);
+  const setComposerField   = useAppStore(s => s.setComposerField);
   const setMessages        = useChatStore(s => s.setMessages);
   // Are we configuring a not-yet-committed session right now? Two
   // signals collapse into one boolean:
@@ -103,6 +118,11 @@ export function SessionToolbar({
   const composerExecMode = useAppStore(s => s.composer.execMode);
   const composerMountCreds = useAppStore(s => s.composer.containerMountCredentials);
   const composerImage = useAppStore(s => s.composer.containerImage);
+  const composerRemoteId = useAppStore(s => s.composer.remoteConnectionId);
+  const composerRemoteWorkdir = useAppStore(s => s.composer.remoteWorkdir);
+  const isFleetSession = useAppStore(s => s.staffSessionId === sessionId);
+  const connections = useRemoteStore(s => s.connections);
+  const { tiles } = useProvidersConfig();
   const isDraft = composerOpen || session?.local_only === true;
   // The local folder the user worked in last, offered as a one-click card
   // over "Pick folder" on a new session, so a second session in the same
@@ -134,12 +154,36 @@ export function SessionToolbar({
   const execMode: ExecMode =
     (isDraft ? composerExecMode : session?.exec_mode) ??
     (projectPath?.startsWith("docker://") ? "docker-attach" : "host");
+  // Why the source picker's "Attach this folder" is off; null when it isn't.
+  const serversRefusal = useServersRefusal(tool, execMode);
+  // A session that runs on a server: the server and the folder there.
+  const onServer = execMode === "ssh";
+  const runWorkdir = onServer ? (isDraft ? composerRemoteWorkdir : session?.remote_workdir ?? null) : null;
+  const runConnectionId = onServer ? (isDraft ? composerRemoteId : session?.remote_connection_id ?? null) : null;
+  const serverName = runServerName(
+    { exec_mode: execMode, remote_connection_id: runConnectionId, remote_workdir: runWorkdir, project_path: projectPath ?? "" },
+    connections,
+  );
+  // Why the source picker's "Run in this folder" is off; null when it isn't.
+  const runRefusal = runRefusalFor({ tool, isFleet: !isDraft && isFleetSession, tiles });
   const containerId = session?.container_id ?? containerIdFromPath(projectPath);
-  const [openMenu, setOpenMenu] = useState<MenuId>(null);
+  const [openMenu, setOpenMenu] = useState<MenuId>(openSourceTab ? "source" : null);
   // The source picker is asked for from outside its chip too (the container
   // chip, the `fleet:open-source-tab` event). On a linked row it stays shut
   // whoever asks.
   const sourceMenuOpen = openMenu === "source" && !linked;
+  // Says when the source picker an outside request opened has closed. On a
+  // linked row it never opens, so that request ends at once.
+  const sourceWasOpen = useRef(false);
+  useEffect(() => {
+    if (sourceMenuOpen) {
+      sourceWasOpen.current = true;
+      return;
+    }
+    if (!sourceWasOpen.current && !linked) return;
+    sourceWasOpen.current = false;
+    onSourceClosed?.();
+  }, [sourceMenuOpen, linked, onSourceClosed]);
 
   // ── git binary presence ──
   // Same probe new-agent-dialog's WorktreeToggle runs. When git
@@ -319,20 +363,24 @@ export function SessionToolbar({
     };
   }, [projectPath, tool, historyScope]);
   // Source tab — Local (browse), Git (repo list + clone-by-URL),
-  // Remote (SSH host management), Container (running Docker containers).
+  // Remote (saved servers), Container (running Docker containers).
   // The Git tab's repo-list state lives inside <GitSourceTab/>.
-  const [sourceTab,   setSourceTab]   = useState<"local" | "git" | "remote" | "container">("local");
+  const [sourceTab,   setSourceTab]   = useState<"local" | "git" | "remote" | "container">(openSourceTab ?? "local");
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!openMenu) return;
+    // While a modal is open above the toolbar (ssh's sign-in prompt while
+    // the Remote tab connects, a confirm), every click and key is the
+    // modal's, wherever focus is: the open menu under it stays open.
     const onDoc = (e: MouseEvent) => {
+      if (modalOpen()) return;
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || modalOpen()) return;
       // Claim the key so closing this does nothing else: no stop, no back
       // to Fleet, no permission deny. This document listener runs before
       // those window ones.
@@ -354,7 +402,9 @@ export function SessionToolbar({
   // unknown values are ignored.
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<{ tab?: "local" | "git" | "remote" | "container" }>).detail;
+      const detail = (e as CustomEvent<{ tab?: "local" | "git" | "remote" | "container"; sessionId?: string }>).detail;
+      // A request that names another session (another pane's) isn't ours.
+      if (detail?.sessionId && detail.sessionId !== sessionId) return;
       const tab = detail?.tab;
       if (tab === "local" || tab === "git" || tab === "remote" || tab === "container") {
         setSourceTab(tab);
@@ -363,7 +413,7 @@ export function SessionToolbar({
     };
     window.addEventListener("fleet:open-source-tab", onOpen);
     return () => window.removeEventListener("fleet:open-source-tab", onOpen);
-  }, []);
+  }, [sessionId]);
 
   const patch = useCallback(async (updates: Record<string, unknown>) => {
     if (isDraft) {
@@ -371,7 +421,19 @@ export function SessionToolbar({
       // the user settle folder / model / permission / etc. on a
       // session that doesn't exist yet. commitDraft (fired by the
       // first user message) will POST these in one shot.
-      setDraftField(updates as Partial<Session>);
+      // A draft set to run on a server leaves it for another folder or
+      // target, so its server pick doesn't ride along into the commit.
+      const leavesServer = useAppStore.getState().composer.execMode === "ssh"
+        && (updates.exec_mode === undefined ? updates.project_path !== undefined : updates.exec_mode !== "ssh");
+      setDraftField((leavesServer
+        ? {
+            exec_mode: "host",
+            project_path: "",
+            ...updates,
+            remote_connection_id: null,
+            remote_workdir: null,
+          }
+        : updates) as Partial<Session>);
       return;
     }
     updateSessionLocal(sessionId, updates as Partial<Session>);
@@ -382,6 +444,97 @@ export function SessionToolbar({
     try { await p; }
     catch (e) { console.error("toolbar patch failed:", e); }
   }, [isDraft, setDraftField, sessionId, updateSessionLocal]);
+
+  // ── Where the agent runs: this machine or a saved server ──
+  // A session that already talked is asked first: the agent on the other
+  // side starts a new conversation (its CLI's conversation lives where it
+  // ran), while the chat's messages stay.
+  const [moveConfirm, setMoveConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    answer: (ok: boolean) => void;
+  } | null>(null);
+  const askMove = useCallback((c: { title: string; message: string; confirmLabel: string }) =>
+    new Promise<boolean>((resolve) => {
+      setMoveConfirm({ ...c, answer: (ok) => { setMoveConfirm(null); resolve(ok); } });
+    }), []);
+  const hasMessages = useCallback(() =>
+    !isDraft && (
+      isSessionEstablished(sessionId)
+      || (useChatStore.getState().sessions[sessionId]?.messages ?? []).some(m => m.role === "user")
+    ), [isDraft, sessionId]);
+  // Saves a change of target and shows the row the backend wrote (its
+  // folder marker, the mode within the server's policy). Rejects with the
+  // backend's message. The next message waits for it.
+  const saveTarget = useCallback(async (body: Parameters<typeof apiUpdateSession>[1]) => {
+    const p = apiUpdateSession(sessionId, body);
+    registerConfigPatch(sessionId, p);
+    const updated = (await p) as Session;
+    updateSessionLocal(sessionId, updated);
+  }, [sessionId, updateSessionLocal]);
+
+  /** Runs the session on server `connectionId`, in `workdir` there. False
+   *  when the user kept it where it was. */
+  const runOnServer = useCallback(async (connectionId: string, workdir: string): Promise<boolean> => {
+    const server = useRemoteStore.getState().connections.find(c => c.id === connectionId);
+    const name = server?.name ?? connectionId;
+    if (isDraft) {
+      const c = useAppStore.getState().composer;
+      setComposerField({
+        execMode: "ssh",
+        remoteConnectionId: connectionId,
+        remoteWorkdir: workdir,
+        projectPath: displayMarker(name, workdir),
+        useWorktree: false,
+        pendingCloneUrl: null,
+        pendingCloneBranch: null,
+        // The backend starts the session within the server's policy.
+        permissionMode: server ? cappedMode(server.policy, c.permissionMode, c.tool) : c.permissionMode,
+        // A session doesn't attach the server it runs on.
+        remoteAttachments: c.remoteAttachments.filter(a => a.connection_id !== connectionId),
+      });
+      return true;
+    }
+    if (hasMessages() && !(await askMove({
+      title: `Run this session on ${name}?`,
+      message: `The agent on ${name} starts a new conversation in ${workdir}. This chat's messages stay here.`,
+      confirmLabel: `Run on ${name}`,
+    }))) return false;
+    await saveTarget({ exec_mode: "ssh", remote_connection_id: connectionId, remote_workdir: workdir });
+    return true;
+  }, [isDraft, setComposerField, hasMessages, askMove, saveTarget]);
+
+  /** Runs a server session on this machine again, in `folder`. False when
+   *  the user kept it on the server. Rejects with the backend's message. */
+  const runHere = useCallback(async (folder: string): Promise<boolean> => {
+    if (isDraft) {
+      setComposerField({ execMode: "host", remoteConnectionId: null, remoteWorkdir: null, projectPath: folder });
+      return true;
+    }
+    if (hasMessages() && !(await askMove({
+      title: "Run this session on this machine?",
+      message: "The agent here starts a new conversation. This chat's messages stay here.",
+      confirmLabel: "Run here",
+    }))) return false;
+    await saveTarget({ exec_mode: "host", project_path: folder });
+    return true;
+  }, [isDraft, setComposerField, hasMessages, askMove, saveTarget]);
+
+  /** Makes `folder` on this machine the session's folder: a plain change
+   *  here, a move back from the server for a server session. */
+  const chooseLocalFolder = useCallback(async (folder: string): Promise<boolean> => {
+    if (!onServer) {
+      await patch({ project_path: folder });
+      return true;
+    }
+    try {
+      return await runHere(folder);
+    } catch (e) {
+      console.error("moving the session to this machine failed:", e);
+      return false;
+    }
+  }, [onServer, patch, runHere]);
 
   // Folder-pick / clone handlers only patch `project_path` now. The
   // session's title (and therefore the branch name) is derived from
@@ -488,20 +641,11 @@ export function SessionToolbar({
 
   const pickFolder = useCallback(async () => {
     const w = window as unknown as { electronAPI?: { openFolderDialog?: () => Promise<string | null> } };
-    if (w.electronAPI?.openFolderDialog) {
-      const p = await w.electronAPI.openFolderDialog();
-      if (p) {
-        await patch({ project_path: p });
-        setOpenMenu(null);
-      }
-      return;
-    }
-    const p = window.prompt("Project folder path");
-    if (p) {
-      await patch({ project_path: p });
-      setOpenMenu(null);
-    }
-  }, [patch]);
+    const p = w.electronAPI?.openFolderDialog
+      ? await w.electronAPI.openFolderDialog()
+      : window.prompt("Project folder path");
+    if (p && await chooseLocalFolder(p)) setOpenMenu(null);
+  }, [chooseLocalFolder]);
 
   // Repo picker handler. Two paths:
   //   • draft mode (composer is open) → stash the URL in
@@ -514,18 +658,22 @@ export function SessionToolbar({
     const u = url.trim();
     if (!u) return;
     if (isDraft) {
-      setDraftField({ pending_clone_url: u, project_path: "" });
+      // A clone runs here: a draft set to run on a server comes back.
+      setDraftField({
+        pending_clone_url: u,
+        project_path: "",
+        ...(onServer ? { exec_mode: "host" as const, remote_connection_id: null, remote_workdir: null } : {}),
+      });
       setOpenMenu(null);
       return;
     }
     try {
       const r = await cloneRepository(u);
-      await patch({ project_path: r.path });
-      setOpenMenu(null);
+      if (await chooseLocalFolder(r.path)) setOpenMenu(null);
     } catch (e) {
       console.error("toolbar pickRepo clone failed:", e);
     }
-  }, [isDraft, setDraftField, patch]);
+  }, [isDraft, setDraftField, chooseLocalFolder, onServer]);
 
   const folderName = projectPath
     ? (folderNameUtil(projectPath) || projectPath)
@@ -670,17 +818,24 @@ export function SessionToolbar({
               <GitSourceTab onPick={(url) => void pickRepo(url)} />
             )}
 
-            {/* ── Remote tab — SSH host management.
-                MVP: register hosts, test the connection, browse the
-                remote filesystem, commit a workspace path. The
-                project_path lands as `ssh://user@host:port/abs/path`
-                so the rest of the app can recognise it as remote and
-                gate behaviour later (agent execution over SSH is
-                still on the roadmap — "sonrasında genişleteceğiz"). */}
+            {/* ── Remote tab — the saved servers (Settings → Remote).
+                Pick a server, connect it if need be, and browse its
+                folders. A picked folder either runs the session there
+                (a backend refusal shows in the panel) or attaches the
+                server to this session, its own folder left alone. */}
             {sourceTab === "remote" && (
               <RemoteSshPanel
-                onPick={(remoteUrl) => {
-                  void patch({ project_path: remoteUrl });
+                attachRefusal={serversRefusal}
+                runRefusal={runRefusal}
+                onPick={async ({ connectionId, path, mode }) => {
+                  if (mode === "run") {
+                    if (await runOnServer(connectionId, path)) setOpenMenu(null);
+                    return;
+                  }
+                  // Attaches the server with its tools starting in the
+                  // folder, beside the session's other servers. The
+                  // session's own folder stays as it is.
+                  await attachServer(isDraft ? null : sessionId, connectionId, path);
                   setOpenMenu(null);
                 }}
               />
@@ -693,8 +848,15 @@ export function SessionToolbar({
                 and a separate chip buried it. Attach replaces the project
                 path with the container's own URL; the run recipes keep the
                 HOST folder — pickable right here — and mount it, which is
-                what keeps branches and worktrees working. */}
-            {sourceTab === "container" && (
+                what keeps branches and worktrees working. A session on a
+                server gets a note instead: containers run on this machine,
+                and the Local tab is the way back here. */}
+            {sourceTab === "container" && onServer && (
+              <div style={{ padding: 12, fontSize: 12, color: "var(--c-dim)" }}>
+                This session runs on {serverName ?? "a server"}, and containers run on this machine. To use one, run the session here first from the Local tab.
+              </div>
+            )}
+            {sourceTab === "container" && !onServer && (
               <DockerContainerPanel
                 sourcePath={projectPath}
                 execMode={execMode}
@@ -775,6 +937,11 @@ export function SessionToolbar({
             return attachDisplay(projectPath);
           }
           if (isRemotePath) {
+            // A server session: `{server} · {folder}`, from its own columns.
+            if (onServer && runWorkdir) {
+              const leaf = leafName(runWorkdir) || runWorkdir;
+              return serverName ? `${serverName} · ${leaf}` : leaf;
+            }
             const tail = projectPath.replace(/^ssh:\/\/[^/]+/, "").replace(/\/+$/, "");
             return tail.split("/").filter(Boolean).pop() ?? "Remote";
           }
@@ -852,7 +1019,7 @@ export function SessionToolbar({
             clicking the chip jumps straight there. A dead container used to
             be discovered at the next turn's re-probe, i.e. by the turn
             failing; the dot says it first. ── */}
-      {execMode !== "host" && (
+      {execMode !== "host" && execMode !== "ssh" && (
         <ContainerChip
           containerId={containerId}
           containerImage={isDraft ? composerImage : session?.container_image ?? null}
@@ -873,8 +1040,9 @@ export function SessionToolbar({
               LEFT  → branch trigger, opens the Local/Remote menu
               RIGHT → worktree on/off toggle (white-tick checkbox)
             Both segments individually disable when no folder is
-            picked. ── */}
-      {(() => {
+            picked. A session that runs on a server has neither: its
+            folder is there, and it never takes a worktree. ── */}
+      {!onServer && (() => {
         // Git missing on the host disables both segments — neither the
         // branch picker nor the worktree toggle has anything to do
         // without git. We pass through to the same `disabled` /
@@ -1504,6 +1672,16 @@ export function SessionToolbar({
       <Chip onClick={pickFolder} disabled={linked} title={linked ? LINKED_REFUSAL : "Add another folder"}>
         <Plus size={11} style={{ color: "var(--c-dim, #9a9a9a)" }} />
       </Chip>
+      {moveConfirm && createPortal(
+        <ConfirmDialog
+          title={moveConfirm.title}
+          message={moveConfirm.message}
+          confirmLabel={moveConfirm.confirmLabel}
+          onConfirm={() => moveConfirm.answer(true)}
+          onCancel={() => moveConfirm.answer(false)}
+        />,
+        document.body,
+      )}
     </div>
   );
 }

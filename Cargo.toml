@@ -39,7 +39,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 # One sqlx for every crate: a workspace can link SQLite (libsqlite3-sys) only once.
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
 async-trait = "0.1"
 sha2 = "0.10"
 

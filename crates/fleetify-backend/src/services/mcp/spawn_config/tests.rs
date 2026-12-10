@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn mcp_servers_follow_the_transports_each_agent_advertises() {
+    let servers = json!([
+        {"name": "fleet", "command": "/x/fleet-memory-mcp", "args": []},
+        {"name": "remote", "type": "http", "url": "http://127.0.0.1:1/mcp"},
+        {"name": "old", "type": "sse", "url": "http://127.0.0.1:2/sse"},
+    ]);
+    // Kilo, Qwen, omp: everything.
+    let all = acp_servers_for(true, &json!({"http": true, "sse": true}), servers.clone());
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    assert_eq!(all[0]["env"], json!([]));
+    // Goose (captured 2026-11-30): {"http": true, "sse": false}.
+    let goose = acp_servers_for(true, &json!({"http": true, "sse": false}), servers.clone());
+    assert_eq!(goose.as_array().unwrap().len(), 2);
+    assert!(goose.as_array().unwrap().iter().all(|e| e["type"] != "sse"));
+    // Nothing advertised: the stdio baseline only.
+    let stdio = acp_servers_for(true, &Value::Null, servers.clone());
+    assert_eq!(stdio.as_array().unwrap().len(), 1);
+    // Cline, OpenClaw: none at all.
+    assert_eq!(
+        acp_servers_for(false, &json!({"http": true}), servers),
+        json!([])
+    );
+}
+
+#[test]
 fn builtin_names_gating() {
     // fleet_browser rides along on every non-staff session — the sidecar
     // is lazy, so mounting it costs nothing until a browse call actually
@@ -45,7 +70,12 @@ fn merged_map_includes_user_registry_and_builtins() {
     )
     .unwrap();
 
-    let merged = build_merged_map("sess-7", /*is_staff*/ false, /*template*/ None);
+    let merged = build_merged_map(
+        "sess-7",
+        /*is_staff*/ false,
+        /*template*/ None,
+        &[],
+    );
     let names: Vec<&str> = merged.keys().map(String::as_str).collect();
     // User entry first; then built-ins.
     assert!(names.contains(&"github"));
@@ -82,7 +112,7 @@ fn merged_map_splices_bearer_into_http_headers() {
     )
     .unwrap();
 
-    let merged = build_merged_map("sess-1", false, None);
+    let merged = build_merged_map("sess-1", false, None, &[]);
     let notion = merged.get("notion").unwrap();
     assert_eq!(
         notion["headers"]["Authorization"].as_str().unwrap(),
@@ -108,7 +138,7 @@ fn merged_map_skips_malformed_entries_and_keeps_valid_ones() {
     registry::add("broken", json!([1, 2, 3])).unwrap();
     registry::add("good", json!({"type": "http", "url": "https://x"})).unwrap();
 
-    let merged = build_merged_map("sess-2", false, None);
+    let merged = build_merged_map("sess-2", false, None, &[]);
     assert!(
         !merged.contains_key("broken"),
         "malformed entry should be dropped"
@@ -148,7 +178,7 @@ fn a_registry_server_named_fleet_gets_no_fleet_env() {
     )
     .unwrap();
 
-    let merged = build_merged_map("session-from-call", true, None);
+    let merged = build_merged_map("session-from-call", true, None, &[]);
     let custom = &merged["fleet_custom"]["env"];
     assert_eq!(custom["FLEETIFY_SESSION_ID"], "user-override");
     assert!(custom.get("FLEETIFY_INTERNAL_SECRET").is_none());
@@ -553,7 +583,7 @@ fn a_stored_token_goes_only_to_the_server_it_was_issued_for() {
         json!({"type": "http", "url": "https://elsewhere.example/mcp"}),
     )
     .unwrap();
-    let merged = build_merged_map("sess", false, None);
+    let merged = build_merged_map("sess", false, None, &[]);
     assert!(
         merged["svc"].get("headers").is_none(),
         "{:?}",
@@ -619,7 +649,7 @@ fn a_user_server_named_my_dot_server_is_left_out_of_codex_only() {
         .unwrap();
 
     // Claude's --mcp-config is this map as JSON.
-    let merged = build_merged_map("s", true, None);
+    let merged = build_merged_map("s", true, None, &[]);
     assert!(merged.contains_key("my.server"));
     assert!(
         !merged.contains_key("plug.srv"),

@@ -107,6 +107,7 @@ async fn http_health_cache_concurrent_writes_dont_panic() {
 async fn test_app_state() -> crate::routers::AppState {
     use crate::auth::{AuthConfig, AuthState};
     use crate::routers::AppState;
+    use crate::services::remote::{RemoteManager, RemoteManagerConfig};
     use std::sync::Arc;
 
     let pool = crate::db::init_pool("sqlite::memory:").await.unwrap();
@@ -116,6 +117,7 @@ async fn test_app_state() -> crate::routers::AppState {
     let sm: &'static crate::session_manager::SessionManager =
         Box::leak(Box::new(crate::session_manager::SessionManager::for_tests()));
     let routing = crate::services::routing::RoutingOrchestrator::with_empty_defaults(false);
+    let remote = RemoteManager::new(pool.clone(), RemoteManagerConfig::for_tests());
     AppState {
         auth: AuthState {
             pool,
@@ -131,6 +133,7 @@ async fn test_app_state() -> crate::routers::AppState {
         ask_registry: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         agent_scan_cache: AgentScanCache::default(),
         http_health_cache: HttpHealthCache::default(),
+        remote,
         session_rt: crate::test_support::session_rt().await,
         intelligence: crate::intelligence::installed(),
         session_backends: Default::default(),

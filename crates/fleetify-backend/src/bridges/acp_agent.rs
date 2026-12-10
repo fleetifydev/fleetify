@@ -17,6 +17,7 @@
 //! permission mode, the session's per-tool overrides, or the user's click —
 //! with the option picked by its ACP `kind`, never by a guessed id.
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -27,7 +28,10 @@ use tokio::sync::{mpsc, Mutex};
 
 use super::acp::AcpClient;
 use super::{BridgeContext, BridgeEvent};
-use crate::services::cli_sessions::spawned::SpawnedPid;
+use crate::services::cli_sessions::omp;
+use crate::services::cli_sessions::spawned::{
+    ResumedSession, SpawnedPid, SpawnedSession, SpawnedStart,
+};
 
 /// Seconds to wait for `initialize` before calling the agent hung.
 const INIT_TIMEOUT_SECS: u64 = 45;
@@ -596,44 +600,6 @@ fn parse_session_models(result: &Value) -> (String, Vec<ModelInfo>) {
     (String::new(), Vec::new())
 }
 
-/// The `mcpServers` list this agent may be given: Fleet's merged map,
-/// filtered to the transports the agent advertised in `initialize`
-/// (`mcpCapabilities.http` / `.sse`; stdio is the baseline every agent takes
-/// — Goose, for one, refuses a session with an sse entry), every stdio entry
-/// carrying the `env` field strict agents require.
-fn mcp_servers_for(takes_servers: bool, mcp_caps: &Value, servers: Value) -> Value {
-    let Value::Array(entries) = servers else {
-        return json!([]);
-    };
-    if !takes_servers {
-        return json!([]);
-    }
-    let supports = |transport: &str| {
-        mcp_caps
-            .get(transport)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    };
-    Value::Array(
-        entries
-            .into_iter()
-            .filter(|e| match e.get("type").and_then(|v| v.as_str()) {
-                Some("http") => supports("http"),
-                Some("sse") => supports("sse"),
-                _ => true,
-            })
-            .map(|mut e| {
-                if let Value::Object(ref mut m) = e {
-                    if m.contains_key("command") && !m.contains_key("env") {
-                        m.insert("env".to_string(), json!([]));
-                    }
-                }
-                e
-            })
-            .collect(),
-    )
-}
-
 /// The turn's prompt: a system prompt (staff orchestrator or agent
 /// template) rides in as a leading text block — ACP's `session/new` has no
 /// slot for one — then the user's message.
@@ -762,6 +728,13 @@ struct State {
     /// left out of the sessions listing by this process, or by the copy of
     /// itself it relaunches as (`cli_sessions`).
     _own_process: SpawnedPid,
+    /// `acp_session_id` registered as Fleetify's own while the state lives,
+    /// when the agent started it: an agent whose sessions the listing names
+    /// no process for (oh-my-pi) is told by it, from the first turn on.
+    _own_session: Option<SpawnedSession>,
+    /// The same when oh-my-pi resumed it: whether it or a terminal holds the
+    /// session is settled by its turns ([`settle`]).
+    resumed: Option<Arc<ResumedSession>>,
     acp_session_id: String,
     /// The setup result (`session/new` / `session/load`), kept for the
     /// agent's mode and model options when switching later.
@@ -770,6 +743,51 @@ struct State {
     available_models: Vec<ModelInfo>,
     /// The session's cumulative cost after the last turn (`usage_update`).
     cost_total: Option<f64>,
+}
+
+impl State {
+    /// `request`, made of the agent, which may have it write to its session
+    /// ([`Self::resumed`]).
+    async fn may_write<T>(&self, request: impl Future<Output = T>) -> T {
+        let Some(resumed) = &self.resumed else {
+            return request.await;
+        };
+        resumed.may_write();
+        let answer = request.await;
+        settle(resumed, true, false).await;
+        answer
+    }
+}
+
+/// Settle whether the oh-my-pi that resumed a session holds it, if that
+/// isn't known ([`ResumedSession`]), by whether the session's lease is held:
+///
+/// - If it is, the agent holds it, once it `wrote` to it: before that, a
+///   terminal may.
+/// - If it isn't, the agent doesn't, once its turn is `over`: before that,
+///   it may come to.
+async fn settle(resumed: &ResumedSession, wrote: bool, over: bool) {
+    if !resumed.is_unsettled() {
+        return;
+    }
+    match omp::is_held(resumed.id()).await {
+        Some(true) if wrote => resumed.settle(true),
+        Some(false) if over => resumed.settle(false),
+        _ => {}
+    }
+}
+
+/// Whether a `session/update` is something the agent did in its turn. By
+/// then it has written the turn's prompt to its session.
+fn is_output(params: &Value) -> bool {
+    let kind = params
+        .get("update")
+        .and_then(|update| update.get("sessionUpdate"))
+        .and_then(|kind| kind.as_str());
+    matches!(
+        kind,
+        Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")
+    )
 }
 
 pub struct AcpAgentBridge {
@@ -793,6 +811,10 @@ pub struct AcpAgentBridge {
     pub permission_handler: Option<super::permission::PermissionHandler>,
     /// Per-tool allow/deny overrides (lower-cased), checked first.
     pub tool_overrides: std::collections::HashMap<String, String>,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     aborted: Arc<AtomicBool>,
     /// Wakes a turn that has already sent its prompt when Stop comes.
     abort_notify: Arc<tokio::sync::Notify>,
@@ -824,6 +846,7 @@ impl AcpAgentBridge {
             no_mcp: false,
             resume_session_id: None,
             system_prompt: None,
+            servers: Vec::new(),
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
@@ -859,7 +882,7 @@ impl AcpAgentBridge {
             .as_mut()
             .ok_or_else(|| anyhow!("{} session not started", self.profile.name))?;
         let (method, params) = model_request(&st.setup, &st.acp_session_id, model_id);
-        let resp = st.client.call(method, params).await?;
+        let resp = st.may_write(st.client.call(method, params)).await?;
         let (current, list) = parse_session_models(&resp);
         st.current_model_id = if current.is_empty() {
             model_id.to_string()
@@ -880,11 +903,10 @@ impl AcpAgentBridge {
             .as_mut()
             .ok_or_else(|| anyhow!("{} session not started", self.profile.name))?;
         let resp = st
-            .client
-            .call(
+            .may_write(st.client.call(
                 "session/set_config_option",
                 json!({ "sessionId": st.acp_session_id, "configId": config_id, "value": value }),
-            )
+            ))
             .await?;
         let (current, list) = parse_session_models(&resp);
         if !current.is_empty() {
@@ -908,16 +930,17 @@ impl AcpAgentBridge {
             return Ok(());
         }
         let profile = self.profile;
-        // Where this turn runs, and what must hold before a container turn
-        // is worth spawning (see `bridges::spawn`).
-        let super::spawn::SpawnPlan {
-            target,
-            in_container,
-            preflight,
-        } = super::spawn::prepare(&self.project_path, profile.id, mount_credentials).await?;
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            profile.id,
+            mount_credentials,
+        )
+        .await?;
 
-        let bin = crate::providers::cli_auth::resolve_bin(profile.id, profile.bin)
-            .unwrap_or_else(|| profile.bin.to_string());
         let cwd_raw = if self.project_path.is_empty() {
             fleetify_core::user_home().to_string_lossy().into_owned()
         } else {
@@ -927,6 +950,9 @@ impl AcpAgentBridge {
             .to_string_lossy()
             .into_owned();
 
+        // The agent's own env (its manners as a subprocess, Kilo's server
+        // password, the setting that makes it ask): the agent's, not this
+        // machine's, so a server run gets it too.
         let mut envs: Vec<(String, String)> = profile
             .env
             .iter()
@@ -939,37 +965,78 @@ impl AcpAgentBridge {
         if let Some((name, value)) = ask_env {
             envs.push((name.to_string(), value.to_string()));
         }
-        // The account's HOME/XDG override is a host path; inside a container
-        // the agent has its own home.
-        if !in_container {
-            envs.extend(account_env);
-        }
-        envs.extend(preflight.envs.iter().cloned());
-        let mut args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
-        args.extend(preflight.args.iter().cloned());
-        // agy works only in a folder it trusts, and a new session worktree
-        // isn't one yet: trust it in the account's own agy settings.
-        if profile.id == "antigravity-cli" && !in_container {
-            let home = home_override.unwrap_or_else(fleetify_core::user_home);
-            super::antigravity::trust_workspace(&home, &cwd);
-        }
 
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: profile.id,
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                pipe_stdin: true,
-            },
-        )?;
+        let (mut cmd, in_container, agent_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account. agy's folder
+            // trust below is this machine's settings, so it stays here (and
+            // Antigravity doesn't run on a server anyway).
+            super::spawn::Place::Server { run, program } => {
+                let args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
+                (
+                    super::spawn::server_command(&self.session_id, run, program, &args, &envs)
+                        .await?,
+                    false,
+                    run.workdir.clone(),
+                )
+            }
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                let bin = crate::providers::cli_auth::resolve_bin(profile.id, profile.bin)
+                    .unwrap_or_else(|| profile.bin.to_string());
+                let mut envs = envs.clone();
+                // The account's HOME/XDG override is a host path; inside a
+                // container the agent has its own home.
+                if !*in_container {
+                    envs.extend(account_env);
+                }
+                envs.extend(preflight.envs.iter().cloned());
+                let mut args: Vec<String> = profile.args.iter().map(|a| a.to_string()).collect();
+                args.extend(preflight.args.iter().cloned());
+                // agy works only in a folder it trusts, and a new session
+                // worktree isn't one yet: trust it in the account's own agy
+                // settings.
+                if profile.id == "antigravity-cli" && !*in_container {
+                    let home = home_override.unwrap_or_else(fleetify_core::user_home);
+                    super::antigravity::trust_workspace(&home, &cwd);
+                }
+
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: profile.id,
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        pipe_stdin: true,
+                    },
+                )?;
+                let told = crate::services::container::spawn::agent_workdir(target, &cwd);
+                (cmd, *in_container, told)
+            }
+        };
+        let label = crate::services::remote::profiles::agent_label(profile.id);
+        // Until the agent's session is registered below, or the agent is let
+        // go: oh-my-pi holds it before it says which it is. On a server the
+        // session is that machine's, never one of the terminals here.
+        let _start = place
+            .server()
+            .is_none()
+            .then(|| SpawnedStart::register(profile.id));
+
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!(
-                "{} couldn't start ({e}). Install it from Settings → Providers.",
-                profile.name
-            )
+            if place.server().is_some() {
+                anyhow!("Couldn't start {label} on the server ({e}).")
+            } else {
+                anyhow!(
+                    "{} couldn't start ({e}). Install it from Settings → Providers.",
+                    profile.name
+                )
+            }
         })?;
         let own_process = SpawnedPid::register(proc.id());
         let stdin = proc
@@ -989,9 +1056,20 @@ impl AcpAgentBridge {
 
         let client = Arc::new(AcpClient::new());
         client.attach(stdout, stdin).await?;
-        self.wire_handlers(&client).await;
+        self.wire_handlers(&client, place.fs_root(&self.project_path))
+            .await;
 
-        let client_caps = json!({ "fs": { "readTextFile": true, "writeTextFile": true } });
+        // The client file system: the project's here; none on a server,
+        // whose files aren't here (the agent uses its own tools there).
+        let client_caps = if place.server().is_some() {
+            super::acp::fs_capabilities("")
+        } else {
+            json!({ "fs": { "readTextFile": true, "writeTextFile": true } })
+        };
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            client.deny_writes().await;
+        }
         let init = match tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
@@ -1007,25 +1085,32 @@ impl AcpAgentBridge {
             .and_then(|c| c.get("loadSession"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let mcp_caps = init
-            .get("agentCapabilities")
-            .and_then(|c| c.get("mcpCapabilities"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
 
+        // An agent that takes servers, with some attached, has to take them
+        // over http, or the turn fails saying so rather than running
+        // without them.
+        if profile.mcp_servers {
+            super::mcp::require_http_mcp(&label, !self.servers.is_empty(), &mcp_caps)?;
+        }
         // Fleet's MCP servers (user registry + built-ins). In a container
-        // the built-ins point at host paths that don't exist inside; a side
+        // the built-ins point at host paths that don't exist inside. On a
+        // server: only the attached servers, through the tunnel. A side
         // question gets none.
-        let mcp_servers = if in_container {
-            json!([])
-        } else {
-            mcp_servers_for(
+        let mcp_servers = match place.server() {
+            _ if self.no_mcp => json!([]),
+            Some(run) => crate::services::mcp_dispatch::acp_servers_for(
+                profile.mcp_servers,
+                &mcp_caps,
+                super::mcp::server_acp_servers(&self.servers, run),
+            ),
+            None if in_container => json!([]),
+            None => crate::services::mcp_dispatch::acp_servers_for(
                 profile.mcp_servers,
                 &mcp_caps,
                 crate::services::mcp_dispatch::to_acp_servers(&self.mcp_map()),
-            )
+            ),
         };
-        let agent_cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
 
         // Resume the agent's own session when it can, else start one. A
         // failed load (pruned session, another machine) starts fresh; the
@@ -1057,10 +1142,17 @@ impl AcpAgentBridge {
                 new_session(&client, &agent_cwd, mcp_servers.clone()),
             )
         };
+        let mut loaded = resume.is_some();
+        let mut resumed = resume
+            .as_deref()
+            .filter(|_| profile.id == omp::TOOL)
+            .map(|rid| Arc::new(ResumedSession::register(rid)));
         let (acp_session_id, setup) = match resume {
             Some(rid) => match load(rid.clone()).await {
                 Ok(Ok(resp)) => (rid, resp),
                 Ok(Err(e)) => {
+                    loaded = false;
+                    resumed = None;
                     tracing::warn!(target: "acp_agent", agent = profile.id, "session/load failed ({e}); starting fresh");
                     match start_new().await {
                         Ok(started) => started,
@@ -1079,6 +1171,7 @@ impl AcpAgentBridge {
                 Err(e) => return Err(stderr_tail.explain(e, STREAM_CLOSED).await),
             },
         };
+        let own_session = (!loaded).then(|| SpawnedSession::register(&acp_session_id));
         let (mut current_model_id, mut available_models) = parse_session_models(&setup);
 
         // Make the agent ask before acting, or put it in its planning mode.
@@ -1148,6 +1241,8 @@ impl AcpAgentBridge {
             client,
             _proc: proc,
             _own_process: own_process,
+            _own_session: own_session,
+            resumed,
             acp_session_id,
             setup,
             current_model_id,
@@ -1157,9 +1252,10 @@ impl AcpAgentBridge {
         Ok(())
     }
 
-    /// Permission requests and the file-system callbacks, scoped to the
-    /// session's project.
-    async fn wire_handlers(&self, client: &Arc<AcpClient>) {
+    /// Permission requests and the file-system callbacks, scoped to
+    /// `fs_root`: the session's project, or none on a server, whose files
+    /// aren't on this machine (`spawn::Place::fs_root`).
+    async fn wire_handlers(&self, client: &Arc<AcpClient>, fs_root: &str) {
         let mode = self.permission_mode.clone();
         let handler = self.permission_handler.clone();
         let overrides = self.tool_overrides.clone();
@@ -1200,7 +1296,7 @@ impl AcpAgentBridge {
             }))
             .await;
 
-        let project = self.project_path.clone();
+        let project = fs_root.to_string();
         let read_root = project.clone();
         client
             .on_fs_read(Arc::new(move |params: Value| {
@@ -1265,10 +1361,11 @@ impl AcpAgentBridge {
                     return;
                 }
             }
-            let Some((client, acp_sid, model_id, models, config_models)) =
+            let Some((client, resumed, acp_sid, model_id, models, config_models)) =
                 state_mu.lock().await.as_ref().map(|s| {
                     (
                         s.client.clone(),
+                        s.resumed.clone(),
                         s.acp_session_id.clone(),
                         s.current_model_id.clone(),
                         s.available_models.clone(),
@@ -1314,13 +1411,24 @@ impl AcpAgentBridge {
 
             let cost_seen = Arc::new(Mutex::new(None::<f64>));
             let model_seen: ModelSeen = Arc::new(Mutex::new(None));
+            if let Some(resumed) = &resumed {
+                resumed.may_write();
+            }
             {
+                // Not kept past the agent's end by what the client keeps.
+                let resumed = resumed.as_ref().map(Arc::downgrade).unwrap_or_default();
+                let wrote = Arc::new(AtomicBool::new(false));
                 let tx = tx.clone();
                 let cost_seen = cost_seen.clone();
                 let model_seen = model_seen.clone();
                 let aborted = aborted.clone();
                 client
                     .on_session_update(Arc::new(move |params: Value| {
+                        if is_output(&params) && !wrote.swap(true, Ordering::SeqCst) {
+                            if let Some(resumed) = resumed.upgrade() {
+                                tokio::spawn(async move { settle(&resumed, true, false).await });
+                            }
+                        }
                         let tx = tx.clone();
                         let cost_seen = cost_seen.clone();
                         let model_seen = model_seen.clone();
@@ -1348,6 +1456,10 @@ impl AcpAgentBridge {
             tokio::pin!(stop);
             stop.as_mut().enable();
             if aborted.load(Ordering::SeqCst) {
+                // Its prompt never went out.
+                if let Some(resumed) = &resumed {
+                    settle(resumed, false, true).await;
+                }
                 done(tx).await;
                 return;
             }
@@ -1362,6 +1474,9 @@ impl AcpAgentBridge {
                     prompt.await
                 }
             };
+            if let Some(resumed) = &resumed {
+                settle(resumed, true, true).await;
+            }
             if let Some((current, list)) = model_seen.lock().await.take() {
                 if let Some(s) = state_mu.lock().await.as_mut() {
                     if !current.is_empty() {
@@ -1419,7 +1534,9 @@ impl AcpAgentBridge {
                     .await;
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let error = format!("{e:#}");
                 let _ = tx
                     .send(failure_event(
@@ -1455,6 +1572,7 @@ impl AcpAgentBridge {
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),
+                &self.servers,
             )
         }
     }
@@ -1485,6 +1603,7 @@ impl AcpAgentBridge {
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
             no_mcp: self.no_mcp,
+            servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             system_prompt: self.system_prompt.clone(),
             permission_handler: self.permission_handler.clone(),
@@ -1586,6 +1705,9 @@ pub async fn list_models(profile: &'static AcpProfile, cwd: &str) -> Result<Vec<
     };
     cmd.current_dir(&dir);
     super::apply_clean_path(&mut cmd);
+    // Until the probe is over: oh-my-pi holds its session too, and the
+    // listing names no process for it.
+    let _start = SpawnedStart::register(profile.id);
     let mut child = super::acp::spawn_agent(&mut cmd)?;
     // The agent may register the probe's session as one it holds: the
     // sessions listing leaves it out by this process (`cli_sessions`).

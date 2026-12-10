@@ -26,13 +26,26 @@
 //!   relative to the workspace root and resolved via `Workspace::resolve`
 //!   so a malicious cwd can't escape the sandbox at spawn time.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::services::remote::attachments::AttachedServer;
+use crate::services::remote::policy;
+use crate::services::remote::probe::ProbeResult;
+use crate::services::remote::server_tools::{self, TOOLS};
+use crate::services::remote::RemoteManager;
+use crate::services::turn_scope::TurnScope;
+
+/// A tool the model is offered. The base catalog's are static; an attached
+/// server's (`server_<slug>__<tool>`) are made per turn.
 #[derive(Debug, Clone, Serialize)]
 pub struct Tool {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: Cow<'static, str>,
+    pub description: Cow<'static, str>,
     /// JSON Schema for the tool's input. Each provider adapter renders
     /// this into the provider's preferred shape — Anthropic uses it
     /// verbatim (`input_schema`), OpenAI nests under
@@ -46,8 +59,8 @@ pub struct Tool {
 pub fn catalog_v1() -> Vec<Tool> {
     vec![
         Tool {
-            name: "read_file",
-            description: "Read the contents of a file from the workspace. Returns up to `limit` lines starting at `offset`. Output is line-number-prefixed so subsequent edit_file calls can refer back unambiguously.",
+            name: Cow::Borrowed("read_file"),
+            description: Cow::Borrowed("Read the contents of a file from the workspace. Returns up to `limit` lines starting at `offset`. Output is line-number-prefixed so subsequent edit_file calls can refer back unambiguously."),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -73,8 +86,8 @@ pub fn catalog_v1() -> Vec<Tool> {
             }),
         },
         Tool {
-            name: "edit_file",
-            description: "Perform an exact-string replacement in a file. `old_string` MUST appear exactly once in the file unless `replace_all=true`. Include enough surrounding context in `old_string` to make it unique. Fails fast on ambiguity rather than corrupting silently.",
+            name: Cow::Borrowed("edit_file"),
+            description: Cow::Borrowed("Perform an exact-string replacement in a file. `old_string` MUST appear exactly once in the file unless `replace_all=true`. Include enough surrounding context in `old_string` to make it unique. Fails fast on ambiguity rather than corrupting silently."),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -97,8 +110,8 @@ pub fn catalog_v1() -> Vec<Tool> {
             }),
         },
         Tool {
-            name: "write_file",
-            description: "Write a file, overwriting if it exists. Use `edit_file` for surgical changes; reserve this for full rewrites or new files. Parent directories are created automatically.",
+            name: Cow::Borrowed("write_file"),
+            description: Cow::Borrowed("Write a file, overwriting if it exists. Use `edit_file` for surgical changes; reserve this for full rewrites or new files. Parent directories are created automatically."),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -109,8 +122,8 @@ pub fn catalog_v1() -> Vec<Tool> {
             }),
         },
         Tool {
-            name: "list_dir",
-            description: "List files and subdirectories in a workspace directory. Hidden entries (starting with `.`) are excluded by default. Directories are listed first, both groups sorted alphabetically.",
+            name: Cow::Borrowed("list_dir"),
+            description: Cow::Borrowed("List files and subdirectories in a workspace directory. Hidden entries (starting with `.`) are excluded by default. Directories are listed first, both groups sorted alphabetically."),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -127,8 +140,8 @@ pub fn catalog_v1() -> Vec<Tool> {
             }),
         },
         Tool {
-            name: "grep",
-            description: "Search for a regex pattern across workspace files. Returns matching lines prefixed with `relative_path:line_number:`. Skips common noise dirs (`.git`, `node_modules`, `target`, `.venv`, `__pycache__`). Capped at 100 matches.",
+            name: Cow::Borrowed("grep"),
+            description: Cow::Borrowed("Search for a regex pattern across workspace files. Returns matching lines prefixed with `relative_path:line_number:`. Skips common noise dirs (`.git`, `node_modules`, `target`, `.venv`, `__pycache__`). Capped at 100 matches."),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -150,8 +163,8 @@ pub fn catalog_v1() -> Vec<Tool> {
             }),
         },
         Tool {
-            name: "glob",
-            description: "Find files matching a glob pattern. Returns paths relative to workspace root, sorted by modification time (newest first). Capped at 100 results. Skips common noise dirs.",
+            name: Cow::Borrowed("glob"),
+            description: Cow::Borrowed("Find files matching a glob pattern. Returns paths relative to workspace root, sorted by modification time (newest first). Capped at 100 results. Skips common noise dirs."),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -164,8 +177,8 @@ pub fn catalog_v1() -> Vec<Tool> {
             }),
         },
         Tool {
-            name: "run_command",
-            description: "Run a shell command in the workspace. Returns stdout, stderr, and exit code. Default timeout 60s (max 300s). The cwd is resolved against the workspace root.",
+            name: Cow::Borrowed("run_command"),
+            description: Cow::Borrowed("Run a shell command in the workspace. Returns stdout, stderr, and exit code. Default timeout 60s (max 300s). The cwd is resolved against the workspace root."),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -191,6 +204,94 @@ pub fn catalog_v1() -> Vec<Tool> {
     ]
 }
 
+/// The tools of the servers attached to a session, for Fleetify's own
+/// agent: `server_<slug>__<tool>` for each server's [`TOOLS`] its policy
+/// lists, run in-process (`server_tools::call`). Made per turn, with the
+/// session's plan mode and the servers' last probes.
+///
+/// A session that runs on a server also has that server here
+/// (`run_server`): the base catalog's names (`read_file`, `run_command`,
+/// …) act on it, in its folder, under its policy.
+pub struct RemoteTools {
+    pub mgr: Arc<RemoteManager>,
+    /// The server the session runs on, whose tools take the base
+    /// catalog's bare names. `upload` and `download` aren't among them: the
+    /// session has no local folder.
+    pub run_server: Option<AttachedServer>,
+    pub servers: Vec<AttachedServer>,
+    pub plan_mode: bool,
+    pub probes: HashMap<String, ProbeResult>,
+    /// The session's running turn: a server call ends when Stop or
+    /// Interrupt halts it.
+    pub scope: Option<TurnScope>,
+}
+
+impl RemoteTools {
+    /// The server tools the agent is offered: those the server's policy
+    /// and the session's plan mode list, described by the server.
+    pub fn catalog(&self) -> Vec<Tool> {
+        let mut tools = Vec::new();
+        if let Some(server) = &self.run_server {
+            let probe = self.probes.get(&server.connection.id);
+            for tool in TOOLS.into_iter().filter(|t| runs_bare(t)) {
+                let Some(class) = policy::class_of(tool) else {
+                    continue;
+                };
+                if !policy::listed(server.connection.policy, self.plan_mode, class) {
+                    continue;
+                }
+                if let Some(def) = server_tools::tool_def(tool, server, probe) {
+                    tools.push(Tool {
+                        name: Cow::Borrowed(tool),
+                        description: Cow::Owned(def.description),
+                        parameters: def.input_schema,
+                    });
+                }
+            }
+        }
+        for server in &self.servers {
+            let probe = self.probes.get(&server.connection.id);
+            for tool in TOOLS {
+                let Some(class) = policy::class_of(tool) else {
+                    continue;
+                };
+                if !policy::listed(server.connection.policy, self.plan_mode, class) {
+                    continue;
+                }
+                if let Some(def) = server_tools::tool_def(tool, server, probe) {
+                    tools.push(Tool {
+                        name: Cow::Owned(format!("server_{}__{tool}", server.slug)),
+                        description: Cow::Owned(def.description),
+                        parameters: def.input_schema,
+                    });
+                }
+            }
+        }
+        tools
+    }
+
+    /// The attached server and bare tool a `server_<slug>__<tool>` name
+    /// calls, or the run server and tool a bare name calls; none for any
+    /// other name, a server that isn't attached, or a tool no server has.
+    pub fn resolve(&self, name: &str) -> Option<(&AttachedServer, &'static str)> {
+        if let Some(server) = &self.run_server {
+            if let Some(tool) = TOOLS.into_iter().find(|t| *t == name && runs_bare(t)) {
+                return Some((server, tool));
+            }
+        }
+        let (slug, tool) = policy::split_tool_name(name)?;
+        let server = self.servers.iter().find(|s| s.slug == slug)?;
+        let tool = TOOLS.into_iter().find(|t| *t == tool)?;
+        Some((server, tool))
+    }
+}
+
+/// Whether the run server's `tool` takes its bare name: all but `upload`
+/// and `download`, which move files to and from a local folder.
+fn runs_bare(tool: &str) -> bool {
+    !matches!(tool, "upload" | "download")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,7 +300,7 @@ mod tests {
     fn catalog_has_seven_tools_with_unique_names() {
         let cat = catalog_v1();
         assert_eq!(cat.len(), 7, "v1 catalog ships exactly 7 tools");
-        let mut names: Vec<&str> = cat.iter().map(|t| t.name).collect();
+        let mut names: Vec<&str> = cat.iter().map(|t| t.name.as_ref()).collect();
         names.sort();
         let mut deduped = names.clone();
         deduped.dedup();
@@ -264,7 +365,8 @@ mod tests {
             "glob",
             "run_command",
         ];
-        let actual: std::collections::HashSet<&str> = catalog_v1().iter().map(|t| t.name).collect();
+        let cat = catalog_v1();
+        let actual: std::collections::HashSet<&str> = cat.iter().map(|t| t.name.as_ref()).collect();
         for name in expected {
             assert!(
                 actual.contains(name),

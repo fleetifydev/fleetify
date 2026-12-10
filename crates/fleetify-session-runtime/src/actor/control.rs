@@ -20,13 +20,14 @@ impl Actor {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
-        self.prompts.cancel_all();
         if self.forgetting.is_some() {
+            self.prompts.cancel_all();
             if let Some(halt) = turn.halt.take() {
                 halt.done.into_iter().for_each(|done| done());
             }
             return;
         }
+        self.cancel_prompts().await;
         let (state, stage, reason) = match (&turn.halt, outcome) {
             (Some(halt), _) if halt.stop => (SessionState::Stopped, None, None),
             (Some(_), _) => (SessionState::Idle, None, Some("interrupted_by_user".into())),
@@ -187,5 +188,27 @@ impl Actor {
         self.writer.meta_mut().state = to;
         self.append(RecordKind::State, wire::state_payload(to, stage, reason))
             .await;
+        self.report_state(from, to);
+    }
+
+    /// Tells the driver, when one is installed, that the session moved from
+    /// `from` to `to` ([`TurnDriver::state_changed`]); the move is recorded
+    /// by now.
+    ///
+    /// [`TurnDriver::state_changed`]: crate::driver::TurnDriver::state_changed
+    pub(super) fn report_state(&self, from: SessionState, to: SessionState) {
+        if let Some(driver) = self.shared.driver() {
+            driver.state_changed(&self.session_id, from, to);
+        }
+    }
+
+    /// Cancels the open prompts, each asker hearing `None`, and closes each
+    /// one's card: a `prompt_resolved` frame with `cancelled`, oldest first,
+    /// for the windows that follow the session and for one that resumes.
+    pub(super) async fn cancel_prompts(&mut self) {
+        for id in self.prompts.cancel_all() {
+            let frame = json!({"type": "prompt_resolved", "id": id, "cancelled": true});
+            self.append(RecordKind::Frame, frame).await;
+        }
     }
 }

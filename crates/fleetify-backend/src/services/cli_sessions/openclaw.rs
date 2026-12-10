@@ -52,7 +52,7 @@ use sqlx::sqlite::SqliteConnection;
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
+    files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
     ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
@@ -78,10 +78,7 @@ const ACP_BRIDGE: &str = ":acp-bridge:";
 /// louder when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match bounded(TOOL, at_work(state_dir())).await {
-        Ok(sessions) => own::leave_out(pool, sessions, since).await,
-        Err(why) => Err(why),
-    };
+    let sessions = own::list_others(TOOL, pool, since, 0, at_work(state_dir())).await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of OpenClaw's sessions failed: {why}");
     }
@@ -363,7 +360,8 @@ async fn running_in(db: &Path) -> Result<Vec<Running>, String> {
         i64,
     );
     let rows = sqlite::read(db, async |conn| {
-        sqlx::query_as::<_, Row>(&sql)
+        // Safe: only expressions written here are formatted in.
+        sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
             .fetch_all(conn)
             .await
             .map_err(|e| e.to_string())

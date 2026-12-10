@@ -91,8 +91,17 @@ export interface FaceProps {
   steps?: StepRow[];
   files?: FileRow[];
   perf?: FacePerf;
+  /** the servers the agent works on: the one it runs on, or those attached to it */
+  servers?: FaceServer[];
   /** the room the card has; the map's (FaceCtx) when not given. An open card has none: it shows it all below. */
   room?: FaceRoom;
+}
+
+/** A server at the foot: its name, its connection's state (the status pill's colours) and its tooltip. */
+export interface FaceServer {
+  name: string;
+  status: "connected" | "testing" | "error" | "needs_setup";
+  title: string;
 }
 
 const ICON_OF: Record<NodeState, LucideIcon> = { working: LoaderCircle, needs: CircleHelp, failed: CircleX, done: CircleCheckBig };
@@ -272,6 +281,9 @@ export function CardFace(p: FaceProps) {
           </div>
         )}
         <div className="fr-face-row fr-face-foot">
+          {p.servers?.map((s) => (
+            <span key={s.name} className="fr-face-server" data-status={s.status} title={s.title}><i aria-hidden /><span>{s.name}</span></span>
+          ))}
           <span className="fr-face-facts">{facts.join(" · ")}</span>
           {p.diff && p.diff.files > 0 && (
             <span className="fr-face-diff" title={`${p.diff.files} file${p.diff.files === 1 ? "" : "s"} changed`}><b>+{kfmt(p.diff.add)}</b><i>−{kfmt(p.diff.del)}</i></span>

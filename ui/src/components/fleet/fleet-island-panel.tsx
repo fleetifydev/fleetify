@@ -201,7 +201,8 @@ export function ControlPanel(p: PanelProps) {
           detail: () => <ProjectDetail pr={pr} now={p.now} onGo={id => { p.close(); p.onGo(id); }} />,
           acts: [
             { id: "show", label: "Show on the map", key: "↵", run: () => { p.close(); p.onFitProject(pr.name); } },
-            ...(pr.path ? [{ id: "new", label: "New session here", run: () => { p.close(); p.onNewSession(pr.path); } }] : []),
+            // a server's folder marker isn't a folder on this machine
+            ...(pr.path && !pr.path.startsWith("ssh://") && !pr.path.startsWith("sshrun://") ? [{ id: "new", label: "New session here", run: () => { p.close(); p.onNewSession(pr.path); } }] : []),
             ...(live ? [{ id: "stop", label: `Stop its ${live} at work`, tone: "danger" as const, confirm: true, run: () => p.onStop(pr.agents.filter(a => a.state === "working").map(a => a.id)) }] : []),
           ],
           primary: () => { p.close(); p.onFitProject(pr.name); },

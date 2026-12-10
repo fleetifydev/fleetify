@@ -132,12 +132,14 @@ pub async fn pump<R: AsyncRead + Unpin>(
 
 /// After the CLI exited with `code`: a non-zero exit reports its stderr as
 /// the turn's error, unless the turn already asked for a sign-in, which
-/// explains it.
+/// explains it. `quiet` logs the stderr at debug instead of error, for a
+/// host whose stderr can name things the log shouldn't carry at that level.
 pub async fn report_failed_exit(
     code: Option<i32>,
     login_required: bool,
     stderr_task: Option<JoinHandle<String>>,
     tx: &mpsc::Sender<BridgeEvent>,
+    quiet: bool,
 ) {
     // A signed-out turn exits non-zero by design; the sign-in card
     // already explains it, so its stderr isn't an error to show.
@@ -163,12 +165,21 @@ pub async fn report_failed_exit(
             // JSON body (the renderer still gets the full
             // string via BridgeEvent::Error for the user).
             let preview = stderr_log_preview(t);
-            tracing::error!(
-                target: "fleetify::bridges::claude",
-                exit_code = code.unwrap_or(-1),
-                "claude-code subprocess exited non-zero — stderr: {}",
-                preview
-            );
+            if quiet {
+                tracing::debug!(
+                    target: "fleetify::bridges::claude",
+                    exit_code = code.unwrap_or(-1),
+                    "claude-code exited non-zero — stderr: {}",
+                    preview
+                );
+            } else {
+                tracing::error!(
+                    target: "fleetify::bridges::claude",
+                    exit_code = code.unwrap_or(-1),
+                    "claude-code subprocess exited non-zero — stderr: {}",
+                    preview
+                );
+            }
             let _ = tx.send(BridgeEvent::Error { error: t.into() }).await;
         } else {
             tracing::warn!(

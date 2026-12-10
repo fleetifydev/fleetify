@@ -41,8 +41,12 @@ export async function createSession(data: {
   /** Where the agent runs. Orthogonal to the source above: `docker-run`
    *  composes with a Git worktree (the container bind-mounts the host
    *  checkout), `docker-attach` does not (the files live inside a
-   *  container we did not create). Omitted ⇒ `host`. */
-  exec_mode?: "host" | "docker-attach" | "docker-run";
+   *  container we did not create). `ssh` runs the agent on the saved
+   *  server `remote_connection_id`, in `remote_workdir` there. Omitted ⇒
+   *  `host`. */
+  exec_mode?: "host" | "docker-attach" | "docker-run" | "ssh";
+  remote_connection_id?: string;
+  remote_workdir?: string;
   /** Attach target. Required for `docker-attach`; for `docker-run` the
    *  backend fills it in when it provisions. */
   container_id?: string;
@@ -137,6 +141,12 @@ export async function updateSession(
     account_id?: string | null;
     sandbox?: string | null;
     tool_overrides?: string | null;
+    /** Where the agent runs. `ssh` with both remote fields moves the
+     *  session onto a server (or to another server or folder there);
+     *  another mode moves it off. */
+    exec_mode?: "host" | "docker-attach" | "docker-run" | "ssh";
+    remote_connection_id?: string | null;
+    remote_workdir?: string | null;
   },
 ) {
   const res = await apiFetch(`${API_BASE}/sessions/${id}`, {

@@ -52,7 +52,7 @@ use sqlx::sqlite::SqliteConnection;
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
+    files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
     ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
@@ -81,10 +81,7 @@ const PROFILE_MARKERS: [&str; 6] = [
 /// when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match bounded(TOOL, open_sessions(hermes_root())).await {
-        Ok(sessions) => own::leave_out(pool, sessions, since).await,
-        Err(why) => Err(why),
-    };
+    let sessions = own::list_others(TOOL, pool, since, 0, open_sessions(hermes_root())).await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Hermes Agent's sessions failed: {why}");
     }
@@ -470,7 +467,8 @@ async fn describe_all(
         } else {
             &by_id
         };
-        let row: Option<Row> = sqlx::query_as(sql)
+        // Safe: only names from `COLUMNS` are formatted in; the id is bound.
+        let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&lease.session_id)
             .fetch_optional(&mut *conn)
             .await

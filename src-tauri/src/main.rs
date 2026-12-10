@@ -8,5 +8,10 @@ use fleetify_backend::intelligence::BasicIntelligence;
 // desktop and mobile entry points stay identical. This build runs with the
 // basic intelligence.
 fn main() {
+    // ssh runs this binary as its SSH_ASKPASS program (remote connections):
+    // answer the prompt through the running app and exit before any UI starts.
+    if let Some(code) = fleetify_backend::services::remote::askpass::run_if_requested() {
+        std::process::exit(code);
+    }
     fleetify_app_lib::run(Arc::new(BasicIntelligence));
 }

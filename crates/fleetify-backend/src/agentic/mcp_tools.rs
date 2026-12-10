@@ -95,7 +95,8 @@ impl McpToolset {
     /// server that can't be reached is left out (logged), never failing the
     /// turn.
     pub async fn discover(session_id: &str) -> Self {
-        let map = crate::services::mcp_dispatch::build_session_map(session_id, false, None);
+        // No attached servers: those reach the loop as its own tools.
+        let map = crate::services::mcp_dispatch::build_session_map(session_id, false, None, &[]);
         let servers: Vec<(String, Value)> = map
             .into_iter()
             .filter(|(name, cfg)| {
@@ -139,8 +140,8 @@ impl McpToolset {
                     .cloned()
                     .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
                 set.tools.push(Tool {
-                    name: intern(&name),
-                    description: intern(&format!("[{server}] {description}")),
+                    name: std::borrow::Cow::Owned(name.clone()),
+                    description: std::borrow::Cow::Owned(format!("[{server}] {description}")),
                     parameters,
                 });
                 set.routes.insert(
@@ -202,23 +203,6 @@ fn unique_name(server: &str, tool: &str, taken: &HashSet<String>) -> String {
         })
         .find(|candidate| !taken.contains(candidate))
         .expect("an unused suffix exists")
-}
-
-/// A `&'static str` for a tool's name or description. The catalog's `Tool`
-/// holds static strings; each distinct one is kept once, so repeated turns
-/// don't grow memory.
-fn intern(s: &str) -> &'static str {
-    static SEEN: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let mut seen = SEEN
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if let Some(&kept) = seen.get(s) {
-        return kept;
-    }
-    let kept: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    seen.insert(kept);
-    kept
 }
 
 /// A tool result's content as text for the model.

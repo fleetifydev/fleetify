@@ -5,8 +5,14 @@
 //! running container — the marker is produced by the Container tab of
 //! the source picker (`docker-container-panel.tsx`).
 //!
-//! Anything we cannot execute (an `ssh://` target, a malformed marker)
-//! becomes `Unsupported` carrying a user-facing reason. It deliberately
+//! A server session reads its target from its row's columns (see
+//! `Session::exec_target`); its `project_path` holds only a display marker,
+//! `ssh://<name><workdir>`. The bridge of a server turn gets the internal
+//! `sshrun://<connection id><workdir>` marker as its cwd instead, which
+//! parses as [`ExecTarget::Ssh`].
+//!
+//! Anything we cannot execute (an `ssh://` marker on its own, a malformed
+//! marker) becomes `Unsupported` carrying a user-facing reason. It deliberately
 //! does NOT fall back to `Local`: treating `docker://x/srv` as a local
 //! directory is how a session silently runs in the wrong place, which is
 //! the bug this module exists to remove.
@@ -17,12 +23,54 @@ pub enum ExecTarget {
     Local,
     /// Spawn via `docker exec` inside `id`, working in `workdir`.
     Container { id: String, workdir: String },
+    /// Run on the saved server `connection_id`, in `workdir` there. Only
+    /// the server path starts it (`services::remote`); every spawn helper
+    /// here refuses it.
+    Ssh {
+        connection_id: String,
+        workdir: String,
+    },
     /// Recognised but not executable. The string is shown to the user.
     Unsupported(String),
 }
 
 pub const DOCKER_SCHEME: &str = "docker://";
 pub const SSH_SCHEME: &str = "ssh://";
+/// The internal marker a server turn's bridge gets as its cwd:
+/// `sshrun://<connection id><workdir>` ([`run_marker`]). Fleetify sets it;
+/// a session's `project_path` never holds it.
+pub const RUN_SCHEME: &str = "sshrun://";
+
+/// What an `ssh://` folder that no saved server backs is told.
+pub const SSH_UNTIED: &str = "This ssh:// folder isn't tied to a saved server. \
+     Pick the server again from the source menu.";
+
+/// What a `sshrun://` marker given as a session's folder is told.
+const RUN_SET_BY_FLEETIFY: &str =
+    "That folder is set by Fleetify. Pick the server from the source menu.";
+
+/// The marker for a turn on the server `connection_id`, in `workdir`.
+pub fn run_marker(connection_id: &str, workdir: &str) -> String {
+    format!("{RUN_SCHEME}{connection_id}{workdir}")
+}
+
+/// `sshrun://<uuid></abs/path>` as a target. The id is a hyphenated uuid
+/// (36 characters), so it ends where the path starts; the path must be
+/// absolute on the server and hold no NUL.
+fn parse_run_marker(rest: &str) -> ExecTarget {
+    let parsed = rest.get(..36).zip(rest.get(36..)).filter(|(id, workdir)| {
+        uuid::Uuid::parse_str(id).is_ok()
+            && crate::services::remote::model::is_absolute_remote_path(workdir)
+            && !workdir.contains('\0')
+    });
+    match parsed {
+        Some((id, workdir)) => ExecTarget::Ssh {
+            connection_id: id.to_string(),
+            workdir: workdir.to_string(),
+        },
+        None => ExecTarget::Unsupported(RUN_SET_BY_FLEETIFY.into()),
+    }
+}
 
 /// Mirrors `services::container::docker_cli::container_id_re`. Kept in sync on purpose:
 /// an unvalidated id reaching `docker exec` could inject CLI flags
@@ -38,7 +86,7 @@ fn valid_container_id(s: &str) -> bool {
 
 /// The schemes this module recognises. Anything else shaped like a URL
 /// scheme is refused rather than treated as a host path — see `scheme_of`.
-const KNOWN_SCHEMES: &[&str] = &[DOCKER_SCHEME, SSH_SCHEME];
+const KNOWN_SCHEMES: &[&str] = &[DOCKER_SCHEME, SSH_SCHEME, RUN_SCHEME];
 
 /// The `<scheme>://` prefix of `s`, when it has one.
 ///
@@ -55,11 +103,10 @@ fn scheme_of(s: &str) -> Option<&str> {
 
 pub fn parse(project_path: &str) -> ExecTarget {
     if project_path.starts_with(SSH_SCHEME) {
-        return ExecTarget::Unsupported(
-            "Remote SSH sessions can't run the agent yet — only the file browser works. \
-             Pick a local folder or a container."
-                .into(),
-        );
+        return ExecTarget::Unsupported(SSH_UNTIED.into());
+    }
+    if let Some(rest) = project_path.strip_prefix(RUN_SCHEME) {
+        return parse_run_marker(rest);
     }
     let Some(rest) = project_path.strip_prefix(DOCKER_SCHEME) else {
         // An unrecognised scheme must NOT fall through to `Local`. Before
@@ -93,8 +140,8 @@ pub fn parse(project_path: &str) -> ExecTarget {
 
 /// True when host-side filesystem work — git, worktree carving — makes
 /// sense for this path. False for a container (the files live inside it,
-/// and the host git knows nothing about them) and for anything we cannot
-/// execute at all.
+/// and the host git knows nothing about them), for a server, and for
+/// anything we cannot execute at all.
 pub fn is_host_path(project_path: &str) -> bool {
     matches!(parse(project_path), ExecTarget::Local)
 }
@@ -111,9 +158,11 @@ pub fn is_host_path(project_path: &str) -> bool {
 /// verbatim (`\\?\`) prefix, which several ACP agents reject. Container
 /// markers are stored verbatim. Anything we cannot execute is refused with
 /// the parser's own user-facing reason instead of a misleading "not a
-/// directory".
+/// directory". Neither server marker is taken: a server session's
+/// `project_path` is written by the server path, never typed in.
 pub fn validate_project_path(raw: &str) -> Result<String, String> {
     match parse(raw) {
+        ExecTarget::Ssh { .. } => Err(RUN_SET_BY_FLEETIFY.into()),
         ExecTarget::Unsupported(reason) => Err(reason),
         ExecTarget::Container { .. } => Ok(raw.to_string()),
         ExecTarget::Local => {
@@ -173,6 +222,7 @@ pub fn build_argv(
             v.extend(args.iter().cloned());
             Ok(v)
         }
+        ExecTarget::Ssh { .. } => Err("A server session starts through its connection.".into()),
         ExecTarget::Unsupported(reason) => Err(reason.clone()),
     }
 }

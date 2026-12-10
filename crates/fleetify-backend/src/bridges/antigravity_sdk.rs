@@ -239,6 +239,8 @@ impl AntigravitySdkBridge {
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),
+                // no attached servers: Antigravity gets no per-session servers
+                &[],
             )
         }
     }

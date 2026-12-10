@@ -314,6 +314,10 @@ pub struct HermesBridge {
     /// No MCP servers at all, not even Fleet's built-ins: a side question's
     /// read-only turn. Off for every other turn.
     pub no_mcp: bool,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// Prior Hermes ACP session id to resume via `session/load` instead of
     /// `session/new`. The chat router sets this from the persisted
     /// `session.claude_session_id` (which our `Init` event populated on the
@@ -351,6 +355,7 @@ impl HermesBridge {
             is_staff,
             agent_template,
             no_mcp: false,
+            servers: Vec::new(),
             resume_session_id: None,
             system_prompt: None,
             permission_handler: None,
@@ -445,8 +450,6 @@ impl HermesBridge {
         if guard.is_some() {
             return Ok(());
         }
-        let bin = resolve_hermes_bin().unwrap_or_else(|| "hermes".to_string());
-
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")
                 .or_else(|_| std::env::var("HOME"))
@@ -458,43 +461,81 @@ impl HermesBridge {
             .to_string_lossy()
             .into_owned();
 
-        // Where this turn runs, and what must hold before a container turn
-        // is worth spawning (see `bridges::spawn`).
-        let super::spawn::SpawnPlan {
-            target,
-            in_container,
-            preflight,
-        } = super::spawn::prepare(&self.project_path, "hermes-agent", mount_credentials).await?;
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            "hermes-agent",
+            mount_credentials,
+        )
+        .await?;
 
-        // Multi-account isolation (no-op for the System account). On Windows
-        // Hermes reads %LOCALAPPDATA%\hermes, which `account_env` relocates —
-        // host paths, so they stop at the boundary. Inside, Hermes reads its
-        // own state dir (the official image mounts it at /opt/data).
-        let envs: Vec<(String, String)> = if in_container {
-            Vec::new()
-        } else {
-            account_env.clone()
+        let (mut cmd, in_container, told_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account.
+            super::spawn::Place::Server { run, program } => (
+                super::spawn::server_command(
+                    &self.session_id,
+                    run,
+                    program,
+                    &hermes_acp_args(),
+                    &[],
+                )
+                .await?,
+                false,
+                run.workdir.clone(),
+            ),
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                let bin = resolve_hermes_bin().unwrap_or_else(|| "hermes".to_string());
+                // Multi-account isolation (no-op for the System account). On
+                // Windows Hermes reads %LOCALAPPDATA%\hermes, which
+                // `account_env` relocates — host paths, so they stop at the
+                // boundary. Inside, Hermes reads its own state dir (the
+                // official image mounts it at /opt/data).
+                let mut envs: Vec<(String, String)> = if *in_container {
+                    Vec::new()
+                } else {
+                    account_env.clone()
+                };
+                // Credentials that crossed the boundary (Tier A). Empty on
+                // the host.
+                envs.extend(preflight.envs.iter().cloned());
+                let mut args = hermes_acp_args();
+                args.extend(preflight.args.iter().cloned());
+
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: "hermes-agent",
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        pipe_stdin: true,
+                    },
+                )?;
+                // The cwd hermes is TOLD about, which is not the one docker
+                // got. session/new and session/load name the directory a
+                // second time over the protocol; the host path does not
+                // exist on hermes' side.
+                let told = crate::services::container::spawn::agent_workdir(target, &cwd);
+                (cmd, *in_container, told)
+            }
         };
-        // Credentials that crossed the boundary (Tier A). Empty on the host.
-        let mut envs = envs;
-        envs.extend(preflight.envs.iter().cloned());
-        let mut args: Vec<String> = hermes_acp_args().iter().map(|a| a.to_string()).collect();
-        args.extend(preflight.args.iter().cloned());
 
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "hermes-agent",
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                pipe_stdin: true,
-            },
-        )?;
-
+        let on_server = place.server().is_some();
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!("Hermes CLI not found ({e}). Install: pip install \"hermes-agent[acp]\" (or see hermes-agent.nousresearch.com)")
+            if on_server {
+                anyhow!("Couldn't start Hermes Agent on the server ({e}).")
+            } else {
+                anyhow!("Hermes CLI not found ({e}). Install: pip install \"hermes-agent[acp]\" (or see hermes-agent.nousresearch.com)")
+            }
         })?;
 
         let stdin = proc
@@ -562,8 +603,9 @@ impl HermesBridge {
             }))
             .await;
 
-        // fs read/write scoped to the project dir.
-        let project = self.project_path.clone();
+        // fs read/write scoped to the project dir; none on a server, whose
+        // files aren't here (the agent uses its own tools there).
+        let project = place.fs_root(&self.project_path).to_string();
         let project_read = project.clone();
         client
             .on_fs_read(Arc::new(move |params: Value| {
@@ -606,7 +648,11 @@ impl HermesBridge {
         // Handshake. Hermes needs NO `authenticate` — creds resolved from
         // ~/.hermes/ out of band.
         let client_caps = super::acp::fs_capabilities(&project);
-        tokio::time::timeout(
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            client.deny_writes().await;
+        }
+        let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
         )
@@ -619,9 +665,32 @@ impl HermesBridge {
         // ACP. Hermes supports stdio MCP (the ACP baseline transport);
         // `to_acp_servers` emits the right shape and `ensure_stdio_env`
         // backfills the `env` field Hermes requires on stdio entries.
-        let mcp_map = self.mcp_map();
-        let mcp_servers = ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map));
-        let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
+        // The attached servers' entries go only to an agent that advertises
+        // http MCP in `initialize`; with servers attached and none, the turn
+        // fails saying so. On a server: only the attached servers, through
+        // the tunnel.
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
+        super::mcp::require_http_mcp(
+            "Hermes Agent",
+            !self.no_mcp && !self.servers.is_empty(),
+            &mcp_caps,
+        )?;
+        let mcp_servers = match place.server() {
+            // a side question gets none
+            _ if self.no_mcp => Value::Array(Vec::new()),
+            Some(run) => crate::services::mcp_dispatch::acp_server_entries_for(
+                &mcp_caps,
+                super::mcp::server_acp_servers(&self.servers, run),
+            ),
+            None => {
+                let mcp_map = self.mcp_map();
+                let servers = crate::services::mcp_dispatch::acp_server_entries_for(
+                    &mcp_caps,
+                    ensure_stdio_env(crate::services::mcp_dispatch::to_acp_servers(&mcp_map)),
+                );
+                super::mcp::host_only(&self.session_id, in_container, servers)
+            }
+        };
 
         // Resume a prior Hermes session via `session/load` when we have its
         // id, falling back to `session/new` if the load fails (e.g. the
@@ -629,10 +698,7 @@ impl HermesBridge {
         // `session/update` notifications, which we intentionally drop here:
         // cold start runs before the per-turn update handler is wired and the
         // Fleet DB already holds the transcript.
-        // The cwd hermes is TOLD about, which is not the one docker got.
-        // session/new and session/load name the directory a second time over
-        // the protocol; the host path does not exist on hermes' side.
-        let cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
+        let cwd = told_cwd;
 
         let resume = self.resume_session_id.clone().filter(|s| !s.is_empty());
         let new_session = |servers: Value| {
@@ -849,7 +915,9 @@ impl HermesBridge {
                 }
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let _ = bridge_tx
                     .send(BridgeEvent::sign_in_or_error(
                         "hermes-agent",
@@ -887,6 +955,7 @@ impl HermesBridge {
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),
+                &self.servers,
             )
         }
     }
@@ -912,6 +981,7 @@ impl HermesBridge {
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
             no_mcp: self.no_mcp,
+            servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             system_prompt: self.system_prompt.clone(),
             permission_handler: self.permission_handler.clone(),

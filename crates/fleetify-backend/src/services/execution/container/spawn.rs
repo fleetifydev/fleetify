@@ -42,6 +42,11 @@ fn program_for<'a>(req: &'a SpawnRequest<'a>) -> anyhow::Result<&'a str> {
     match req.target {
         ExecTarget::Local => Ok(req.host_program),
         ExecTarget::Unsupported(reason) => anyhow::bail!("{reason}"),
+        // A server turn starts through its connection, never here.
+        ExecTarget::Ssh { .. } => anyhow::bail!(
+            "{}",
+            crate::services::remote::profiles::unsupported_reason(req.provider_id)
+        ),
         ExecTarget::Container { .. } => {
             let Some(spec) = spec_for(req.provider_id) else {
                 // Refuse by name. Passing the host argv through `docker exec`
@@ -84,7 +89,7 @@ pub fn argv_for(req: &SpawnRequest) -> anyhow::Result<Vec<String>> {
 /// after the spawn appeared to succeed.
 pub fn agent_workdir(target: &ExecTarget, host_cwd: &str) -> String {
     match target {
-        ExecTarget::Container { workdir, .. } => workdir.clone(),
+        ExecTarget::Container { workdir, .. } | ExecTarget::Ssh { workdir, .. } => workdir.clone(),
         _ => host_cwd.to_string(),
     }
 }
@@ -133,12 +138,19 @@ pub struct Preflight {
 ///    rejects it as root, and a plain `docker run` container is root, so the
 ///    flag depends on a probe rather than being static.
 ///
-/// A `Local` target returns an empty `Preflight` without touching Docker.
+/// A `Local` target returns an empty `Preflight` without touching Docker;
+/// a server target is refused (a server turn starts through its connection).
 pub async fn preflight(
     target: &ExecTarget,
     provider_id: &str,
     mount_credentials: bool,
 ) -> anyhow::Result<Preflight> {
+    if let ExecTarget::Ssh { .. } = target {
+        anyhow::bail!(
+            "{}",
+            crate::services::remote::profiles::unsupported_reason(provider_id)
+        );
+    }
     let ExecTarget::Container { id, .. } = target else {
         return Ok(Preflight::default());
     };

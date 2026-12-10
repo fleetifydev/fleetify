@@ -9,12 +9,16 @@ pub mod antigravity;
 pub mod claude;
 pub mod cline;
 pub mod codex;
+pub mod copilot;
 mod files;
 pub mod grok;
 pub mod guard;
 pub mod hermes;
+mod host;
 pub mod importer;
+pub mod kilo;
 pub mod kimi;
+pub mod omp;
 pub mod openclaw;
 pub mod opencode;
 mod own;
@@ -170,10 +174,11 @@ pub async fn linked_folder_in(pool: &SqlitePool, folder: &str) -> anyhow::Result
     if folder.is_empty() {
         return Ok(false);
     }
-    let folders: Vec<String> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in.
+    let folders: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT project_path FROM sessions \
          WHERE {TERMINAL_LINKED_SQL} AND project_path != ''"
-    ))
+    )))
     .fetch_all(pool)
     .await?;
     if folders.is_empty() {
@@ -360,12 +365,13 @@ pub async fn store_turn_upstream(
     // One statement, so the rule is applied to the row as it is now: a turn
     // can run for minutes, and the row may have been found open in a
     // terminal since the turn's copy of it was read.
-    let held: Option<Option<String>> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in; every value is bound.
+    let held: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = CASE \
          WHEN {TERMINAL_LINKED_SQL} AND claude_session_id IS NOT NULL THEN claude_session_id \
          ELSE ? END \
          WHERE id = ? RETURNING claude_session_id"
-    ))
+    )))
     .bind(reported)
     .bind(session_id)
     .fetch_optional(pool)
@@ -550,7 +556,8 @@ pub async fn sessions_open_elsewhere(
          FROM sessions WHERE {owner} AND archived_at IS NULL AND {OPEN_ELSEWHERE_SQL} \
          ORDER BY last_activity DESC, id LIMIT {ELSEWHERE_MAX}"
     );
-    let mut query = sqlx::query_as::<_, ElsewhereRow>(&sql);
+    // Safe: only constants are formatted in; every value is bound.
+    let mut query = sqlx::query_as::<_, ElsewhereRow>(sqlx::AssertSqlSafe(sql));
     if let Some(uid) = user_id {
         query = query.bind(uid);
     }
@@ -685,6 +692,21 @@ pub const ADAPTERS: &[Adapter] = &[
         label: openclaw::LABEL,
         list: list_openclaw,
     },
+    Adapter {
+        tool: copilot::TOOL,
+        label: copilot::LABEL,
+        list: list_copilot,
+    },
+    Adapter {
+        tool: kilo::TOOL,
+        label: kilo::LABEL,
+        list: list_kilo,
+    },
+    Adapter {
+        tool: omp::TOOL,
+        label: omp::LABEL,
+        list: list_omp,
+    },
 ];
 
 /// The adapter of provider `tool`, if the backend has one.
@@ -730,6 +752,18 @@ fn list_hermes(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
 
 fn list_openclaw(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
     Box::pin(openclaw::list_live(pool))
+}
+
+fn list_copilot(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(copilot::list_live(pool))
+}
+
+fn list_kilo(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(kilo::list_live(pool))
+}
+
+fn list_omp(pool: &SqlitePool) -> BoxFuture<'_, Vec<AccountListing>> {
+    Box::pin(omp::list_live(pool))
 }
 
 /// `work`, run on the blocking pool: it reads the disk. An error when it

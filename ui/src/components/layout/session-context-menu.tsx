@@ -43,7 +43,9 @@ export function SessionContextMenu({ x, y, menuRef, session, onClose, onOpen, on
   const [page, setPage] = useState<"main" | "open" | "export">("main");
   const [editors, setEditors] = useState<DetectedEditor[] | null>(null);
 
-  const folder = session.worktree_path || session.project_path;
+  // A session that runs on a server has its folder there: nothing here
+  // opens it.
+  const folder = session.exec_mode === "ssh" ? null : session.worktree_path || session.project_path;
   useEffect(() => {
     if (page !== "open" || editors) return;
     window.fleetify?.detectEditors?.()

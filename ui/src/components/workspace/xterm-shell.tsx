@@ -7,6 +7,10 @@
  * `disposed` flag inside the async PTY spawn handles the race where
  * a strict-mode cleanup arrives BEFORE ptySpawn resolves — when that
  * happens the freshly-spawned PTY is killed immediately.
+ *
+ * `spawn` starts the PTY in place of a local shell (a terminal on a
+ * server): it gets the measured size and answers with the PTY's id or what
+ * went wrong, which is shown as it is. `onExit` hears the PTY's exit code.
  */
 import { useEffect, useRef } from "react";
 
@@ -16,6 +20,9 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { openLink } from "@/lib/links";
 import { feedPtyChunk } from "@/stores/dev-server-store";
+
+/** What starting a PTY answers. */
+export type PtySpawnResult = { ok: true; id: string } | { ok: false; error: string };
 
 /** The terminal's colours, on the panel's own surface (--card), in the app's theme: calm IDE tones with a blue cursor, as Claude's terminal. */
 function termTheme() {
@@ -47,19 +54,30 @@ export interface XtermApi {
 interface Props {
   cwd?: string;
   shell?: string;
+  /** Starts the PTY in place of `ptySpawn` with `cwd` and `shell`. Read
+   *  when the terminal mounts. */
+  spawn?: (cols: number, rows: number) => Promise<PtySpawnResult>;
+  /** The PTY exited, with its code (null when it gave none). */
+  onExit?: (code: number | null) => void;
+  /** Takes the keyboard when it mounts (a terminal in a dialog). */
+  autoFocus?: boolean;
   /** the font size, live (the pane's "Font size" setting) */
   fontSize?: number;
+  /** The pane's handle on the shell, for its menu's actions. A shell
+   *  without one has no such menu, so its exit line offers no restart. */
   apiRef?: React.MutableRefObject<XtermApi | null>;
-  /** the shell's process ended */
-  onExit?: () => void;
 }
 
-export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props) {
+export function XtermShell({ cwd, shell, spawn, onExit, autoFocus, fontSize = 13, apiRef }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const fontRef = useRef(fontSize);
   fontRef.current = fontSize;
+  // The latest callbacks, read by the effect below without restarting the
+  // PTY.
+  const spawnRef = useRef(spawn);
+  useEffect(() => { spawnRef.current = spawn; });
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -120,6 +138,7 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
     term.loadAddon(new WebLinksAddon((_event, uri) => openLink(uri)));
 
     term.open(container);
+    if (autoFocus) term.focus();
 
     // ── The scrollbar: a thin overlay that shows while scrolling or under the pointer (the native one is hidden) ──
     let fade: number | null = null;
@@ -216,7 +235,10 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
       try {
         const { cols, rows } = await waitForFit();
         if (disposed) return;
-        const res = await api.ptySpawn({ cols, rows, cwd, shell });
+        const custom = spawnRef.current;
+        const res: PtySpawnResult | undefined = custom
+          ? await custom(cols, rows)
+          : await api.ptySpawn({ cols, rows, cwd, shell });
         if (disposed) {
           // Effect was cleaned up while we were awaiting. Kill the
           // freshly-born shell so it doesn't leak.
@@ -225,6 +247,11 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
         }
         if (!res || !res.ok) {
           const err = (res as { error?: string } | undefined)?.error ?? "unknown error";
+          if (custom) {
+            // The caller's own words: what the user is told.
+            term.write(`\x1b[31m${err}\x1b[0m\r\n`);
+            return;
+          }
           term.write(`\x1b[31m[error] ptySpawn failed: ${err}\x1b[0m\r\n`);
           term.write("\x1b[2mTip: hard-restart the app. If the issue persists, check that the Tauri pty_spawn command is registered.\x1b[0m\r\n");
           return;
@@ -246,8 +273,9 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
           if (cwd) feedPtyChunk(cwd, chunk);
         });
         unsubExit = api.onPtyExit(ptyId, ({ exitCode, signal }) => {
-          term.write(`\r\n\x1b[2mProcess exited${exitCode ? ` with code ${exitCode}` : ""}${signal ? ` (${signal})` : ""}. Restart it from the terminal’s menu.\x1b[0m\r\n`);
-          onExitRef.current?.();
+          const restartHint = apiRef ? " Restart it from the terminal’s menu." : "";
+          term.write(`\r\n\x1b[2mProcess exited${exitCode ? ` with code ${exitCode}` : ""}${signal ? ` (${signal})` : ""}.${restartHint}\x1b[0m\r\n`);
+          onExitRef.current?.(typeof exitCode === "number" ? exitCode : null);
         });
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -287,7 +315,7 @@ export function XtermShell({ cwd, shell, fontSize = 13, apiRef, onExit }: Props)
       try { term.dispose(); } catch { /* already disposed */ }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cwd, shell]);
+  }, [cwd, shell, autoFocus]);
 
   // The font size changes live.
   useEffect(() => {

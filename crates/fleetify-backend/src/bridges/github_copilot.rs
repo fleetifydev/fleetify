@@ -20,6 +20,7 @@ use super::acp::AcpClient;
 use super::mcp::ensure_stdio_env;
 use super::BridgeEvent;
 use crate::providers::cli_auth::resolve_copilot_bin;
+use crate::services::cli_sessions::spawned::SpawnedPid;
 
 const INIT_TIMEOUT_SECS: u64 = 30;
 
@@ -175,9 +176,13 @@ pub async fn list_models(project_path: &str) -> Result<Vec<CopilotModel>> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    lead_a_group(&mut cmd);
 
     let mut proc =
         super::acp::spawn_agent(&mut cmd).map_err(|e| anyhow!("copilot CLI not found ({e})"))?;
+    // Copilot marks the probe's session as one it holds: the sessions
+    // listing leaves it out by this process (`cli_sessions::copilot`).
+    let _own_process = SpawnedPid::register(proc.id());
     let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(stderr) = proc.stderr.take() {
@@ -253,6 +258,25 @@ fn copilot_models_to_json(models: &[CopilotModel]) -> Value {
     )
 }
 
+/// Start `cmd`'s process in a process group of its own, for
+/// `end_process_tree` to end with what it starts: npm's `copilot` runs the
+/// program as its child. Windows keeps track of what a process started.
+fn lead_a_group(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// The `copilot` a turn runs on.
+struct Running {
+    proc: Child,
+    /// `proc` registered as Fleetify's own while it is kept, so the sessions
+    /// listing never takes this session for one open in a terminal
+    /// (`cli_sessions::copilot`).
+    _own_process: SpawnedPid,
+}
+
 pub struct GitHubCopilotBridge {
     pub session_id: String,
     pub project_path: String,
@@ -267,10 +291,14 @@ pub struct GitHubCopilotBridge {
     /// spawn; `deny` entries cannot be expressed as a spawn flag (Copilot has
     /// no `--deny-tool`) and are silently withheld from `--allow-tool`.
     pub tool_overrides: std::collections::HashMap<String, String>,
+    /// The servers attached to the session: what a turn on a server gets,
+    /// through the tunnel, and what needs a Copilot that takes http MCP.
+    /// The factories set it beside `mcp_config`, which also carries them.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
 
     pub(crate) acp_session_id: Arc<Mutex<Option<String>>>,
     aborted: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Arc<Mutex<Option<Running>>>,
 }
 
 impl GitHubCopilotBridge {
@@ -290,6 +318,7 @@ impl GitHubCopilotBridge {
             effort_level,
             mcp_config,
             tool_overrides: std::collections::HashMap::new(),
+            servers: Vec::new(),
             acp_session_id: Arc::new(Mutex::new(None)),
             aborted: Arc::new(AtomicBool::new(false)),
             child: Arc::new(Mutex::new(None)),
@@ -414,6 +443,7 @@ impl GitHubCopilotBridge {
             effort_level: self.effort_level.clone(),
             mcp_config: self.mcp_config.clone(),
             tool_overrides: self.tool_overrides.clone(),
+            servers: self.servers.clone(),
             acp_session_id: self.acp_session_id.clone(),
             aborted: self.aborted.clone(),
             child: self.child.clone(),
@@ -429,47 +459,93 @@ impl GitHubCopilotBridge {
         &self,
         tx: mpsc::Sender<BridgeEvent>,
         account_env: Vec<(String, String)>,
+        mount_credentials: bool,
     ) -> Result<(Arc<AcpClient>, String)> {
-        // Where this turn runs (see `bridges::spawn`). Copilot runs no
-        // container preflight.
-        let (target, in_container) = super::spawn::locate(&self.project_path)?;
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning: copilot installed
+        // inside, a credential that reaches it), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            "github-copilot",
+            mount_credentials,
+        )
+        .await?;
 
-        let cwd = self.host_cwd();
-        // `--add-dir` names a directory in copilot's OWN filesystem, so it
-        // follows the boundary rather than the host.
-        let agent_cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
-        let args = self.build_args(&agent_cwd);
-        let bin = resolve_copilot_bin().unwrap_or_else(|| "copilot".to_string());
+        let (mut cmd, in_container, agent_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account. `--add-dir`
+            // names that folder, which is copilot's own there.
+            super::spawn::Place::Server { run, program } => (
+                super::spawn::server_command(
+                    &self.session_id,
+                    run,
+                    program,
+                    &self.build_args(&run.workdir),
+                    &[],
+                )
+                .await?,
+                false,
+                run.workdir.clone(),
+            ),
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                let cwd = self.host_cwd();
+                // `--add-dir` names a directory in copilot's OWN filesystem,
+                // so it follows the boundary rather than the host.
+                let agent_cwd = crate::services::container::spawn::agent_workdir(target, &cwd);
+                let mut args = self.build_args(&agent_cwd);
+                // The flags a container turn needs (empty on the host).
+                args.extend(preflight.args.iter().cloned());
+                let bin = resolve_copilot_bin().unwrap_or_else(|| "copilot".to_string());
 
-        // Multi-account isolation (no-op for the System account). On Windows
-        // Copilot reads %APPDATA%/%LOCALAPPDATA%, relocated by `account_env` —
-        // host paths, so they stop at the container boundary.
-        let envs: Vec<(String, String)> = if in_container {
-            Vec::new()
-        } else {
-            account_env.clone()
+                // Multi-account isolation (no-op for the System account). On
+                // Windows Copilot reads %APPDATA%/%LOCALAPPDATA%, relocated by
+                // `account_env` — host paths, so they stop at the container
+                // boundary.
+                let mut envs: Vec<(String, String)> = if *in_container {
+                    Vec::new()
+                } else {
+                    account_env.clone()
+                };
+                // Credentials that crossed the container boundary. Empty on
+                // the host.
+                envs.extend(preflight.envs.iter().cloned());
+
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: "github-copilot",
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        pipe_stdin: true,
+                    },
+                )?;
+                (cmd, *in_container, agent_cwd)
+            }
         };
 
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "github-copilot",
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                pipe_stdin: true,
-            },
-        )?;
-
+        let on_server = place.server().is_some();
+        lead_a_group(&mut cmd);
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!(
-                "GitHub Copilot CLI (`copilot`) not found ({e}). Install with \
-                 `npm install -g @github/copilot`, then run `copilot login`. \
-                 If it's already installed, make sure its bin dir is on PATH \
-                 (npm global bin / Homebrew / ~/.local/bin)."
-            )
+            if on_server {
+                anyhow!("Couldn't start GitHub Copilot CLI on the server ({e}).")
+            } else {
+                anyhow!(
+                    "GitHub Copilot CLI (`copilot`) not found ({e}). Install with \
+                     `npm install -g @github/copilot`, then run `copilot login`. \
+                     If it's already installed, make sure its bin dir is on PATH \
+                     (npm global bin / Homebrew / ~/.local/bin)."
+                )
+            }
         })?;
+        let own_process = SpawnedPid::register(proc.id());
 
         let stdin = proc.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let stdout = proc.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
@@ -481,7 +557,10 @@ impl GitHubCopilotBridge {
             });
         }
 
-        *self.child.lock().await = Some(proc);
+        *self.child.lock().await = Some(Running {
+            proc,
+            _own_process: own_process,
+        });
 
         // Construct AcpClient (no-arg), then attach the stdio pipes.
         // Mirrors Gemini's `AcpClient::new()` + `client.attach(stdout, stdin)`.
@@ -509,10 +588,18 @@ impl GitHubCopilotBridge {
         }))
         .await;
 
-        // ACP handshake: initialize.
-        tokio::time::timeout(
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            acp.deny_writes().await;
+        }
+
+        // ACP handshake: initialize. No client file system on a server,
+        // whose files aren't here (the agent uses its own tools there).
+        let init = tokio::time::timeout(
             Duration::from_secs(INIT_TIMEOUT_SECS),
-            acp.initialize(super::acp::fs_capabilities(&self.project_path)),
+            acp.initialize(super::acp::fs_capabilities(
+                place.fs_root(&self.project_path),
+            )),
         )
         .await
         .map_err(|_| anyhow!("ACP initialize timed out after {INIT_TIMEOUT_SECS}s"))?
@@ -528,7 +615,19 @@ impl GitHubCopilotBridge {
         // the protocol; the host path does not exist on copilot's side.
         let cwd = agent_cwd;
         let existing = self.acp_session_id.lock().await.clone();
-        let mcp = self.session_mcp_servers(in_container);
+        // The attached servers' entries go only to a Copilot that advertises
+        // http MCP in `initialize`; with servers attached and none, the turn
+        // fails saying so. On a server: only the attached servers, through
+        // the tunnel.
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
+        super::mcp::require_http_mcp("GitHub Copilot CLI", !self.servers.is_empty(), &mcp_caps)?;
+        let mcp = crate::services::mcp_dispatch::acp_server_entries_for(
+            &mcp_caps,
+            match place.server() {
+                Some(run) => super::mcp::server_acp_servers(&self.servers, run),
+                None => self.session_mcp_servers(in_container),
+            },
+        );
         let mut session_models: Vec<CopilotModel> = Vec::new();
         let mut current_model = self.model_name.clone().unwrap_or_default();
         let session_id = match existing {
@@ -630,6 +729,7 @@ impl GitHubCopilotBridge {
         // model_override already applied at construction time; we still need
         // the account HOME override for multi-account isolation.
         let account_env = ctx.account_env.clone();
+        let mount_credentials = ctx.container_mount_credentials;
         let (tx, rx) = mpsc::channel::<BridgeEvent>(256);
 
         let bridge_self = self.clone_handle();
@@ -641,26 +741,28 @@ impl GitHubCopilotBridge {
             if aborted.load(Ordering::SeqCst) {
                 return;
             }
-            let (acp, session_id) =
-                match bridge_self.cold_start(bridge_tx.clone(), account_env).await {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let err = e.to_string();
-                        let _ = bridge_tx
-                            .send(BridgeEvent::sign_in_or_error(
-                                "github-copilot",
-                                &err,
-                                err.clone(),
-                            ))
-                            .await;
-                        let _ = bridge_tx
-                            .send(BridgeEvent::Status {
-                                status: "done".into(),
-                            })
-                            .await;
-                        return;
-                    }
-                };
+            let (acp, session_id) = match bridge_self
+                .cold_start(bridge_tx.clone(), account_env, mount_credentials)
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let err = e.to_string();
+                    let _ = bridge_tx
+                        .send(BridgeEvent::sign_in_or_error(
+                            "github-copilot",
+                            &err,
+                            err.clone(),
+                        ))
+                        .await;
+                    let _ = bridge_tx
+                        .send(BridgeEvent::Status {
+                            status: "done".into(),
+                        })
+                        .await;
+                    return;
+                }
+            };
 
             let _ = bridge_tx
                 .send(BridgeEvent::Status {
@@ -700,9 +802,22 @@ impl GitHubCopilotBridge {
 
     pub async fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
-        if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
+        let running = self.child.lock().await.take();
+        let Some(mut running) = running else {
+            return;
+        };
+        if matches!(running.proc.try_wait(), Ok(Some(_))) {
+            return;
         }
+        // The program that holds the session's lock ends with the launcher,
+        // and the launcher stays registered until it has ended.
+        if super::end_process_tree(&mut running.proc).await {
+            return;
+        }
+        // It may run on. While its launcher does too, and is registered, the
+        // sessions listing can tell that it is Fleetify's.
+        tracing::warn!("could not end a Copilot turn's processes");
+        self.child.lock().await.get_or_insert(running);
     }
 }
 

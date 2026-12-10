@@ -43,6 +43,27 @@ pub fn builtin_mcp_config(name: &str, session_id: &str) -> Option<Value> {
     builtin_sidecar_config(name, session_id, registry::resolve_builtin_path)
 }
 
+/// The `fleet_permission` entry of session `session_id` for an agent on a
+/// server, which reaches it through `base` (the tunnel's address there):
+/// the session's permission token
+/// ([`permission_token`](crate::services::remote::tunnel::permission_token)),
+/// never the internal secret.
+pub fn permission_entry_at(session_id: &str, base: &str) -> Value {
+    let token = crate::services::remote::tunnel::permission_token(
+        internal_auth::internal_secret(),
+        session_id,
+    );
+    json!({
+        "type": "http",
+        "url": format!(
+            "{}/api/internal/mcp/permission/{session_id}",
+            base.trim_end_matches('/')
+        ),
+        "headers": { "Authorization": format!("Bearer {token}") },
+        "builtin": true,
+    })
+}
+
 /// [`builtin_mcp_config`] for a stdio sidecar, found with `resolve`.
 fn builtin_sidecar_config(
     name: &str,
@@ -157,13 +178,15 @@ pub fn builtin_names_for(is_staff: bool, agent_template: Option<&str>) -> Vec<&'
 
 /// Produce the canonical `Map<name, config>` for one spawn:
 /// every user-registry entry (with OAuth bearer spliced for http/sse)
-/// plus the gated fleet built-ins. The map is ordered by user
-/// entries first (BTreeMap order from the registry), then built-ins
-/// in `builtin_names_for` order.
+/// plus the gated fleet built-ins, then one `server_<slug>` entry per
+/// attached server in `servers` ([`ServerEntry::config`]). The map is
+/// ordered by user entries first (BTreeMap order from the registry), then
+/// built-ins in `builtin_names_for` order.
 pub fn build_merged_map(
     session_id: &str,
     is_staff: bool,
     agent_template: Option<&str>,
+    servers: &[ServerEntry],
 ) -> BTreeMap<String, Value> {
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
     // A plugin that is turned off contributes no servers.
@@ -208,22 +231,121 @@ pub fn build_merged_map(
             out.insert(name.to_string(), cfg);
         }
     }
+    for server in servers {
+        out.insert(server.name(), server.config());
+    }
     out
+}
+
+/// How long an agent waits on one of an attached server's tools, in
+/// seconds: a day. A tool under the `ask` policy waits on the user inside
+/// its call, and a command may run for minutes.
+pub const SERVER_TOOL_TIMEOUT_SECS: u64 = 86_400;
+
+/// The prefix of an attached server's MCP entry: `server_<slug>`.
+pub const SERVER_ENTRY_PREFIX: &str = "server_";
+
+/// One attached server's MCP entry: the backend endpoint serving its tools
+/// to this session (`routers::remote_mcp`), and the bearer token for that
+/// session and connection alone. No `Debug`: the token is a secret.
+#[derive(Clone)]
+pub struct ServerEntry {
+    pub slug: String,
+    pub url: String,
+    pub token: String,
+}
+
+impl ServerEntry {
+    /// `server_<slug>`, the MCP server name its tools are listed under.
+    pub fn name(&self) -> String {
+        format!("{SERVER_ENTRY_PREFIX}{}", self.slug)
+    }
+
+    /// This entry reached through `base` (the tunnel's address on a
+    /// server, `http://127.0.0.1:<port>`): everything before
+    /// `/api/internal/` is swapped for it, and the token stays.
+    pub fn via(&self, base: &str) -> ServerEntry {
+        let path = self
+            .url
+            .find("/api/internal/")
+            .map_or("", |at| &self.url[at..]);
+        ServerEntry {
+            slug: self.slug.clone(),
+            url: format!("{}{path}", base.trim_end_matches('/')),
+            token: self.token.clone(),
+        }
+    }
+
+    /// The entry as an http MCP server, with the long tool timeout Codex
+    /// reads ([`to_codex_config`]); the ACP list leaves that key out.
+    fn config(&self) -> Value {
+        json!({
+            "type": "http",
+            "url": self.url,
+            "headers": { "Authorization": format!("Bearer {}", self.token) },
+            "tool_timeout_sec": SERVER_TOOL_TIMEOUT_SECS,
+        })
+    }
+}
+
+/// The MCP map of an agent that runs on a server: the attached servers in
+/// `servers`, each reached through the tunnel at `base`
+/// ([`ServerEntry::via`]). Nothing from the user's registry and no
+/// built-in sidecar: their commands and loopback URLs are this machine's.
+pub fn servers_via(servers: &[ServerEntry], base: &str) -> BTreeMap<String, Value> {
+    servers
+        .iter()
+        .map(|server| (server.name(), server.via(base).config()))
+        .collect()
+}
+
+/// The MCP entries of the servers attached to session `session_id`: each
+/// one's endpoint on this backend and its token
+/// ([`attachments::server_token`](crate::services::remote::attachments::server_token)),
+/// never the process-wide internal secret.
+pub fn server_entries(
+    session_id: &str,
+    servers: &[crate::services::remote::attachments::AttachedServer],
+) -> Vec<ServerEntry> {
+    let backend = internal_auth::backend_url();
+    let secret = internal_auth::internal_secret();
+    servers
+        .iter()
+        .map(|s| ServerEntry {
+            slug: s.slug.clone(),
+            url: format!(
+                "{backend}/api/internal/mcp/server/{session_id}/{}",
+                s.connection.id
+            ),
+            token: crate::services::remote::attachments::server_token(
+                secret,
+                session_id,
+                &s.connection.id,
+            ),
+        })
+        .collect()
 }
 
 /// The server map a spawning session gets: [`build_merged_map`] with every
 /// remote server that goes through the MCP gateway pointed at it (see
-/// [`super::gateway`]). `build_merged_map` stays the direct map, which the
-/// probes and its own tests read.
+/// [`super::gateway`]), then the attached servers' entries
+/// ([`ServerEntry::config`]). Those already point at this backend with
+/// their own token, so they never go through the gateway. `build_merged_map`
+/// stays the direct map, which the probes and its own tests read.
 pub fn build_session_map(
     session_id: &str,
     is_staff: bool,
     agent_template: Option<&str>,
+    servers: &[ServerEntry],
 ) -> BTreeMap<String, Value> {
-    super::gateway::reroute(
-        build_merged_map(session_id, is_staff, agent_template),
+    let mut map = super::gateway::reroute(
+        build_merged_map(session_id, is_staff, agent_template, &[]),
         session_id,
-    )
+    );
+    for server in servers {
+        map.insert(server.name(), server.config());
+    }
+    map
 }
 
 /// Splice OAuth bearer (when present) into the `headers` of an
@@ -375,6 +497,9 @@ pub fn to_codex_config(map: &BTreeMap<String, Value>) -> Map<String, Value> {
                 if let Some(headers) = string_table(obj.get("headers")) {
                     out.insert(key("http_headers"), headers);
                 }
+                if let Some(secs) = obj.get("tool_timeout_sec").filter(|v| v.is_number()) {
+                    out.insert(key("tool_timeout_sec"), secs.clone());
+                }
             }
             "stdio" => {
                 if let Some(cmd) = obj.get("command").and_then(|v| v.as_str()) {
@@ -426,8 +551,9 @@ pub fn to_acp_servers(map: &BTreeMap<String, Value>) -> Value {
                     let converted = dict_to_name_value_array(v);
                     entry.insert(k.clone(), converted);
                 }
-                // Internal marker — not part of the ACP wire format.
-                "builtin" => {}
+                // Internal marker and Codex's timeout — not part of the
+                // ACP wire format.
+                "builtin" | "tool_timeout_sec" => {}
                 _ => {
                     entry.insert(k.clone(), v.clone());
                 }
@@ -453,6 +579,88 @@ fn dict_to_name_value_array(v: &Value) -> Value {
         })
         .collect();
     Value::Array(arr)
+}
+
+/// The `mcpCapabilities` an ACP agent advertised in its `initialize`
+/// result (`agentCapabilities.mcpCapabilities`); null when it gave none.
+pub fn acp_mcp_caps(init: &Value) -> Value {
+    init.get("agentCapabilities")
+        .and_then(|c| c.get("mcpCapabilities"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Whether `mcp_caps` (from [`acp_mcp_caps`]) advertise http MCP, which
+/// attached servers are reached over.
+pub fn acp_takes_http(mcp_caps: &Value) -> bool {
+    acp_takes(mcp_caps, "http")
+}
+
+/// Whether `mcp_caps` advertise MCP over `transport` (`http`, `sse`).
+fn acp_takes(mcp_caps: &Value, transport: &str) -> bool {
+    mcp_caps
+        .get(transport)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// The `mcpServers` list an ACP agent may be given: `servers` (from
+/// [`to_acp_servers`]) filtered to the transports the agent advertised in
+/// `initialize` (`mcpCapabilities.http` / `.sse`; stdio is the baseline
+/// every agent takes — Goose, for one, refuses a session with an sse
+/// entry), every stdio entry carrying the `env` field strict agents
+/// require. None at all when the agent takes no servers.
+pub fn acp_servers_for(takes_servers: bool, mcp_caps: &Value, servers: Value) -> Value {
+    let Value::Array(entries) = servers else {
+        return json!([]);
+    };
+    if !takes_servers {
+        return json!([]);
+    }
+    Value::Array(
+        entries
+            .into_iter()
+            .filter(|e| match e.get("type").and_then(|v| v.as_str()) {
+                Some("http") => acp_takes(mcp_caps, "http"),
+                Some("sse") => acp_takes(mcp_caps, "sse"),
+                _ => true,
+            })
+            .map(|mut e| {
+                if let Value::Object(ref mut m) = e {
+                    if m.contains_key("command") && !m.contains_key("env") {
+                        m.insert("env".to_string(), json!([]));
+                    }
+                }
+                e
+            })
+            .collect(),
+    )
+}
+
+/// `servers` (an ACP list) without the attached servers' entries
+/// ([`ServerEntry`], http) unless the agent advertised http MCP in
+/// `initialize`: the turn then runs without server tools. The other
+/// entries are left as they are.
+pub fn acp_server_entries_for(mcp_caps: &Value, servers: Value) -> Value {
+    let Value::Array(entries) = servers else {
+        return servers;
+    };
+    if acp_takes(mcp_caps, "http") {
+        return Value::Array(entries);
+    }
+    Value::Array(
+        entries
+            .into_iter()
+            .filter(|e| {
+                let is_http = e.get("type").and_then(|v| v.as_str()) == Some("http");
+                let is_server = e
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|n| n.starts_with(SERVER_ENTRY_PREFIX));
+                !(is_http && is_server)
+            })
+            .collect(),
+    )
 }
 
 /// Emit the Antigravity **SDK** `mcp_servers` list from a merged map. Each

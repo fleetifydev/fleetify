@@ -45,7 +45,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 
 use super::{
-    bounded, files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
+    files, off_runtime, own, process, spawned, sqlite, AccountListing, ExternalState,
     ExternalWhere, LiveSession,
 };
 use crate::models::account::SYSTEM_ACCOUNT_ID;
@@ -68,10 +68,8 @@ const OWN_GENERATIONS: usize = 1;
 /// when it starts to fail.
 pub async fn list_live(pool: &SqlitePool) -> Vec<AccountListing> {
     let since = spawned::since_now();
-    let sessions = match bounded(TOOL, open_sessions(paths())).await {
-        Ok(sessions) => own::leave_out_lineage(pool, sessions, since, OWN_GENERATIONS).await,
-        Err(why) => Err(why),
-    };
+    let sessions =
+        own::list_others(TOOL, pool, since, OWN_GENERATIONS, open_sessions(paths())).await;
     if let Err(why) = &sessions {
         tracing::debug!("a listing of Cline's sessions failed: {why}");
     }

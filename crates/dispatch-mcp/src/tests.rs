@@ -57,9 +57,11 @@ async fn tools_list_lists_dispatch_to_agent_and_spawn_agent() {
         spawn_fields,
         [
             "agent_template",
+            "mode",
             "model",
             "permission_mode",
             "project_path",
+            "server",
             "task",
             "title",
             "tool",

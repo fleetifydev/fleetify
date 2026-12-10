@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ChatMessage, CliLoginBlock, ContentBlock } from "@/types/chat";
+import type { ChatMessage, CliLoginBlock, ContentBlock, PermissionServer, RemoteRefusalBlock } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
 import { COMPOSER_CHAT_KEY } from "@/stores/composer-chat-key";
 
@@ -9,6 +9,8 @@ export interface PermissionRequest {
   tool_description?: string;
   /** What the user approves: the command, path or raw input, in full. */
   command: string;
+  /** The attached server the tool runs on, for a `server_*` tool. */
+  server?: PermissionServer;
   /** The input the tool runs with, when the backend sent it. */
   input?: unknown;
   /** Whether the card offers "Always allow": the backend's decision
@@ -1437,6 +1439,44 @@ export function pushCliLogin(
     ],
     timestamp: new Date().toISOString(),
   });
+}
+
+/**
+ * Push a fix-it card into the session's transcript: its turn on a server
+ * didn't start (the backend's `remote_refusal` frame). RemoteRefusalCard
+ * looks for ContentBlock.type === "remote_refusal". An earlier card of the
+ * session for the same reason that isn't fixed yet goes, so the cards don't
+ * stack: the new one shows under the message that met it.
+ */
+export function pushRemoteRefusal(sessionId: string, block: RemoteRefusalBlock): void {
+  if (!sessionId) return;
+  const state = useChatStore.getState();
+  const messages = state.sessions[sessionId]?.messages ?? [];
+  const stale = (m: ChatMessage) =>
+    m.content.some((c) => c.type === "remote_refusal" && c.reason === block.reason && !c.ready);
+  if (messages.some(stale)) state.setMessages(sessionId, messages.filter((m) => !stale(m)));
+  state.addMessage(sessionId, {
+    id: `remote-refusal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    role: "system",
+    content: [block],
+    timestamp: new Date().toISOString(),
+  });
+}
+
+/** Marks the fix-it card in message `messageId` fixed ("Check again" found
+ *  it ready). */
+export function markRemoteRefusalReady(sessionId: string, messageId: string): void {
+  const state = useChatStore.getState();
+  const messages = state.sessions[sessionId]?.messages;
+  const i = messages?.findIndex((m) => m.id === messageId) ?? -1;
+  if (!messages || i < 0) return;
+  const next = messages.slice();
+  const msg = messages[i]!;
+  next[i] = {
+    ...msg,
+    content: msg.content.map((c) => (c.type === "remote_refusal" ? { ...c, ready: true } : c)),
+  };
+  state.setMessages(sessionId, next);
 }
 
 /**

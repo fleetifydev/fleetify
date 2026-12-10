@@ -4,9 +4,9 @@ use super::*;
 
 /// `POST /api/sessions/spawn` — create a session from an already-resolved,
 /// user-edited `SpawnSpec` (the inline Spawn Form card's "Create"). The spec
-/// is canonical here; we only re-validate `project_path` (required, must be a
-/// real dir), mirroring `create_session`, before delegating to the shared
-/// spawn core.
+/// is canonical here; it re-validates the folder (here or on the server) and
+/// the server's gates, mirroring `create_session`, before delegating to the
+/// shared spawn core.
 pub(super) async fn spawn_session(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,
@@ -29,37 +29,34 @@ pub(super) async fn spawn_session(
         effort: spec.effort,
         task: spec.first_task,
         worktree: spec.use_worktree,
+        server: spec.server,
+        mode: spec.mode,
     };
-    let known = crate::services::spawn::known_project_paths(&st.auth.pool, Some(&user.id)).await;
-    let mut resolved = crate::services::spawn::resolve(&raw, &known);
+    let mut resolved = crate::services::spawn::resolve_for(&st, Some(&user.id), &raw).await;
     // User-facing path: an absent first task falls back to the kickoff
     // message (agents are never created idle from the chat/picker flow).
     if resolved.spec.first_task.is_none() {
         resolved.spec.first_task = Some(crate::services::spawn::DEFAULT_KICKOFF_TASK.to_string());
     }
     if !resolved.gaps.is_empty() {
-        let fields: Vec<String> = resolved.gaps.iter().map(|g| g.field.clone()).collect();
-        return Err(ApiError::BadRequest(format!(
-            "spawn spec incomplete; unresolved fields: {}",
-            fields.join(", ")
+        return Err(ApiError::BadRequest(crate::services::spawn::gaps_message(
+            &resolved,
         )));
     }
-    // project_path must be an executable target (mirror create_session): a
-    // real host directory, or a container marker. A raw `is_dir()` here
-    // rejected every `docker://` path, since that is never a directory.
-    if let Some(p) = resolved.spec.project_path.as_deref() {
-        let validated =
-            crate::services::exec_target::validate_project_path(p).map_err(ApiError::BadRequest)?;
-        resolved.spec.project_path = Some(validated);
-    }
+    // Where the agent runs, checked (mirror create_session): a real host
+    // directory or a container marker, or for a server its gates, an
+    // absolute folder there and its policy cap. It also picks the provider.
+    crate::services::spawn::prepare(&st, Some(&user.id), &mut resolved.spec)
+        .await
+        .map_err(|e| match e {
+            crate::services::spawn::SpawnRefusal::Invalid(m) => ApiError::BadRequest(m),
+            crate::services::spawn::SpawnRefusal::Db(e) => e.into(),
+        })?;
     // The Staff Agent asked for this spawn, and the user's Create finishes
     // it: clamp it as the staff directive would, now that the folder (and so
     // whether it runs in a container) is known. "Create anyway" skips it: the
     // user's click is the approval.
     if let Some(staff_id) = requested_by.as_deref().filter(|_| !override_clamp) {
-        if resolved.spec.tool.is_none() {
-            resolved.spec.tool = Some(st.intelligence.pick_spawn_tool(&st).await);
-        }
         let staff = owned(&st, staff_id, &user.id).await.map_err(|_| {
             ApiError::Forbidden(
                 "permission clamp: the session that asked for this agent could not be read".into(),

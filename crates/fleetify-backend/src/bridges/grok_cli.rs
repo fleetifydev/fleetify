@@ -215,6 +215,10 @@ pub struct GrokCliBridge {
     /// No MCP servers at all, not even Fleet's built-ins: a side question's
     /// read-only turn. Off for every other turn.
     pub no_mcp: bool,
+    /// The MCP entries of the servers attached to the session
+    /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
+    /// for staff or a container turn.
+    pub servers: Vec<crate::services::mcp_dispatch::ServerEntry>,
     /// Prior Grok ACP session id to resume via `session/load` instead of
     /// `session/new`. The chat router sets this from the persisted
     /// `session.claude_session_id` (which our `Init` event populated on the
@@ -251,6 +255,7 @@ impl GrokCliBridge {
             is_staff,
             agent_template,
             no_mcp: false,
+            servers: Vec::new(),
             resume_session_id: None,
             permission_handler: None,
             tool_overrides: std::collections::HashMap::new(),
@@ -331,7 +336,6 @@ impl GrokCliBridge {
         if guard.is_some() {
             return Ok(());
         }
-        let bin = resolve_grok_bin().unwrap_or_else(|| "grok".to_string());
 
         let cwd_raw = if self.project_path.is_empty() {
             std::env::var("USERPROFILE")
@@ -344,54 +348,99 @@ impl GrokCliBridge {
             .to_string_lossy()
             .into_owned();
 
-        // Where this turn runs, and what must hold before a container turn
-        // is worth spawning (see `bridges::spawn`).
-        let super::spawn::SpawnPlan {
-            target,
-            in_container,
-            preflight,
-        } = super::spawn::prepare(&self.project_path, "grok-build", mount_credentials).await?;
+        // Where this turn runs: here, in a container (and what must hold
+        // before a container turn is worth spawning), or on a server (see
+        // `bridges::spawn`).
+        let place = super::spawn::place(
+            &self.session_id,
+            &self.project_path,
+            "grok-build",
+            mount_credentials,
+        )
+        .await?;
 
-        // Env is collected before the argv exists: in a container it becomes
-        // `-e` flags ahead of the container id, and setting it on the Command
-        // afterwards would attach it to the docker client instead of to grok.
-        let mut envs: Vec<(String, String)> = Vec::new();
-        // Multi-account isolation (no-op for the System account). Host-only —
-        // HOME/XDG overrides name host paths.
-        if !in_container {
-            envs.extend(account_env.iter().cloned());
-        }
-        // Auth: grok's ACP `authenticate` is non-functional — `session/new`
-        // errors `-32000 "Authentication required"` unless XAI_API_KEY is set
-        // on the process. Inject the hot-reloaded provider key here. Pushed
-        // AFTER account_env so a labeled-account override wins if it ever
-        // sets one. This one DOES cross into the container: it is the only
-        // credential grok can use there, and the key is the whole point.
-        if let Some(key) = crate::providers::keys::get_key("grok") {
-            envs.push(("XAI_API_KEY".to_string(), key));
-        }
-        // Credentials that crossed the boundary (Tier A). Empty on the host.
-        envs.extend(preflight.envs.iter().cloned());
+        let (mut cmd, in_container, told_cwd) = match &place {
+            // On a server: the binary the turn's check found, in the run's
+            // folder, with nothing of this machine's account. The key grok
+            // needs there is the one the turn's check forwards (§9.4), only
+            // when the server takes keys from here and grok isn't signed in
+            // on it; `server_command` adds it.
+            super::spawn::Place::Server { run, program } => (
+                super::spawn::server_command(
+                    &self.session_id,
+                    run,
+                    program,
+                    &["agent".to_string(), "stdio".to_string()],
+                    &[],
+                )
+                .await?,
+                false,
+                run.workdir.clone(),
+            ),
+            super::spawn::Place::Here(super::spawn::SpawnPlan {
+                target,
+                in_container,
+                preflight,
+            }) => {
+                let bin = resolve_grok_bin().unwrap_or_else(|| "grok".to_string());
+                // Env is collected before the argv exists: in a container it
+                // becomes `-e` flags ahead of the container id, and setting it
+                // on the Command afterwards would attach it to the docker
+                // client instead of to grok.
+                let mut envs: Vec<(String, String)> = Vec::new();
+                // Multi-account isolation (no-op for the System account).
+                // Host-only — HOME/XDG overrides name host paths.
+                if !*in_container {
+                    envs.extend(account_env.iter().cloned());
+                }
+                // Auth: grok's ACP `authenticate` is non-functional —
+                // `session/new` errors `-32000 "Authentication required"`
+                // unless XAI_API_KEY is set on the process. Inject the
+                // hot-reloaded provider key here. Pushed AFTER account_env so
+                // a labeled-account override wins if it ever sets one. This
+                // one DOES cross into the container: it is the only
+                // credential grok can use there, and the key is the whole
+                // point.
+                if let Some(key) = crate::providers::keys::get_key("grok") {
+                    envs.push(("XAI_API_KEY".to_string(), key));
+                }
+                // Credentials that crossed the boundary (Tier A). Empty on
+                // the host.
+                envs.extend(preflight.envs.iter().cloned());
 
-        let mut args = vec!["agent".to_string(), "stdio".to_string()];
-        args.extend(preflight.args.iter().cloned());
+                let mut args = vec!["agent".to_string(), "stdio".to_string()];
+                args.extend(preflight.args.iter().cloned());
 
-        let mut cmd = crate::services::container::spawn::command(
-            &crate::services::container::spawn::SpawnRequest {
-                target: &target,
-                provider_id: "grok-build",
-                host_program: &bin,
-                args: &args,
-                envs: &envs,
-                cwd: &cwd,
-                pipe_stdin: true,
-            },
-        )?;
+                let cmd = crate::services::container::spawn::command(
+                    &crate::services::container::spawn::SpawnRequest {
+                        target,
+                        provider_id: "grok-build",
+                        host_program: &bin,
+                        args: &args,
+                        envs: &envs,
+                        cwd: &cwd,
+                        pipe_stdin: true,
+                    },
+                )?;
+                // The cwd grok is TOLD about, which is not the one docker
+                // got. `-w` already put the process inside; session/new and
+                // session/load name the directory a second time over the
+                // protocol, and the host path does not exist on grok's side
+                // of the boundary.
+                let told = crate::services::container::spawn::agent_workdir(target, &cwd);
+                (cmd, *in_container, told)
+            }
+        };
 
+        let on_server = place.server().is_some();
         let mut proc = super::acp::spawn_agent(&mut cmd).map_err(|e| {
-            anyhow!(
-                "Grok CLI not found ({e}). Install: curl -fsSL https://x.ai/cli/install.sh | bash"
-            )
+            if on_server {
+                anyhow!("Couldn't start Grok Build on the server ({e}).")
+            } else {
+                anyhow!(
+                    "Grok CLI not found ({e}). Install: curl -fsSL https://x.ai/cli/install.sh | bash"
+                )
+            }
         })?;
         let own_process = SpawnedPid::register(proc.id());
 
@@ -469,8 +518,9 @@ impl GrokCliBridge {
             }))
             .await;
 
-        // fs read/write scoped to the project dir.
-        let project = self.project_path.clone();
+        // fs read/write scoped to the project dir; none on a server, whose
+        // files aren't here (the agent uses its own tools there).
+        let project = place.fs_root(&self.project_path).to_string();
         let project_read = project.clone();
         client
             .on_fs_read(Arc::new(move |params: Value| {
@@ -514,7 +564,11 @@ impl GrokCliBridge {
         // the process env authenticates `session/new` (verified against grok
         // v0.2.56; protocolVersion 1 matches `AcpClient::initialize`).
         let client_caps = super::acp::fs_capabilities(&project);
-        tokio::time::timeout(
+        // A read-only server: whatever isn't a read is turned down.
+        if place.read_only() {
+            client.deny_writes().await;
+        }
+        let init = tokio::time::timeout(
             std::time::Duration::from_secs(INIT_TIMEOUT_SECS),
             client.initialize(client_caps),
         )
@@ -527,11 +581,37 @@ impl GrokCliBridge {
         // Grok accepts ONLY http/sse MCP servers — `grok_acceptable_mcp` drops
         // every stdio entry (one with a `command`). We do NOT backfill stdio
         // `env` (grok rejects that with `-32602 Invalid params`).
-        let mcp_map = self.mcp_map();
-        let mcp_servers = Value::Array(grok_acceptable_mcp(
-            &crate::services::mcp_dispatch::to_acp_servers(&mcp_map),
-        ));
-        let mcp_servers = super::mcp::host_only(&self.session_id, in_container, mcp_servers);
+        // The attached servers' entries go only to a Grok that advertises
+        // http MCP in `initialize`; with servers attached and none, the turn
+        // fails saying so. On a server: only the attached servers, through
+        // the tunnel (http entries all, which grok takes).
+        let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
+        super::mcp::require_http_mcp(
+            "Grok Build",
+            !self.no_mcp && !self.servers.is_empty(),
+            &mcp_caps,
+        )?;
+        let mcp_servers = match place.server() {
+            // a side question gets none
+            _ if self.no_mcp => Value::Array(Vec::new()),
+            Some(run) => crate::services::mcp_dispatch::acp_server_entries_for(
+                &mcp_caps,
+                Value::Array(grok_acceptable_mcp(&super::mcp::server_acp_servers(
+                    &self.servers,
+                    run,
+                ))),
+            ),
+            None => {
+                let mcp_map = self.mcp_map();
+                let servers = crate::services::mcp_dispatch::acp_server_entries_for(
+                    &mcp_caps,
+                    Value::Array(grok_acceptable_mcp(
+                        &crate::services::mcp_dispatch::to_acp_servers(&mcp_map),
+                    )),
+                );
+                super::mcp::host_only(&self.session_id, in_container, servers)
+            }
+        };
 
         // Resume a prior Grok session via `session/load` when we have its id,
         // falling back to `session/new` if the load fails (e.g. the session was
@@ -539,11 +619,7 @@ impl GrokCliBridge {
         // notifications, which we intentionally drop here: cold start runs
         // before the per-turn update handler is wired and the Fleet DB already
         // holds the transcript.
-        // The cwd grok is TOLD about, which is not the one docker got. `-w`
-        // already put the process inside; session/new and session/load name
-        // the directory a second time over the protocol, and the host path
-        // does not exist on grok's side of the boundary.
-        let cwd = crate::services::container::spawn::agent_workdir(&target, &cwd);
+        let cwd = told_cwd;
 
         let resume = self.resume_session_id.clone().filter(|s| !s.is_empty());
         let new_session = |servers: Value| {
@@ -777,7 +853,9 @@ impl GrokCliBridge {
                 }
             }
 
-            if let Err(e) = prompt_res {
+            // A stopped turn's stream closes under it (on a server, Stop ends
+            // the run's ssh): that is the stop, not a failure to show.
+            if let (Err(e), false) = (&prompt_res, aborted.load(Ordering::SeqCst)) {
                 let formatted = format!("Grok prompt failed: {e}");
                 // Log at ERROR with session context — the raw JSON-RPC error was
                 // already logged by the ACP layer (`target: "acp"`); this gives
@@ -822,6 +900,7 @@ impl GrokCliBridge {
                 &self.session_id,
                 self.is_staff,
                 self.agent_template.as_deref(),
+                &self.servers,
             )
         }
     }
@@ -847,6 +926,7 @@ impl GrokCliBridge {
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
             no_mcp: self.no_mcp,
+            servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),

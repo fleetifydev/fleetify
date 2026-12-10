@@ -4,9 +4,10 @@
  * than one shell open, a slim strip above them switches between them. The
  * menu opens a new terminal, switches, renames, clears, copies the output,
  * sets the font size, restarts and closes. Outside the tabbed panel (a lone
- * pane) the "Terminal" picker in a header opens the same menu.
+ * pane) the "Terminal" picker in a header opens the same menu. For a session
+ * that runs on a server, each shell is a terminal on that server.
  */
-import { useState, useEffect, useRef, useContext, useCallback } from "react";
+import { useState, useEffect, useRef, useContext, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, ChevronDown, MoreHorizontal, Plus, RotateCw, X } from "lucide-react";
 import { claimEscape } from "@/hooks/use-escape-to-stop";
@@ -14,6 +15,8 @@ import { useActiveCwd } from "@/components/workspace/use-active-cwd";
 import { PaneCloseContext } from "@/components/workspace/pane-close-context";
 import { PaneHeader, PaneSlotContext } from "@/components/workspace/panes/pane-kit";
 import { XtermShell, type XtermApi } from "@/components/workspace/xterm-shell";
+import { useRunServer } from "@/components/workspace/use-run-server";
+import { remoteTerminalSpawn } from "@/components/remote/remote-terminal-dialog";
 
 interface Term { id: string; label: string; gen: number; exited?: boolean }
 const FONT_KEY = "fleet:term-font";
@@ -75,6 +78,13 @@ export function TerminalView() {
   const slot = useContext(PaneSlotContext);
   // The shell opens where the agent works: the session's worktree, else its folder, else $HOME.
   const activeCwd = useActiveCwd();
+  // A session that runs on a server: its shells open on the server, in
+  // place of a local shell in a folder that isn't on this machine.
+  const runServer = useRunServer();
+  const serverSpawn = useMemo(
+    () => (runServer ? remoteTerminalSpawn({ connectionId: runServer.connectionId, server: runServer.name, purpose: "shell" }) : undefined),
+    [runServer],
+  );
 
   // One entry per shell. Only the active one shows; the others stay mounted, hidden, so their PTY and scrollback survive.
   const [terms, setTerms] = useState<Term[]>([{ id: "t1", label: "Terminal 1", gen: 0 }]);
@@ -146,7 +156,7 @@ export function TerminalView() {
     "sep",
     { label: "Font size", note: `${font} pt`, page: FONTS.map(n => ({ label: `${n} pt${n === 13 ? " (default)" : ""}`, on: font === n, run: () => pickFont(n) })) },
     { label: "Restart terminal", run: () => restart(active.id) },
-    { label: "Reveal folder in Finder", disabled: !activeCwd, run: () => { if (activeCwd) void window.electronAPI?.showItemInFolder?.(activeCwd).catch(() => {}); } },
+    { label: "Reveal folder in Finder", disabled: !activeCwd || !!runServer, run: () => { if (activeCwd && !runServer) void window.electronAPI?.showItemInFolder?.(activeCwd).catch(() => {}); } },
     "sep",
     { label: terms.length > 1 ? "Close terminal" : "Close", danger: true, run: () => closeTerminal(active.id) },
   ];
@@ -227,7 +237,8 @@ export function TerminalView() {
       <div className="pk-tw-shells">
         {terms.map(t => (
           <div key={`${t.id}:${t.gen}`} className="pk-tw-shell" style={{ display: t.id === activeId ? "block" : "none" }}>
-            <XtermShell cwd={activeCwd} fontSize={font} apiRef={apiOf(t.id)}
+            <XtermShell key={serverSpawn && runServer ? `server:${runServer.connectionId}` : "local"}
+              cwd={serverSpawn ? undefined : activeCwd} spawn={serverSpawn} fontSize={font} apiRef={apiOf(t.id)}
               onExit={() => setTerms(list => list.map(x => (x.id === t.id ? { ...x, exited: true } : x)))} />
             {t.exited && (
               <button type="button" className="tm-restart" onClick={() => { restart(t.id); focusActive(t.id); }}>

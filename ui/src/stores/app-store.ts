@@ -13,6 +13,9 @@ import { providers } from "@/lib/providers-api";
 import { buildPickerGroups } from "@/lib/picker-groups";
 import { lastUsedSession } from "@/lib/last-used-session";
 import { folderName } from "@/lib/utils";
+import { registerConfigPatch } from "@/lib/session-config-sync";
+import type { AttachmentInput } from "@/lib/remote-api";
+import { useRemoteStore } from "@/stores/remote-store";
 import { isDisplayOnlySession, sessionCapabilities } from "@/lib/session-backends";
 
 /** Compose-mode welcome line. Names the picked project so the greeting
@@ -156,8 +159,14 @@ export interface ComposerState {
   /** Execution target picked in the container chip. Orthogonal to the
    *  source above: `docker-run` composes with a Local folder or a Git
    *  worktree (the container bind-mounts it), `docker-attach` replaces the
-   *  project path with the container's own URL. */
-  execMode: "host" | "docker-attach" | "docker-run";
+   *  project path with the container's own URL. `ssh` runs the agent on
+   *  the saved server `remoteConnectionId`, in `remoteWorkdir`; the
+   *  project path then holds only the display marker. */
+  execMode: "host" | "docker-attach" | "docker-run" | "ssh";
+  /** The saved server an `ssh` draft runs on. */
+  remoteConnectionId: string | null;
+  /** The folder on that server, absolute. */
+  remoteWorkdir: string | null;
   /** Image to provision from, for `docker-run`. */
   containerImage: string | null;
   /** Tier B credential strategy: copy this agent's sign-in file into the
@@ -168,6 +177,8 @@ export interface ComposerState {
   containerSource: "image" | "dockerfile" | "compose";
   containerFile: string | null;
   containerService: string | null;
+  /** Servers picked in the Servers chip, attached once the session exists. */
+  remoteAttachments: AttachmentInput[];
 }
 
 /** @deprecated kept only so external imports (tests, callers that
@@ -281,6 +292,16 @@ interface AppState {
    *  this and re-fetches when it changes. Null when no file is
    *  pinned (FileView shows an empty state). */
   openFilePath: string | null;
+  /** The session that opened `openFilePath`: the File pane reads and
+   *  saves on that session's machine, even after the user switches to
+   *  another session. Null when no file is pinned. */
+  openFileSessionId: string | null;
+  /** The server `openFilePath` is on, from its session's row when it
+   *  opened: the connection id, `""` for a session on a server it isn't
+   *  tied to, null for this machine. The File pane shows no file once
+   *  that session no longer runs there, never this machine's file at a
+   *  server's path. */
+  openFileServerId: string | null;
   mainView: MainView;
   appMode: AppMode;
   /** Studio "New generation" composer open (no session yet — the session is
@@ -356,7 +377,8 @@ interface AppState {
   /** Open a specific file in the File pane. Sets openFilePath +
    *  ensures the "file" view is in the grid (adds without
    *  disrupting other panes). `fromSessionId` names the session whose chat
-   *  named the file, when the caller knows it. */
+   *  named the file, when the caller knows it: the path is that session's,
+   *  on its machine (a server's, for one that runs there). */
   openFile: (path: string, fromSessionId?: string | null) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   setMainView: (view: MainView) => void;
@@ -488,6 +510,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspaceView: "editor",
   openWorkspaceViews: [],
   openFilePath: null,
+  openFileSessionId: null,
+  openFileServerId: null,
   mainView: "fleet",
   // Studio is gated behind STUDIO_ENABLED — force Workspace while it's off so a
   // previously-persisted "studio" value can't strand the app in a hidden mode.
@@ -512,11 +536,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     pendingCloneUrl: null,
     pendingCloneBranch: null,
     execMode: "host",
+    remoteConnectionId: null,
+    remoteWorkdir: null,
     containerImage: null,
     containerMountCredentials: false,
     containerSource: "image",
     containerFile: null,
     containerService: null,
+    remoteAttachments: [],
   },
 
   setSessions: (sessions) => set({ sessions }),
@@ -898,8 +925,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? [...next.slice(0, -1), "files"]
           : [...next, "files"];
       }
+      const owner = from ?? null;
+      const row = owner ? state.sessions.find((x) => x.id === owner) : undefined;
       return {
         openFilePath: path,
+        openFileSessionId: owner,
+        openFileServerId: row?.exec_mode === "ssh" ? (row.remote_connection_id ?? "") : null,
         openWorkspaceViews: next,
         workspaceView: next[0] ?? "files",
         rightPanelOpen: true,
@@ -1020,11 +1051,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         // A fresh composer always starts on this machine — a previous
         // session's container pick must not leak into the next draft.
         execMode: "host",
+        remoteConnectionId: null,
+        remoteWorkdir: null,
         containerImage: null,
         containerMountCredentials: false,
         containerSource: "image",
         containerFile: null,
         containerService: null,
+        // Nor do the last draft's servers.
+        remoteAttachments: [],
       },
       activeSessionId: null,   // chat-view + composer.open == compose surface
       mainView: "fleet",
@@ -1173,8 +1208,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Execution target. Omitted for a host session so the backend keeps
         // its own default; without this the composer's container pick was
         // silently dropped at create and the session came out running on
-        // this machine.
-        ...(c.execMode !== "host"
+        // this machine. A server session sends its server and folder, and
+        // no container fields: the backend writes its folder marker.
+        ...(c.execMode === "ssh"
+          ? {
+              exec_mode: "ssh" as const,
+              remote_connection_id: c.remoteConnectionId ?? undefined,
+              remote_workdir: c.remoteWorkdir ?? undefined,
+            }
+          : c.execMode !== "host"
           ? {
               exec_mode: c.execMode,
               container_source: c.containerSource,
@@ -1196,6 +1238,18 @@ export const useAppStore = create<AppState>((set, get) => ({
             ...(c.toolOverrides != null ? { tool_overrides: c.toolOverrides } : {}),
             ...(c.effort && c.effort !== "high" ? { effort: c.effort } : {}),
           }).catch(() => {}),
+        );
+      }
+      // The servers picked in the draft. Registered as a config patch so the
+      // first message waits for them: its turn is the first to get their tools.
+      // A container session takes none (the chip is off for one); a server
+      // session takes them, as a session here does.
+      if (c.remoteAttachments.length > 0 && (c.execMode === "host" || c.execMode === "ssh")) {
+        registerConfigPatch(
+          session.id,
+          useRemoteStore.getState().saveAttachments(session.id, c.remoteAttachments).catch((e: unknown) => {
+            console.warn("attaching the draft's servers failed:", e);
+          }),
         );
       }
       // Wipe compose-time messages (welcome typewriter, folder
@@ -1279,6 +1333,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     // accepted by the UI and then dropped on the way to the backend — the
     // draft committed as a plain host session.
     if (patch.exec_mode !== undefined) c.execMode = patch.exec_mode;
+    if (patch.remote_connection_id !== undefined) c.remoteConnectionId = patch.remote_connection_id ?? null;
+    if (patch.remote_workdir !== undefined) c.remoteWorkdir = patch.remote_workdir ?? null;
     if (patch.container_image !== undefined) c.containerImage = patch.container_image ?? null;
     if (patch.container_mount_credentials !== undefined) {
       c.containerMountCredentials = patch.container_mount_credentials;

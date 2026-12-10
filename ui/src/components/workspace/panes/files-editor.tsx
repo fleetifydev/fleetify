@@ -6,6 +6,10 @@
  * line puts a reference to it (or to the selected lines) in the composer.
  * A save never replaces a file that changed on disk since it was loaded or
  * last saved: the edit stays unsaved and a note offers reload or overwrite.
+ *
+ * A server session's file (`session`) is read and saved on its server. While
+ * that connection is down (`connected` false) the editor keeps its edits and
+ * sends nothing, and [`ServerFileBanner`] above it says why.
  */
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from "react";
 import type { EditorView as View } from "@codemirror/view";
@@ -14,7 +18,11 @@ import { Plus } from "lucide-react";
 import { useThemeStore } from "@/stores/theme-store";
 import { usePaneSessionId } from "@/components/chat/pane-session-context";
 import { useFilesSettings } from "@/lib/files-settings";
-import { MONO } from "@/components/workspace/typography";
+import { MONO, SANS } from "@/components/workspace/typography";
+import type { RunServer } from "@/components/workspace/use-run-server";
+import { paneGateCopy, retryNote } from "@/components/remote/status";
+import { connectServer, type ConnState } from "@/lib/remote-api";
+import { useRemoteStore } from "@/stores/remote-store";
 import { apiFile, apiSave } from "./fs-api";
 
 export interface FilesEditorApi {
@@ -76,7 +84,11 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   onDirty: (dirty: boolean) => void;
   /** the text as it loads and as it changes (typed or from disk) */
   onText?: (text: string) => void;
-}>(function FilesEditor({ path, root, jump, onDirty, onText }, ref) {
+  /** a server session's id: the file is read and saved on its server */
+  session?: string;
+  /** false while that server's connection is down: nothing is read or saved */
+  connected?: boolean;
+}>(function FilesEditor({ path, root, jump, onDirty, onText, session, connected = true }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const view = useRef<View | null>(null);
@@ -97,6 +109,9 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   const [note, setNote] = useState<Note | null>(null);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
+  const connectedRef = useRef(connected);
+  useEffect(() => { connectedRef.current = connected; });
   const [hover, setHover] = useState<{ line: number; top: number; h: number } | null>(null);
   const isDark = useThemeStore(s => s.theme) === "dark";
   const { wrap, tab, autosave } = useFilesSettings();
@@ -106,6 +121,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   onTextRef.current = onText;
   const sid = usePaneSessionId();
   const ext = (path.split(/[\\/]/).pop() ?? "").split(".").pop()?.toLowerCase() ?? "";
+  // the same path on another server, or here, is another file
+  const fileKey = `${session ?? ""}\0${path}`;
 
   const setDirty = (d: boolean) => { if (dirty.current !== d) { dirty.current = d; onDirty(d); } };
 
@@ -125,7 +142,8 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
   // last saved: then it stays unsaved and the note offers reload or overwrite.
   const write = async (force: boolean) => {
     const v = view.current;
-    if (!v) return;
+    // a server file whose connection is down keeps its edits, unsent
+    if (!v || !connectedRef.current) return;
     edits.current++;
     const text = v.state.sliceDoc();
     // the disk text this edit started from, as it stands when the save is
@@ -134,17 +152,17 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     // the draft this buffer was restored from goes with the save; one kept as
     // the editor closed while the save was on its way holds newer edits
     // (unless it holds just this text), so it stays, and now starts from this text
-    const had = drafts.get(path);
+    const had = drafts.get(fileKey);
     const saved = () => {
       base.current = text; setNote(null);
-      const d = drafts.get(path);
-      if (d === had || d?.text === text) drafts.delete(path);
+      const d = drafts.get(fileKey);
+      if (d === had || d?.text === text) drafts.delete(fileKey);
       else if (d) d.base = text;
       // edits typed while the save was on its way stay unsaved
       if (view.current?.state.sliceDoc() === text) setDirty(false);
     };
     if (!force) {
-      const disk = await apiFile(path);
+      const disk = await apiFile(path, session);
       if (typeof disk.content !== "string") { setNote("failed"); return; }
       if (disk.content !== was) {
         if (disk.content !== text) { setNote("conflict"); return; }
@@ -153,7 +171,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
         return;
       }
     }
-    if (await apiSave(path, text)) saved();
+    if (await apiSave(path, text, session)) saved();
     else setNote("failed");
   };
   const save = (force = false) => {
@@ -174,12 +192,12 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
     const doc = v.state.doc;
     const run = chain.current.then(async () => {
-      const r = await apiFile(path);
+      const r = await apiFile(path, session);
       if (view.current !== v || v.state.doc !== doc) return;
       if (typeof r.content !== "string") { setNote("failed"); return; }
       edits.current++;
       replaceDoc(v, r.content);
-      base.current = r.content; drafts.delete(path);
+      base.current = r.content; drafts.delete(fileKey);
       setDirty(false); setNote(null);
     });
     chain.current = run.catch(() => {});
@@ -201,7 +219,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     dirty.current = false; onDirty(false);
     (async () => {
       // saves the editor this file last closed in still had on their way land first
-      await closing.get(path);
+      await closing.get(fileKey);
       const [
         { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars },
         { EditorState, Compartment },
@@ -214,7 +232,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       ] = await Promise.all([
         import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/commands"),
         import("@codemirror/language"), import("@codemirror/search"),
-        import("@lezer/highlight"), language(ext), apiFile(path),
+        import("@lezer/highlight"), language(ext), apiFile(path, session),
       ]);
       if (gone || !host.current) return;
       if (file.error) { setErr(file.error); setLoading(false); return; }
@@ -271,7 +289,7 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const brC = new Compartment();
       const s = useFilesSettings.getState();
       // edits left unsaved when this file last closed come back
-      const draft = drafts.get(path);
+      const draft = drafts.get(fileKey);
       const disk = file.content ?? "";
       const doc = draft ? draft.text : disk;
       base.current = draft ? draft.base : disk;
@@ -327,26 +345,26 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
       const v = view.current;
       if (v && dirty.current) {
         const draft = { text: v.state.sliceDoc(), base: base.current };
-        drafts.set(path, draft);
-        if (autosaveRef.current) {
+        drafts.set(fileKey, draft);
+        if (autosaveRef.current && connectedRef.current) {
           chain.current = chain.current.then(async () => {
-            const disk = await apiFile(path);
-            if (drafts.get(path) !== draft || typeof disk.content !== "string" || disk.content !== draft.base) return;
-            if (await apiSave(path, draft.text) && drafts.get(path) === draft) drafts.delete(path);
+            const disk = await apiFile(path, session);
+            if (drafts.get(fileKey) !== draft || typeof disk.content !== "string" || disk.content !== draft.base) return;
+            if (await apiSave(path, draft.text, session) && drafts.get(fileKey) === draft) drafts.delete(fileKey);
           }).catch(() => {});
         }
       }
       // with the saves of the editor this file closed in before, which one
       // closed while it was still loading hasn't waited for yet
-      const prior = closing.get(path);
+      const prior = closing.get(fileKey);
       const last = prior ? Promise.all([prior, chain.current]).then(() => {}) : chain.current;
-      closing.set(path, last);
-      void last.then(() => { if (closing.get(path) === last) closing.delete(path); });
+      closing.set(fileKey, last);
+      void last.then(() => { if (closing.get(fileKey) === last) closing.delete(fileKey); });
       try { view.current?.destroy(); } catch { /* gone */ }
       view.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path]);
+  }, [path, session, reloadKey]);
 
   // The theme changes on the open editor, keeping what is typed in it.
   useEffect(() => {
@@ -354,6 +372,18 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (!v || !c) return;
     v.dispatch({ effects: c.theme.reconfigure(c.themeOf(isDark)) });
   }, [isDark, loading]);
+
+  // Back from a drop: a file that couldn't be read is read again, and auto
+  // save writes what waited. A file that did load is left as it is, edits
+  // and all.
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const back = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (!back) return;
+    if (err) setReloadKey(k => k + 1);
+    else if (autosaveRef.current && dirty.current) void saveRef.current();
+  }, [connected, err]);
 
   // Settings change live.
   useEffect(() => {
@@ -375,22 +405,24 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     if (dirty.current) void saveRef.current();
   }, [autosave]);
 
-  // Follow the file on disk while nothing here is unsaved.
+  // Follow the file on disk while nothing here is unsaved. On a server each
+  // read costs ssh round trips, so it looks every 10 s there, and not at
+  // all while the connection is down.
   useEffect(() => {
     const id = window.setInterval(async () => {
       const v = view.current;
-      if (!v || dirty.current) return;
+      if (!v || dirty.current || !connectedRef.current) return;
       const n = edits.current;
-      const r = await apiFile(path);
+      const r = await apiFile(path, session);
       const now = view.current;
       // an edit or save since the read began makes what it read stale
       if (!now || now !== v || dirty.current || n !== edits.current || r.error || typeof r.content !== "string") return;
       base.current = r.content;
       if (r.content === now.state.sliceDoc()) return;
       replaceDoc(now, r.content);
-    }, 2500);
+    }, session ? 10_000 : 2500);
     return () => window.clearInterval(id);
-  }, [path]);
+  }, [path, session]);
 
   // Jump to a line.
   useEffect(() => {
@@ -466,3 +498,51 @@ export const FilesEditor = forwardRef<FilesEditorApi, {
     </div>
   );
 });
+
+/* Above a server file while its connection is down: what's wrong, that the
+   edits are kept (or `kept`, what stays meanwhile), and the button that
+   brings the connection back. */
+export function ServerFileBanner({ server, state, kept = "Your edits are kept. Saving works again once it's connected." }: {
+  server: RunServer;
+  state: ConnState;
+  kept?: string;
+}) {
+  const focusPrompt = useRemoteStore(s => s.focusPrompt);
+  const copy = paneGateCopy(state, server.name);
+  if (!copy) return null;
+  const note = retryNote(state);
+  const act = () => {
+    if (state.kind === "needs_you") focusPrompt(state.prompt_id);
+    else connectServer(server.connectionId).catch(() => {});
+  };
+  return (
+    <div role="status" style={{
+      flexShrink: 0,
+      display: "flex", alignItems: "center", gap: 10,
+      padding: "6px 12px",
+      borderBottom: "1px solid var(--c-brd)",
+      background: "var(--c-srf2)",
+      fontSize: 11.5, fontFamily: SANS, color: "var(--c-dim)",
+    }}>
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+        <span style={{ color: "var(--c-med)" }}>{copy.line}</span>
+        {note && <span>{note}</span>}
+        <span>{kept}</span>
+      </div>
+      {copy.action && (
+        <button type="button" onClick={act} style={{
+          flexShrink: 0,
+          background: "transparent",
+          color: "var(--c-med)",
+          border: "1px solid var(--c-brd2, var(--c-brd))",
+          borderRadius: 6,
+          padding: "3px 9px",
+          cursor: "pointer",
+          fontSize: 11.5,
+          fontWeight: 500,
+          fontFamily: "inherit",
+        }}>{copy.action}</button>
+      )}
+    </div>
+  );
+}

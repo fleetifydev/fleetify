@@ -25,7 +25,7 @@ sqlx.workspace = true
 # The VFS a provider's SQLite database is read through, which makes and
 # deletes no file beside it (services/cli_sessions/sqlite.rs): the SQLite
 # sqlx links. Already in the tree through sqlx.
-libsqlite3-sys = { version = "0.30", default-features = false }
+libsqlite3-sys = { version = "0.39", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 toml = "1"
 # Writes the Codex helper's `-c` string values as basic strings
@@ -34,8 +34,12 @@ toml_writer = "1"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sha2.workspace = true
-# The MCP gateway's per-session tokens (HMAC-SHA256).
+# HMAC-SHA256: the MCP gateway's per-session tokens and the attached
+# servers' per-session tool tokens.
 hmac = "0.12"
+# Wipes the key passphrases kept in memory for Windows connections (no
+# master: every command signs in again) when they drop.
+zeroize = "1"
 # MCP bundles (.mcpb): the same zip build the app shell uses.
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.22"
@@ -112,10 +116,14 @@ dbus-secret-service = "4"
 winreg = "0.55"
 # When a process the provider CLIs write down started, so the sessions
 # listing can tell it from one that got its pid since, and which process
-# started it (services/cli_sessions/process.rs), and the Unix-domain socket
-# Codex's daemon listens on (services/cli_sessions/codex.rs). Already in the
-# tree.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+# started it (services/cli_sessions/process.rs), the Unix-domain socket
+# Codex's daemon listens on (services/cli_sessions/codex.rs), and the names
+# of oh-my-pi's leases (services/cli_sessions/omp.rs; the Wdk features and
+# Win32_Security). Already in the tree.
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+# The hash oh-my-pi names a session's lease by (services/cli_sessions/omp.rs):
+# the crate oh-my-pi itself uses.
+xxhash-rust = { version = "0.8", default-features = false, features = ["xxh64"] }
 
 [features]
 # Helpers for the tests of a crate that depends on this one, which turns this

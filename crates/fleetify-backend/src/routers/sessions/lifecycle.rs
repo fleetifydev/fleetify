@@ -73,12 +73,13 @@ pub(super) async fn reset_row(
     pool: &sqlx::SqlitePool,
     id: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    let upstream: Option<Option<String>> = sqlx::query_scalar(&format!(
+    // Safe: only a constant is formatted in; the id is bound.
+    let upstream: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = \
          CASE WHEN {linked} THEN claude_session_id ELSE NULL END, status = 'idle' \
          WHERE id = ? RETURNING claude_session_id",
         linked = cli_sessions::TERMINAL_LINKED_SQL
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?;
@@ -174,10 +175,11 @@ pub(super) async fn clear_unlinked(
     id: &str,
 ) -> Result<Cleared, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let changed = sqlx::query(&format!(
+    // Safe: only a constant is formatted in; the id is bound.
+    let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE sessions SET claude_session_id = NULL WHERE id = ? AND {}",
         cli_sessions::NOT_TERMINAL_LINKED_SQL
-    ))
+    )))
     .bind(id)
     .execute(&mut *tx)
     .await?
@@ -209,11 +211,35 @@ pub(super) async fn fork_session(
     let s = owned(&st, &id, &user.id).await?;
     let new_id = uuid::Uuid::new_v4().to_string();
     let created = chrono::Utc::now().to_rfc3339();
+    // A fork of a server row runs on the same server and folder, with no
+    // worktree, its mode within the server's policy. Its attached servers
+    // aren't copied (R49).
+    let on_server = s.runs_on_server();
+    let mut mode = "default";
+    if on_server {
+        if let Some(cid) = s.remote_connection_id.as_deref() {
+            if let Some(c) =
+                crate::services::remote::store::get(&st.auth.pool, Some(&user.id), cid).await?
+            {
+                mode = crate::services::remote::policy::cap_mode(c.policy, &s.tool, mode)
+                    .unwrap_or(mode);
+            }
+        }
+    }
+    let (exec_mode, remote_connection_id, remote_workdir) = if on_server {
+        (
+            "ssh",
+            s.remote_connection_id.as_deref(),
+            s.remote_workdir.as_deref(),
+        )
+    } else {
+        ("host", None, None)
+    };
     sqlx::query(
         "INSERT INTO sessions (id,title,project_path,group_path,tool,command,status,\
          parent_id,user_id,created_at,notes,use_worktree,permission_mode,session_mode,\
-         account_id,pinned,order_idx,budget_used) \
-         VALUES (?,?,?,?,?,?,'idle',?,?,?,?,1,'default','new',?,0,0,0.0)",
+         account_id,pinned,order_idx,budget_used,exec_mode,remote_connection_id,remote_workdir) \
+         VALUES (?,?,?,?,?,?,'idle',?,?,?,?,?,?,'new',?,0,0,0.0,?,?,?)",
     )
     .bind(&new_id)
     // A title Fleetify makes goes in neutralised: titles go into Fleet's
@@ -230,7 +256,12 @@ pub(super) async fn fork_session(
     .bind(&user.id)
     .bind(&created)
     .bind(&s.notes)
+    .bind(!on_server)
+    .bind(mode)
     .bind(&s.account_id)
+    .bind(exec_mode)
+    .bind(remote_connection_id)
+    .bind(remote_workdir)
     .execute(&st.auth.pool)
     .await?;
     let msgs = sqlx::query_as::<_, Message>(

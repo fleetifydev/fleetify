@@ -8,6 +8,7 @@ import { BACKGROUND_REFUSAL, COMPOSER_REFUSAL, UNKNOWN_REFUSAL, type SessionElse
 import { visibleSessionIds } from "@/lib/session-eviction";
 import { useChatStore, isRendererOnlyMessage } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
+import { parseServerTool, serverToolAction } from "@/lib/tool-names";
 import type { WSExternalOpen, ChatMessage } from "@/types/chat";
 import type { Attachment } from "@/components/chat/chat-input";
 
@@ -101,9 +102,16 @@ export function keepRendererOnly(current: ChatMessage[], fetched: ChatMessage[])
 
 /** Short human description for the agentic catalog's snake_case tool
  *  names — surfaced in the permission dialog so the user sees "Run a
- *  shell command" rather than the bare identifier. Names that aren't
- *  in this map fall back to a generic placeholder. */
-export function agenticToolDescription(toolName: string): string {
+ *  shell command" rather than the bare identifier. An attached server's
+ *  tool (`server_<slug>__<tool>`) says which server, by `serverName` (else
+ *  its slug). Names that aren't in this map fall back to a generic
+ *  placeholder. */
+export function agenticToolDescription(toolName: string, serverName?: (slug: string) => string): string {
+  const server = parseServerTool(toolName);
+  if (server) {
+    const action = serverToolAction(server.tool, serverName ? serverName(server.slug) : server.slug);
+    return `${action.charAt(0).toUpperCase()}${action.slice(1)}.`;
+  }
   switch (toolName) {
     case "edit_file":   return "Replace text inside a file in your workspace.";
     case "write_file":  return "Create or overwrite a file in your workspace.";
