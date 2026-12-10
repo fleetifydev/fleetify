@@ -29,7 +29,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use super::agent_run::{self, AgentLaunch, AgentRun};
-use super::exec::{kill_call, KILL_WAIT};
+use super::exec::{kill_call, Reach, KILL_WAIT};
 use super::manager::{Lease, RemoteManager};
 use super::model::{Policy, RemoteConnection};
 use super::platform::{shell_of, WinLogin};
@@ -98,6 +98,20 @@ struct Entry {
     generation: u64,
     /// The turn was stopped: no agent starts any more.
     halted: bool,
+    /// What says why it ends ([`Entry::reach`]).
+    scope: Option<TurnScope>,
+}
+
+impl Entry {
+    /// How far stopping its runs goes: to everything they started once the
+    /// user stopped the turn. One that just ends leaves what its agent left
+    /// running on purpose, as on this machine.
+    fn reach(&self) -> Reach {
+        match &self.scope {
+            Some(scope) if scope.was_stopped() => Reach::Everything,
+            _ => Reach::Group,
+        }
+    }
 }
 
 /// session id → its turn on a server.
@@ -108,9 +122,12 @@ fn entries() -> MutexGuard<'static, HashMap<String, Entry>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The runs a server's kills didn't reach, and how far each was to go.
+type Pending = Vec<(String, Reach)>;
+
 /// connection id → the runs whose kill didn't reach it.
-fn pending() -> MutexGuard<'static, HashMap<String, Vec<String>>> {
-    static MAP: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+fn pending() -> MutexGuard<'static, HashMap<String, Pending>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
     MAP.get_or_init(Default::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -143,7 +160,8 @@ impl Drop for RunTurnGuard {
             }
         };
         if let Some(entry) = removed {
-            stop_all(entry.runs);
+            let reach = entry.reach();
+            stop_all(entry.runs, reach);
         }
     }
 }
@@ -161,10 +179,12 @@ pub fn register(ctx: RunContext, scope: Option<TurnScope>) -> RunTurnGuard {
             runs: Vec::new(),
             generation,
             halted: false,
+            scope: scope.clone(),
         },
     );
     if let Some(old) = old {
-        stop_all(old.runs);
+        let reach = old.reach();
+        stop_all(old.runs, reach);
     }
     let watcher = scope.and_then(|scope| {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
@@ -284,17 +304,18 @@ fn windows_launch(
     Ok((how.program.clone(), args, envs))
 }
 
-/// Stops the runs of `session_id`'s turn; the turn stays registered.
+/// Stops the runs of `session_id`'s turn, which the user aborted, and all
+/// they started; the turn stays registered.
 pub fn stop_runs(session_id: &str) {
     let runs = entries()
         .get_mut(session_id)
         .map(|e| std::mem::take(&mut e.runs))
         .unwrap_or_default();
-    stop_all(runs);
+    stop_all(runs, Reach::Everything);
 }
 
-/// Stops every run on connection `connection_id` and waits for their kills,
-/// 10 s at most: Disconnect sends them before it closes the master. How
+/// Stops every run on connection `connection_id`, and all they started, and
+/// waits for their kills, 10 s at most: Disconnect sends them before it closes the master. How
 /// many it stopped.
 pub async fn stop_runs_on(connection_id: &str) -> usize {
     let runs: Vec<AgentRun> = entries()
@@ -305,7 +326,7 @@ pub async fn stop_runs_on(connection_id: &str) -> usize {
     let stopped = runs.len();
     let kills: Vec<JoinHandle<()>> = runs
         .into_iter()
-        .filter_map(|mut run| run.stop_task())
+        .filter_map(|mut run| run.stop_task(Reach::Everything))
         .collect();
     let _ = tokio::time::timeout(STOP_WAIT, futures_util::future::join_all(kills)).await;
     stopped
@@ -322,13 +343,13 @@ pub fn policy_of(session_id: &str) -> Option<Policy> {
     entries().get(session_id).map(|e| e.ctx.connection.policy)
 }
 
-/// Notes run `run_id` on `connection_id` as one whose kill didn't reach the
-/// server.
-pub(super) fn note_pending_kill(connection_id: &str, run_id: &str) {
+/// Notes run `run_id` on `connection_id` as one whose kill, as far as
+/// `reach`, didn't reach the server.
+pub(super) fn note_pending_kill(connection_id: &str, run_id: &str, reach: Reach) {
     let mut map = pending();
     let runs = map.entry(connection_id.to_owned()).or_default();
-    if !runs.iter().any(|r| r == run_id) {
-        runs.push(run_id.to_owned());
+    if !runs.iter().any(|(id, _)| id == run_id) {
+        runs.push((run_id.to_owned(), reach));
     }
     let excess = runs.len().saturating_sub(PENDING_MAX);
     runs.drain(..excess);
@@ -345,26 +366,26 @@ pub fn has_pending_kills(connection_id: &str) -> bool {
 /// that fails again stays pending, and all of them do when the server
 /// can't be asked which shell it speaks.
 pub async fn finish_pending_kills(mgr: &Arc<RemoteManager>, lease: &Lease) {
-    let run_ids = pending().remove(lease.connection_id()).unwrap_or_default();
-    if run_ids.is_empty() {
+    let runs = pending().remove(lease.connection_id()).unwrap_or_default();
+    if runs.is_empty() {
         return;
     }
     let shell = match shell_of(mgr, lease).await {
         Ok(shell) => shell,
         Err(err) => {
-            for run_id in &run_ids {
-                note_pending_kill(lease.connection_id(), run_id);
+            for (run_id, reach) in &runs {
+                note_pending_kill(lease.connection_id(), run_id, *reach);
             }
             // The kind alone: the message names the server.
             tracing::debug!(error = ?err.kind(), "remote: pending kills wait for the server's shell");
             return;
         }
     };
-    let kills = run_ids.into_iter().map(|run_id| async move {
-        let (cmd, script) = kill_call(shell, &run_id);
+    let kills = runs.into_iter().map(|(run_id, reach)| async move {
+        let (cmd, script) = kill_call(shell, &run_id, reach);
         let done = mgr.run_quiet(lease, &cmd, Some(script), KILL_WAIT).await;
         if !matches!(&done, Ok(out) if !out.ssh_failed()) {
-            note_pending_kill(lease.connection_id(), &run_id);
+            note_pending_kill(lease.connection_id(), &run_id, reach);
         }
     });
     futures_util::future::join_all(kills).await;
@@ -404,7 +425,7 @@ pub fn finish_kills_on_connect(mgr: &Arc<RemoteManager>) {
 /// The turn `generation` of `session_id` was stopped: its runs stop, and
 /// no agent starts any more.
 fn halt(session_id: &str, generation: u64) {
-    let runs = {
+    let (runs, reach) = {
         let mut map = entries();
         match map
             .get_mut(session_id)
@@ -412,16 +433,16 @@ fn halt(session_id: &str, generation: u64) {
         {
             Some(entry) => {
                 entry.halted = true;
-                std::mem::take(&mut entry.runs)
+                (std::mem::take(&mut entry.runs), entry.reach())
             }
-            None => Vec::new(),
+            None => return,
         }
     };
-    stop_all(runs);
+    stop_all(runs, reach);
 }
 
-fn stop_all(runs: Vec<AgentRun>) {
+fn stop_all(runs: Vec<AgentRun>, reach: Reach) {
     for mut run in runs {
-        run.stop();
+        run.stop(reach);
     }
 }

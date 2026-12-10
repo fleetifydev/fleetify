@@ -3,7 +3,7 @@
 //! [`open`] resolves the server and folder a session runs in and takes a
 //! lease only while its connection is already up: the panels never connect
 //! and never ask the user anything. Each operation runs one script through
-//! the exec primitive ([`exec`], [`write_remote`]), so a dropped request, a
+//! the exec primitive ([`exec`], [`write_remote_if`]), so a dropped request, a
 //! timeout or a lost connection stops it on the server. Every path stays
 //! inside the session's folder ([`inside`]) and reaches a script quoted and
 //! absolute; file contents travel staged, never on a command line.
@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::errors::{stderr_tail, RemoteError};
-use super::exec::{exec, exec_windows, write_remote, ExecInput, ExecLimits, ExecOutput};
+use super::exec::{exec, exec_windows, write_remote_if, ExecInput, ExecLimits, ExecOutput};
 use super::manager::{Lease, RemoteManager};
 use super::platform::{shell_from, shell_of, Shell};
 use super::run_target::SERVER_GONE;
@@ -385,14 +385,24 @@ impl ServerFiles {
     }
 
     /// Writes `content` to the file at `path`, through the primitive's
-    /// staged transfer: the contents never ride a command line.
+    /// staged transfer: the contents never ride a command line. On a POSIX
+    /// server, not through a link that leads out of the session's folder.
     pub async fn write_text(&self, path: &str, content: &str) -> Result<(), String> {
         let Some(file) = self.within(&self.workdir, path) else {
             return Err(self.outside());
         };
-        write_remote(&self.mgr, &self.lease, &file, content.as_bytes())
+        let guard = posix_target_inside(&self.workdir, &file, &self.linked_out());
+        write_remote_if(&self.mgr, &self.lease, &file, content.as_bytes(), &guard)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// Why a path that a link takes out of the session's folder is refused.
+    fn linked_out(&self) -> String {
+        format!(
+            "That path leads outside this session's folder on {} through a link.",
+            self.server
+        )
     }
 }
 
@@ -484,10 +494,7 @@ impl ServerFiles {
             Some(0) => Ok(()),
             Some(win::files::MISSING) => Err("No such file or directory".into()),
             Some(win::files::TAKEN) => Err("Something with that name is already there.".into()),
-            Some(LINKED_OUT) => Err(format!(
-                "That path leads outside this session's folder on {} through a link.",
-                self.server
-            )),
+            Some(LINKED_OUT) => Err(self.linked_out()),
             _ => {
                 let tail = stderr_tail(&String::from_utf8_lossy(&out.stderr));
                 Err(if tail.is_empty() {
@@ -510,16 +517,44 @@ const LINKED_OUT: i32 = 96;
 /// link is acted on, never what it points at, as on this machine.
 fn posix_inside(root: &str, path: &str) -> String {
     format!(
-        "fl_root=$(cd -P -- {root} 2>/dev/null && pwd -P) || exit {out}\n\
-         fl_p={parent}\n\
+        "fl_p={}\n{}",
+        sh_quote(posix_parent(path)),
+        posix_folder_inside(root, &format!("exit {LINKED_OUT}"))
+    )
+}
+
+/// [`posix_inside`] for a write to the file `path`, which goes through a
+/// link to what it points at: that file's folder must be inside `root` too.
+/// Refuses with `why` on stderr.
+fn posix_target_inside(root: &str, path: &str, why: &str) -> String {
+    let refuse = format!(
+        "{{ printf '%s\\n' {} >&2; exit {LINKED_OUT}; }}",
+        sh_quote(why)
+    );
+    format!(
+        "fl_f={}\nfl_n=0\n\
+         while [ -L \"$fl_f\" ]; do\n\
+         fl_n=$((fl_n + 1)); [ \"$fl_n\" -le 40 ] || {refuse}\n\
+         fl_t=$(readlink -- \"$fl_f\") || {refuse}\n\
+         case $fl_t in /*) fl_f=$fl_t ;; *) fl_f=$(dirname -- \"$fl_f\")/$fl_t ;; esac\n\
+         done\n\
+         fl_p=$(dirname -- \"$fl_f\")\n{}",
+        sh_quote(path),
+        posix_folder_inside(root, &refuse)
+    )
+}
+
+/// Shell lines that run `refuse` unless the folder `$fl_p` (its deepest
+/// existing ancestor) is inside `root` once links are followed.
+fn posix_folder_inside(root: &str, refuse: &str) -> String {
+    format!(
+        "fl_root=$(cd -P -- {} 2>/dev/null && pwd -P) || {refuse}\n\
          while [ ! -d \"$fl_p\" ]; do fl_p=$(dirname -- \"$fl_p\"); done\n\
-         fl_dir=$(cd -P -- \"$fl_p\" 2>/dev/null && pwd -P) || exit {out}\n\
+         fl_dir=$(cd -P -- \"$fl_p\" 2>/dev/null && pwd -P) || {refuse}\n\
          if [ \"$fl_root\" != / ]; then\n\
-         case \"$fl_dir/\" in \"$fl_root\"/*) ;; *) exit {out};; esac\n\
+         case \"$fl_dir/\" in \"$fl_root\"/*) ;; *) {refuse} ;; esac\n\
          fi\n",
-        root = sh_quote(root),
-        parent = sh_quote(posix_parent(path)),
-        out = LINKED_OUT,
+        sh_quote(root),
     )
 }
 

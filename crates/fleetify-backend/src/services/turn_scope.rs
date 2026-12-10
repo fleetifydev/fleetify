@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -44,6 +44,8 @@ pub struct TurnScope {
     session_id: String,
     asker: TurnAsker,
     halted: Arc<watch::Sender<bool>>,
+    /// Halted by a Stop or an Interrupt, not by the turn's end.
+    stopped: Arc<AtomicBool>,
     waits: Arc<WaitClock>,
 }
 
@@ -89,6 +91,12 @@ impl TurnScope {
         *self.halted.borrow()
     }
 
+    /// Whether a Stop or an Interrupt halted the scope ([`halt`]): false
+    /// when only its turn ended.
+    pub fn was_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
     fn halt(&self) {
         self.halted.send_replace(true);
     }
@@ -116,6 +124,7 @@ pub fn register(session_id: &str, asker: TurnAsker) -> ScopeGuard {
         session_id: session_id.to_owned(),
         asker,
         halted: Arc::new(watch::Sender::new(false)),
+        stopped: Arc::default(),
         waits: Arc::default(),
     };
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -172,6 +181,8 @@ pub fn current(session_id: &str) -> Option<TurnScope> {
 /// Halts the scope of `session_id`'s running turn; does nothing without one.
 pub fn halt(session_id: &str) {
     if let Some(entry) = scopes().get(session_id) {
+        // First: whoever the halt wakes asks why.
+        entry.scope.stopped.store(true, Ordering::SeqCst);
         entry.scope.halt();
     }
 }

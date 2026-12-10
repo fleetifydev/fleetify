@@ -7,8 +7,9 @@
 //! - **`<run_id>.<name>`**, the files the agent reads (Claude's MCP
 //!   config), at [`staged_path`].
 //! - **The launch script, `<run_id>.sh`.** It deletes itself, exports the
-//!   login `PATH` and every env value (secrets included: they never reach a
-//!   command line), enters the folder, and starts the agent in a process
+//!   login `PATH`, every env value (secrets included: they never reach a
+//!   command line) and the run's id, enters the folder, and starts the
+//!   agent in a process
 //!   group of its own ([`GROUP_START`]) with the ssh channel as its stdin.
 //!   It writes the group to `<run_id>.pid`, waits for the agent, removes
 //!   the run's files and exits with the agent's status. It prints nothing:
@@ -22,7 +23,9 @@
 //!
 //! [`start`] hands back the agent's ssh, unspawned, for the bridge to run,
 //! and an [`AgentRun`]. Stopping the run ([`AgentRun::stop`], or dropping
-//! it) kills the tether and sends the kill script over a separate ssh.
+//! it) kills the tether and sends the kill script over a separate ssh; when
+//! the user stopped it, the script ends every process the agent started
+//! ([`Reach`]), not just the group.
 //! When that can't reach the server, the run is noted as a pending kill
 //! ([`super::run`]), finished before the next launch on that server and
 //! whenever the connection comes back.
@@ -40,7 +43,9 @@ use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 use super::errors::RemoteError;
-use super::exec::{kill_call, kill_script, upload, GROUP_START, KILL_WAIT, RUN_DIR};
+use super::exec::{
+    kill_call, kill_script, upload, Reach, GROUP_START, KILL_WAIT, RUN_DIR, RUN_MARK,
+};
 use super::manager::{Lease, RemoteManager};
 use super::model::is_absolute_remote_path;
 use super::platform::{shell_of, Shell};
@@ -125,16 +130,17 @@ impl AgentRun {
         }
     }
 
-    /// Stops the run: see the module docs. Does nothing the second time.
-    /// It never waits; without a runtime (the app is quitting) only the
-    /// tether is killed, and the masters' SIGTERM closes the rest.
-    pub fn stop(&mut self) {
-        let _ = self.stop_task();
+    /// Stops the run, as far as `reach`: see the module docs. Does nothing
+    /// the second time. It never waits; without a runtime (the app is
+    /// quitting) only the tether is killed, and the masters' SIGTERM closes
+    /// the rest.
+    pub(super) fn stop(&mut self, reach: Reach) {
+        let _ = self.stop_task(reach);
     }
 
     /// [`stop`](Self::stop), handing back the task that sends the kill
     /// script, for a caller that waits for it.
-    pub(super) fn stop_task(&mut self) -> Option<JoinHandle<()>> {
+    pub(super) fn stop_task(&mut self, reach: Reach) -> Option<JoinHandle<()>> {
         let Kill {
             mgr,
             lease,
@@ -144,7 +150,7 @@ impl AgentRun {
         } = self.kill.take()?;
         drop(tether);
         let runtime = tokio::runtime::Handle::try_current().ok()?;
-        let (cmd, script) = kill_call(shell, &run_id);
+        let (cmd, script) = kill_call(shell, &run_id, reach);
         Some(runtime.spawn(async move {
             let stopped = mgr.run_quiet(&lease, &cmd, Some(script), KILL_WAIT).await;
             let failed = match &stopped {
@@ -152,7 +158,7 @@ impl AgentRun {
                 Err(_) => true,
             };
             if failed {
-                super::run::note_pending_kill(lease.connection_id(), &run_id);
+                super::run::note_pending_kill(lease.connection_id(), &run_id, reach);
                 // The kind alone: the message names the server.
                 tracing::debug!(
                     error = ?stopped.err().map(|e| e.kind()),
@@ -165,7 +171,7 @@ impl AgentRun {
 
 impl Drop for AgentRun {
     fn drop(&mut self) {
-        self.stop();
+        self.stop(Reach::Group);
     }
 }
 
@@ -189,7 +195,7 @@ pub async fn start(
             format!(
                 "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\n{WATCHDOG}{}",
                 sh_quote(&run_id),
-                kill_script(&run_id)
+                kill_script(&run_id, Reach::Group)
             ),
             format!("{run_id}.sh"),
             launch_script(&launch),
@@ -391,6 +397,7 @@ fn launch_script(launch: &AgentLaunch<'_>) -> String {
     for (name, value) in launch.envs {
         script.push_str(&format!("{name}={}\nexport {name}\n", sh_quote(value)));
     }
+    script.push_str(&format!("{RUN_MARK}=$fl_id\nexport {RUN_MARK}\n"));
     // An absolute path, so it can't read as an option. A folder that isn't
     // there leaves nothing behind.
     script.push_str(&format!(

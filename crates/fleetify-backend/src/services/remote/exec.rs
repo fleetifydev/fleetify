@@ -383,6 +383,18 @@ pub async fn write_remote(
     path: &str,
     bytes: &[u8],
 ) -> Result<(), RemoteError> {
+    write_remote_if(mgr, lease, path, bytes, "").await
+}
+
+/// [`write_remote`], once `guard` passes on a POSIX server: shell lines run
+/// before anything is written, which exit with a reason on stderr to refuse.
+pub(super) async fn write_remote_if(
+    mgr: &Arc<RemoteManager>,
+    lease: &Lease,
+    path: &str,
+    bytes: &[u8],
+    guard: &str,
+) -> Result<(), RemoteError> {
     if bytes.len() > TRANSFER_CAP {
         return Err(RemoteError::Io(format!(
             "The content for {path} is larger than {}.",
@@ -391,7 +403,7 @@ pub async fn write_remote(
     }
     let shell = shell_of(mgr, lease).await?;
     let body = match shell {
-        Shell::Posix => posix_write_body(path),
+        Shell::Posix => format!("{guard}{}", posix_write_body(path)),
         Shell::Windows(_) => {
             win::launch::write_body(path).ok_or_else(|| RemoteError::Io(NUL_REFUSED.into()))?
         }
@@ -525,16 +537,63 @@ rm -f "$fl_pidf"
 exit "$fl_rc"
 "#;
 
+/// What stopping a run ends on the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// The run's process group. What it started in a group of its own (a
+    /// server an agent left running on purpose) stays.
+    Group,
+    /// Everything it started, wherever it went: the user stopped it.
+    Everything,
+}
+
+/// The variable an agent's environment holds its run's id in, on a POSIX
+/// server. All it starts inherits it, so a Stop finds a command that left
+/// the agent's process group, or outlived the agent ([`SWEEP`]).
+pub(super) const RUN_MARK: &str = "FLEETIFY_RUN_ID";
+
 /// What the kill guard runs (with `sh -s`) for run `run_id`: waits up to
 /// 3 s for the pidfile of a run that is still starting, removes the run's
 /// files (`<run_id>.*`), sends its group TERM and, if anything is left 2 s
-/// later, KILL. An agent's run (`agent_run`) is stopped with it too.
-pub(super) fn kill_script(run_id: &str) -> String {
+/// later, KILL; with [`Reach::Everything`], then the same for whatever else
+/// the run started. An agent's run (`agent_run`) is stopped with it too.
+pub(super) fn kill_script(run_id: &str, reach: Reach) -> String {
+    let sweep = match reach {
+        Reach::Group => "",
+        Reach::Everything => SWEEP,
+    };
     format!(
-        "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\n{KILL_REST}",
+        "fl_d=\"$HOME/{RUN_DIR}\" fl_id={}\n{sweep}{KILL_REST}",
         sh_quote(run_id)
     )
 }
+
+/// Ends, as the kill script exits (it has several ways out), every process
+/// whose environment marks it as the run's ([`RUN_MARK`]): an agent starts
+/// its commands in sessions of their own, which a signal to its group
+/// doesn't reach, and one that goes first leaves them to init. Linux only:
+/// other servers have no `/proc` to read, and keep to the group.
+///
+/// `environ` is NUL-separated, and busybox's grep stops at the first NUL:
+/// where grep does, `tr` splits each process's first.
+const SWEEP: &str = r#"fl_mark="FLEETIFY_RUN_ID=$fl_id"
+fl_left() {
+	if printf 'a\0b\n' | grep -qF b; then
+		grep -lF "$fl_mark" /proc/[0-9]*/environ
+	else
+		for fl_e in /proc/[0-9]*/environ; do
+			[ -r "$fl_e" ] && tr '\0' '\n' <"$fl_e" | grep -qF "$fl_mark" && echo "$fl_e"
+		done
+	fi 2>/dev/null
+}
+fl_end() {
+	for fl_e in $(fl_left); do
+		fl_e=${fl_e#/proc/}
+		kill "-$1" "${fl_e%/environ}" 2>/dev/null
+	done
+}
+trap 'fl_end TERM; sleep 2; fl_end KILL' EXIT
+"#;
 
 const KILL_REST: &str = r#"fl_f="$fl_d/$fl_id.pid"
 fl_n=0
@@ -555,10 +614,11 @@ exit 0
 "#;
 
 /// The ssh command and the script on its stdin that stop run `run_id` on a
-/// server whose shell is `shell` ([`kill_script`], or its Windows sibling).
-pub(super) fn kill_call(shell: Shell, run_id: &str) -> (String, Vec<u8>) {
+/// server whose shell is `shell` ([`kill_script`], or its Windows sibling,
+/// whose job object always ends everything).
+pub(super) fn kill_call(shell: Shell, run_id: &str, reach: Reach) -> (String, Vec<u8>) {
     match shell {
-        Shell::Posix => ("sh -s".to_owned(), kill_script(run_id).into_bytes()),
+        Shell::Posix => ("sh -s".to_owned(), kill_script(run_id, reach).into_bytes()),
         Shell::Windows(login) => (
             win::stdin_line(login),
             win::launch::kill_script(run_id)
@@ -626,7 +686,7 @@ impl Drop for ExecGuard {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let (cmd, script) = kill_call(shell, &run_id);
+        let (cmd, script) = kill_call(shell, &run_id, Reach::Group);
         runtime.spawn(async move {
             let stopped = mgr.run_quiet(&lease, &cmd, Some(script), KILL_WAIT).await;
             if let Err(err) = stopped {
