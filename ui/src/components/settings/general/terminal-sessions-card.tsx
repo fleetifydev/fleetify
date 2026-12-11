@@ -2,7 +2,8 @@
  * "Sessions in other apps" card — Settings → General.
  *
  * The main switch: whether the agent sessions the user has open in other
- * apps (a terminal, say) show up in Fleet. Under it, one switch per provider
+ * apps (a terminal, say) show up in Fleet. Turned off, the ones already there
+ * leave it, and come back when it is on again. Under it, one switch per provider
  * the backend can list them for, and whether Fleet may know of them,
  * read-only. They belong to the backend, not to fleet.config.json: the
  * poller reads them on its next pass and Fleet's turns go by them, so the
@@ -24,6 +25,7 @@ import {
   fetchCliSessionsEnabled,
   fetchFleetAware,
   noteFleetSeesElsewhere,
+  sessionsChanged,
   setCliSessionProviderEnabled,
   setCliSessionsEnabled,
   setFleetAware,
@@ -124,6 +126,7 @@ export function TerminalSessionsCard() {
       setOn(await setCliSessionsEnabled(next));
       setKnown(true);
       setError(null);
+      sessionsChanged();
     } catch {
       setOn(!next);
       setError(CONFIG_SAVE_FAILED);
@@ -150,8 +153,11 @@ export function TerminalSessionsCard() {
   const toggleProvider = (provider: CliSessionProvider) => {
     const show = (enabled: boolean) =>
       setProviders(list => list?.map(p => (p.id === provider.id ? { ...p, enabled } : p)) ?? list);
-    void saveRow(providerKey(provider.id), !provider.enabled, show,
-      async () => (await setCliSessionProviderEnabled(provider.id, !provider.enabled)).enabled);
+    void saveRow(providerKey(provider.id), !provider.enabled, show, async () => {
+      const { enabled } = await setCliSessionProviderEnabled(provider.id, !provider.enabled);
+      sessionsChanged();
+      return enabled;
+    });
   };
 
   const toggleAware = () => {

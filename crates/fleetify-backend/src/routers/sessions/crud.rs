@@ -35,6 +35,7 @@ pub(super) async fn list_sessions(
         .bind(&user.id)
         .fetch_all(&st.auth.pool)
         .await?;
+    cli_sessions::settings::leave_out_switched_off(&st.auth.pool, &mut rows).await;
     // Claim unclaimed (legacy user_id NULL) rows for this user in ONE batched
     // UPDATE instead of N round-trips, then reflect the claim in the returned
     // rows so the UI sees the owned state immediately (no extra refetch).

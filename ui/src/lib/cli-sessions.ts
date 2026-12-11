@@ -16,6 +16,17 @@ export function isTerminalLinked(s: Pick<Session, "origin" | "external_seen_at">
   return s.origin === "cli" || s.origin === "claude-bg" || s.external_seen_at != null;
 }
 
+/** Did the backend surface this row from another app, with the user not
+ *  having sent to it from Fleetify? Such a row is only shown here, and it
+ *  leaves the list while "Show sessions from other apps" is off.
+ *
+ *  Mirrors `is_unadopted` in
+ *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`; keep the two
+ *  equal. */
+export function isUnadopted(s: Pick<Session, "origin" | "adopted_at">): boolean {
+  return (s.origin === "cli" || s.origin === "claude-bg") && s.adopted_at == null;
+}
+
 /** May Fleet pick this row as an agent to give work to?
  *
  *  Not while it is open elsewhere, and not a row the backend surfaced that
@@ -28,9 +39,7 @@ export function isTerminalLinked(s: Pick<Session, "origin" | "external_seen_at">
  *  `crates/fleetify-backend/src/services/cli_sessions/mod.rs`; keep the two
  *  equal. */
 export function isRosterEligible(s: Pick<Session, "origin" | "external_where" | "adopted_at">): boolean {
-  if (s.external_where) return false;
-  const surfaced = s.origin === "cli" || s.origin === "claude-bg";
-  return !(surfaced && s.adopted_at == null);
+  return !s.external_where && !isUnadopted(s);
 }
 
 /** Is this row's session open in another app right now, whatever holds it?
@@ -233,6 +242,13 @@ async function enabledFrom(res: Response): Promise<boolean> {
   const { enabled } = (await res.json()) as { enabled?: unknown };
   if (typeof enabled !== "boolean") throw new Error("Sessions in other apps setting: unexpected answer");
   return enabled;
+}
+
+/** Have the session list read again now, not on its next poll: a switch
+ *  changed which of the sessions from other apps it has (app-shell.tsx). */
+export const SESSIONS_CHANGED = "fleet:sessions-changed";
+export function sessionsChanged(): void {
+  window.dispatchEvent(new Event(SESSIONS_CHANGED));
 }
 
 /** Is "Show sessions from other apps" on? Rejects when the backend can't say. */

@@ -14,6 +14,7 @@ import { StudioComposer } from "@/components/studio/StudioComposer";
 import { isStudioTool } from "@/lib/studio-tools";
 import { sweepInactiveSessions } from "@/lib/session-eviction";
 import { githubConnected } from "@/lib/github-connection";
+import { isUnadopted, SESSIONS_CHANGED } from "@/lib/cli-sessions";
 // MarketplacePage and WorkflowsPage are lazy-loaded — they're
 // rarely the first surface a user lands on (chat is), and pulling
 // them out of the initial bundle measurably speeds up cold start.
@@ -108,13 +109,18 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
   // if the backend is unusually slow (or the fetch never yields data),
   // reveal anyway after a few seconds so the overlay can't strand the
   // user on a blank screen.
-  const { data: sessionsData, isError: sessionsError } = useQuery({
+  const { data: sessionsData, isError: sessionsError, refetch: refetchSessions } = useQuery({
     queryKey: ["sessions"],
     queryFn: fetchSessions,
     refetchInterval: () =>
       (typeof document !== "undefined" && document.visibilityState === "visible") ? 5000 : false,
     refetchIntervalInBackground: false,
   });
+  useEffect(() => {
+    const onChanged = () => { void refetchSessions(); };
+    window.addEventListener(SESSIONS_CHANGED, onChanged);
+    return () => window.removeEventListener(SESSIONS_CHANGED, onChanged);
+  }, [refetchSessions]);
   const [revealSafety, setRevealSafety] = useState(false);
   // The accent (--m-tint) follows the desktop picture while the shell is open:
   // the shell hears when the user picks another one; nothing polls.
@@ -324,7 +330,15 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
     // archiving thousands of sessions keeps it in the low MB. Cleanup
     // happens in app-store.removeSession on next mount.
     const filtered = serverData.filter(s => !_removedIds.has(s.id));
+    const before = useAppStore.getState();
     setSessions(filtered);
+    // "Show sessions from other apps" was turned off: the sessions it showed
+    // are off the list now, and one that is open closes with them.
+    const listed = new Set(serverData.map(s => s.id));
+    for (const { id } of before.sessions.filter(s => isUnadopted(s) && !listed.has(s.id))) {
+      if (before.splitPaneIds.includes(id)) useAppStore.getState().removePane(id);
+      if (useAppStore.getState().activeSessionId === id) useAppStore.getState().setActiveSession(null);
+    }
     // Immutable cleanup: ask the store to prune any tombstoned ids the
     // server has stopped echoing back. Internally this builds a fresh
     // Set only when there's something to drop.
