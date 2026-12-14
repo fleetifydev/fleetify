@@ -65,7 +65,7 @@ uuid = { version = "1", features = ["v4"] }
 # wraps `notify` and collapses the double-write that `git checkout`
 # produces into a single UI event.
 notify = "6"
-notify-debouncer-mini = "0.4"
+notify-debouncer-mini = "0.8"
 # GitHub link manager needs chrono for the connected_at / expires_at
 # timestamps the cloud expects (Z-suffix RFC 3339, matches Electron).
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
