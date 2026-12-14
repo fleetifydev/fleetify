@@ -46,7 +46,7 @@ anyhow.workspace = true
 # store keeps Linux sign-in and provider keys across reboots.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
-sha2 = "0.10"
+sha2 = "0.11"
 base64 = "0.22"
 rand = "0.10"
 tiny_http = "0.12"
