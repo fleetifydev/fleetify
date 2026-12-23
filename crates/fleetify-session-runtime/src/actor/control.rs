@@ -14,8 +14,11 @@ impl Actor {
     /// Ends the turn in flight: its handles go dead, its prompts are
     /// cancelled, the remembered decisions it had are let go, the session
     /// takes the state the turn ended in, the log is compacted to the turn's
-    /// start, and the next queued send starts. While the session is being
-    /// forgotten, nothing of that is recorded.
+    /// start, and the next queued send starts, unless the driver has the
+    /// session stop after this turn ([`TurnDriver::stops_after_turn`]). While
+    /// the session is being forgotten, nothing of that is recorded.
+    ///
+    /// [`TurnDriver::stops_after_turn`]: crate::driver::TurnDriver::stops_after_turn
     pub(super) async fn end_turn(&mut self, outcome: Outcome) {
         let Some(mut turn) = self.turn.take() else {
             return;
@@ -57,8 +60,20 @@ impl Actor {
         if !self.degraded {
             self.upkeep(turn.start_seq).await;
         }
+        let stopped = turn.halt.as_ref().is_some_and(|halt| halt.stop);
         if let Some(halt) = turn.halt.take() {
             halt.done.into_iter().for_each(|done| done());
+        }
+        let stops = !stopped
+            && turn.external.is_none()
+            && self
+                .shared
+                .driver()
+                .is_some_and(|driver| driver.stops_after_turn(&self.session_id));
+        if stops {
+            // Before the next turn starts: its end would compact this turn's
+            // records away. With no turn in flight there is nobody to tell.
+            self.halt(true, Box::new(|| {})).await;
         }
         self.start_next().await;
     }
