@@ -167,6 +167,17 @@ pub trait TurnDriver: Send + Sync + 'static {
     /// an `error` frame. `Ok(None)`, or a control that panics, publishes
     /// nothing.
     async fn control(&self, session_id: &str, op: ControlOp) -> Result<Option<Value>, String>;
+    /// Whether the session stops now that a turn of a send has ended: asked
+    /// once per turn, however it ended (it returned, was interrupted or cut
+    /// off, or panicked), unless a Stop ended it. When it does, the runtime
+    /// carries out a Stop after the turn's end is recorded and before a
+    /// queued send can start, so the log keeps the turn and how it ended. It
+    /// is synchronous and called on the session's actor's task, as
+    /// [`state_changed`](Self::state_changed) is. The default never does.
+    fn stops_after_turn(&self, session_id: &str) -> bool {
+        let _ = session_id;
+        false
+    }
     /// Called after every state move, once the move is recorded: the session
     /// went from `from` to `to`. It is synchronous and called on the
     /// session's actor's task, so it must hand the news on and return, never
