@@ -18,6 +18,7 @@ use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use super::types::hash_parts;
 use super::types::{ChainStatus, LogPos, Record, RecordKind, SessionMeta, StoreError, Tail};
 use crate::state::SessionState;
+use crate::supervisor::HistoryLimits;
 
 /// The log database, shared by every session. Cloning it shares the pool.
 #[derive(Debug, Clone)]
@@ -189,6 +190,72 @@ impl LogStore {
         let floor_hash = last_hash.unwrap_or(meta.floor_hash);
         sqlx::query("UPDATE session_meta SET floor_seq = ?, floor_hash = ? WHERE session_id = ?")
             .bind(sql_int(floor_seq))
+            .bind(floor_hash)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
+    /// Every record kept, of every epoch, oldest first: the session's history
+    /// when the runtime keeps one ([`RuntimeConfig::history`]). A new epoch's
+    /// seqs go on from the last record stored, so they rise across epochs
+    /// too.
+    ///
+    /// [`RuntimeConfig::history`]: crate::RuntimeConfig::history
+    pub async fn history(&self, session_id: &str) -> Result<Vec<Record>, StoreError> {
+        self.begin_read()?;
+        let rows = sqlx::query(
+            "SELECT epoch, seq, kind, payload, at_ms, hash FROM records \
+             WHERE session_id = ? ORDER BY epoch, seq",
+        )
+        .bind(session_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(record_from_row).collect()
+    }
+
+    /// Deletes the oldest records, of any epoch, past `limits`, but none from
+    /// the seq `last_turn` on, and returns how many it deleted. The floor
+    /// moves up as [`compact`](Self::compact) moves it.
+    pub async fn trim_history(
+        &self,
+        session_id: &str,
+        last_turn: u64,
+        limits: HistoryLimits,
+    ) -> Result<u64, StoreError> {
+        let mut tx = self.write_tx().await?;
+        let Some(meta) = read_meta(&mut tx, session_id).await? else {
+            return Ok(0);
+        };
+        let sizes: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT seq, octet_length(payload), hash FROM records \
+             WHERE session_id = ? ORDER BY epoch DESC, seq DESC",
+        )
+        .bind(session_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let last_turn = sql_int(last_turn);
+        let (mut records, mut bytes) = (0_u64, 0_u64);
+        // The newest record past the limits: it and all before it go.
+        let cut = sizes.into_iter().find(|(seq, size, _)| {
+            records += 1;
+            bytes = bytes.saturating_add(u64::try_from(*size).unwrap_or(0));
+            *seq < last_turn && (records > limits.max_records || bytes > limits.max_bytes)
+        });
+        let Some((cut, _, floor_hash)) = cut else {
+            return Ok(0);
+        };
+        let deleted = sqlx::query("DELETE FROM records WHERE session_id = ? AND seq <= ?")
+            .bind(session_id)
+            .bind(cut)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let floor_seq = sql_int(meta.floor_seq).max(cut.saturating_add(1));
+        sqlx::query("UPDATE session_meta SET floor_seq = ?, floor_hash = ? WHERE session_id = ?")
+            .bind(floor_seq)
             .bind(floor_hash)
             .bind(session_id)
             .execute(&mut *tx)

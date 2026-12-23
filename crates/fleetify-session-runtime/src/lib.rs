@@ -30,7 +30,8 @@ pub use log::{
 pub use prompt::{request_digest, Opened, PromptBook, PromptSpec, Prompts, Resolver};
 pub use state::{FailStage, SessionState, ALL_STATES};
 pub use supervisor::{
-    Attach, ExternalTurn, InterruptFn, RuntimeConfig, SubEvent, Subscription, Supervisor, TurnView,
+    Attach, ExternalTurn, HistoryLimits, InterruptFn, RuntimeConfig, SubEvent, Subscription,
+    Supervisor, TurnView,
 };
 
 #[cfg(test)]

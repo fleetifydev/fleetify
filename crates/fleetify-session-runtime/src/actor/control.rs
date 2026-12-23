@@ -172,10 +172,19 @@ impl Actor {
     }
 
     /// At a turn's end: compacts the log to the start of the turn that just
-    /// ended, and purges the dedup rows of commands that can no longer come.
+    /// ended, or, when the log keeps the session's history, trims that to its
+    /// limits, and purges the dedup rows of commands that can no longer come.
     pub(super) async fn upkeep(&mut self, turn_start_seq: u64) {
         let store = &self.shared.store;
-        if let Err(error) = store.compact(&self.session_id, turn_start_seq).await {
+        let compacted = match self.shared.cfg.history {
+            None => store.compact(&self.session_id, turn_start_seq).await,
+            Some(limits) => {
+                store
+                    .trim_history(&self.session_id, turn_start_seq, limits)
+                    .await
+            }
+        };
+        if let Err(error) = compacted {
             tracing::warn!(session_id = %self.session_id, %error, "the session's log couldn't be compacted");
         }
         if let Err(error) = store.purge_commands(self.now() - DEDUP_RETENTION_MS).await {
