@@ -9,7 +9,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import type { Components, UrlTransform } from "react-markdown";
 import { Copy, Check } from "lucide-react";
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useId, useMemo } from "react";
 import { useAppStore } from "@/stores/app-store";
 import { isAbsoluteServerPath, isDrivePath, joinServerPath } from "@/lib/server-path";
 import { useChatSessionId } from "../pane-session-context";
@@ -178,8 +178,9 @@ const mdComponents: Components = {
     return <p style={{ margin: "0 0 var(--md-gap, 14px)", lineHeight: "var(--md-lh, 1.65)", fontSize: "var(--md-size, 14px)", color: "var(--md-color, var(--c-high))" }}>{children}</p>;
   },
   ul({ children }) { return <ul style={{ paddingLeft: 20, margin: "0 0 var(--md-gap, 14px)", listStyleType: "disc" }}>{children}</ul>; },
-  ol({ children }) { return <ol style={{ paddingLeft: 20, margin: "0 0 var(--md-gap, 14px)" }}>{children}</ol>; },
-  li({ children }) { return <li style={{ marginBottom: 5, lineHeight: "var(--md-lh, 1.65)", fontSize: "var(--md-size, 14px)", color: "var(--md-color, var(--c-high))" }}>{children}</li>; },
+  ol({ children, start }) { return <ol start={start} style={{ paddingLeft: 20, margin: "0 0 var(--md-gap, 14px)", listStyleType: "decimal" }}>{children}</ol>; },
+  // The `id` is a footnote's, for the link to it.
+  li({ children, id }) { return <li id={id && decoded(id)} style={{ marginBottom: 5, lineHeight: "var(--md-lh, 1.65)", fontSize: "var(--md-size, 14px)", color: "var(--md-color, var(--c-high))" }}>{children}</li>; },
   h1({ children }) {
     return <h1 style={{ fontFamily: "var(--md-head-font, inherit)", fontSize: "var(--md-h1, 18px)", fontWeight: 700, margin: "8px 0 12px", letterSpacing: "-0.025em", color: "var(--c-high)" }}>{children}</h1>;
   },
@@ -271,6 +272,16 @@ const FILE_EXT_RE = new RegExp(
   "i"
 );
 
+/** `text` with its percent signs read, or as it is when they don't make up
+ *  text. Markdown writes a space or a letter such as `ş` in a link as one. */
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
 /** Quick "looks like a real URL" gate — anything with a known network
  *  scheme or starting with // is treated as external. Everything else
  *  is a candidate for the file-path heuristic. */
@@ -327,7 +338,7 @@ function parseFileHref(href: string): { path: string; line?: number; col?: numbe
   if (!s) return null;
   const last = s.split("/").pop() ?? "";
   if (!FILE_EXT_RE.test(last)) return null;
-  return { path: s, line, col };
+  return { path: decoded(s), line, col };
 }
 
 /** The chat's link check: a link to a drive path (`C:\work\app.ts`) stays,
@@ -339,6 +350,9 @@ const chatUrlTransform: UrlTransform = (url, key, node) =>
 
 function MarkdownBodyInner({ text }: { text: string }) {
   const openFile = useAppStore(s => s.openFile);
+  // In front of the IDs of this text's footnotes: every message has its own
+  // footnote 1, and a link goes to the one in the same message.
+  const footnotes = `${useId()}-`;
   // The chat's own session, which may not be the active one (a split pane
   // a click here doesn't focus): its links open on its machine, and only
   // for a session that has files. A session on a server resolves them in
@@ -356,7 +370,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
 
   const components: Components = useMemo(() => ({
     ...mdComponents,
-    a({ children, href }) {
+    a({ children, href, id }) {
       const parsed = href ? parseFileHref(href) : null;
       if (parsed) {
         const resolved = onServer
@@ -393,6 +407,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
       // target="_blank" link opened nothing: Tauri's webview swallows it.
       return (
         <MarkdownLink
+          id={id && decoded(id)}
           href={href}
           style={{ color: "#58a6ff", textDecoration: "none" }}
           onMouseEnter={e => e.currentTarget.style.textDecoration = "underline"}
@@ -408,7 +423,7 @@ function MarkdownBodyInner({ text }: { text: string }) {
     <div className="md-body" style={{ color: "var(--foreground)", fontFamily: "var(--md-font, inherit)" }}>
       {/* chatUrlTransform keeps a `data:` image and a drive-path link, which
           react-markdown's default drops. */}
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} urlTransform={chatUrlTransform}>{stripInternalTokens(text)}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} remarkRehypeOptions={{ clobberPrefix: footnotes }} urlTransform={chatUrlTransform}>{stripInternalTokens(text)}</ReactMarkdown>
     </div>
   );
 }
