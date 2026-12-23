@@ -129,6 +129,9 @@ the plan and the inventory were taken from (`9790702`).
 - **Tauri is retired,** not kept as a third UI
   ([ADR-0001](adr/0001-ui-per-platform.md)). Its removal comes after this phase,
   when the native apps replace it.
+- **The design stays the same** in both native apps
+  ([rule 10](#rules-for-this-phase)). GPUI has no letter-spacing, which the
+  design uses almost everywhere, so M6 has to solve it.
 - **Order:** the GPUI skeleton (M6) comes before the macOS one (M5). The numbers
   stay, so references from other documents still hold.
 - **GPUI's source:** Zed published its own `gpui` 0.3.0 on crates.io on
@@ -204,7 +207,12 @@ the rows it needs against the code before it uses them.
    embedded web content never gets the app's permissions or token, is met by
    the new web view strategy ([ADR-0008](adr/0008-webview-strategy.md)).
 
-**Stop and ask** when: M0 is done; the chosen GPUI doesn't build with 1.100.0;
+10. **Same design.** The native apps reproduce the Tauri app's design as it is:
+    layout, sizes, type, colours, themes, icons, motion and wording. Moving to
+    a native toolkit is no occasion to redesign, and a toolkit's stock look
+    doesn't replace ours ([ADR-0009](adr/0009-design-and-motion-tokens.md#the-same-design)).
+
+**Stop and ask** when: a design detail can't be reproduced; M0 is done; the chosen GPUI doesn't build with 1.100.0;
 a module can't move without changing legacy behaviour; a dependency needs a
 licence outside the list; or a decision conflicts with one of these rules.
 
@@ -220,7 +228,7 @@ change that touches the legacy app; its branch also carries these documents (M0)
 | M2 | `refactor/host-client` · `refactor:` | `crates/fleetify-host` boots the backend without a UI (`ServeOptions`, routing setup, `api_token`); `crates/fleetify-client` types the protocol over a `Transport` trait, starting with the session lifecycle calls (list, messages, subscribe with resume, send, interrupt and stop) | the two new crates; optionally `src-tauri/src/lib.rs` (moving `setup()`'s backend start onto the host; behaviour unchanged) | `crates/fleetify-host/examples/headless.rs` boots the core, lists sessions and prints a session's live events |
 | M3 | `refactor/viewmodel-content` · `refactor:` | The observable model pattern (State, Snapshot, Change, Command) and the first view models: `SessionListVm`, `ChatTranscriptVm` (today's `ui/src/services/ws/` and `chat-store` accumulation), `FleetMapVm` (`roots-layout.ts`, `camera-policy.ts`, `camera-flight.ts`); `fleet-text.ts`; markdown → AST | `crates/fleetify-viewmodel/**`, `crates/fleetify-content/**`, parity fixtures | Parity tests against the TypeScript for every ported pure module |
 | M4 | `build/design-tokens` · `build:` | Token sources, Rust and Swift generators, a CI check that the outputs are current | `crates/fleetify-tokens/**`, the generated Swift file under `apps/macos/`, CI | The check fails on a stale output and passes on a fresh one |
-| M6 | `build/gpui-skeleton` · `build:` | `apps/gpui` shows the same placeholder on Windows and Linux; builds on macOS for development only | `apps/gpui/**`, root `Cargo.toml`, `deny.toml` (advisory triage entries) | The app boots the core and lists live sessions on Windows and Linux; the CPU measurements of [ADR-0006](adr/0006-gpui-source.md) are recorded |
+| M6 | `build/gpui-skeleton` · `build:` | `apps/gpui` shows the same placeholder on Windows and Linux; builds on macOS for development only | `apps/gpui/**`, root `Cargo.toml`, `deny.toml` (advisory triage entries) | The app boots the core and lists live sessions on Windows and Linux; the CPU measurements of [ADR-0006](adr/0006-gpui-source.md) are recorded; how GPUI draws each effect [ADR-0009](adr/0009-design-and-motion-tokens.md#the-same-design) lists is settled |
 | M5 | `build/macos-skeleton` · `build:` | UniFFI bindings, the Swift package, `apps/macos` with XcodeGen; a placeholder window with live session titles from `SessionListVm`; sidecars inside the `.app` | `crates/fleetify-ffi/**`, the entry crate, `scripts/native/**`, `apps/macos/**` | The app boots the core and lists live sessions; the sidecars are in the bundle |
 | M7 | `ci/native` · `ci:` | fmt, clippy and check for the new crates on three OSes; `xcodebuild` on a macOS runner; the GPUI build on Windows and Linux; `cargo deny` for the new dependencies | `.github/workflows/**` | New jobs run; the existing Tauri jobs are unchanged and green |
 
@@ -332,7 +340,9 @@ the next step.
 
 ## Out of scope
 
-- Real screens, design, animation and the Fleet scene.
+- Real screens, animation and the Fleet scene (they follow the Tauri app's
+  design, [rule 10](#rules-for-this-phase)).
+- Redesigning anything.
 - Moving features beyond M3's reference modules.
 - Deleting, moving or changing the behaviour of `ui/`, `src-tauri/` or `vendor/`:
   they go once the native apps replace the Tauri app.

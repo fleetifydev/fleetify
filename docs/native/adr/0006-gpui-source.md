@@ -101,8 +101,8 @@ Use the **`gpui-pre` family with gpui-component**, from crates.io:
   text, on Wayland, X11 and Windows. The results are added to this ADR; if they
   are out of budget, `gpui-fast` is evaluated.
 - Design tokens that GPUI can't render yet (letter-spacing, radial gradients)
-  are recorded in [ADR-0009](0009-design-and-motion-tokens.md); the GPUI app
-  approximates them.
+  are recorded in [ADR-0009](0009-design-and-motion-tokens.md#the-same-design).
+  The design doesn't change to suit GPUI: M6 finds a way to draw them.
 
 ## Amendment (2026-12-23)
 

@@ -47,6 +47,10 @@ Option 4.
   development convenience only; it is not a macOS product.
 - **Windows and Linux:** a GPUI app ([ADR-0006](0006-gpui-source.md) picks the
   GPUI source).
+- **One design:** both apps look and move like the Tauri app does today
+  ([ADR-0009](0009-design-and-motion-tokens.md#the-same-design)). "Native" is
+  about rendering, input, accessibility and system integration, not about a new
+  look: the SwiftUI app draws Fleetify's own controls, not the system's.
 - **Shared Rust core:** business logic, UI logic (view models), content
   processing and desktop services. Both UIs only draw and send commands
   ([ADR-0002](0002-crate-boundaries.md)).
