@@ -2809,6 +2809,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui_platform",
+ "image",
  "serde_json",
  "tokio",
  "tracing",

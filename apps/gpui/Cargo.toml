@@ -24,3 +24,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 # Behaviour with no look of its own (fields, popovers, lists): the look is ours.
 gpui-base = "=1.1.0"
+
+[dev-dependencies]
+# `examples/effects.rs` draws the gradients GPUI has none of into images.
+image = { version = "0.25", default-features = false }
