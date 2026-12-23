@@ -60,7 +60,7 @@ the workspace; two apps sit on top.
   `Arc<dyn FleetIntelligence>` and the session backends
   (`Vec<Arc<dyn SessionBackend>>`), as `fleetify_app_lib::run_with` does today.
 - `fleetify-gpui` uses host, viewmodel and tokens (plus GPUI and
-  gpui-component). `fleetify-ffi` exposes host, viewmodel and tokens to Swift.
+  gpui-base). `fleetify-ffi` exposes host, viewmodel and tokens to Swift.
   Swift sees only the package `fleetify-ffi` generates.
 - The open build and any other build use the same crates. The only
   difference is the parts passed at the entry point: `fleetify-gpui`

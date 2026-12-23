@@ -1,13 +1,15 @@
 # ADR-0006: Where GPUI comes from
 
 - **Status:** Proposed
-- **Date:** 2026-12-07, amended 2026-12-23
+- **Date:** 2026-12-07, amended 2026-12-23 and 2026-12-24
 - **Related:** [0001](0001-ui-per-platform.md), [0002](0002-crate-boundaries.md), [0013](0013-minimum-os.md)
 
 > **Amended on 2026-12-23:** the source is now Zed's own `gpui` 0.3 from
 > crates.io, not the `gpui-pre` snapshots. See the
 > [amendment](#amendment-2026-12-23); where it and the text below differ, the
-> amendment holds.
+> amendment holds. **On 2026-12-24** M6 took
+> [gpui-base instead of gpui-component](#amendment-2026-12-24) and measured the
+> CPU.
 
 ## Context
 
@@ -146,4 +148,67 @@ What to watch:
 - **Fallback:** Zed's repository at a pinned rev, as above. `gpui-fast` stays an
   option on the same terms.
 
-Not measured yet: Windows, CPU, and a Wayland session (M6).
+Not measured then: Windows, CPU, and a Wayland session (M6).
+
+## Amendment (2026-12-24)
+
+What M6 changed and measured.
+
+**Decision:** `gpui-base = "=1.1.0"` takes gpui-component's place, next to the
+same `gpui` and `gpui_platform`. Both come from
+[gpui-kit](https://github.com/longbridge/gpui-kit): gpui-base has the behaviour
+(text fields, the code editor, text selection, popovers, dialogs, virtual lists,
+focus, accessibility) without a look, and gpui-component puts a design of its own
+on top. Ours has to be [the same as today's](0009-design-and-motion-tokens.md#the-same-design),
+so that design would only be in the way. The tree gets about 60 crates smaller.
+The crate `gpui-kit` itself only re-exports these at
+matching versions; exact pins do that here.
+
+**Advisories:** `ttf-parser` (RUSTSEC-2026-0192) is the only one left in what is
+built. `paste` (RUSTSEC-2024-0436) stays in `Cargo.lock`, through a feature of
+`image` that nothing turns on. Both have a triaged ignore in `deny.toml` and
+`osv-scanner.toml`.
+
+**Other sources, looked at for backdrop blur,** which stock GPUI doesn't have:
+
+- `gpui-fast` 0.1.24 doesn't have it either.
+- `gpui-ce` 0.3.0, a community fork, has it, blur filters and letter-spacing as
+  well, and drew them close to Chromium in the same test. But gpui-kit doesn't
+  build on it, so every field, list and editor would be ours to write.
+- Zed closed two pull requests that add it, without a decision to take it later.
+
+Stock GPUI stays: M6 found a way to draw each effect with it
+([ADR-0009](0009-design-and-motion-tokens.md#amendment-2026-12-24-how-gpui-draws-the-effects)).
+If that turns out too slow or too much work for the screens that blur a whole
+window, `gpui-ce` is the first to look at again.
+
+**CPU,** as a share of one core, in a release build (`apps/gpui/examples/effects.rs`,
+900 × 560, scale 1) on Linux with an Intel Meteor Lake GPU, under a GNOME Shell 50
+without a screen:
+
+| | Wayland | X11 (Xwayland) |
+|---|---|---|
+| At rest | 0.0 % | 0.4 % |
+| A light that moves and a ring that turns | 4.8 % at 28 frames a second | 9.6 % at 60 |
+| Text streaming into 24 rows | 10.0 % at 27 frames a second | 16.4 % at 60 |
+
+The Wayland window had no focus there, and GPUI draws a window without focus
+about 30 times a second, so count on twice as much for one that has it. That is
+within budget; `gpui-fast` isn't needed. The GPU's own load wasn't measured.
+
+**GPUI turns on serde_json's `preserve_order`** for the whole binary, so in this
+app the core writes a JSON object's keys in the order they were set, and in the
+Tauri app sorted. Nothing may depend on that order:
+
+- What is stored and compared doesn't. A request's digest sorts the keys itself,
+  and the session log's chain hashes the text it stored. The key of an "Always
+  allow" answer did, and would have asked again for the same input in another
+  order; it sorts them now (`bridges/permission.rs`).
+- With the feature on, the core's tests pass but two, which compare a prompt's
+  printed text and differ in the order only
+  (`the_permission_prompts_of_each_bridge`, `the_question_prompt`). So CI has to
+  test the core apart from `fleetify-gpui`, as it does now.
+- `Value` is larger that way, which sets off a clippy lint in
+  `fleetify-session-runtime`: `fleetify-gpui` is linted with `--no-deps`.
+
+**Not measured:** Windows, which needs a Windows machine.
