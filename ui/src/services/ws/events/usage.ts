@@ -72,7 +72,7 @@ export function onCost(mgr: WSManager, sessionId: string, data: Extract<WSServer
     // As on `status: done`: a follow-up turn with agent histories
     // goes on with the exchange.
     if (data.continues) store.continueStreaming(sessionId);
-    else store.clearStreaming(sessionId);
+    else mgr.clearTurnView(sessionId);
   } else {
     // Race path: status:done already finalized the content (which
     // emptied contentSoFar) and THEN cost arrived. The previous

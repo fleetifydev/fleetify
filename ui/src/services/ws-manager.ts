@@ -11,15 +11,15 @@ import { onDispatchIncoming, onAgentContextInjected, onAgentResultsInjected, onA
 import { onToolPermissionRequest, onAskUserQuestion, onPermissionRequest, onDispatchPermissionRequest, onDispatchPermissionResolved, offerPermissionPrompt, showNextPrompt, dropQueuedPrompt, type PermissionFrame } from "./ws/events/prompts";
 import { onContainerSetup, onContainerSetupDone, onCompactionProgress, onCompactionStatus, onCompactionDone } from "./ws/events/compaction";
 import { onAuthRequired, onLoginRequired, onRemoteRefusal, onExternalOpen, onTranscriptImported, onError } from "./ws/events/session-auth";
-import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropStreamBuffers } from "./ws/buffers";
+import { flushDelta, flushThinkingBuffer, flushAux, flushAuxPrefix, bufferAndScheduleFlush, flushThinking, flushCitations, dropTurnLeftovers, dropStreamBuffers } from "./ws/buffers";
 import { ensureConnected, subscribeFrame, ensureSocket, _sendOrQueue, command, touch, startIdleReaper, openSharedSocket, scheduleReconnect } from "./ws/socket";
 import { handleSharedEvent, onAttach, reattach, subscriptionEnded, forgetPosition, retryAuth, resetView, clearPromptCards, reloadTranscript, endStreamingViews } from "./ws/attach";
 import { commandExpired, sendOnItsWay, confirmed, sendNotRun, handleRuntimeFrame, noteDigest, takeDigest, takeAnswerFields } from "./ws/commands";
 import { refreshMirror, waitForStreamingClear, watchSignIns, resumeSignedIn, resumeAfterLogin } from "./ws/resume";
 import { send, sendInternal } from "./ws/send";
 import { isDisplayOnlySession } from "@/lib/session-backends";
-import { isEnhancing, appendEnhanceDelta, finalizeEnhance, enhance } from "./ws/enhance";
-import { sendPermissionResponse, sendAskQuestionResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, disconnect, isStreaming } from "./ws/controls";
+import { isEnhancing, enhanceIsQueued, appendEnhanceDelta, finalizeEnhance, enhance } from "./ws/enhance";
+import { sendPermissionResponse, sendAskQuestionResponse, switchModel, switchConfig, sendAuthCode, abort, stopsOf, endTurnView, clearTurnView, waitsForTurn, disconnect, isStreaming } from "./ws/controls";
 export { COMPACTION_MARKER, compactionOptimisticId } from "./ws/support";
 export type { FleetTurn, SendOrigin } from "./ws/support";
 
@@ -94,6 +94,12 @@ export class WSManager {
    *  subscribing brings knows a send is on its way and keeps its bubble and
    *  its streaming view. */
   unconfirmedSends = new Map<string, string>();
+  /** Per session, the sends of this window that the backend took behind a
+   *  turn, in their order: one that is still ending, as after a Stop, or an
+   *  enhance. Until a `runtime_state` says that a send's own turn starts,
+   *  what ends is a turn before it. That frame doesn't name its send, so
+   *  another window's turn that starts first counts for this window's. */
+  queuedSends = new Map<string, string[]>();
   /** Commands past their expiry, written once more when a socket opened so
    *  the backend says whether they landed: a command it recorded is a
    *  duplicate even past its expiry, one it didn't is refused as expired. */
@@ -411,6 +417,12 @@ export class WSManager {
     return clearPromptCards(this, sid);
   }
 
+  /** Forgets what a turn that stopped or failed left behind, so none of it
+   *  shows up in the next one. */
+  dropTurnLeftovers(sid: string) {
+    return dropTurnLeftovers(this, sid);
+  }
+
   /** Cancels the session's pending flushes and drops what they would have
    *  committed. */
   dropStreamBuffers(sid: string) {
@@ -554,7 +566,9 @@ export class WSManager {
     // tool_start / tool_end / thinking get swallowed; status:done
     // resolves the promise. The frontend then drops the rewrite
     // straight into the chat-input box.
-    if (!foreign && !this.foreignTurns.has(sessionId) && this.isEnhancing(sessionId)) {
+    // Nor is a turn that was still ending when the request came: its frames
+    // are the chat's until the request's own turn starts.
+    if (!foreign && !this.foreignTurns.has(sessionId) && !this.enhanceIsQueued(sessionId) && this.isEnhancing(sessionId)) {
       switch (data.type) {
         case "message_delta": {
           const text = data.delta?.text ?? "";
@@ -863,6 +877,11 @@ export class WSManager {
     return isEnhancing(this, sessionId);
   }
 
+  /** Whether the session's enhance still waits for the turn before it. */
+  enhanceIsQueued(sessionId: string): boolean {
+    return enhanceIsQueued(this, sessionId);
+  }
+
   /** Append a delta to the in-flight enhance buffer. No-op if there's
    *  no pending enhance for this session. */
   appendEnhanceDelta(sessionId: string, text: string) {
@@ -971,6 +990,18 @@ export class WSManager {
   /** Ends the turn on screen, as a Stop does: what it wrote so far stays. */
   endTurnView(sessionId: string) {
     return endTurnView(this, sessionId);
+  }
+
+  /** Clears the streaming view of a turn that ended. It stays when it waits
+   *  for the turn of a message sent meanwhile. */
+  clearTurnView(sessionId: string) {
+    return clearTurnView(this, sessionId);
+  }
+
+  /** Whether the streaming view waits for the turn of a message the backend
+   *  took while the turn before it was still ending. */
+  waitsForTurn(sessionId: string): boolean {
+    return waitsForTurn(this, sessionId);
   }
 
   /**

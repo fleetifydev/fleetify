@@ -77,6 +77,7 @@ export function onAttach(mgr: WSManager, sid: string, at: WSAttachFields) {
     else if (stale) void mgr.reloadTranscript(sid);
     return;
   }
+  mgr.queuedSends.delete(sid); // the attach says what runs now
   const streaming = useChatStore.getState().sessions[sid]?.isStreaming ?? false;
   // No turn runs: a mark of another agent's turn that ended while the socket
   // was away is stale, and would send the next Enhance's frames to the chat.

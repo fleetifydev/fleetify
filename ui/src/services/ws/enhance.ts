@@ -11,6 +11,12 @@ export function isEnhancing(mgr: WSManager, sessionId: string): boolean {
   return mgr.enhancePending.has(sessionId);
 }
 
+/** `WSManager.enhanceIsQueued`. */
+export function enhanceIsQueued(mgr: WSManager, sessionId: string): boolean {
+  const commandId = mgr.enhancePending.get(sessionId)?.commandId;
+  return commandId !== undefined && !!mgr.queuedSends.get(sessionId)?.includes(commandId);
+}
+
 /** `WSManager.appendEnhanceDelta`. */
 export function appendEnhanceDelta(mgr: WSManager, sessionId: string, text: string) {
   const p = mgr.enhancePending.get(sessionId);
