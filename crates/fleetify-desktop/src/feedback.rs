@@ -34,7 +34,7 @@ use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::shell::auth;
+use crate::auth;
 
 const MAX_ATTACHMENTS: usize = 8;
 const MAX_BYTES_PER_FILE: usize = 5 * 1024 * 1024;

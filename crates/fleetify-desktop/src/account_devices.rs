@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::shell::auth;
+use crate::auth;
 
 const LOG_TARGET: &str = "fleetify.account";
 
@@ -148,7 +148,7 @@ async fn send_report(bearer: &str, fresh_sign_in: bool) -> ReportOutcome {
 /// sign-in screen when the cloud also refuses a refresh. A failed report
 /// changes nothing.
 pub fn spawn_report(fresh_sign_in: bool) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         if report(fresh_sign_in).await == ReportOutcome::SignedOut {
             auth::handle_remote_sign_out().await;
         }

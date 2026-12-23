@@ -169,7 +169,7 @@ pub fn update_config<T>(dir: &Path, change: impl FnOnce(&mut Value) -> T) -> std
 /// Replace `fleet.config.json` with `cfg` under [`SAVE_LOCK`]. For tests,
 /// which seed the file: the app changes a saved config only through
 /// [`update_config`], which loads it under the same lock.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn save_config_to(path: &Path, cfg: &Value) -> std::io::Result<()> {
     let _guard = lock_saves();
     write_locked(path, cfg)

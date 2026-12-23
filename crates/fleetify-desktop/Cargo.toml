@@ -1,0 +1,35 @@
+[package]
+name = "fleetify-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The desktop services every Fleetify app shares, whatever draws its window:
+# settings, the OS keychain, sign-in, this install's account record, feedback.
+# No UI framework (docs/native/adr/0002-crate-boundaries.md): what a service
+# needs from the app around it goes through a trait the app implements.
+[dependencies]
+fleetify-core = { workspace = true, features = ["tokio", "tls"] }
+fleetify-backend.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Same feature set as fleetify-backend (rationale there): the Secret Service
+# store keeps Linux sign-in and provider keys across reboots.
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+sha2.workspace = true
+base64 = "0.22"
+rand = "0.10"
+# The loopback listener the browser comes back to after a sign-in.
+tiny_http = "0.12"
+url = "2"
+
+[features]
+# `config::save_config_to`, for the tests of the crates that use this one.
+test-util = []
+
+[dev-dependencies]
+tempfile = "3"

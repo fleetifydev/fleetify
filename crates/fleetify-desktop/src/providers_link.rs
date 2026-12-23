@@ -3,7 +3,8 @@
 //!
 //! Service naming: "Fleetify-Provider-<provider_id>". Account: user's OIDC
 //! sub (matches the routers_link / GitHub-link tile pattern). Secrets
-//! never leave the Tauri main process — renderer hits IPC commands only.
+//! never leave the app's own process: a web UI only gets commands that act on
+//! them.
 //!
 //! Mirrors `routers_link.rs` so the `providers_*` IPC commands stay the
 //! same shape as `routers_*`. Two namespaces (Fleetify-Provider-* vs
@@ -14,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use crate::shell::keychain::{self, SecretStore};
+use crate::keychain::{self, SecretStore};
 
 const STORE: SecretStore = SecretStore::new("Fleetify-Provider-");
 

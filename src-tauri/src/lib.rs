@@ -401,8 +401,10 @@ pub fn run_with(parts: AppParts) {
                 );
             }
 
-            // Auth module emits `fleet:auth-event` via this handle.
-            shell::auth::set_app_handle(app.handle().clone());
+            // The desktop services (sign-in and the rest of fleetify-desktop)
+            // get the app's event bus and runtime here: sign-in emits
+            // `fleet:auth-event` through it.
+            shell::desktop_host::install(app.handle());
 
             // Decide Fleetify cloud sync for this launch before anything
             // else reads or writes fleet.config.json: ahead of the key

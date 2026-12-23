@@ -1897,6 +1897,7 @@ dependencies = [
  "dispatch2",
  "fleetify-backend",
  "fleetify-core",
+ "fleetify-desktop",
  "hound",
  "keyring",
  "libc",
@@ -1921,7 +1922,6 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-runtime-wry",
  "tempfile",
- "tiny_http",
  "tokio",
  "tracing",
  "tracing-appender",
@@ -2012,6 +2012,26 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "fleetify-desktop"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "fleetify-backend",
+ "fleetify-core",
+ "keyring",
+ "rand 0.10.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tiny_http",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

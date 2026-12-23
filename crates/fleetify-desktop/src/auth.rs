@@ -3,14 +3,17 @@
 //! in-process. Dev/prod URL gating mirrors `app.isPackaged` via the build
 //! profile (release ⇒ prod pinned; debug ⇒ env-overridable).
 
-use std::sync::{Mutex, OnceLock};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use rand::Rng;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter};
+
+use crate::events::EventSink;
 
 const CLIENT_ID: &str = "fleetify-desktop";
 const DEFAULT_SCOPES: &str = "openid profile email offline_access";
@@ -184,17 +187,36 @@ fn refresh_lock() -> &'static tokio::sync::Mutex<()> {
     static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     L.get_or_init(|| tokio::sync::Mutex::new(()))
 }
-fn app_handle() -> &'static OnceLock<AppHandle> {
-    static A: OnceLock<AppHandle> = OnceLock::new();
-    &A
+/// What sign-in needs from the app around it, besides a place for its
+/// `fleet:auth-event` events.
+pub trait AuthHost: EventSink {
+    /// The app's light colour as hex digits without the `#`, for the pages
+    /// sign-in opens in the browser to draw theirs in it. `None` when the app
+    /// has none.
+    fn tint(&self) -> Option<String>;
+
+    /// Whoever is signed in changed without the app asking for it: let the
+    /// backend go of the previous user's keys and tokens, as the app does
+    /// after a sign-out of its own.
+    fn identity_changed(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
-pub fn set_app_handle(h: AppHandle) {
-    let _ = app_handle().set(h);
+
+fn host() -> &'static OnceLock<Arc<dyn AuthHost>> {
+    static H: OnceLock<Arc<dyn AuthHost>> = OnceLock::new();
+    &H
+}
+/// Connects sign-in to the app. The first call counts; until then its events
+/// go nowhere.
+pub fn set_host(h: Arc<dyn AuthHost>) {
+    let _ = host().set(h);
 }
 fn emit_event(payload: serde_json::Value) {
-    if let Some(a) = app_handle().get() {
-        let _ = a.emit("fleet:auth-event", payload);
+    if let Some(h) = host().get() {
+        h.emit("fleet:auth-event", payload);
     }
+}
+fn tint() -> Option<String> {
+    host().get().and_then(|h| h.tint())
 }
 
 fn now() -> i64 {
@@ -371,7 +393,7 @@ fn listen_for_code(timeout: Duration) -> Result<Cb, AuthError> {
     let state_c = state.clone();
     let dash = dashboard_url();
     // The app's light colour, so the success and error pages draw theirs in it.
-    let tint = crate::shell::wallpaper::current_tint();
+    let tint = tint();
     let deadline = std::time::Instant::now() + timeout;
 
     std::thread::spawn(move || loop {
@@ -469,7 +491,7 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
     // The app's light colour, for the sign-in pages to draw theirs in it.
     // Not part of the OAuth request: authorization servers ignore parameters
     // they don't know (RFC 6749 §3.1).
-    if let Some(t) = crate::shell::wallpaper::current_tint() {
+    if let Some(t) = tint() {
         u.query_pairs_mut().append_pair("tint", &t);
     }
     fleetify_backend::open_external::open_url(u.as_str())
@@ -504,7 +526,7 @@ pub async fn sign_in() -> Result<Tokens, AuthError> {
     }
     // Tell the account about this install (Settings → Devices), as a new
     // sign-in. Never holds the sign-in up.
-    crate::shell::account_devices::spawn_report(true);
+    crate::account_devices::spawn_report(true);
     Ok(tokens)
 }
 
@@ -554,7 +576,7 @@ async fn refresh_if_needed(force: bool) -> Result<Tokens, AuthError> {
     emit_event(serde_json::json!({"kind":"refreshed","expiresAt":tokens.expires_at}));
     // The refresh token rotated: tell the account which one this install
     // holds now, so a remote sign-out deletes the right one.
-    crate::shell::account_devices::spawn_report(false);
+    crate::account_devices::spawn_report(false);
     Ok(tokens)
 }
 
@@ -613,8 +635,8 @@ pub async fn access_token_or_reason() -> Result<String, NoBearer> {
 /// of the user's provider keys, router keys and clone token, as the
 /// sign-out command does.
 async fn forget_identity() {
-    if let Some(app) = app_handle().get().cloned() {
-        crate::shell::ipc::auth::identity_changed(&app).await;
+    if let Some(h) = host().get() {
+        h.identity_changed().await;
     }
 }
 

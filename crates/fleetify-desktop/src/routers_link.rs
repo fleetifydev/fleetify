@@ -1,10 +1,10 @@
 //! Keychain glue for router service secrets.
 //!
 //! Service naming: "Fleetify-Router-<router_id>". Account: user's OIDC sub
-//! (matches the GitHub-link tile pattern). Secrets never leave the Tauri
-//! main process — renderer hits IPC commands only (Task 19).
+//! (matches the GitHub-link tile pattern). Secrets never leave the app's
+//! own process: a web UI only gets commands that act on them.
 
-use crate::shell::keychain::SecretStore;
+use crate::keychain::SecretStore;
 
 const STORE: SecretStore = SecretStore::new("Fleetify-Router-");
 

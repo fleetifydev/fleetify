@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 fleetify-backend.workspace = true
+fleetify-desktop.workspace = true
 tauri = { version = "2", features = ["macos-private-api", "image-png", "unstable"] }
 tauri-plugin-dialog = "2"
 # Opening Fleetify while it runs focuses the running window instead of
@@ -49,7 +50,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.10"
-tiny_http = "0.12"
 url = "2"
 # Decodes the request paths the embedded UI files are looked up by
 # (shell::ui_files). Already in the tree through url and tauri.
@@ -152,6 +152,8 @@ fleetify-core = { workspace = true, features = ["tokio", "tls", "test-support", 
 # crate's tests only: resolver 2 keeps a dev-dependency's features out of a
 # normal build.
 fleetify-backend = { workspace = true, features = ["test-util"] }
+# `config::save_config_to`, which writes the settings file a test starts from.
+fleetify-desktop = { workspace = true, features = ["test-util"] }
 # The vendored runtime (root Cargo.toml's [patch.crates-io]), for the tests of
 # its postMessage IPC and IPC-free Browser panel patches
 # (vendor/tauri-runtime-wry/FLEETIFY_PATCH.md).

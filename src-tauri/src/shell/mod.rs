@@ -1,14 +1,11 @@
 //! The desktop side of the app: sign-in, the Tauri commands the renderer
 //! calls (`ipc`), and the helpers behind them.
 
-pub mod account_devices;
-pub mod auth;
 pub mod backend_ready;
 pub mod browser_embed;
 #[cfg(test)]
 mod bundle_config;
-pub mod config;
-pub mod feedback;
+pub mod desktop_host;
 pub mod git;
 pub mod git_ai;
 pub mod git_host;
@@ -17,14 +14,11 @@ pub mod github_pr;
 pub mod head_watcher;
 pub mod integrations_cache;
 pub mod ipc;
-pub mod keychain;
 pub mod lifecycle;
 pub mod logging;
 pub mod migration;
-pub mod providers_link;
 pub mod providers_setup;
 pub mod pty;
-pub mod routers_link;
 pub mod routing_setup;
 pub mod startup_window;
 pub mod telemetry;
@@ -35,6 +29,10 @@ pub mod updater;
 pub mod voice;
 pub mod wallpaper;
 pub mod window_size;
+
+/// The services that live in `fleetify-desktop`, which the native apps share,
+/// under the paths the shell has always used.
+pub use fleetify_desktop::{account_devices, auth, config, feedback, providers_link, routers_link};
 
 #[cfg(test)]
 mod tests {
