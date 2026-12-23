@@ -1,0 +1,27 @@
+[package]
+name = "fleetify-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Starts Fleetify's core in one process, with no window: the tokio runtime, the
+# embedded backend, sign-in and the desktop services
+# (docs/native/adr/0003-process-model.md). The native apps boot a `Host`; the
+# Tauri app calls the same functions from its own setup, on its own runtime.
+[dependencies]
+fleetify-core = { workspace = true, features = ["tokio"] }
+fleetify-backend.workspace = true
+fleetify-desktop.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dev-dependencies]
+tempfile = "3"
+# As in fleetify-desktop's: the guard that keeps the tests' helper runs out of
+# the developer's own Fleetify home (`fleetify_core::helper_cwd`).
+fleetify-core = { workspace = true, features = ["tokio", "test-support", "test-pinned-home"] }
+# `config::save_config_to`, which writes the settings file a test starts from.
+fleetify-desktop = { workspace = true, features = ["test-util"] }

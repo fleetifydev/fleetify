@@ -13,8 +13,6 @@ mod shell;
 #[cfg(test)]
 mod app_commands;
 
-use std::net::SocketAddr;
-
 use tauri::webview::WebviewWindowBuilder;
 #[cfg(target_os = "macos")]
 use tauri::TitleBarStyle;
@@ -51,16 +49,7 @@ fn mobile_main() {
     ));
 }
 
-/// What the embedded backend runs with, which the binary that starts the app
-/// picks ([`run_with`]).
-pub struct AppParts {
-    /// Fleet's logic (`fleetify_backend::ServeOptions::intelligence`).
-    pub intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::FleetIntelligence>,
-    /// The other places whose sessions the app shows read-only
-    /// (`fleetify_backend::ServeOptions::session_backends`).
-    pub session_backends:
-        Vec<std::sync::Arc<dyn fleetify_backend::session_backends::SessionBackend>>,
-}
+pub use fleetify_host::backend::AppParts;
 
 /// Starts the app. `intelligence` is the Fleet logic the embedded backend
 /// runs with (`fleetify_backend::ServeOptions::intelligence`); the binary
@@ -74,23 +63,12 @@ pub fn run(intelligence: std::sync::Arc<dyn fleetify_backend::intelligence::Flee
 
 /// Starts the app with `parts`.
 pub fn run_with(parts: AppParts) {
-    let AppParts {
-        intelligence,
-        session_backends,
-    } = parts;
     // WebKitGTK sends even the app's own page loads through the proxy in
     // `http_proxy`/`HTTP_PROXY`, so the loopback hosts join `NO_PROXY` (read
     // first by hyper-util) and `no_proxy` (read first by curl).
     // Runs first: WebKit's network process copies the environment when the first webview starts.
     #[cfg(target_os = "linux")]
-    {
-        let no_proxy = fleetify_core::loopback::no_proxy_with_loopback(
-            std::env::var("NO_PROXY").ok().as_deref(),
-            std::env::var("no_proxy").ok().as_deref(),
-        );
-        std::env::set_var("NO_PROXY", &no_proxy);
-        std::env::set_var("no_proxy", &no_proxy);
-    }
+    fleetify_host::environment::exempt_loopback_from_proxies();
 
     // The updater plugin sets SSL_CERT_FILE and SSL_CERT_DIR to Debian's
     // paths when they are unset, and the processes the app starts inherit
@@ -649,13 +627,13 @@ pub fn run_with(parts: AppParts) {
             // instance launched via `npm run dev:tauri:wt -- <slot>`
             // can run on a sibling port without colliding.
             //
-            // Compose RoutingSetup from fleet.config.json + the per-user
-            // keychain BEFORE spawning serve(): the backend stays Tauri-
-            // agnostic but starts with external routers (Not Diamond,
-            // Weave, LiteLLM) already registered when the user had them
-            // connected. Fresh installs hand over an empty setup and
-            // the backend boots with builtin + DirectGateway only.
-            let addr: SocketAddr = format!("127.0.0.1:{backend}").parse().unwrap();
+            // fleetify_host::backend composes the RoutingSetup from
+            // fleet.config.json + the per-user keychain BEFORE serve():
+            // the backend stays Tauri-agnostic but starts with external
+            // routers (Not Diamond, Weave, LiteLLM) already registered when
+            // the user had them connected. Fresh installs hand over an
+            // empty setup and the backend boots with builtin +
+            // DirectGateway only.
             // The UI files it serves: in release, the ones built into the
             // binary and nothing else (shell::ui_files); in debug none, as
             // Vite serves the UI. With no UI files to serve, the backend
@@ -666,7 +644,6 @@ pub fn run_with(parts: AppParts) {
                 shell::ui_files::served_ui(release, tauri::is_dev(), app.asset_resolver());
             let app_data_dir = app.path().app_data_dir().ok();
             let app_origin = shell::startup_window::app_origin(release, backend, vite);
-            let routing_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = grant {
                     tracing::error!(
@@ -689,112 +666,19 @@ pub fn run_with(parts: AppParts) {
                         return;
                     }
                 };
-                // Whether a connected router started without its key, the
-                // user's id not known in time or the keychain not answering
-                // yet: it gets it once both do (below).
-                let mut routers_unresolved = false;
-                let routing_dir = app_data_dir.clone();
-                let routing_setup = match app_data_dir {
-                    Some(dir) => {
-                        // The window loads only once the backend is bound, so
-                        // don't let a slow or unreachable sign-in server hold
-                        // it: ask for the user id only when a connected router
-                        // needs it, and not for long. Without it the routers
-                        // fall back to the built-in one until their settings
-                        // are next saved.
-                        let uid = if shell::routing_setup::needs_user_id(&dir) {
-                            let fetched = tokio::time::timeout(
-                                std::time::Duration::from_secs(5),
-                                shell::auth::get_user_id(),
-                            )
-                            .await;
-                            if fetched.is_err() {
-                                tracing::warn!(
-                                    "the sign-in server didn't answer in time; external routers start unresolved"
-                                );
-                            }
-                            fetched.ok().flatten()
-                        } else {
-                            None
-                        };
-                        let setup = shell::routing_setup::build(&dir, uid.as_deref());
-                        routers_unresolved =
-                            setup.resolved.len() < shell::routing_setup::connected_external(&dir);
-                        setup
-                    }
-                    None => {
-                        tracing::warn!(
-                            "app_data_dir unavailable; routing orchestrator boots with defaults"
-                        );
-                        fleetify_backend::services::routing::setup::RoutingSetup::default()
-                    }
-                };
-                let opts = fleetify_backend::ServeOptions {
+                let options = fleetify_host::backend::BackendOptions {
+                    port: backend,
+                    data_dir: app_data_dir,
                     ui,
-                    routing_setup,
-                    api_token,
                     // The origin the main window loads the app from: the
                     // backend's own in release, the Vite dev server's in
                     // debug. The access guard allows it as an Origin.
                     app_origins: vec![app_origin],
-                    intelligence,
-                    session_backends,
+                    api_token,
+                    parts,
+                    app_started: boot_start,
                 };
-                match fleetify_backend::serve(addr, opts).await {
-                    Ok(handle) => {
-                        std::mem::forget(handle);
-                        // backend_bind_ms splits the boot path: this is the
-                        // setup()→backend-bound phase; cold_start_ms at the
-                        // window reveal is the total. (total − bind) is the
-                        // webview-build + URL-reachable wait. measure-first 2.1.
-                        tracing::info!(
-                            backend_bind_ms = boot_start.elapsed().as_millis() as u64,
-                            "embedded backend up on {addr}"
-                        );
-                        let _ = backend_start_tx.send(shell::backend_ready::BackendStart::Bound);
-                        // The routers that started without their keys get them
-                        // once the user's id is known: they would otherwise
-                        // stay on the built-in router until their settings are
-                        // next saved, silently.
-                        if let (true, Some(dir)) = (routers_unresolved, routing_dir) {
-                            let app = routing_handle.clone();
-                            tauri::async_runtime::spawn(async move {
-                                for _ in 0..60 {
-                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                                    let uid = tokio::time::timeout(
-                                        std::time::Duration::from_secs(5),
-                                        shell::auth::get_user_id(),
-                                    )
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                    // Every connected router's key resolves now.
-                                    let complete = uid.is_some()
-                                        && shell::routing_setup::build(&dir, uid.as_deref())
-                                            .resolved
-                                            .len()
-                                            >= shell::routing_setup::connected_external(&dir);
-                                    if complete && shell::backend_ready::bound_port().is_some() {
-                                        tracing::info!(
-                                            "the external routers' keys resolve now: they get them"
-                                        );
-                                        shell::routing_setup::reload_backend(&app).await;
-                                        return;
-                                    }
-                                }
-                                tracing::warn!(
-                                    "the external routers' keys didn't resolve; they stay unresolved until their settings are saved"
-                                );
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!("backend failed to start: {e:#}");
-                        let _ = backend_start_tx.send(shell::backend_ready::BackendStart::Failed(
-                            shell::backend_ready::StartFailure::Backend(format!("{e:#}")),
-                        ));
-                    }
-                }
+                fleetify_host::backend::start(options, backend_start_tx).await;
             });
 
             // Let the backend's agent `read_page` read the OPEN panel page
@@ -942,40 +826,9 @@ pub fn run_with(parts: AppParts) {
                 boot_start,
             ));
 
-            // FLEETIFY_NOAUTH=1 has only a placeholder token, nothing the
-            // cloud would accept, so the telemetry client doesn't start.
-            if !shell::auth::is_no_auth() {
-                // Settings → Devices: report this install to the account at
-                // start and every 15 minutes, whether or not dashboard sync
-                // is on.
-                tauri::async_runtime::spawn(shell::account_devices::run_report_loop());
-                // A remote sign-out the cloud signals over the telemetry
-                // socket (close 4401) takes the app to its sign-in screen
-                // once the cloud also refuses a refresh.
-                fleetify_backend::services::telemetry::set_signed_out_hook(std::sync::Arc::new(
-                    || {
-                        tauri::async_runtime::spawn(shell::account_devices::on_remote_sign_out());
-                    },
-                ));
-                // Telemetry WS client → fleetify.dev. Bearer pulled from
-                // shell::auth.get_access_token() lazily per attempt so a
-                // mid-flow refresh is picked up at the next reconnect.
-                // Idles (no bearer, no socket) while cloud sync is off.
-                let source: fleetify_backend::services::telemetry::BearerSource =
-                    std::sync::Arc::new(|| {
-                        Box::pin(async {
-                            shell::auth::get_access_token(false).await.and_then(|v| {
-                                v.get("token").and_then(|t| t.as_str()).map(String::from)
-                            })
-                        })
-                    });
-                // The backend's own calls to fleetify.dev for the user (the
-                // Google connectors' token exchange) use the same source.
-                fleetify_backend::services::cloud_auth::set_bearer_source(source.clone());
-                tauri::async_runtime::spawn(async move {
-                    fleetify_backend::services::telemetry::run_ws_client_loop(source).await;
-                });
-            }
+            // This install's record in Settings → Devices, and the dashboard
+            // sync's connection.
+            fleetify_host::account_services::start();
 
             Ok(())
         })

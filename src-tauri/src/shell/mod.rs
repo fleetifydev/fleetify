@@ -24,7 +24,7 @@ pub mod window_size;
 pub use fleetify_desktop::{
     account_devices, auth, config, diagnostics, feedback, gh_login, git, git_ai, git_host,
     github_link, head_watcher, installers, integrations_cache, logging, migration, ollama,
-    plugin_scaffold, providers, providers_link, pty, routers, routers_link, system, voice,
+    plugin_scaffold, providers, pty, routers, system, voice,
 };
 
 #[cfg(test)]
