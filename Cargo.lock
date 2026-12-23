@@ -1983,6 +1983,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetify-client"
+version = "0.4.0"
+dependencies = [
+ "fleetify-core",
+ "futures-util",
+ "percent-encoding",
+ "rand 0.10.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "fleetify-core"
 version = "0.4.0"
 dependencies = [
