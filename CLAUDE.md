@@ -102,7 +102,7 @@ crates/
 │                          # launch/transport and prompt seams; no axum, no backend
 ├── fleetify-desktop/      # desktop services with no UI framework: config, keychain,
 │                          # sign-in, account devices, feedback, git + GitHub,
-│                          # terminals, voice, the log
+│                          # terminals, voice, the log, providers + routers
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …

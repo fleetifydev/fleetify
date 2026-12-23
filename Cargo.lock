@@ -1888,7 +1888,6 @@ dependencies = [
 name = "fleetify-app"
 version = "0.4.0"
 dependencies = [
- "arboard",
  "base64 0.22.1",
  "block2",
  "chrono",
@@ -1904,7 +1903,6 @@ dependencies = [
  "percent-encoding",
  "plist",
  "reqwest 0.12.28",
- "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -1916,12 +1914,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "which",
  "windows-sys 0.61.2",
  "winreg 0.55.0",
  "x11-dl",
  "zbus 5.19.0",
- "zip",
 ]
 
 [[package]]
@@ -2032,6 +2028,7 @@ dependencies = [
  "uuid",
  "which",
  "whisper-rs",
+ "zip",
 ]
 
 [[package]]

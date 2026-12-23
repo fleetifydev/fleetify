@@ -1,5 +1,7 @@
 //! The GitHub link (Fleetify cloud OAuth) and `gh auth login`.
 
+use fleetify_desktop::host::DesktopHost;
+
 use crate::shell::desktop_host::TauriHost;
 use crate::shell::{gh_login, github_link};
 
@@ -18,7 +20,9 @@ pub async fn github_begin_oauth(app: tauri::AppHandle, mode: Option<String>) -> 
     // "install" → add another org/account via the install picker.
     let mode = mode.unwrap_or_else(|| "connect".to_string());
     let host = TauriHost::new(app);
-    let r = github_link::begin_oauth(&host, &host.data_dir(), &mode).await;
+    // Without a data folder, the working directory keeps the device id.
+    let dir = host.data_dir().unwrap_or_else(|| ".".into());
+    let r = github_link::begin_oauth(&host, &dir, &mode).await;
     // Refresh the backend clone token now that a link may exist.
     github_link::push_clone_token().await;
     // A link may now exist → the auto-detected PR-auth backend can change.

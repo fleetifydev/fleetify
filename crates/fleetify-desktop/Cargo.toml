@@ -7,7 +7,8 @@ publish.workspace = true
 
 # The desktop services every Fleetify app shares, whatever draws its window:
 # settings, the OS keychain, sign-in, this install's account record, feedback,
-# git with GitHub, terminals, voice dictation and the log.
+# git with GitHub, terminals, voice dictation, the log, and the agents,
+# providers and routers the user sets up.
 # No UI framework (docs/native/adr/0002-crate-boundaries.md): what a service
 # needs from the app around it goes through a trait the app implements.
 [dependencies]
@@ -37,6 +38,9 @@ arboard = "3"
 uuid = { version = "1", features = ["v4"] }
 which = "8"
 portable-pty = "0.9"
+# Bundles the logs and system info into a single zip the user can attach to a
+# bug report.
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # .git/HEAD watcher for the branch strip: debouncer-mini wraps `notify` and
 # collapses the double-write that `git checkout` produces into a single event.
 notify-debouncer-mini = "0.4"

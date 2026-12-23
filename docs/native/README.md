@@ -1,7 +1,7 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-23): M1 has started**, on `refactor/desktop-crate`. The plan
-> was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
+> **Status (2026-12-23): M1 is done** on `refactor/desktop-crate`, not merged.
+> The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
 Fleetify is moving from one Tauri + React app to native UIs over a shared Rust
@@ -238,14 +238,29 @@ the next step.
 
 ## M1 progress
 
-**Moved to `crates/fleetify-desktop`:** `account_devices`, `auth`, `config`,
-`feedback`, `git`, `git_ai`, `git_host`, `github_link`, `github_pr`,
-`head_watcher`, `integrations_cache`, `keychain`, `providers_link`,
-`routers_link`. `git_ai` also took the recovery and preflight fixes that
-`ipc/git_ai.rs` held (`git_ai::apply`). `src-tauri` re-exports the modules its
-commands use under `shell::`. The seams are `events::EventSink`,
-`auth::AuthHost` and `runtime` (the app's tokio runtime);
-`src-tauri/src/shell/desktop_host.rs` fills them in for Tauri.
+**Every module the inventory gives `fleetify-desktop` has moved:**
+
+- Whole modules: `account_devices`, `auth`, `config`, `feedback`, `git`,
+  `git_ai`, `git_host`, `github_link`, `github_pr`, `head_watcher`,
+  `integrations_cache`, `keychain`, `logging`, `migration`, `providers_link`,
+  `pty`, `routers_link`, `voice`.
+- What the command files held: `diagnostics` (the zip and the log folder),
+  `gh_login` (`gh auth login`, from `ipc/github.rs`), `git_ai::apply` (recovery
+  and preflight fixes), `installers`, `ollama`, `plugin_scaffold` (from
+  `ipc/fs.rs`), `providers`, `routers`, `system` (links, files, editors, the
+  clipboard). Their commands are thin wrappers now.
+- `updater`: the status, the rules for a check, the update kept for the restart,
+  and the Linux certificate paths. `shell/updater.rs` still drives
+  `tauri-plugin-updater` and settles an install.
+
+`src-tauri` re-exports what it uses under `shell::`, so paths there didn't
+change. The seams, which `src-tauri/src/shell/desktop_host.rs` fills in for
+Tauri:
+
+- `events::EventSink`: what the UI must hear about.
+- `auth::AuthHost`: what sign-in needs from the app.
+- `host::DesktopHost`: the data folder, and handing keys to the backend.
+- `runtime`: the app's tokio runtime.
 
 The app version needs no seam: the crate shares the workspace's version, so
 `CARGO_PKG_VERSION` is the same there as in `src-tauri`.
@@ -261,18 +276,25 @@ The app version needs no seam: the crate shares the workspace's version, so
 - `services::session_runtime::tests::the_permission_prompts_of_each_bridge`: a
   stored snapshot lacks a tool description the prompt now carries.
 
-**Next:** `pty`, `logging`, `migration`, `voice`, the updater's logic, and what
-the other command files still hold.
+**Left for M2,** since they talk to the running backend: `backend_ready`,
+`providers_setup`, `routing_setup`, `telemetry`, `ipc/remote.rs` and
+`identity_changed` in `ipc/auth.rs`.
 
-**Tests these moves touch** (risk 8). One was changed, with the maintainers'
-approval: `git/tests.rs` called the command `git_apply_recovery` by its path in
-`src-tauri`, and now calls `git_ai::apply_recovery`, which that command wraps.
-These wait for a decision:
+**Tests these moves touched** (risk 8). The maintainers approved updating an
+address or a file path that a move breaks, and nothing else. Two lines changed:
 
-- `pty.rs`'s `every_pty_the_shell_starts_gets_the_default_child_environment` reads
-  `ipc/github.rs`, which stays behind.
-- The walks in `shell/mod.rs`, `shell/lifecycle.rs` and `shell/backend_ready.rs`
-  read `src-tauri/src` only. They still pass, but no longer cover what moved.
+- `git/tests.rs` called the command `git_apply_recovery`, and now calls
+  `git_ai::apply_recovery`, which that command wraps.
+- `pty.rs`'s `every_pty_the_shell_starts_gets_the_default_child_environment` read
+  `ipc/github.rs`, and now reads `gh_login.rs`, where that code went.
+
+The tests of `ipc/system.rs`, `ipc/git_ai.rs` and `shell/updater.rs` that go
+through a command or the updater plugin stayed in those files, unchanged.
+
+**Open:** the walks in `shell/mod.rs`, `shell/lifecycle.rs` and
+`shell/backend_ready.rs` read `src-tauri/src` only. They still pass, but no longer
+cover what moved. The moved code holds none of the strings they ban; covering it
+again needs a test change, which waits for a decision.
 
 ## Risks
 

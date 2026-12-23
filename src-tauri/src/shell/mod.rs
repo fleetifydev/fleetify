@@ -22,8 +22,9 @@ pub mod window_size;
 /// The services that live in `fleetify-desktop`, which the native apps share,
 /// under the paths the shell has always used.
 pub use fleetify_desktop::{
-    account_devices, auth, config, feedback, gh_login, git, git_ai, git_host, github_link,
-    head_watcher, integrations_cache, logging, migration, providers_link, pty, routers_link, voice,
+    account_devices, auth, config, diagnostics, feedback, gh_login, git, git_ai, git_host,
+    github_link, head_watcher, installers, integrations_cache, logging, migration, ollama,
+    plugin_scaffold, providers, providers_link, pty, routers, routers_link, system, voice,
 };
 
 #[cfg(test)]
