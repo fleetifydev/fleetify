@@ -107,6 +107,10 @@ crates/
 │                          # src-tauri's setup() and, as Host, by the native apps
 ├── fleetify-client/       # typed client of the backend's REST + WebSocket protocol
 │                          # for the native apps (features: live, loopback)
+├── fleetify-content/      # markdown and the chat's text rules as a tree, for the native apps
+├── fleetify-viewmodel/    # what the native apps show, with no UI framework: session
+│                          # list, chats, Fleet map; held to the React UI's answers by
+│                          # scripts/native/parity-fixtures.mjs
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …

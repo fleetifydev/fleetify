@@ -1,7 +1,8 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-23): M1 and M2 are done,** on `refactor/desktop-crate` and, on
-> top of it, `refactor/host-client`. Neither is merged.
+> **Status (2026-12-23): M1, M2 and M3 are done,** each on top of the one before:
+> `refactor/desktop-crate`, `refactor/host-client`, `refactor/viewmodel-content`.
+> None is merged.
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -27,6 +28,7 @@ tests.
 - [Milestones](#milestones)
 - [M1 progress](#m1-progress)
 - [M2 progress](#m2-progress)
+- [M3 progress](#m3-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -327,8 +329,8 @@ calls (list, create, messages, stop) over a `Transport`, and two features:
   the app's own backend has bound.
 
 Frames beyond a session's life (prompts, dispatch, usage, compaction and the
-rest) arrive whole as `Event::Other`; M3 types them as its view models need them.
-What the renderer decides about a view stays for M3 too: ending a streaming view
+rest) arrive whole as `Event::Other`; M3 typed those its view models need.
+What the renderer decides about a view was left for M3 too: ending a streaming view
 after 30 s without a socket, following afresh after a refused interrupt, and
 unfollowing idle sessions.
 
@@ -360,6 +362,90 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - The home's lock refuses a second app. It doesn't yet hand the second launch's
   arguments to the first, and the Tauri app doesn't take it
   ([ADR-0010](adr/0010-packaging-signing-updates.md)).
+
+## M3 progress
+
+**`crates/fleetify-viewmodel`** holds what the native apps show, with no UI
+framework and no I/O of its own:
+
+- `observe`: the pattern of [ADR-0004](adr/0004-state-and-threads.md). A view
+  model publishes snapshots, and a subscriber gets the changes between them, or a
+  fresh snapshot when it falls behind.
+- `sessions`: `SessionListVm`, the sidebar's list (groups, order, search, nests,
+  each row's line) and what the user does with it. It polls and listens to the
+  status stream as `components/layout/app-shell.tsx` does.
+- `chat`: `ChatsVm`, every chat of the app over the one socket, and
+  `ChatTranscriptVm`, one of them in a window. The rules are in `chat/board.rs`
+  and the files beside it, which do no I/O and are given the time.
+- `fleet`: the layout, the camera's policy and its flights, `fleet-text.ts`, and
+  `FleetMapVm`, which puts them together.
+
+**`crates/fleetify-content`** turns markdown into a tree of its own, with links
+checked against the allowed schemes, and holds the chat's directives, image
+references, tables and diagram rules.
+
+`Host::view_models` starts them, and `examples/headless.rs` now shows a chat
+through them.
+
+**`FleetMapVm` is not a task.** The camera moves with every frame, so the map
+belongs to its window's thread, and the screen passes the time in. It publishes
+no snapshots.
+
+### Parity
+
+`scripts/native/parity-fixtures.mjs` runs the React UI's own modules under Vite
+and records what they answer; `--check` says whether the files are still current.
+The Rust tests read them:
+
+| Fixtures | What was run |
+|---|---|
+| `fleetify-content`: `markdown`, `directives`, `images` | The renderer's markdown pipeline and the chat's text rules |
+| `fleetify-viewmodel`: `fleet-text`, `fleet-layout`, `fleet-camera`, `fleet-flight` | The four Fleet modules; numbers may differ by 1e-9 |
+| `session-list`, `session-line`, `session-drop`, `collation` | The sidebar's rules, and how names sort |
+| `chat` | Scripts of frames, sends, stops and lost connections, played through `services/ws/` and `chat-store.ts` with a clock and IDs of their own |
+
+Names sort with ICU (`icu_collator`), as `localeCompare` does.
+
+`FleetMapVm` has no recorded test: `fleet-roots.tsx`, which it follows, is a
+component and not a module that runs alone. It was compared by reading.
+
+**Where the markdown differs** from today's, all in odd input: display math that
+KaTeX can't read or whose closing fence has text after it; math that is blank at
+an end; `# # x` headings; an empty list item at the very end; where a link or a
+bare address ends beside `](`, `[`, `$$`, `~~`, `*` or an accented letter; a list
+item whose text starts far in; a bare `mailto:`. A text with more than 50 lists or
+quotes in one another shows as it is: the parser calls itself once for each, and a
+page full of `>` would end the app.
+
+**Where the chat differs on purpose.** Each is a slip in today's UI, or timing
+nobody sees:
+
+- A message sent right after a stop keeps its turn on screen. Today the stopped
+  turn's `done` ends it, and the chat looks idle while the agent works.
+- Citations and the start of the thinking are cleared with the turn they belong
+  to, so none shows up in the next one.
+- An error loses no text that was still on its way to the screen.
+- A dispatch keeps its phase and whether it was woken by itself.
+- Answering a prompt closes the card only if it is still that prompt's.
+- A stop takes the messages that wait off the screen at once, and a send never
+  fails for want of a connection: it goes out with the next one.
+- `clear` empties the chat once the backend did.
+- The line in the session list shows the current turn's text only.
+- A message that waits in the backend for its turn keeps its bubble when the
+  messages are fetched again. One that still waits in the window loses it until it
+  is sent, as today.
+
+**Not in a view model yet:** Fleet's demo; product analytics (`message_sent`,
+`permission_answered`, `turn_stopped`, `message_error`); waiting for a changed
+model to be saved before a send; opening the Tasks and Agent panes; drafts; usage,
+cost and context frames; and on the map its keyboard, the pointers at its edges
+and all that is drawn. `agent_stopped` and `agent_restarted` stay untyped.
+
+**Checked** on Linux against the real backend with a stand-in for the model: a
+message, one that waits for the turn before it, a stop and a message right after
+it, a window closed and opened again during a turn, two chats at once, a chat
+emptied, and the map over the same sessions. Not run: Windows, macOS, a prompt
+from a real agent.
 
 ## Risks
 
@@ -405,17 +491,11 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 10. **One runtime.** Settled in M2: `fleetify-host`'s modules spawn on the runtime
     the app names (`fleetify_desktop::runtime`), Tauri's in the legacy app and
     the host's own in a native one.
-11. **Parity tests need the TypeScript to run, and the core of the chat has no
-    tests today.** M3 needs a way to produce fixtures from the TypeScript
-    modules (a script that runs them under Node) that the Rust tests read. The
-    WebSocket client's sequence tracking, attach decisions, reconnect, command
-    expiry and the chat store's accumulation core have no direct tests, so
-    their parity comes from recorded frame scripts run through both
-    implementations, which needs an injectable clock and id source on both
-    sides. Parity also has to pin details that differ between JavaScript and
-    Rust: ICU collation behind `localeCompare`, JavaScript regex semantics,
-    `Map` insertion order, and floating-point tolerances
-    ([INVENTORY.md](INVENTORY.md#3-renderer-logic-uisrc)).
+11. **The React UI moves on after its logic was ported.** M3's fixtures hold what
+    its modules answered when they were recorded ([Parity](#parity)). A change
+    to one of them on `main` reaches the native apps only when somebody records
+    again and ports it: `parity-fixtures.mjs --check` tells, but no CI job runs
+    it yet (M7).
 12. **Protocol rough edges.** The client will meet them first: `send.images` is
     dropped by the backend, two WebSocket commands have no caller and one does
     nothing, markers travel inside `send.message`, most non-session routes return untyped JSON, and
@@ -456,8 +536,9 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - Whether the backend's pure helpers that the renderer mirrors in TypeScript
   (URL policy, directive neutralising, terminal-session rules, branch names)
   move into a shared crate the view models can link, instead of being ported.
-- The parity standard for sorting (ICU or byte order) and for highlighting
-  (tokens and colours rather than HTML).
+- The parity standard for highlighting (tokens and colours rather than HTML).
+- A fork of a fork never shows in the session list, in the React UI and so in the
+  native one: whether both should show it.
 - Whether the native apps need the Fleet "looks", the demo fleet and Studio
   (flagged off today).
 - From when the Tauri app gets fixes only, and what a native app must cover on a
