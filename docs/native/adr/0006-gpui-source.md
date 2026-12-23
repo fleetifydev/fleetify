@@ -204,10 +204,11 @@ Tauri app sorted. Nothing may depend on that order:
   and the session log's chain hashes the text it stored. The key of an "Always
   allow" answer did, and would have asked again for the same input in another
   order; it sorts them now (`bridges/permission.rs`).
-- With the feature on, the core's tests pass but two, which compare a prompt's
-  printed text and differ in the order only
-  (`the_permission_prompts_of_each_bridge`, `the_question_prompt`). So CI has to
-  test the core apart from `fleetify-gpui`, as it does now.
+- With the feature on, two of the core's tests fail that compare a prompt's
+  printed text: `the_question_prompt`, by the order only, and
+  `the_permission_prompts_of_each_bridge`, which
+  [already failed on `main`](../README.md#m1-progress) for another reason. So CI
+  has to test the core apart from `fleetify-gpui`, as it does now.
 - `Value` is larger that way, which sets off a clippy lint in
   `fleetify-session-runtime`: `fleetify-gpui` is linted with `--no-deps`.
 

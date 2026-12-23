@@ -120,6 +120,8 @@ crates/
 ├── mcp-stdio/             # the stdio JSON-RPC loop the MCP sidecars share
 └── fleet-wipe/            # uninstall / reset helper
 
+apps/gpui/                 # fleetify-gpui: the native Windows and Linux app in the making (GPUI);
+                           # CI's Rust steps leave it out, see docs/native/README.md
 src-tauri/                 # Tauri v2 shell, embeds fleetify-backend in setup()
 ui/                        # React + Vite renderer (src/, public/, index.html, the Vite/Vitest/ESLint/tsconfig configs); builds to dist/
 scripts/                   # build-sidecars.mjs, dev-tauri-wt.mjs, wipe.mjs, ci/ + release/ checks
