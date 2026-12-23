@@ -39,6 +39,9 @@ plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 | `crates/fleetify-content` | library | markdown and the chat's text rules, as a tree the native apps draw |
 | `crates/fleetify-viewmodel` | library | what the native apps show and how it changes: the session list, the chats, the Fleet map; no UI framework, no I/O of its own |
 | `crates/fleetify-tokens` | library + generator | the design's colours, type, sizes and motion for the native apps, from `tokens/*.json`; its binary writes them as Rust and as Swift ([native/adr/0009](native/adr/0009-design-and-motion-tokens.md)) |
+| `crates/fleetify-ffi` | library | the core as Swift sees it, through UniFFI: start and end it, follow a view model ([native/adr/0005](native/adr/0005-swift-bridge.md)) |
+| `crates/fleetify-bindgen` | bin | writes the Swift side of `fleetify-ffi`, while the macOS app is built |
+| `apps/macos` (`core/` is the crate `fleetify-macos`) | app | the native macOS app in the making, in SwiftUI: a window that lists the live sessions; `core/` is the library it links ([native/README.md](native/README.md#m5-progress)) |
 | `apps/gpui` (`fleetify-gpui`) | app + library | the native Windows and Linux app in the making, on GPUI: a window that boots `fleetify-host` and lists the live sessions ([native/README.md](native/README.md#m6-progress)) |
 | `crates/memory-mcp` | bin `fleet-memory-mcp` | stdio MCP: `remember` + `recall` |
 | `crates/dispatch-mcp` | bin `fleet-dispatch-mcp` | stdio MCP: `dispatch_to_agent` + `spawn_agent` + `list_agents` + `send_message` |

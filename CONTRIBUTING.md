@@ -102,6 +102,7 @@ The two steps marked advisory don't block a merge, and every other step does. Tr
 
 - CI runs the Rust checks on Windows, and clippy on Linux and macOS as well, so code behind one OS's `cfg`, such as `cfg(windows)`, gets compiled and linted even when your machine skips it.
 - The Rust checks leave out `fleetify-gpui`, the native Windows and Linux app in the making, which takes minutes to compile. When you change `apps/gpui`, run them on it as well: [docs/native/README.md](docs/native/README.md#running-the-gpui-app) says how.
+- A change to `apps/macos`, the native macOS app in the making, or to the crates below it also builds and starts that app on a Mac, which doesn't block a merge. Locally, on a Mac: `npm run build:macos` ([docs/native/README.md](docs/native/README.md#running-the-macos-app)).
 - Start child processes with `fleetify_core::process::command` or `tokio_command`, not `Command::new`: on Windows, they keep each one from opening a console window over the app. [`clippy.toml`](clippy.toml) disallows `Command::new`, so clippy fails on it.
 - The script tests read YAML with Python 3 and PyYAML: `sudo apt install python3-yaml` on Debian and Ubuntu, `pip install pyyaml` elsewhere. Without PyYAML, those checks skip on your machine; CI checks for it first (the `import yaml` step), so they can't skip there.
 - [actionlint](https://github.com/rhysd/actionlint) checks the workflows, and their shell scripts too when [ShellCheck](https://www.shellcheck.net) is installed. CI runs actionlint 1.7.12 with ShellCheck, so install both to see what CI sees.
