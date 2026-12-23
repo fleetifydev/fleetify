@@ -18,6 +18,10 @@ pub trait Transport: Send + Sync {
     /// Opens the socket all sessions share.
     fn open_socket(&self) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>>;
 
+    /// Opens the stream of server-sent events at `path`.
+    fn open_events(&self, path: &str)
+        -> BoxFuture<'_, Result<Box<dyn ByteStream>, TransportError>>;
+
     /// Gets a new access token after the backend refused the one it was
     /// sent. Whether there is one to try again with.
     fn renew_access(&self) -> BoxFuture<'_, bool>;
@@ -33,11 +37,19 @@ pub trait Socket: Send {
     fn receive(&mut self) -> BoxFuture<'_, Option<Result<String, TransportError>>>;
 }
 
+/// An answer that goes on, read as it comes. Dropping it closes it.
+pub trait ByteStream: Send {
+    /// The next bytes, or `None` at the end.
+    fn next(&mut self) -> BoxFuture<'_, Option<Result<Vec<u8>, TransportError>>>;
+}
+
 /// The methods the backend's routes use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Get,
     Post,
+    Patch,
+    Delete,
 }
 
 /// A request to one of the backend's routes.
@@ -72,6 +84,9 @@ pub enum TransportError {
     /// reached for a new one. They are still signed in.
     #[error("the sign-in server can't be reached")]
     SignInUnreachable,
+    /// The backend refused to open the stream.
+    #[error("the backend answered {status}")]
+    Refused { status: u16 },
     /// The connection failed or broke.
     #[error("{0}")]
     Connection(String),

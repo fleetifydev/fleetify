@@ -15,9 +15,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
 
-use crate::protocol::{
-    now_ms, Command, CommandFrame, Event, Frame, StreamFrame, INTERRUPT_TTL_MS, SEND_TTL_MS,
-};
+use crate::protocol::{now_ms, Command, CommandFrame, Event, Frame, Send as Message, StreamFrame};
 use crate::resume::{Positions, Unconfirmed};
 use crate::transport::{Socket, Transport, TransportError};
 
@@ -51,7 +49,7 @@ pub enum LiveEvent {
         error: Option<TransportError>,
     },
     /// A frame of a followed session. Those already seen are left out.
-    Frame(Frame),
+    Frame(Box<Frame>),
 }
 
 /// The events, in the order they happened. Dropping it ends the task.
@@ -69,6 +67,7 @@ enum Ask {
     FollowAfresh(String),
     Unfollow(String),
     Command(CommandFrame),
+    Forget(String),
 }
 
 impl Live {
@@ -97,25 +96,41 @@ impl Live {
     /// [`unfollow`](Self::unfollow) it, or its commands are written again on
     /// every new socket.
     pub fn send(&self, session_id: &str, message: impl Into<String>) -> String {
-        let message = message.into();
-        self.command(session_id, Command::Send { message }, SEND_TTL_MS)
+        let message = Message {
+            message: message.into(),
+            ..Message::default()
+        };
+        self.command(session_id, Command::Send(message))
     }
 
     /// Ends `session_id`'s turn and keeps its agent. Returns the command's
     /// ID, as [`send`](Self::send) does.
     pub fn interrupt(&self, session_id: &str) -> String {
-        self.command(session_id, Command::Interrupt, INTERRUPT_TTL_MS)
+        self.command(session_id, Command::Interrupt)
     }
 
-    fn command(&self, session_id: &str, command: Command, ttl_ms: u64) -> String {
+    /// Gives `session_id` a command, and follows it. Returns the command's
+    /// ID, as [`send`](Self::send) does.
+    pub fn command(&self, session_id: &str, command: Command) -> String {
         let command_id = uuid::Uuid::new_v4().to_string();
-        self.ask(Ask::Command(CommandFrame {
+        self.write(CommandFrame {
+            expires_at: now_ms() + command.ttl_ms(),
             command,
             session_id: session_id.to_owned(),
             command_id: command_id.clone(),
-            expires_at: now_ms() + ttl_ms,
-        }));
+        });
         command_id
+    }
+
+    /// As [`command`](Self::command), for a caller that names the command and
+    /// says how long it is good for.
+    pub fn write(&self, command: CommandFrame) {
+        self.ask(Ask::Command(command));
+    }
+
+    /// Doesn't write a command again that the backend hasn't confirmed.
+    pub fn forget(&self, command_id: &str) {
+        self.ask(Ask::Forget(command_id.to_owned()));
     }
 
     fn ask(&self, ask: Ask) {
@@ -245,6 +260,10 @@ impl Connection {
                     session_ids: vec![id],
                 })]
             }
+            Ask::Forget(command_id) => {
+                self.unconfirmed.settle(&command_id);
+                vec![]
+            }
             Ask::Command(command) => {
                 // The backend only interrupts a session that is followed, and
                 // the answer to a send comes on its stream.
@@ -355,7 +374,7 @@ impl Connection {
             Event::SubscriptionEnded => self.follow_later(id.clone()),
             _ => {}
         }
-        Some(LiveEvent::Frame(frame))
+        Some(LiveEvent::Frame(Box::new(frame)))
     }
 
     async fn renew_access(&mut self) {

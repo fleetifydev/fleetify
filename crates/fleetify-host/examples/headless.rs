@@ -146,7 +146,7 @@ async fn run(host: &Host, args: Args) -> Result<(), Box<dyn Error>> {
     let sent = args.send.map(|message| live.send(&id, message));
     while let Some(event) = events.recv().await {
         let frame = match event {
-            LiveEvent::Frame(frame) => frame,
+            LiveEvent::Frame(frame) => *frame,
             other => {
                 println!("[socket] {other:?}");
                 continue;
