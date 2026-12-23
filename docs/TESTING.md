@@ -11,6 +11,7 @@ npm run check:sidecars                                  # sidecar drift guard   
 npm run build:sidecars                                  # stage the MCP sidecars        (HARD gate; clippy + tests need them)
 cargo fmt --all -- --check                              # format check                  (HARD gate)
 cargo clippy --workspace --all-targets -- -D warnings   # compile + lint, deny-warnings (HARD gate)
+cargo run -p fleetify-tokens -- --check                 # the design files are current        (HARD gate)
 cargo test --workspace --no-fail-fast                   # rust unit + integration       (advisory)
 npm run lint                                            # eslint                        (HARD gate)
 npx tsc -b ui/tsconfig.build.json --noEmit                 # type-check                    (HARD gate)

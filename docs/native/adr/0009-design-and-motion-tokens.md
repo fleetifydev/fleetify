@@ -1,7 +1,8 @@
 # ADR-0009: Design and motion tokens
 
 - **Status:** Proposed
-- **Date:** 2026-12-07, amended 2026-12-23 (the same design)
+- **Date:** 2026-12-07, amended 2026-12-23 (the same design) and 2026-12-24
+  ([what M4 settled](#amendment-2026-12-24-what-m4-settled))
 - **Related:** [0002](0002-crate-boundaries.md), [0006](0006-gpui-source.md), [0007](0007-content-processing.md)
 
 ## Context
@@ -90,6 +91,36 @@ and error states and its motion.
   for example by placing glyphs one by one, or with pre-rendered images for
   gradients that don't change. If one can't be matched, stop and ask.
 - The SwiftUI app checks the same list in M5.
+
+### Amendment 2026-12-24: what M4 settled
+
+- **Two themes, not fifteen.** The app shows only `light` and `dark`: nothing
+  calls `setColorTheme`, and a rule at the end of the palettes gives all dark
+  colour themes the same colours anyway. So `color.json` holds those two. The
+  other palettes stay in `ui/src/globals.css`; a theme the user can pick would
+  be a new design, and gets a group of its own then.
+- **Only what is drawn.** Many of the root's variables are used by nothing (most
+  of `--m-*`, and `--tool-row-*` among them) and are no tokens. Variables
+  that hold the same colour in both themes are one token, which names them all.
+  Colours that are only close to each other stay apart.
+- **A token names its CSS variable** (`$extensions`, `dev.fleetify`), so whoever
+  ports a screen finds the token for `var(--c-dim)`, and
+  `scripts/native/token-parity.mjs` can compare the two.
+- **Scales are named by their values** (`size.s11-5`, `radius.r7`,
+  `duration.ms120`). The React UI writes these numbers in place, without roles,
+  and inventing roles for them would be a redesign. A step is a value that at
+  least five of its files use (twenty for `space.json`). A value of one screen
+  comes with that screen, as do the variables a screen sets for itself.
+- **The Fleet map's motion is today's** (a spring without bounce, 0.48 s for a
+  card to come in), not the ranges of [FLEET_SCENE.md](../../FLEET_SCENE.md),
+  which are for a scene that isn't built.
+- **The motion policy is code,** `MotionLevel` in `crates/fleetify-tokens`: the
+  token format has no type for it, and one implementation serves both apps. Low
+  Power Mode selects `reduced`. Today's app knows only Reduce Motion, which stops
+  everything, as `static` does.
+- **The format** is the Community Group's 2025.10 version. It writes a colour as
+  three fractions; `hex`, which it leaves optional, is required here because it
+  is what people read, and the generator fails when the two disagree.
 
 ## Consequences
 
