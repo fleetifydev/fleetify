@@ -24,6 +24,7 @@ tests.
 - [Changes since the first version](#changes-since-the-first-version)
 - [Rules for this phase](#rules-for-this-phase)
 - [Milestones](#milestones)
+- [M1 progress](#m1-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -235,6 +236,42 @@ change that touches the legacy app; its branch also carries these documents (M0)
 Each milestone ends with a report: what changed, the PR link, open questions and
 the next step.
 
+## M1 progress
+
+**Moved to `crates/fleetify-desktop`:** `account_devices`, `auth`, `config`,
+`feedback`, `keychain`, `providers_link`, `routers_link`. `src-tauri` re-exports
+them under `shell::`, so its commands and their callers didn't change. The seams
+are `events::EventSink`, `auth::AuthHost` and `runtime` (the app's tokio
+runtime); `src-tauri/src/shell/desktop_host.rs` fills them in for Tauri.
+
+The app version needs no seam: the crate shares the workspace's version, so
+`CARGO_PKG_VERSION` is the same there as in `src-tauri`.
+
+**Test baseline** (`cargo test --workspace` on Linux, 2026-12-23, `main` at
+`e4a04c0a` before the first move): 2,873 passed, 5 ignored, 3 failed:
+
+- `shell::updater::tests::the_updater_asks_fleetify_dev_then_github`: expects
+  two update endpoints, the config lists none.
+- `shell::tests::no_lookup_needs_a_window_with_a_single_webview`:
+  `window_set_appearance` looks the main window up with `get_webview_window`,
+  which finds none while the Browser panel is open.
+- `services::session_runtime::tests::the_permission_prompts_of_each_bridge`: a
+  stored snapshot lacks a tool description the prompt now carries.
+
+**Next:** the git group (`git`, `git_ai`, `git_host`, `github_link`, `github_pr`,
+`head_watcher`, `integrations_cache`), then `pty`, `logging`, `migration`,
+`voice` and the updater's logic.
+
+**Tests these moves touch,** each waiting for a decision (risk 8):
+
+- `shell/git/tests.rs` calls the Tauri command
+  `crate::shell::ipc::git_ai::git_apply_recovery`. Its logic moves with the group,
+  so that one path has to change.
+- `pty.rs`'s `every_pty_the_shell_starts_gets_the_default_child_environment` reads
+  `ipc/github.rs`, which stays behind.
+- The walks in `shell/mod.rs`, `shell/lifecycle.rs` and `shell/backend_ready.rs`
+  read `src-tauri/src` only. They still pass, but no longer cover what moved.
+
 ## Risks
 
 1. **CI scope.** New crates are workspace members, and today's CI runs
@@ -272,9 +309,9 @@ the next step.
 9. **Test baseline.** CI's test step is advisory (`continue-on-error`), and at
    least one test can't pass at this commit as written
    (`updater::tests::the_updater_asks_fleetify_dev_then_github` expects two
-   endpoints, and `tauri.conf.json` lists none). M1 records the full test
-   baseline before it moves anything, so "the existing tests pass unchanged"
-   is measured against it.
+   endpoints, and `tauri.conf.json` lists none). M1 recorded the full
+   [test baseline](#m1-progress) before it moved anything, so "the existing
+   tests pass unchanged" is measured against it.
 10. **One runtime.** Everything in `setup()` spawns on Tauri's runtime today. If
     the legacy app moves onto `fleetify-host`, the two must share one tokio
     runtime (M2).
@@ -315,8 +352,6 @@ the next step.
 - Whether `src-tauri` moves onto `fleetify-host` in M2 or later.
 - Whether the host keeps pushing keys to the backend over loopback HTTP
   (`/api/internal/*`, as the shell does today) or calls it directly.
-- Where the app version comes from once the code leaves `src-tauri` (four
-  call sites read `CARGO_PKG_VERSION` today).
 - Whether a macOS app signed differently from the Tauri build reads the
   existing keychain items without a prompt ([ADR-0011](adr/0011-identity-and-secrets.md)).
 - Whether file I/O is allowed in `fleetify-viewmodel` (the window size and the
