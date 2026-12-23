@@ -2,15 +2,18 @@
 resolver = "2"
 members = [
   "apps/gpui",
+  "apps/macos/core",
   "crates/browser-mcp",
   "crates/dispatch-mcp",
   "crates/fleet-wipe",
   "crates/fleetify-agents",
+  "crates/fleetify-bindgen",
   "crates/fleetify-client",
   "crates/fleetify-content",
   "crates/fleetify-core",
   "crates/fleetify-backend",
   "crates/fleetify-desktop",
+  "crates/fleetify-ffi",
   "crates/fleetify-host",
   "crates/fleetify-session-runtime",
   "crates/fleetify-tokens",
@@ -41,6 +44,7 @@ fleetify-client = { path = "crates/fleetify-client" }
 fleetify-core = { path = "crates/fleetify-core" }
 fleetify-backend = { path = "crates/fleetify-backend" }
 fleetify-desktop = { path = "crates/fleetify-desktop" }
+fleetify-ffi = { path = "crates/fleetify-ffi" }
 fleetify-host = { path = "crates/fleetify-host" }
 fleetify-session-runtime = { path = "crates/fleetify-session-runtime" }
 fleetify-tokens = { path = "crates/fleetify-tokens" }
@@ -57,6 +61,8 @@ tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 # One sqlx for every crate: a workspace can link SQLite (libsqlite3-sys) only once.
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
 async-trait = "0.1"
+# Exact: the Swift that one release writes only fits a library of the same one.
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 sha2 = "0.10"
 
 # Release profile = small + fast for shipped installers. LTO + opt-level

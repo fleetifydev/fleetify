@@ -1,0 +1,154 @@
+//! The running core.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use fleetify_desktop::events::EventSink;
+use fleetify_host::backend::AppParts;
+use fleetify_host::backend_ready::{BackendStart, StartFailure};
+use fleetify_host::{environment, Host, HostOptions, ViewModels};
+use fleetify_viewmodel::sessions::list::ListOptions;
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::sessions::SessionList;
+
+/// Why there is no running core. `reason` is for people.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum CoreError {
+    /// It didn't boot: another app runs on its home, or the home can't be used.
+    #[error("{reason}")]
+    NotBooted { reason: String },
+    /// It booted, and its backend didn't start.
+    #[error("{reason}")]
+    NoBackend { reason: String },
+}
+
+/// Readies the process for the core. Call it first in `main`, before anything
+/// starts a thread: it sets environment variables.
+///
+/// A number is the exit code to end with at once: ssh had started the program
+/// to ask for a password, and the running app has answered.
+#[uniffi::export]
+pub fn prepare_process() -> Option<i32> {
+    let answered = fleetify_backend::services::remote::askpass::run_if_requested();
+    if answered.is_none() {
+        #[cfg(debug_assertions)]
+        use_development_home();
+        environment::prepare();
+    }
+    answered
+}
+
+/// Gives a debug build that was started without a home, as Xcode starts it, the
+/// one of development slot 0, that slot's port and no sign-in
+/// (docs/native/adr/0003-process-model.md). What is set stays as it is.
+#[cfg(debug_assertions)]
+fn use_development_home() {
+    if home_is_set() {
+        return;
+    }
+    let home = fleetify_core::user_home().join(".fleetify-native-0");
+    std::env::set_var("FLEETIFY_HOME", home);
+    for (name, value) in [("FLEETIFY_BACKEND_PORT", "8865"), ("FLEETIFY_NOAUTH", "1")] {
+        if std::env::var_os(name).is_none() {
+            std::env::set_var(name, value);
+        }
+    }
+}
+
+fn home_is_set() -> bool {
+    std::env::var_os("FLEETIFY_HOME").is_some_and(|home| !home.is_empty())
+}
+
+/// Boots the core with what the binary picked. `locale` (`tr-TR`) is the one
+/// names are sorted for. It returns without waiting for the backend, which
+/// [`Core::ready`] does.
+///
+/// Swift doesn't see this one: the crate it links has a `boot` of its own that
+/// passes the parts.
+///
+/// # Errors
+///
+/// When `FLEETIFY_HOME` isn't set, or the core can't boot: another app runs on
+/// that home, or the home can't be used.
+pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
+    let not_booted = |reason| CoreError::NotBooted { reason };
+    // Until this app takes over from the Tauri one, it must not open the
+    // installed app's database.
+    if !home_is_set() {
+        return Err(not_booted(
+            "set FLEETIFY_HOME to a folder of its own".into(),
+        ));
+    }
+    let mut options = HostOptions::new(parts, Arc::new(LoggedEvents));
+    // The settings and the log too: by default they are the installed app's.
+    let home = fleetify_core::fleetify_home();
+    options.data_dir = Some(home.join("app-data"));
+    options.log_dir = Some(home.join("logs"));
+    let host = Host::boot(options).map_err(|error| not_booted(error.to_string()))?;
+    Ok(Arc::new(Core {
+        started: host.started(),
+        view_models: host.view_models(locale, ListOptions::default()),
+        host: Mutex::new(Some(host)),
+    }))
+}
+
+/// The running core. A process has one. End it with `shutdown`: a process that
+/// ends without it counts as crashed.
+#[derive(uniffi::Object)]
+pub struct Core {
+    /// `None` once it was shut down.
+    host: Mutex<Option<Host>>,
+    started: watch::Receiver<BackendStart>,
+    view_models: ViewModels,
+}
+
+#[uniffi::export]
+impl Core {
+    /// Returns once the backend is up.
+    ///
+    /// # Errors
+    ///
+    /// When it didn't start, and won't.
+    pub async fn ready(&self) -> Result<(), CoreError> {
+        let mut started = self.started.clone();
+        let start = started
+            .wait_for(|start| *start != BackendStart::Pending)
+            .await;
+        let reason = match start.as_deref() {
+            Ok(BackendStart::Failed(StartFailure::Backend(reason))) => reason.clone(),
+            Ok(BackendStart::Failed(other)) => format!("{other:?}"),
+            Ok(_) => return Ok(()),
+            Err(_) => "the core has ended".to_owned(),
+        };
+        Err(CoreError::NoBackend { reason })
+    }
+
+    /// The list of sessions, which every window shares.
+    pub fn sessions(&self) -> Arc<SessionList> {
+        Arc::new(SessionList::new(self.view_models.sessions.clone()))
+    }
+
+    /// Ends the core as the app quits. It blocks, for 10 s at most, so it
+    /// doesn't belong on the main thread. A second call does nothing.
+    pub fn shutdown(&self) {
+        let host = self
+            .host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(host) = host {
+            host.shutdown();
+        }
+    }
+}
+
+/// Notes what the desktop services tell the app. Only the names: what comes
+/// with an event may be the user's own.
+struct LoggedEvents;
+
+impl EventSink for LoggedEvents {
+    fn emit(&self, event: &str, _payload: Value) {
+        tracing::debug!(event, "app event");
+    }
+}

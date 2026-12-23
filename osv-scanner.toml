@@ -54,6 +54,10 @@ id = "RUSTSEC-2024-0436"
 reason = "paste is unmaintained (no known vulnerability), via ravif and rav1e, the AVIF encoder of gpui 0.3's image, which no build compiles"
 
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0374"
+reason = "basic-toml is unmaintained (no known vulnerability), via askama 0.16 in uniffi's generator, in crates/fleetify-bindgen only, which runs while the macOS app is built"
+
+[[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
 reason = "zvariant 5 is unmaintained (merged into zbus 6; no known vulnerability), via tauri-plugin-single-instance 2.4.5; its zbus 4 copy in Cargo.lock is keyring upstream"
 

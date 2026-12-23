@@ -49,6 +49,10 @@ ignore = [
   # for osv-scanner.toml, which reads the lockfile.
   { id = "RUSTSEC-2024-0436", reason = "gpui upstream: paste (unmaintained) via image's ravif and rav1e, which no build compiles" },
 
+  # UniFFI upstream: askama, whose templates it writes Swift with, reads its own
+  # settings with it. In the generator only, which no build of the app contains.
+  { id = "RUSTSEC-2026-0374", reason = "uniffi upstream: basic-toml (unmaintained) via askama 0.16, in crates/fleetify-bindgen only, which runs while the macOS app is built" },
+
   # zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5, the newest
   # release for tauri 2.11 (see src-tauri/Cargo.toml): zbus 6 absorbed these
   # crates. keyring upstream: keyring 3's optional secret-service 4 puts a

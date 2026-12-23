@@ -1,0 +1,33 @@
+//! What the SwiftUI app sees of the core
+//! (docs/native/adr/0005-swift-bridge.md).
+//!
+//! Swift gets objects it holds on to and values that are copied to it. It reads
+//! a view model by asking for the next update, so the core's own bounded queue
+//! is the only one: a window that falls behind gets a fresh whole instead of
+//! everything it missed.
+
+mod core;
+mod sessions;
+mod updates;
+
+pub use core::{boot, prepare_process, Core, CoreError};
+pub use sessions::{
+    SessionList, SessionListChange, SessionListState, SessionListUpdate, SessionListUpdates,
+};
+
+uniffi::setup_scaffolding!();
+// Counts and places in a list, as the view models have them.
+uniffi::use_remote_type!(fleetify_viewmodel::usize);
+
+/// Exports to Swift, from the static library that calls it, all that this crate
+/// and the ones below it offer.
+#[macro_export]
+macro_rules! export_to_swift {
+    () => {
+        $crate::uniffi_reexport_scaffolding!();
+        $crate::viewmodel::uniffi_reexport_scaffolding!();
+    };
+}
+
+#[doc(hidden)]
+pub use fleetify_viewmodel as viewmodel;
