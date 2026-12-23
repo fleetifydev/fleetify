@@ -166,18 +166,33 @@ impl Actor {
     // ---- keeping the log small ----
 
     /// Outside a turn, a log holding more than `max_retained` records is
-    /// compacted down to the newest `retain_after_cut`.
+    /// compacted down to the newest `retain_after_cut`. One that keeps the
+    /// session's history is trimmed to that history's limits instead.
     pub(super) async fn trim(&mut self) {
         let meta = self.writer.meta();
         if self.turn.is_some() || meta.turn_start_seq.is_some() {
             return;
         }
         let cfg = &self.shared.cfg;
-        if meta.next_seq.saturating_sub(meta.floor_seq) <= cfg.max_retained {
+        let max = cfg
+            .history
+            .map_or(cfg.max_retained, |limits| limits.max_records);
+        if meta.next_seq.saturating_sub(meta.floor_seq) <= max {
             return;
         }
-        let keep_from = meta.next_seq.saturating_sub(cfg.retain_after_cut);
-        if let Err(error) = self.shared.store.compact(&self.session_id, keep_from).await {
+        let store = &self.shared.store;
+        let cut = match cfg.history {
+            None => {
+                let keep_from = meta.next_seq.saturating_sub(cfg.retain_after_cut);
+                store.compact(&self.session_id, keep_from).await
+            }
+            Some(limits) => {
+                store
+                    .trim_history(&self.session_id, meta.next_seq, limits)
+                    .await
+            }
+        };
+        if let Err(error) = cut {
             tracing::warn!(
                 session_id = %self.session_id, %error,
                 "the session's log couldn't be cut back"

@@ -53,6 +53,21 @@ pub struct RuntimeConfig {
     pub max_retained: u64,
     /// How many records a session keeps when it has too many.
     pub retain_after_cut: u64,
+    /// Whether a session's log keeps its earlier turns. `None` keeps the last
+    /// turn only: a turn's end deletes what came before it, for a host that
+    /// has the history elsewhere. `Some` keeps every turn, also across epochs
+    /// ([`LogStore::history`]), up to these limits, which then stand in for
+    /// `max_retained` and `retain_after_cut` on the stored log.
+    pub history: Option<HistoryLimits>,
+}
+
+/// How much of a session's log is kept as its history. Past either limit the
+/// oldest records go, but never those of the last turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryLimits {
+    pub max_records: u64,
+    /// The bytes of the records' payloads.
+    pub max_bytes: u64,
 }
 
 impl Default for RuntimeConfig {
@@ -66,6 +81,7 @@ impl Default for RuntimeConfig {
             idle_evict: Duration::from_secs(600),
             max_retained: 5_000,
             retain_after_cut: 1_000,
+            history: None,
         }
     }
 }
