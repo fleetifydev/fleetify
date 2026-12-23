@@ -1,0 +1,43 @@
+{
+  "$description": "Motion. The policy for when anything moves is `MotionLevel` in src/lib.rs.",
+  "duration": {
+    "$type": "duration",
+    "$description": "The steps at least five files of the React UI use. Most are a hover or a press; from 1000 on they are loops.",
+    "ms80": { "$value": { "value": 80, "unit": "ms" } },
+    "ms100": { "$value": { "value": 100, "unit": "ms" } },
+    "ms120": { "$value": { "value": 120, "unit": "ms" } },
+    "ms140": { "$value": { "value": 140, "unit": "ms" } },
+    "ms150": { "$value": { "value": 150, "unit": "ms" } },
+    "ms160": { "$value": { "value": 160, "unit": "ms" } },
+    "ms180": { "$value": { "value": 180, "unit": "ms" } },
+    "ms200": { "$value": { "value": 200, "unit": "ms" } },
+    "ms220": { "$value": { "value": 220, "unit": "ms" } },
+    "ms250": { "$value": { "value": 250, "unit": "ms" } },
+    "ms260": { "$value": { "value": 260, "unit": "ms" } },
+    "ms300": { "$value": { "value": 300, "unit": "ms" } },
+    "ms1000": { "$value": { "value": 1000, "unit": "ms" } },
+    "ms1200": { "$value": { "value": 1200, "unit": "ms" } },
+    "ms1400": { "$value": { "value": 1400, "unit": "ms" } }
+  },
+  "easing": {
+    "$type": "cubicBezier",
+    "ease": { "$value": [0.25, 0.1, 0.25, 1], "$description": "CSS `ease`: hovers and colour changes." },
+    "ease-in": { "$value": [0.42, 0, 1, 1], "$description": "CSS `ease-in`." },
+    "ease-out": { "$value": [0, 0, 0.58, 1], "$description": "CSS `ease-out`." },
+    "ease-in-out": { "$value": [0.42, 0, 0.58, 1], "$description": "CSS `ease-in-out`: what breathes in a loop." },
+    "glide": { "$value": [0.32, 0.72, 0, 1], "$description": "Panels, sheets and what unfolds: quick away, long to rest." },
+    "settle": { "$value": [0.2, 0.7, 0.2, 1], "$description": "The Fleet map's cards, and menus." },
+    "snap": { "$value": [0.2, 0.8, 0.2, 1], "$description": "The Fleet island, and panels that slide in." },
+    "arrive": { "$value": [0.22, 1, 0.36, 1], "$description": "What comes in and stops softly." },
+    "standard": { "$value": [0.4, 0, 0.2, 1], "$description": "What moves from one place on the screen to another." },
+    "emphasized": { "$value": [0.2, 0, 0, 1], "$description": "The opening of the app." },
+    "leave": { "$value": [0.4, 0, 1, 1], "$description": "What goes away." }
+  },
+  "fleet": {
+    "$description": "The Fleet map.",
+    "spring-stiffness": { "$type": "number", "$value": 220, "$description": "The spring that carries a card to its place, for a mass of 1." },
+    "spring-damping": { "$type": "number", "$value": 29.6648, "$description": "Twice the root of the stiffness: no bounce." },
+    "appear": { "$type": "duration", "$value": { "value": 480, "unit": "ms" }, "$description": "A card that comes in." },
+    "spark": { "$type": "duration", "$value": { "value": 1100, "unit": "ms" }, "$description": "A new step's light, from its card to the hub." }
+  }
+}
