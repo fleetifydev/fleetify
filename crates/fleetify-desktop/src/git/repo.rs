@@ -508,7 +508,7 @@ pub async fn push(folder: &Path) -> Value {
     }
 }
 
-/// The NOAUTH dev stub identity (see [`crate::shell::auth`]): a synthetic
+/// The NOAUTH dev stub identity (see [`crate::auth`]): a synthetic
 /// "John Doe <john.doe@fleetify.local>" the desktop UI signs in as when
 /// `FLEETIFY_NOAUTH=1`. It is NOT a real committer and must never reach a
 /// repo's git config — otherwise every commit made in that working tree

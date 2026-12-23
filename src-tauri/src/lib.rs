@@ -814,7 +814,9 @@ pub fn run_with(parts: AppParts) {
             let handle = app.handle().clone();
             // GitHub's MCP servers read the app's GitHub sign-in through the
             // shell, which renews the OAuth link's token when GitHub refuses it.
-            crate::shell::github_link::register_mcp_renewer(handle.clone());
+            crate::shell::github_link::register_mcp_renewer(std::sync::Arc::new(
+                shell::desktop_host::TauriHost::new(handle.clone()),
+            ));
             let warm_up_start = backend_start_rx.clone();
             tauri::async_runtime::spawn(async move {
                 // Both telemetry gates start closed in the backend. Open the

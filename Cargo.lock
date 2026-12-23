@@ -1888,7 +1888,6 @@ dependencies = [
 name = "fleetify-app"
 version = "0.4.0"
 dependencies = [
- "anyhow",
  "arboard",
  "base64 0.22.1",
  "block2",
@@ -1909,7 +1908,6 @@ dependencies = [
  "percent-encoding",
  "plist",
  "portable-pty",
- "rand 0.10.4",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -1926,7 +1924,6 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "url",
  "uuid",
  "which",
  "whisper-rs",
@@ -2018,10 +2015,14 @@ dependencies = [
 name = "fleetify-desktop"
 version = "0.4.0"
 dependencies = [
+ "anyhow",
+ "arboard",
  "base64 0.22.1",
+ "chrono",
  "fleetify-backend",
  "fleetify-core",
  "keyring",
+ "notify-debouncer-mini",
  "rand 0.10.4",
  "reqwest 0.12.28",
  "serde",
@@ -2032,6 +2033,8 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "uuid",
+ "which",
 ]
 
 [[package]]

@@ -403,7 +403,7 @@ pub async fn create_pr_via_gh(
         // a static description when claude/codex/gemini CLIs aren't
         // available — never blocks the PR on a missing CLI.
         let is_initial = !owns_repo && !had_head;
-        let msg = match crate::shell::git_ai::generate_commit_message(
+        let msg = match crate::git_ai::generate_commit_message(
             folder.to_string_lossy().into_owned(),
             tool.map(String::from),
             is_initial,
@@ -668,7 +668,7 @@ pub async fn create_pr_via_gh(
     let mut final_title = title.to_string();
     let mut final_body = body.unwrap_or("").to_string();
     if final_body.is_empty() && tool.is_some() {
-        let summary = crate::shell::git_ai::generate_pr_summary(
+        let summary = crate::git_ai::generate_pr_summary(
             folder.to_string_lossy().into_owned(),
             base.map(String::from),
             tool.map(String::from),

@@ -239,10 +239,13 @@ the next step.
 ## M1 progress
 
 **Moved to `crates/fleetify-desktop`:** `account_devices`, `auth`, `config`,
-`feedback`, `keychain`, `providers_link`, `routers_link`. `src-tauri` re-exports
-them under `shell::`, so its commands and their callers didn't change. The seams
-are `events::EventSink`, `auth::AuthHost` and `runtime` (the app's tokio
-runtime); `src-tauri/src/shell/desktop_host.rs` fills them in for Tauri.
+`feedback`, `git`, `git_ai`, `git_host`, `github_link`, `github_pr`,
+`head_watcher`, `integrations_cache`, `keychain`, `providers_link`,
+`routers_link`. `git_ai` also took the recovery and preflight fixes that
+`ipc/git_ai.rs` held (`git_ai::apply`). `src-tauri` re-exports the modules its
+commands use under `shell::`. The seams are `events::EventSink`,
+`auth::AuthHost` and `runtime` (the app's tokio runtime);
+`src-tauri/src/shell/desktop_host.rs` fills them in for Tauri.
 
 The app version needs no seam: the crate shares the workspace's version, so
 `CARGO_PKG_VERSION` is the same there as in `src-tauri`.
@@ -258,15 +261,14 @@ The app version needs no seam: the crate shares the workspace's version, so
 - `services::session_runtime::tests::the_permission_prompts_of_each_bridge`: a
   stored snapshot lacks a tool description the prompt now carries.
 
-**Next:** the git group (`git`, `git_ai`, `git_host`, `github_link`, `github_pr`,
-`head_watcher`, `integrations_cache`), then `pty`, `logging`, `migration`,
-`voice` and the updater's logic.
+**Next:** `pty`, `logging`, `migration`, `voice`, the updater's logic, and what
+the other command files still hold.
 
-**Tests these moves touch,** each waiting for a decision (risk 8):
+**Tests these moves touch** (risk 8). One was changed, with the maintainers'
+approval: `git/tests.rs` called the command `git_apply_recovery` by its path in
+`src-tauri`, and now calls `git_ai::apply_recovery`, which that command wraps.
+These wait for a decision:
 
-- `shell/git/tests.rs` calls the Tauri command
-  `crate::shell::ipc::git_ai::git_apply_recovery`. Its logic moves with the group,
-  so that one path has to change.
 - `pty.rs`'s `every_pty_the_shell_starts_gets_the_default_child_environment` reads
   `ipc/github.rs`, which stays behind.
 - The walks in `shell/mod.rs`, `shell/lifecycle.rs` and `shell/backend_ready.rs`

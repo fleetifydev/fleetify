@@ -17,8 +17,9 @@
 //! committed/working review diffs.
 //!
 //! One module per helper (`commit_message`, `pr_summary`, `review`,
-//! `diagnose`), the CLI run they share (`cli`) and the recovery policy
-//! (`recovery`); this module re-exports them.
+//! `diagnose`), the CLI run they share (`cli`), the recovery policy
+//! (`recovery`) and what carries it out (`apply`); this module re-exports
+//! them.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,8 +27,9 @@ use std::time::Duration;
 use fleetify_core::text::{prefix_within_bytes, truncate_chars};
 use serde_json::{json, Value};
 
-use crate::shell::git;
+use crate::git;
 
+mod apply;
 mod cli;
 mod commit_message;
 mod diagnose;
@@ -35,6 +37,7 @@ mod pr_summary;
 mod recovery;
 mod review;
 
+pub use apply::*;
 use cli::*;
 pub use commit_message::*;
 pub use diagnose::*;

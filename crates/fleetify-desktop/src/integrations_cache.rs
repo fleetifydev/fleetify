@@ -99,7 +99,7 @@ pub fn invalidate_auth_method() {
 /// the backend port is up; manual IPC paths can rerun it whenever they
 /// want a forced refresh.
 pub async fn prime_gh_cli() {
-    let snapshot = crate::shell::git::has_gh_cli().await;
+    let snapshot = crate::git::has_gh_cli().await;
     set_gh_cli(snapshot);
 }
 

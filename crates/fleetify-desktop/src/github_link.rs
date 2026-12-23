@@ -24,15 +24,15 @@
 
 use std::collections::HashMap;
 use std::error::Error as _;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
-use crate::shell::auth;
+use crate::auth;
+use crate::events::EventSink;
 
 const KEYCHAIN_SVC: &str = "Fleetify-GitHub";
 
@@ -98,7 +98,7 @@ pub async fn push_clone_token() {
             .and_then(|v| v.as_str())
             .map(String::from)
     });
-    let cli = crate::shell::git::gh_auth_token().await;
+    let cli = crate::git::gh_auth_token().await;
     if github::set_tokens_if(generation, link.clone(), cli.clone()) {
         fleetify_backend::services::clone::set_github_token(link.or(cli));
     }
@@ -106,12 +106,12 @@ pub async fn push_clone_token() {
 
 /// How the backend's GitHub MCP provider reads the tokens again: after
 /// GitHub refused the link's token (`rotate`), renew it first.
-pub fn register_mcp_renewer(app: AppHandle) {
+pub fn register_mcp_renewer(events: Arc<dyn EventSink>) {
     fleetify_backend::services::mcp::github::set_renewer(std::sync::Arc::new(move |rotate| {
-        let app = app.clone();
+        let events = events.clone();
         Box::pin(async move {
             if rotate && get_link().await.is_some() {
-                let _ = refresh_link(app).await;
+                let _ = refresh_link(&*events).await;
             }
             push_clone_token().await;
         })
@@ -142,15 +142,11 @@ fn random_hex16() -> String {
     rand::rng().fill_bytes(&mut buf);
     buf.iter().map(|b| format!("{b:02x}")).collect::<String>()
 }
-fn get_device_id(app: &AppHandle) -> String {
+fn get_device_id(dir: &Path) -> String {
     if let Some(s) = DEVICE_ID.get() {
         return s.clone();
     }
-    let dir = match tauri::Manager::path(app).app_data_dir() {
-        Ok(d) => d,
-        Err(_) => PathBuf::from("."),
-    };
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::create_dir_all(dir);
     let file = dir.join("device-id");
     let id = std::fs::read_to_string(&file)
         .ok()
@@ -178,14 +174,14 @@ pub fn public_link(link: &Value) -> Value {
 }
 
 // ── Broadcast ─────────────────────────────────────────────────────
-fn broadcast_link_changed(app: &AppHandle, link: Option<&Value>) {
-    let _ = app.emit(
+fn broadcast_link_changed(events: &dyn EventSink, link: Option<&Value>) {
+    events.emit(
         "github-link-changed",
         json!({ "link": link.map(public_link) }),
     );
 }
-fn broadcast_browser_fallback(app: &AppHandle, url: &str) {
-    let _ = app.emit("github-link-browser-fallback", json!({ "url": url }));
+fn broadcast_browser_fallback(events: &dyn EventSink, url: &str) {
+    events.emit("github-link-browser-fallback", json!({ "url": url }));
 }
 
 fn fail(code: &str, error: &str) -> Value {
@@ -198,7 +194,9 @@ fn fail(code: &str, error: &str) -> Value {
 const LOG_TARGET: &str = "github-link";
 
 // ── beginOAuth ───────────────────────────────────────────────────
-pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
+/// Links the user's GitHub account through the browser. `data_dir` is the app's
+/// data folder, which keeps this install's device id for the link.
+pub async fn begin_oauth(events: &dyn EventSink, data_dir: &Path, mode: &str) -> Value {
     let poll_interval = Duration::from_millis(2000);
     let max_duration = Duration::from_secs(5 * 60);
 
@@ -223,7 +221,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
     // bearer length is safe to log — token itself never is.
     tracing::debug!(target: LOG_TARGET, bearer_len = bearer.len(), "begin_oauth: bearer acquired");
 
-    let device_id = get_device_id(&app);
+    let device_id = get_device_id(data_dir);
     let begin_url = format!("{}/api/integrations/github/link/begin", issuer);
     tracing::info!(
         target: LOG_TARGET,
@@ -309,7 +307,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
                 tracing::error!(target: LOG_TARGET, error = %e, "begin_oauth: KEYCHAIN write failed (instant relink)");
                 return fail("KEYCHAIN", &e.to_string());
             }
-            broadcast_link_changed(&app, Some(&link));
+            broadcast_link_changed(events, Some(&link));
             tracing::info!(
                 target: LOG_TARGET,
                 "begin_oauth: instant relink (status=linked) — skipped browser"
@@ -359,7 +357,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
                 "Couldn't launch a browser and couldn't copy the URL either.",
             );
         }
-        broadcast_browser_fallback(&app, &authorize_url);
+        broadcast_browser_fallback(events, &authorize_url);
     } else {
         tracing::debug!(target: LOG_TARGET, "begin_oauth: browser launched");
     }
@@ -474,7 +472,7 @@ pub async fn begin_oauth(app: AppHandle, mode: &str) -> Value {
                     tracing::error!(target: LOG_TARGET, error = %e, "begin_oauth: KEYCHAIN write failed");
                     break fail("KEYCHAIN", &e.to_string());
                 }
-                broadcast_link_changed(&app, Some(&link));
+                broadcast_link_changed(events, Some(&link));
                 tracing::info!(
                     target: LOG_TARGET,
                     polls = poll_n,
@@ -535,7 +533,7 @@ pub async fn cancel_oauth() -> Value {
 }
 
 /// Refresh the GitHub access_token using the link's refresh_token.
-pub async fn refresh_link(app: AppHandle) -> Value {
+pub async fn refresh_link(events: &dyn EventSink) -> Value {
     let Some(current) = get_link().await else {
         return fail("NOT_LINKED", "No GitHub link to refresh.");
     };
@@ -618,18 +616,18 @@ pub async fn refresh_link(app: AppHandle) -> Value {
     if let Err(e) = write_link(&updated).await {
         return fail("KEYCHAIN", &e.to_string());
     }
-    broadcast_link_changed(&app, Some(&updated));
+    broadcast_link_changed(events, Some(&updated));
     json!({ "ok": true, "link": public_link(&updated) })
 }
 
-pub async fn disconnect(app: AppHandle) {
+pub async fn disconnect(events: &dyn EventSink) {
     if let Some(uid) = auth::get_user_id().await {
         if let Some(prior) = inflight().lock().unwrap().get(&uid).cloned() {
             prior.abort();
         }
     }
     delete_link().await;
-    broadcast_link_changed(&app, None);
+    broadcast_link_changed(events, None);
 }
 
 pub async fn open_installation() -> Value {
@@ -728,7 +726,7 @@ fn link_installation_ids(link: &Value) -> Vec<String> {
 /// every org), mapped to the renderer's `GhRepo` shape, deduped by
 /// nameWithOwner and sorted newest-first. Refreshes the token once on a
 /// 401 from any installation.
-async fn oauth_list_repos(app: &AppHandle) -> Value {
+async fn oauth_list_repos(events: &dyn EventSink) -> Value {
     // Freshen the installation list first. When the user authorizes the
     // Fleetify GitHub App on an organization separately (each org is its own
     // GitHub App installation), that org's repos only become listable once
@@ -738,7 +736,7 @@ async fn oauth_list_repos(app: &AppHandle) -> Value {
     // sign-in, transport, non-2xx) `list_installations` leaves the cached link
     // untouched and we fall through to whatever installations it already
     // carries.
-    let _ = list_installations(app.clone()).await;
+    let _ = list_installations(events).await;
 
     let Some(link) = get_link().await else {
         return json!({ "ok": false, "code": "NOT_CONNECTED" });
@@ -784,7 +782,7 @@ async fn oauth_list_repos(app: &AppHandle) -> Value {
                 }
             };
             if resp.status().as_u16() == 401 && !refreshed && attempt == 0 {
-                let r = refresh_link(app.clone()).await;
+                let r = refresh_link(events).await;
                 if r.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                     token = get_link()
                         .await
@@ -834,7 +832,7 @@ async fn oauth_list_repos(app: &AppHandle) -> Value {
 /// `installations` so `getLink` agrees, and return them. Best-effort:
 /// on any failure (no sign-in, transport, non-2xx) returns whatever the
 /// keychain link already carries.
-pub async fn list_installations(app: AppHandle) -> Value {
+pub async fn list_installations(events: &dyn EventSink) -> Value {
     let cached: Vec<Value> = get_link()
         .await
         .and_then(|l| l.get("installations").and_then(|v| v.as_array().cloned()))
@@ -880,7 +878,7 @@ pub async fn list_installations(app: AppHandle) -> Value {
     if let Some(mut link) = get_link().await {
         link["installations"] = Value::Array(fresh.clone());
         if write_link(&link).await.is_ok() {
-            broadcast_link_changed(&app, Some(&link));
+            broadcast_link_changed(events, Some(&link));
         }
     }
     json!({ "ok": true, "installations": Value::Array(fresh) })
@@ -889,23 +887,23 @@ pub async fn list_installations(app: AppHandle) -> Value {
 /// Resolve the user's repo list. gh-first (the `gh` binary also picks up
 /// the OAuth token via `GH_TOKEN`), OAuth REST fallback when gh is absent
 /// or unauthed, else `NOT_CONNECTED`.
-pub async fn list_repos(app: AppHandle) -> Value {
-    let has_gh = crate::shell::git::resolve_gh().is_some();
+pub async fn list_repos(events: &dyn EventSink) -> Value {
+    let has_gh = crate::git::resolve_gh().is_some();
     let has_oauth = get_link().await.is_some();
 
     if has_gh {
-        let (rc, out, _err) = crate::shell::git::gh_repo_list().await;
+        let (rc, out, _err) = crate::git::gh_repo_list().await;
         if rc == 0 {
             return json!({ "ok": true, "source": "gh", "repos": parse_gh_api_repos(&out) });
         }
         if has_oauth {
-            return oauth_list_repos(&app).await;
+            return oauth_list_repos(events).await;
         }
         return json!({ "ok": false, "code": "NOT_CONNECTED" });
     }
 
     if has_oauth {
-        return oauth_list_repos(&app).await;
+        return oauth_list_repos(events).await;
     }
     json!({ "ok": false, "code": "NOT_CONNECTED" })
 }

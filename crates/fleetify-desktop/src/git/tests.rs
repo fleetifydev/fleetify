@@ -989,9 +989,7 @@ async fn the_pushes_the_user_starts_run_the_repos_hooks() {
     std::fs::write(trap.repo.join("b.md"), "three\n").unwrap();
     assert_eq!(commit(&trap.repo, "wip: two").await["ok"], true);
     let folder = trap.repo.to_string_lossy().into_owned();
-    let r =
-        crate::shell::ipc::git_ai::git_apply_recovery(folder, "set-upstream".into(), None, None)
-            .await;
+    let r = crate::git_ai::apply_recovery(folder, "set-upstream".into(), None, None).await;
     assert_eq!(r["ok"], true, "{r}");
     let markers = trap.markers();
     assert!(

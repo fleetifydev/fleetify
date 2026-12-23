@@ -2,8 +2,8 @@
 //!
 //! Each subscriber picks a unique `key` (typically
 //! `"branchstrip:<folder>"`); `watch(folder, key)` is idempotent for the
-//! same key and emits `git:head-changed` (`{ folder, key }`) to the main
-//! window whenever HEAD changes. `unwatch(key)` tears down. Works for
+//! same key and emits `git:head-changed` (`{ folder, key }`)
+//! whenever HEAD changes. `unwatch(key)` tears down. Works for
 //! both source repos and worktrees because we resolve the absolute git
 //! dir with `git rev-parse --absolute-git-dir` (worktree HEAD lives at
 //! `<repo>/.git/worktrees/<name>/HEAD`).
@@ -13,14 +13,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use notify_debouncer_mini::{new_debouncer, notify::RecursiveMode, Debouncer};
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager};
 
-use crate::shell::git;
+use crate::events::EventSink;
+use crate::git;
 
 struct Entry {
     _debouncer: Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>,
@@ -31,10 +31,10 @@ fn watchers() -> &'static Mutex<HashMap<String, Entry>> {
     WATCHERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Start watching `<gitdir>/HEAD` and emit `git:head-changed` to the
-/// main window on each change. No-op (returns `watching: true`) if the
+/// Start watching `<gitdir>/HEAD` and emit `git:head-changed` on
+/// each change. No-op (returns `watching: true`) if the
 /// same `key` is already subscribed.
-pub async fn watch(app: AppHandle, folder: &str, key: &str) -> serde_json::Value {
+pub async fn watch(events: Arc<dyn EventSink>, folder: &str, key: &str) -> serde_json::Value {
     if folder.is_empty() || key.is_empty() {
         return json!({ "ok": false, "error": "folder + key required" });
     }
@@ -69,17 +69,16 @@ pub async fn watch(app: AppHandle, folder: &str, key: &str) -> serde_json::Value
     }
 
     // notify-debouncer-mini calls its handler from a background thread.
-    // We capture the app handle + key + folder to emit on each batch.
+    // We capture the event sink + key + folder to emit on each batch.
     let key_owned = key.to_string();
     let folder_owned = folder.to_string();
-    let app_clone = app.clone();
     let debouncer_res = new_debouncer(
         Duration::from_millis(200),
         move |res: notify_debouncer_mini::DebounceEventResult| {
             if res.is_err() {
                 return;
             }
-            let _ = app_clone.emit(
+            events.emit(
                 "git:head-changed",
                 json!({ "folder": folder_owned, "key": key_owned }),
             );
@@ -120,11 +119,4 @@ pub fn shutdown() {
     if let Some(m) = WATCHERS.get() {
         m.lock().unwrap().clear();
     }
-}
-
-// Quiet `Manager` warning if no caller imports it here — `app.emit` is
-// part of the `Emitter` trait, which transitively uses Manager state.
-#[allow(dead_code)]
-fn _ensure_manager_in_scope(app: &AppHandle) {
-    let _ = app.get_window("main");
 }

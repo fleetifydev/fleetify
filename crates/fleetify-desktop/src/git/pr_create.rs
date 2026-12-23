@@ -219,7 +219,7 @@ pub async fn create_pr(
         rc == 0
     }
     .await;
-    let link = crate::shell::github_link::get_link().await;
+    let link = crate::github_link::get_link().await;
     let oauth_token = link
         .as_ref()
         .and_then(|l| l.get("access_token").and_then(|v| v.as_str()))
@@ -272,7 +272,7 @@ pub async fn create_pr(
         if let Some(err) = preflight {
             return err;
         }
-        return crate::shell::github_pr::create_pr_via_link(
+        return crate::github_pr::create_pr_via_link(
             folder,
             &token,
             title,
@@ -315,7 +315,7 @@ pub async fn create_pr(
         if let Some(err) = preflight {
             return err;
         }
-        return crate::shell::github_pr::create_pr_via_link(
+        return crate::github_pr::create_pr_via_link(
             folder,
             &token,
             title,
@@ -602,7 +602,7 @@ pub(super) async fn ensure_repo_for_link(
                 "error": err.trim()
             }));
         }
-        let msg_val = crate::shell::git_ai::generate_commit_message(
+        let msg_val = crate::git_ai::generate_commit_message(
             folder.to_string_lossy().into_owned(),
             tool.map(String::from),
             false,

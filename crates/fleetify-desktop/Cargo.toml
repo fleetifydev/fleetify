@@ -6,7 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 # The desktop services every Fleetify app shares, whatever draws its window:
-# settings, the OS keychain, sign-in, this install's account record, feedback.
+# settings, the OS keychain, sign-in, this install's account record, feedback,
+# and git with GitHub.
 # No UI framework (docs/native/adr/0002-crate-boundaries.md): what a service
 # needs from the app around it goes through a trait the app implements.
 [dependencies]
@@ -16,6 +17,7 @@ tokio.workspace = true
 tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+anyhow.workspace = true
 # Same feature set as fleetify-backend (rationale there): the Secret Service
 # store keeps Linux sign-in and provider keys across reboots.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
@@ -26,6 +28,16 @@ rand = "0.10"
 # The loopback listener the browser comes back to after a sign-in.
 tiny_http = "0.12"
 url = "2"
+# The GitHub authorize link, when no browser opens.
+arboard = "3"
+uuid = { version = "1", features = ["v4"] }
+which = "8"
+# .git/HEAD watcher for the branch strip: debouncer-mini wraps `notify` and
+# collapses the double-write that `git checkout` produces into a single event.
+notify-debouncer-mini = "0.4"
+# The GitHub link's connected_at / expires_at timestamps, as the cloud expects
+# them (RFC 3339).
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 
 [features]
 # `config::save_config_to`, for the tests of the crates that use this one.
@@ -33,3 +45,9 @@ test-util = []
 
 [dev-dependencies]
 tempfile = "3"
+# `git::trap`, for the tests that check the git calls, and the guard that keeps
+# the tests' helper runs out of the developer's own Fleetify home
+# (`fleetify_core::helper_cwd`).
+fleetify-core = { workspace = true, features = ["tokio", "tls", "test-support", "test-pinned-home"] }
+# `cli_sessions::detach_pool` and the git server the clone tests talk to.
+fleetify-backend = { workspace = true, features = ["test-util"] }

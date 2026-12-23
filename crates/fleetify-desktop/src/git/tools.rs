@@ -283,7 +283,7 @@ pub(super) async fn gh_as(profile: GitProfile, args: &[&str], cwd: &Path) -> (i3
     //   • OAuth picked  → keychain payload present → GH_TOKEN set → gh authed.
     //   • CLI picked    → no payload → no env var → gh uses its own auth.
     //   • Skip / unset  → same as CLI; mid-flow picker still pops on Create PR.
-    let token: Option<String> = crate::shell::github_link::get_link().await.and_then(|l| {
+    let token: Option<String> = crate::github_link::get_link().await.and_then(|l| {
         l.get("access_token")
             .and_then(|v| v.as_str())
             .map(String::from)

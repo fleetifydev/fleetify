@@ -2,14 +2,29 @@
 //! Tauri: its event bus, its async runtime and the main window's colour.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use fleetify_desktop::auth::AuthHost;
 use fleetify_desktop::events::EventSink;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
-struct TauriHost(AppHandle);
+/// The app as the desktop services see it: an event goes out on
+/// Tauri's event bus.
+pub struct TauriHost(AppHandle);
+
+impl TauriHost {
+    pub fn new(app: AppHandle) -> Self {
+        Self(app)
+    }
+
+    /// The app's data folder; the working directory when the system names none.
+    pub fn data_dir(&self) -> PathBuf {
+        let dir = self.0.path().app_data_dir();
+        dir.unwrap_or_else(|_| PathBuf::from("."))
+    }
+}
 
 impl EventSink for TauriHost {
     fn emit(&self, event: &str, payload: serde_json::Value) {
@@ -31,5 +46,5 @@ impl AuthHost for TauriHost {
 /// signs in or reports this install.
 pub fn install(app: &AppHandle) {
     fleetify_desktop::runtime::set_handle(tauri::async_runtime::handle().inner().clone());
-    fleetify_desktop::auth::set_host(Arc::new(TauriHost(app.clone())));
+    fleetify_desktop::auth::set_host(Arc::new(TauriHost::new(app.clone())));
 }
