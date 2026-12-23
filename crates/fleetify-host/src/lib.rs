@@ -11,6 +11,7 @@ pub mod backend;
 pub mod backend_ready;
 pub mod environment;
 mod host;
+mod models;
 pub mod paths;
 pub mod providers_setup;
 pub mod routing_setup;
@@ -18,3 +19,4 @@ pub mod servers;
 pub mod telemetry;
 
 pub use host::{BootError, Host, HostOptions};
+pub use models::ViewModels;
