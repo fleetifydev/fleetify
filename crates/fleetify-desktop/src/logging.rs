@@ -126,10 +126,16 @@ pub fn init(app_log_dir: impl FnOnce() -> Option<PathBuf>) -> Option<WorkerGuard
     // folder if env vars are missing; last-ditch temp dir if
     // even that fails. Logging is best-effort — never crash boot on
     // log setup.
-    let log_dir = friendly_log_dir().or_else(app_log_dir).unwrap_or_else(|| {
+    init_in(friendly_log_dir().or_else(app_log_dir).unwrap_or_else(|| {
         eprintln!("[logging] no usable log dir — falling back to temp dir");
         std::env::temp_dir().join("fleetify-logs")
-    });
+    }))
+}
+
+/// As [`init`], with the log in `log_dir`. The flag that tells the next launch
+/// of a crash is there too, so apps with a folder of their own don't report
+/// each other's.
+pub fn init_in(log_dir: PathBuf) -> Option<WorkerGuard> {
     // Recorded even when the folder can't be created or written: callers
     // check that it exists before they name it.
     let _ = LOG_DIR.set(log_dir.clone());

@@ -46,6 +46,14 @@ id = "RUSTSEC-2024-0370"
 reason = "proc-macro-error is unmaintained and runs only at compile time, via glib-macros and gtk3-macros 0.18 in tauri 2's Linux GTK3 stack"
 
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "ttf-parser is unmaintained (no known vulnerability), via gpui 0.3 and cosmic-text's fontdb 0.23, in apps/gpui only"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste is unmaintained (no known vulnerability), via ravif and rav1e, the AVIF encoder of gpui 0.3's image, which no build compiles"
+
+[[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
 reason = "zvariant 5 is unmaintained (merged into zbus 6; no known vulnerability), via tauri-plugin-single-instance 2.4.5; its zbus 4 copy in Cargo.lock is keyring upstream"
 

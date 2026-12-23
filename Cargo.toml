@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "apps/gpui",
   "crates/browser-mcp",
   "crates/dispatch-mcp",
   "crates/fleet-wipe",
@@ -19,6 +20,10 @@ members = [
   "crates/reveng-mcp",
   "src-tauri",
 ]
+# What a plain `cargo build` or `cargo check` covers: all but the GPUI app, which
+# takes minutes to compile and one more system package to link. Name it to build
+# it (`-p fleetify-gpui`); `--workspace` includes it unless it's excluded.
+default-members = ["crates/*", "src-tauri"]
 
 [workspace.package]
 version = "0.4.0"
@@ -38,6 +43,7 @@ fleetify-backend = { path = "crates/fleetify-backend" }
 fleetify-desktop = { path = "crates/fleetify-desktop" }
 fleetify-host = { path = "crates/fleetify-host" }
 fleetify-session-runtime = { path = "crates/fleetify-session-runtime" }
+fleetify-tokens = { path = "crates/fleetify-tokens" }
 fleetify-viewmodel = { path = "crates/fleetify-viewmodel" }
 mcp-stdio = { path = "crates/mcp-stdio" }
 tokio = { version = "1", features = ["full"] }
