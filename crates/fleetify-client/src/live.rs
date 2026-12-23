@@ -22,8 +22,8 @@ use crate::resume::{Positions, Unconfirmed};
 use crate::transport::{Socket, Transport, TransportError};
 
 /// How many events may wait to be read. Past that the socket isn't read
-/// either, and the backend starts a session that falls behind over with a
-/// `resync`.
+/// either, and the backend closes one that takes nothing for 10 seconds. The
+/// next goes on from where each session was.
 const EVENTS_WAITING: usize = 1024;
 /// The wait before the first try for another socket, doubled by each failure
 /// up to [`RETRY_MAX`].
@@ -43,7 +43,8 @@ pub enum LiveEvent {
     /// A socket is open, and the followed sessions are asked for on it.
     Connected,
     /// There is no socket: the last one closed, or none could be opened.
-    /// While anything is followed, another is tried after `retry_in`.
+    /// Another is tried after `retry_in`. Not said of a socket that went
+    /// because nothing is followed any more.
     Disconnected {
         retry_in: Duration,
         /// Why, unless the backend just closed it.
@@ -90,8 +91,11 @@ impl Live {
     }
 
     /// Sends the user's `message` to `session_id`, and follows it. Returns
-    /// the command's ID, which an [`Event::CommandAccepted`] or an
-    /// [`Event::CommandRejected`] then names.
+    /// the command's ID, which an [`Event::CommandAccepted`], an
+    /// [`Event::CommandRejected`] or an [`Event::Error`] then names. An error
+    /// without one may say that the backend doesn't have the session:
+    /// [`unfollow`](Self::unfollow) it, or its commands are written again on
+    /// every new socket.
     pub fn send(&self, session_id: &str, message: impl Into<String>) -> String {
         let message = message.into();
         self.command(session_id, Command::Send { message }, SEND_TTL_MS)
@@ -147,8 +151,13 @@ pub fn connect(
 /// The [`Live`]s or the [`Events`] are gone.
 struct Ended;
 
-/// Why a socket isn't used any more; `None` when it was just closed.
-type Lost = Option<TransportError>;
+/// Why a socket isn't used any more.
+enum Done {
+    /// Nothing is followed.
+    Idle,
+    /// It closed, or broke and how.
+    Lost(Option<TransportError>),
+}
 
 /// A session whose subscription ended.
 struct Refollow {
@@ -180,14 +189,15 @@ impl Connection {
                 let ask = self.asked.recv().await.ok_or(Ended)?;
                 self.note(ask);
             }
-            let lost = match self.transport.open_socket().await {
+            let done = match self.transport.open_socket().await {
                 Ok(socket) => {
                     failures = 0;
                     self.tell(LiveEvent::Connected).await?;
                     self.serve(socket).await?
                 }
-                Err(error) => Some(error),
+                Err(error) => Done::Lost(Some(error)),
             };
+            let Done::Lost(lost) = done else { continue };
             let retry_in = jittered(doubled(RETRY_FIRST, failures));
             failures += 1;
             self.tell(LiveEvent::Disconnected {
@@ -262,23 +272,20 @@ impl Connection {
         })
     }
 
-    /// Uses `socket` until it closes.
-    async fn serve(&mut self, mut socket: Box<dyn Socket>) -> Result<Lost, Ended> {
+    /// Uses `socket` until it closes, or nothing is followed any more.
+    async fn serve(&mut self, mut socket: Box<dyn Socket>) -> Result<Done, Ended> {
         self.refollows.values_mut().for_each(|r| r.waiting = false);
-        let mut start = Vec::new();
-        if !self.followed.is_empty() {
-            start.push(self.subscribe(self.followed.iter().cloned().collect()));
-        }
+        let mut start = vec![self.subscribe(self.followed.iter().cloned().collect())];
         start.extend(self.unconfirmed.iter().map(text));
         if let Err(error) = write(&mut *socket, start).await {
-            return Ok(Some(error));
+            return Ok(Done::Lost(Some(error)));
         }
 
         // The event that waits for room. Until it has gone nothing more is
         // read, but what is asked, an interrupt above all, still goes out.
         let mut waiting: Option<LiveEvent> = None;
         let events = self.events.clone();
-        loop {
+        while !self.followed.is_empty() {
             let refollow = self.next_refollow();
             let frames = tokio::select! {
                 ask = self.asked.recv() => {
@@ -297,8 +304,8 @@ impl Connection {
                             waiting = self.read(&received).await;
                             continue;
                         }
-                        Some(Err(error)) => return Ok(Some(error)),
-                        None => return Ok(None),
+                        Some(Err(error)) => return Ok(Done::Lost(Some(error))),
+                        None => return Ok(Done::Lost(None)),
                     }
                 }
                 () = sleep_until(refollow.unwrap_or_else(Instant::now)), if refollow.is_some() => {
@@ -306,9 +313,15 @@ impl Connection {
                 }
             };
             if let Err(error) = write(&mut *socket, frames).await {
-                return Ok(Some(error));
+                // Its place in the log counts as reached: the next socket
+                // won't bring it again.
+                if let Some(event) = waiting {
+                    self.tell(event).await?;
+                }
+                return Ok(Done::Lost(Some(error)));
             }
         }
+        Ok(Done::Idle)
     }
 
     /// What a frame means for the connection, and the event it is, if any.

@@ -25,20 +25,15 @@ pub fn start() {
     // Telemetry WS client → fleetify.dev. The bearer is asked for on each
     // attempt, so a refresh meanwhile is picked up at the next reconnect.
     // Idles (no bearer, no socket) while cloud sync is off.
-    let source: BearerSource = Arc::new(|| Box::pin(access_token(false)));
+    let source: BearerSource = Arc::new(|| Box::pin(access_token()));
     // The backend's own calls to fleetify.dev for the user (the Google
     // connectors' token exchange) use the same source.
     cloud_auth::set_bearer_source(source.clone());
     runtime::spawn(telemetry::run_ws_client_loop(source));
 }
 
-/// The signed-in user's access token, refreshed when it has expired, or
-/// whatever its age with `force`. `None` when nobody is signed in or the
-/// refresh failed.
-pub(crate) async fn access_token(force: bool) -> Option<String> {
-    auth::get_access_token(force)
-        .await?
-        .get("token")?
-        .as_str()
-        .map(String::from)
+/// The signed-in user's access token, refreshed when it has expired. `None`
+/// when nobody is signed in or the refresh failed.
+async fn access_token() -> Option<String> {
+    auth::access_token_or_reason(false).await.ok()
 }

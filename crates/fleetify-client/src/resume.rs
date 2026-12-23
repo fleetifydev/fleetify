@@ -21,7 +21,8 @@ impl Positions {
     }
 
     /// Whether the log's frame `seq` is new, and if so moves on to it. One
-    /// already applied comes again when a replay overlaps.
+    /// already applied comes again when a replay overlaps, and one that comes
+    /// before its subscription has begun is of the subscription before.
     ///
     /// A `seq` can be more than one past the last: the log also numbers
     /// records that no frame shows, so nothing was lost.
@@ -32,7 +33,7 @@ impl Positions {
                 position.seq = seq;
                 true
             }
-            None => true,
+            None => false,
         }
     }
 

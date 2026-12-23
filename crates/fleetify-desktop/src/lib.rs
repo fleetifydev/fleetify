@@ -39,6 +39,7 @@ pub mod pty;
 pub mod routers;
 pub mod routers_link;
 pub mod runtime;
+pub mod single_instance;
 pub mod system;
 pub mod updater;
 pub mod voice;

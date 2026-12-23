@@ -12,11 +12,17 @@ publish.workspace = true
 [dependencies]
 fleetify-core = { workspace = true, features = ["tokio"] }
 fleetify-backend.workspace = true
+fleetify-client = { workspace = true, features = ["loopback"] }
 fleetify-desktop.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+# The guard that keeps the log's writer alive as long as the host.
+tracing-appender = "0.2"
 serde_json.workspace = true
+thiserror.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# The app's data and log folders, where Tauri puts them.
+dirs = "6"
 
 [dev-dependencies]
 tempfile = "3"

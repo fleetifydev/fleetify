@@ -22,9 +22,11 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// How long a request may take. A stop waits for the agent to exit.
 const REQUEST_WAIT: Duration = Duration::from_secs(120);
 
-/// Gives the signed-in user's access token, or `None` when nobody is signed
-/// in. Called with `true`, a new one, whatever the age of the last.
-pub type AccessTokens = Box<dyn Fn(bool) -> BoxFuture<'static, Option<String>> + Send + Sync>;
+/// Gives the signed-in user's access token, or why there is none:
+/// [`TransportError::SignedOut`] or [`TransportError::SignInUnreachable`].
+/// Called with `true`, a new one, whatever the age of the last.
+pub type AccessTokens =
+    Box<dyn Fn(bool) -> BoxFuture<'static, Result<String, TransportError>> + Send + Sync>;
 
 /// The [`Transport`] to a backend in this process or on this machine.
 pub struct LoopbackTransport {
@@ -63,8 +65,7 @@ impl LoopbackTransport {
     /// anything that is sent.
     async fn access(&self) -> Result<(u16, String), TransportError> {
         let port = (self.port)().ok_or(TransportError::NotUp)?;
-        let token = (self.tokens)(false).await;
-        Ok((port, token.ok_or(TransportError::SignedOut)?))
+        Ok((port, (self.tokens)(false).await?))
     }
 
     async fn exchange(&self, request: Request) -> Result<Response, TransportError> {
@@ -132,7 +133,7 @@ impl Transport for LoopbackTransport {
     }
 
     fn renew_access(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async { (self.tokens)(true).await.is_some() })
+        Box::pin(async { (self.tokens)(true).await.is_ok() })
     }
 }
 

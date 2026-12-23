@@ -68,6 +68,10 @@ pub enum TransportError {
     /// There is no access token to send.
     #[error("nobody is signed in")]
     SignedOut,
+    /// The user's access token ran out, and the sign-in server can't be
+    /// reached for a new one. They are still signed in.
+    #[error("the sign-in server can't be reached")]
+    SignInUnreachable,
     /// The connection failed or broke.
     #[error("{0}")]
     Connection(String),

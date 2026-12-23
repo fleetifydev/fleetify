@@ -11,7 +11,7 @@ pub struct Session {
     /// (`ssh://<server><folder>`).
     pub project_path: String,
     pub group_path: String,
-    /// The agent that runs it (`claude-code`, `codex`, …).
+    /// The agent that runs it (`claude-code`, `codex-cli`, …).
     pub tool: String,
     pub command: String,
     /// `stopped`, `running`, `waiting` while a turn waits for approval, `idle`,
@@ -104,7 +104,7 @@ pub struct NewSession {
     pub title: String,
     /// The folder its agent works in.
     pub project_path: String,
-    /// The agent (`claude-code`, `codex`, …).
+    /// The agent (`claude-code`, `codex-cli`, …).
     pub tool: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_name: Option<String>,
