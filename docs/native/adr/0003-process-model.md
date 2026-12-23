@@ -93,13 +93,14 @@ Option 1 now, with room for an in-process transport later.
   separate process can't borrow a running app's. It signs in through the
   desktop crate's OIDC flow, or runs with `FLEETIFY_NOAUTH=1` on its own
   `FLEETIFY_HOME` in a debug build.
-- Until `src-tauri` moves onto `fleetify-host` (optional in M2), backend
-  startup exists twice; the [inventory](../INVENTORY.md) records it.
+- The legacy app starts the backend with `fleetify-host`'s functions since M2.
+  The steps around it still exist twice; the [README](../README.md#m2-progress)
+  lists them.
 - **One host per process.** Much of the moving shell code keeps process-wide
   state today (auth tokens, the tracked backend, PTY registries, watchers);
   the host is a singleton, which matches the one-app-per-user rule.
-- If the legacy app moves onto the host, Tauri and the host must share one
-  tokio runtime, or commands and host tasks run on two; M2 settles how.
+- In the legacy app the host's functions run on Tauri's runtime, which it names
+  through `fleetify_desktop::runtime`; only `Host` makes a runtime of its own.
 - Two Linux environment settings the shell makes today for WebKitGTK and the
   updater (loopback hosts in `NO_PROXY`, `SSL_CERT_*`) are inherited by agent
   processes. The host keeps them, in the same order, so agents see the same
