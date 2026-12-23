@@ -39,11 +39,12 @@ UniFFI.
 - **Async:** Rust async functions are exported as Swift `async` functions.
   Futures that need tokio run on the host's runtime (UniFFI's tokio async
   runtime support), never on a UniFFI-created thread.
-- **Entry points:** `fleetify-ffi` exposes `boot(intelligence)` in Rust only.
+- **Entry points:** `fleetify-ffi` exposes `boot(parts)` in Rust only (an
+  `AppParts`, [ADR-0002](0002-crate-boundaries.md)).
   The static library Swift links is built from a thin entry crate that depends
   on `fleetify-ffi`, re-exports its scaffolding and exports `boot()` calling it
-  with `BasicIntelligence`. Another build makes its own entry crate the same
-  way with its own intelligence, and the Xcode project takes the library's path
+  with `BasicIntelligence` and no session backends. Another build makes its own
+  entry crate the same way with its own parts, and the Xcode project takes the library's path
   as a build setting, so the Swift sources don't change between builds.
 - **Build script:** one script (a Node `.mjs` under `scripts/native/`, like the
   repository's other cross-platform scripts) that:

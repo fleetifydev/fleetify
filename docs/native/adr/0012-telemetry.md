@@ -39,9 +39,14 @@ of events.
 
 - **Product events move into the core.** View models emit the events that
   `product-events.ts` and the renderer's `capture(...)` calls emit today, with
-  the same names and properties, and hand them to the backend's PostHog outbox
-  (the existing `services/telemetry/posthog` path). The UIs emit nothing
-  themselves.
+  the same names and properties, and hand them to an event sink, a trait the
+  view model crate defines. `fleetify-host` implements it over the backend's
+  PostHog outbox (the existing `services/telemetry/posthog` path): a view model
+  can't depend on the backend ([ADR-0002](0002-crate-boundaries.md)), and the
+  backend has no route for such events. The UIs emit nothing themselves.
+- **Display-only sessions emit nothing.** A session of another backend (its ID
+  holds a `~`) gets no product event, as `isDisplayOnlySession` in
+  `ui/src/lib/session-backends.ts` ensures today.
 - **Consent gates don't change:** product analytics stays off until the user
   turns it on; dashboard sync stays on by default with its opt-out; turning
   either off stops new sends as quickly as today. The switch lives in the core,

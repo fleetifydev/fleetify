@@ -1,7 +1,7 @@
 # ADR-0001: One native UI per platform
 
-- **Status:** Proposed
-- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Date:** 2026-12-07, amended 2026-12-23 (the Tauri app is retired)
 - **Related:** [0002](0002-crate-boundaries.md), [0006](0006-gpui-source.md), [0013](0013-minimum-os.md)
 
 ## Context
@@ -50,9 +50,11 @@ Option 4.
 - **Shared Rust core:** business logic, UI logic (view models), content
   processing and desktop services. Both UIs only draw and send commands
   ([ADR-0002](0002-crate-boundaries.md)).
-- **Legacy:** the Tauri + React app stays in the repository and keeps working as
-  it does today. During the migration it can keep serving macOS 11–13, which the
-  SwiftUI app won't support ([ADR-0013](0013-minimum-os.md)).
+- **Tauri is retired** (decided 2026-12-23). The native apps replace the Tauri +
+  React app; the two are not kept side by side for good. Until a native app
+  covers what users need on a platform, the Tauri app is what ships there and
+  keeps working as it does today. After that, `ui/`, `src-tauri/` and `vendor/`
+  are removed, in a change of their own.
 
 ## Consequences
 
@@ -61,8 +63,11 @@ Option 4.
   Anything left in a UI is written twice.
 - A Swift toolchain, Xcode and a macOS CI runner join the project
   ([ADR-0005](0005-swift-bridge.md), M7).
-- A third UI (the legacy React app) keeps receiving features until it is retired;
-  the plan for retiring it is outside Phase 1.
+- Until the Tauri app is removed there are three UIs. Code that only it uses
+  (Tauri windows, the tray, the IPC layer) gets no refactoring beyond what
+  moving shared code out of it needs.
+- macOS 11 to 13 lose their app when the Tauri app goes: the SwiftUI app needs
+  macOS 14 ([ADR-0013](0013-minimum-os.md)).
 - Accessibility comes from each platform: SwiftUI's own, and AccessKit through
   GPUI ([ADR-0006](0006-gpui-source.md)).
 - A throwaway prototype rebuilt the onboarding screens in GPUI 0.2.2 and matched
@@ -78,4 +83,5 @@ Option 4.
   Mac share is high. Dashboard sync's `device_heartbeat` carries each device's
   `platform` ([ANALYTICS.md](../../ANALYTICS.md)); the share should be read from
   there before the macOS app is staffed beyond its skeleton.
-- When the legacy app stops getting new features, and when it is retired.
+- From when the Tauri app gets fixes only, and what a native app must cover on a
+  platform before it replaces the Tauri app there.

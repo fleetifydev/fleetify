@@ -55,9 +55,12 @@ Option 1 now, with room for an in-process transport later.
      the session runtime without a socket. It must keep the guard's guarantees.
 - **Ports and homes come from the environment**, with defaults: the backend
   port from `FLEETIFY_BACKEND_PORT` (8765), data from `FLEETIFY_HOME`
-  (`~/.fleetify`). Native development instances take a slot exactly like
-  `scripts/dev-tauri-wt.mjs` (port `8765 + slot`, home `~/.fleetify-wt-<slot>`),
-  so a native instance never shares `fleet.db` with a Tauri one.
+  (`~/.fleetify`). Native development instances take their slot as
+  `scripts/dev-tauri-wt.mjs` does, but not its port and home: the slot comes from
+  the worktree's name, so a Tauri and a native instance of one worktree get the
+  same one. They use port `8865 + slot` and home `~/.fleetify-native-<slot>`
+  (the Tauri ones have 8765 to 8864 and `~/.fleetify-wt-<slot>`), so a native
+  instance never shares `fleet.db` with a Tauri one.
 - **The UI files** the backend serves to the webview aren't needed by a native
   build: the host passes `ServeOptions { ui: None, .. }`, which serves the API
   only, as a debug build already does (the backend also has
@@ -72,8 +75,11 @@ Option 1 now, with room for an in-process transport later.
   switch between the legacy and a native app without losing settings or
   sign-in. The host computes these paths without Tauri, exactly as Tauri does
   today.
-- **Single instance:** one running app per user and home, checked before the
-  host binds the backend port ([ADR-0010](0010-packaging-signing-updates.md)).
+- **Single instance:** one running app per user and home, legacy or native,
+  checked before the host calls `fleetify_backend::serve`
+  ([ADR-0010](0010-packaging-signing-updates.md)). Before it binds the port,
+  `serve` opens the database and marks the turns in flight as interrupted, so a
+  check at the bind would come too late.
 
 ## Consequences
 

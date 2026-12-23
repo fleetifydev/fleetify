@@ -1,8 +1,13 @@
 # ADR-0006: Where GPUI comes from
 
 - **Status:** Proposed
-- **Date:** 2026-12-07
+- **Date:** 2026-12-07, amended 2026-12-23
 - **Related:** [0001](0001-ui-per-platform.md), [0002](0002-crate-boundaries.md), [0013](0013-minimum-os.md)
+
+> **Amended on 2026-12-23:** the source is now Zed's own `gpui` 0.3 from
+> crates.io, not the `gpui-pre` snapshots. See the
+> [amendment](#amendment-2026-12-23); where it and the text below differ, the
+> amendment holds.
 
 ## Context
 
@@ -98,3 +103,47 @@ Use the **`gpui-pre` family with gpui-component**, from crates.io:
 - Design tokens that GPUI can't render yet (letter-spacing, radial gradients)
   are recorded in [ADR-0009](0009-design-and-motion-tokens.md); the GPUI app
   approximates them.
+
+## Amendment (2026-12-23)
+
+Two days after this decision, on 2026-12-09, Zed published `gpui` 0.3.0 and
+`gpui_platform` 0.3.0 on crates.io, from a repository of their own
+([zed-industries/gpui](https://github.com/zed-industries/gpui)). `gpui-pre` has
+had no release since 0.3.16 (2026-12-07), after one a week until then.
+gpui-component 1.0.0 (2026-12-14) and 1.1.0 (2026-12-21) pin `gpui =0.3.0`.
+
+**Decision:** `gpui = "=0.3.0"`,
+`gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }` and
+`gpui-component = "=1.1.0"`, pinned and moved together as above. The reason for
+the snapshots, that Zed had no current release, is gone, and so is most of their
+supply-chain risk.
+
+Measured on 2026-12-23, with a throwaway app on the same kind of machine as
+above (Linux, x86_64):
+
+- **Rust 1.100.0:** builds with no patches (a cold debug build without debug
+  info: about 4 minutes).
+- **It draws:** under a headless X server (Xvfb, no DRI3) the window showed its
+  text and shapes. A prototype had found that `gpui-pre` opened windows there
+  and drew nothing.
+- **`deny.toml`:** licences, sources and bans pass. Advisories fail on two
+  crates marked unmaintained, `paste` and `ttf-parser`; `instant` and
+  `rustls-pemfile` are no longer in the tree.
+- **Linux features are off by default:** without `wayland` or `x11`,
+  `gpui_platform` opens no visible window.
+- **One build package is needed again:** linking wants `libxkbcommon-x11`'s
+  development package (`libxkbcommon-x11-dev` on Debian and Ubuntu).
+- **Still missing:** letter-spacing and radial gradients.
+
+What to watch:
+
+- gpui-component 1.1.0 still takes its macros from `gpui-pre-macros =0.3.16`.
+- `gpui` promises no minimum Rust version and follows the latest stable one. If
+  a bump needs a newer toolchain than the pinned one, stop and ask.
+- Its README lists fixes that exist only as git patches (`calloop`,
+  `khronos-egl`). We don't take them: they'd need `allow-git` entries. If M6
+  meets one of those bugs, this ADR is amended first.
+- **Fallback:** Zed's repository at a pinned rev, as above. `gpui-fast` stays an
+  option on the same terms.
+
+Not measured yet: Windows, CPU, and a Wayland session (M6).

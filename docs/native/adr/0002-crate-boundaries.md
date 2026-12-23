@@ -28,7 +28,7 @@ the workspace; two apps sit on top.
 | Crate | Path | Holds |
 |---|---|---|
 | `fleetify-desktop` | `crates/fleetify-desktop` | Desktop services split out of `src-tauri/src/shell` that don't need Tauri: git, config, OIDC sign-in, keychain, PTY, voice, logging, migrations… |
-| `fleetify-host` | `crates/fleetify-host` | Boots everything in one process: the tokio runtime, the backend (`fleetify_backend::serve`), auth and desktop services. Takes `Arc<dyn FleetIntelligence>`. |
+| `fleetify-host` | `crates/fleetify-host` | Boots everything in one process: the tokio runtime, the backend (`fleetify_backend::serve`), auth and desktop services. Takes an `AppParts`. |
 | `fleetify-client` | `crates/fleetify-client` | A typed client for the backend's REST and WebSocket protocol, over a `Transport` trait. |
 | `fleetify-content` | `crates/fleetify-content` | Markdown → AST, highlighting spans, diffs, terminal grid snapshots ([ADR-0007](0007-content-processing.md)). |
 | `fleetify-viewmodel` | `crates/fleetify-viewmodel` | UI state and logic independent of any toolkit: sessions, chat, the Fleet map, metrics ([ADR-0004](0004-state-and-threads.md)). |
@@ -55,17 +55,18 @@ the workspace; two apps sit on top.
   `fleetify-viewmodel` or a UI framework. Where a small pure helper is the
   simpler cut, M1 may move it down to `fleetify-core` instead.
 - `fleetify-host` composes `fleetify-backend`, `fleetify-desktop`,
-  `fleetify-client` and `fleetify-viewmodel`, and takes
-  `Arc<dyn FleetIntelligence>`.
+  `fleetify-client` and `fleetify-viewmodel`, and takes an `AppParts`: the
+  `Arc<dyn FleetIntelligence>` and the session backends
+  (`Vec<Arc<dyn SessionBackend>>`), as `fleetify_app_lib::run_with` does today.
 - `fleetify-gpui` uses host, viewmodel and tokens (plus GPUI and
   gpui-component). `fleetify-ffi` exposes host, viewmodel and tokens to Swift.
   Swift sees only the package `fleetify-ffi` generates.
 - The open build and any other build use the same crates. The only
-  difference is the intelligence passed at the entry point: `fleetify-gpui`
-  exposes `run(intelligence)` and its own binary passes `BasicIntelligence`;
-  `fleetify-ffi` exposes `boot(intelligence)` at the Rust level, and the open
-  build's static library is a thin entry crate that calls it with
-  `BasicIntelligence`. Another build produces its own static library or binary
+  difference is the parts passed at the entry point: `fleetify-gpui`
+  exposes `run(parts)` and its own binary passes `BasicIntelligence` and no
+  session backends; `fleetify-ffi` exposes `boot(parts)` at the Rust level, and
+  the open build's static library is a thin entry crate that calls it with the
+  same. Another build produces its own static library or binary
   the same way.
 - `src-tauri` (legacy) may depend on `fleetify-desktop` (M1) and, optionally,
   `fleetify-host` (M2). Nothing new depends on `src-tauri`.

@@ -83,6 +83,11 @@ Option 3. Every view model follows one pattern:
   the renderer's logic with parity tests against the TypeScript).
 - Each UI applies changes with its own diffing primitives: GPUI re-renders
   notified views; SwiftUI observes the changed properties.
+- The runtime already merges streamed text before it logs it (every 50 ms, or at
+  16 KiB: `RuntimeConfig` in `crates/fleetify-session-runtime`), so text reaches
+  a view model about 20 times a second whatever the frame bound is. Text that
+  flows more smoothly than today is the UI's work (revealing a chunk over the
+  next frames) or a shorter tick in the runtime, not a finer bound here.
 - The 16 ms frame bound matches 60 Hz. ProMotion and 120 Hz displays get the
   same update rate as today's renderer; a finer bound is a later tuning
   decision, not an API change.

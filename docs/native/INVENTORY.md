@@ -5,6 +5,10 @@ What exists today and where it goes in the native architecture
 commit `9790702` of `main` on 2026-12-07, from reading the code: nothing was
 built or run for it. Line counts are `wc -l`.
 
+> **Not updated since.** `main` has moved on; the
+> [README](README.md#changes-since-the-first-version) lists the differences that
+> matter to the plan. Check a row against the code before you rely on it.
+
 **Statuses.** Every row carries one:
 
 | Status | Meaning |

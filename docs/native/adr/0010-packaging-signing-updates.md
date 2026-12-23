@@ -54,8 +54,12 @@ so the skeletons are shaped for it.
   `fleetify-desktop` (a lock file or local socket), so development slots with
   their own home can run side by side, as `dev:tauri:wt` instances can today.
   A second launch hands its arguments to the running instance and exits,
-  before the host binds the backend port (as the Tauri plugin is registered
-  first today). On macOS the app also relies on LaunchServices' one-instance
+  before the host starts the backend: `serve` opens the database and marks the
+  turns in flight as interrupted before it binds the port, so a second app that
+  got that far would cut off the first one's turns. The legacy app takes the
+  same lock, in release builds, besides its Tauri plugin; the two share a home,
+  and neither's own mechanism sees the other. That is a small addition to
+  `src-tauri`, made in M2 with the host. On macOS the app also relies on LaunchServices' one-instance
   behaviour, which doesn't stop a second copy started from a terminal.
 - **Deep links:** none are needed for sign-in. If a later feature needs one
   (for example opening a session from fleetify.dev), it is registered per

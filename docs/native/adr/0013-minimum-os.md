@@ -27,7 +27,7 @@ and can choose their floor; each OS version supported costs testing.
 - SwiftUI's Metal shader effects (`colorEffect`, `layerEffect`,
   `distortionEffect`), which the Fleet scene can use, need macOS 14.
 - Universal binary: `arm64` and `x86_64` ([ADR-0005](0005-swift-bridge.md)).
-- macOS 11–13 users keep the Tauri app while the migration runs
+- macOS 11–13 users keep the Tauri app until it is retired
   ([ADR-0001](0001-ui-per-platform.md)).
 
 ### Windows: 10 and 11, x64
@@ -42,7 +42,8 @@ and can choose their floor; each OS version supported costs testing.
 
 ### Linux: x86_64, Wayland or X11
 
-What GPUI needs, from the `gpui-pre` 0.3.16 build ([ADR-0006](0006-gpui-source.md)):
+What GPUI needs, from the `gpui-pre` 0.3.16 build, and to be confirmed with `gpui`
+0.3.0 in M6 ([ADR-0006](0006-gpui-source.md)):
 
 - **Graphics:** wgpu, with Vulkan or OpenGL ES 3 (through EGL) as the backend,
   so a machine without a Vulkan driver can still run on GLES. The 0.2.2 GPUI we
@@ -63,7 +64,7 @@ What GPUI needs, from the `gpui-pre` 0.3.16 build ([ADR-0006](0006-gpui-source.m
 
 - Fewer macOS versions to test natively, and modern SwiftUI APIs from the start.
 - The Tauri app remains the answer for older macOS until it is retired.
-- Linux packaging lists run-time dependencies instead of build-time `-dev`
-  packages for GPUI.
+- Linux packaging lists GPUI's run-time dependencies; building needs one
+  package, `libxkbcommon-x11-dev`.
 - Three measurements are owed to this ADR: Windows build floor (M6), Windows on
   Arm (M6), glibc floor (M7).
