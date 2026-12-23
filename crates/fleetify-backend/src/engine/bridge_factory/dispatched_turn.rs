@@ -94,6 +94,9 @@ pub(in crate::engine) fn dispatched_turn_bridge(
                     }
                 }
             }
+            if pid == "ollama" {
+                b.base_url = ollama_base_url();
+            }
             if pid == "ollama-cloud" {
                 b.base_url = ollama_cloud_base_url_from_cfg();
             }

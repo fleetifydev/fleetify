@@ -168,22 +168,13 @@ pub(super) fn ollama_installed(running: bool, cli_present: bool) -> bool {
     running || cli_present
 }
 
-/// Probe an Ollama daemon. Base URL is parameterized so callers can
-/// point at a LAN box (`http://192.168.1.50:11434`) when the user has
-/// configured `ProvidersConfig.ollama_base_url`. With no explicit value it
-/// falls back to `$OLLAMA_HOST`, then the IPv4 loopback default — see
-/// `fleetify_core::resolve_ollama_base_url` for why not `localhost`.
+/// Probe the Ollama daemon at `base`.
 ///
 /// Returns `{ running, installed, models, base_url }`. `running` is the live
 /// daemon probe; `installed` is the durable signal (daemon reachable OR the
 /// `ollama` CLI on disk) the onboarding picker buckets on, so an installed-but-
 /// stopped Ollama isn't mislabelled "Installable".
-async fn check_ollama(base_url: Option<&str>) -> Value {
-    let base = fleetify_core::resolve_ollama_base_url(
-        base_url,
-        std::env::var("OLLAMA_HOST").ok().as_deref(),
-    );
-    let base = base.as_str();
+async fn check_ollama(base: &str) -> Value {
     // Resolved once up front so every "daemon down" exit still reports an
     // accurate install state from the on-disk CLI.
     let cli_present = ollama_cli_present();
@@ -271,16 +262,13 @@ pub(super) async fn scan_providers(
     State(state): State<AppState>,
     Query(q): Query<ScanQuery>,
 ) -> Json<Value> {
-    // The legacy scan endpoint doesn't have access to ProvidersConfig
-    // (it lives in the Tauri shell's fleet.config.json, not the
-    // backend's AppState), so Ollama falls back to the localhost default
-    // here. The new `providers_ollama_probe` IPC honours the user's
-    // configured URL for the Settings surface. `?refresh=1` rescans, for
-    // the check after a sign-in.
+    // Ollama is probed where the chat turns go. `?refresh=1` rescans, for the
+    // check after a sign-in.
     let force = matches!(q.refresh, Some(n) if n != 0);
+    let ollama_base = crate::engine::ollama_base_url();
     let (agents, ollama) = tokio::join!(
         agent_scan(&state.agent_scan_cache, force),
-        check_ollama(None)
+        check_ollama(&ollama_base)
     );
     Json(providers_scan_payload(&agents, ollama))
 }
