@@ -8,6 +8,7 @@ use tauri::Manager;
 use std::collections::HashMap;
 
 use super::routers::mask_secret;
+use crate::shell::desktop_host::TauriHost;
 use crate::shell::{auth, config, pty};
 
 // ── Providers (Settings → Models + Agents tile management) ─────────────
@@ -331,9 +332,17 @@ pub async fn agent_login_default(
     let args: Vec<String> = login.argv[1..].iter().map(|a| a.to_string()).collect();
     let cwd = Some(cwd.to_string_lossy().into_owned());
     let spawned = if login.tty {
-        pty::spawn_argv(app.clone(), program, args, cwd, env, Some(1000), Some(40))
+        pty::spawn_argv(
+            TauriHost::events(app.clone()),
+            program,
+            args,
+            cwd,
+            env,
+            Some(1000),
+            Some(40),
+        )
     } else {
-        pty::spawn_piped(app.clone(), program, args, cwd, env)
+        pty::spawn_piped(TauriHost::events(app.clone()), program, args, cwd, env)
     };
     match spawned {
         Ok(pty_id) => {

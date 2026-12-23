@@ -8,10 +8,7 @@ mod bundle_config;
 pub mod desktop_host;
 pub mod ipc;
 pub mod lifecycle;
-pub mod logging;
-pub mod migration;
 pub mod providers_setup;
-pub mod pty;
 pub mod routing_setup;
 pub mod startup_window;
 pub mod telemetry;
@@ -19,15 +16,14 @@ pub mod traffic_lights;
 pub mod tray;
 pub mod ui_files;
 pub mod updater;
-pub mod voice;
 pub mod wallpaper;
 pub mod window_size;
 
 /// The services that live in `fleetify-desktop`, which the native apps share,
 /// under the paths the shell has always used.
 pub use fleetify_desktop::{
-    account_devices, auth, config, feedback, git, git_ai, git_host, github_link, head_watcher,
-    integrations_cache, providers_link, routers_link,
+    account_devices, auth, config, feedback, gh_login, git, git_ai, git_host, github_link,
+    head_watcher, integrations_cache, logging, migration, providers_link, pty, routers_link, voice,
 };
 
 #[cfg(test)]

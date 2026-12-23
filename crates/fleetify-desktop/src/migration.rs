@@ -1,4 +1,4 @@
-//! One-shot startup migrations for the Tauri shell. Today: lift plaintext
+//! One-shot startup migrations. Today: lift plaintext
 //! API keys out of `fleet.config.json#apiKeys` into the OS keychain so a
 //! lost laptop or a leaked sync folder doesn't ship the user's keys with
 //! it.
@@ -25,9 +25,8 @@ use std::future::Future;
 use std::path::Path;
 
 use serde_json::Value;
-use tauri::Manager;
 
-use crate::shell::{auth, config, providers_link};
+use crate::{auth, config, providers_link};
 
 /// Outcome from a single migration pass. Pure data — the public
 /// wrapper turns this into tracing log lines, the unit test asserts on
@@ -128,27 +127,21 @@ fn apply_migrated_keys(cfg: &mut Value, writes: &KeychainWrites) -> bool {
 /// Walk `cfg.apiKeys = { provider_id: "raw-key" }`, write each entry to
 /// the keychain under `Fleetify-Provider-<id>`, mark
 /// `cfg.providers.connected[id] = true`, and remove each entry that landed.
-pub async fn migrate_api_keys_to_keychain(app: &tauri::AppHandle) {
-    let Ok(dir) = app.path().app_data_dir() else {
+/// `dir` is the app's data folder, `None` when the system names none. Returns
+/// whether a pass ran: the backend should then read the keychain again.
+pub async fn migrate_api_keys_to_keychain(dir: Option<&Path>) -> bool {
+    let Some(dir) = dir else {
         tracing::warn!(
             target: "fleetify::migration",
             "api_keys migration: app_data_dir unavailable; skipping"
         );
-        return;
+        return false;
     };
-    let ran = migrate_api_keys_in(&dir, auth::get_user_id(), |id, account, secret| {
+    let ran = migrate_api_keys_in(dir, auth::get_user_id(), |id, account, secret| {
         providers_link::store_secret(id, account, secret)
     })
     .await;
-    if ran.is_some() {
-        // Hydrate the backend key cache so the freshly-migrated keys are
-        // usable on the very next chat turn, not after the next restart.
-        // Race-tolerant: providers_setup::reload_backend sends nothing until
-        // the app's backend has reported its bind. When this runs first, the
-        // boot warm-up after the bind reads the keychain, migrated keys
-        // included; the next reload trigger catches anything later.
-        crate::shell::providers_setup::reload_backend(app).await;
-    }
+    ran.is_some()
 }
 
 /// One pass against `dir`: `user_id` resolves the signed-in user, and

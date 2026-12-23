@@ -101,7 +101,8 @@ crates/
 ├── fleetify-agents/       # agent drivers (Claude Code, Codex), BridgeEvent, the
 │                          # launch/transport and prompt seams; no axum, no backend
 ├── fleetify-desktop/      # desktop services with no UI framework: config, keychain,
-│                          # sign-in, account devices, feedback, git + GitHub
+│                          # sign-in, account devices, feedback, git + GitHub,
+│                          # terminals, voice, the log
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …

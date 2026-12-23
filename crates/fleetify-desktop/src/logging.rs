@@ -26,8 +26,8 @@
 //!                            version + OS + arch so a stray log fragment
 //!                            is still traceable to a specific build.
 //!
-//! Public surface is intentionally small: `init(&AppHandle)` from
-//! `lib.rs::setup()`, `write_renderer_event(...)` from the `app_log`
+//! Public surface is intentionally small: `init(...)` as the app starts,
+//! `write_renderer_event(...)` from the `app_log`
 //! IPC, `logs_dir(...)` for the export bundler.
 
 use std::fs;
@@ -37,7 +37,6 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
 use tracing::Level;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
@@ -116,22 +115,21 @@ fn friendly_log_dir() -> Option<PathBuf> {
     }
 }
 
-/// Initialise the global tracing subscriber + side-effects. Call once
-/// from `lib.rs::setup()`; the returned `WorkerGuard` must be `app.manage()`-d
-/// so the non-blocking writer's flush thread stays alive for the
-/// process lifetime. Dropping it early loses buffered records.
-pub fn init(app: &AppHandle) -> Option<WorkerGuard> {
+/// Initialise the global tracing subscriber + side-effects. Call once as the
+/// app starts; the app must keep the returned `WorkerGuard` so the
+/// non-blocking writer's flush thread stays alive for the process lifetime.
+/// Dropping it early loses buffered records. `app_log_dir` is asked only when
+/// the environment doesn't name this system's log folder.
+pub fn init(app_log_dir: impl FnOnce() -> Option<PathBuf>) -> Option<WorkerGuard> {
     // Friendly per-OS path first (Windows: `Fleetify`, macOS: `Fleetify`,
-    // Linux: lowercase `fleetify`); fall back to Tauri's identifier-
-    // based default if env vars are missing; last-ditch temp dir if
+    // Linux: lowercase `fleetify`); fall back to the app's own log
+    // folder if env vars are missing; last-ditch temp dir if
     // even that fails. Logging is best-effort — never crash boot on
     // log setup.
-    let log_dir = friendly_log_dir()
-        .or_else(|| app.path().app_log_dir().ok())
-        .unwrap_or_else(|| {
-            eprintln!("[logging] no usable log dir — falling back to temp dir");
-            std::env::temp_dir().join("fleetify-logs")
-        });
+    let log_dir = friendly_log_dir().or_else(app_log_dir).unwrap_or_else(|| {
+        eprintln!("[logging] no usable log dir — falling back to temp dir");
+        std::env::temp_dir().join("fleetify-logs")
+    });
     // Recorded even when the folder can't be created or written: callers
     // check that it exists before they name it.
     let _ = LOG_DIR.set(log_dir.clone());

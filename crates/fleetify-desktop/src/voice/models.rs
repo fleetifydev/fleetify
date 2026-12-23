@@ -17,7 +17,8 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter};
+
+use crate::events::EventSink;
 
 /// The Hugging Face repo the models come from.
 const REPO: &str = "https://huggingface.co/ggerganov/whisper.cpp";
@@ -321,26 +322,26 @@ fn download_plan(table: &'static [ModelDef], id: &str) -> Result<(&'static Model
     Ok((m, pin))
 }
 
-pub async fn download(app: AppHandle, id: String, cancel: Arc<AtomicBool>) -> Value {
+pub async fn download(events: &dyn EventSink, id: String, cancel: Arc<AtomicBool>) -> Value {
     let (m, pin) = match download_plan(MODELS, &id) {
         Ok(plan) => plan,
         Err(reply) => return reply,
     };
     let dest = models_dir().join(m.file);
     let progress = |received: u64, total: u64| {
-        let _ = app.emit(
+        events.emit(
             "voice-model-progress",
             json!({ "id": id, "received": received, "total": total }),
         );
     };
     let reply = download_to(&url_for(&pin, m.file), &dest, pin, &cancel, progress).await;
     if reply["done"] == true {
-        let _ = app.emit(
+        events.emit(
             "voice-model-progress",
             json!({ "id": id, "received": reply["received"], "total": reply["total"], "done": true }),
         );
     } else if reply["code"] == "CANCELLED" {
-        let _ = app.emit(
+        events.emit(
             "voice-model-progress",
             json!({ "id": id, "cancelled": true }),
         );

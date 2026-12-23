@@ -93,7 +93,7 @@ const NO_ENGINE: VoiceReadiness = {
  * downloaded Whisper model, and Settings persists a model *id* the moment you
  * pick the engine — before anything is on disk — so the pref string alone
  * proves nothing. Rust falls back to any downloaded model
- * (`src-tauri/src/shell/voice/models.rs::resolve_model_path`), so "at least
+ * (`crates/fleetify-desktop/src/voice/models.rs::resolve_model_path`), so "at least
  * one downloaded" is the exact condition; anything less only ever yields a
  * NO_MODEL error after the user has already spoken.
  *

@@ -8,7 +8,8 @@ use std::thread;
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
+
+use crate::events::EventSink;
 
 /// Cap on the per-PTY output buffer. Login flows print a few hundred bytes; an
 /// interactive shell could stream forever, so we keep only the most recent tail
@@ -97,7 +98,7 @@ pub enum Output {
 /// default, so we only layer overrides on top. Stdin stays open for [`write`]:
 /// Claude Code's login falls back to a pasted code.
 pub fn spawn_piped(
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
@@ -170,7 +171,7 @@ pub fn spawn_piped(
 
     // Exit-watch: poll for the child's exit, emit pty:exit:<id>, then reap.
     let id_exit = id.clone();
-    let app_exit = app.clone();
+    let events_exit = events.clone();
     thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let mut guard = proc_registry().lock().unwrap();
@@ -185,7 +186,7 @@ pub fn spawn_piped(
                 drop(guard);
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 record_finished(&id_exit, &output, code);
-                let _ = app_exit.emit(
+                events_exit.emit(
                     &format!("pty:exit:{id_exit}"),
                     json!({ "id": id_exit, "exitCode": code }),
                 );
@@ -300,7 +301,7 @@ fn terminal_env(env: HashMap<String, String>) -> HashMap<String, String> {
 /// isn't a shell ([`allowed_shells`]) is refused, and `env` loses the
 /// loader variables ([`terminal_env`]).
 pub fn spawn(
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
     shell: Option<String>,
     cwd: Option<String>,
     env: Option<HashMap<String, String>>,
@@ -320,7 +321,7 @@ pub fn spawn(
         }
     });
     spawn_argv(
-        app,
+        events,
         program,
         Vec::new(),
         cwd,
@@ -336,7 +337,7 @@ pub fn spawn(
 /// account dir. Shares the same registry + `pty:data`/`pty:exit` events, so the
 /// renderer drives it with the existing terminal component.
 pub fn spawn_argv(
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
@@ -413,7 +414,7 @@ pub fn spawn_argv(
     // append-before-emit order means a `snapshot` taken after a late subscribe
     // never misses bytes the renderer's listener wasn't yet around to receive.
     let id_data = id.clone();
-    let app_data = app.clone();
+    let events_data = events.clone();
     let output_pump = output.clone();
     thread::spawn(move || {
         let mut reader = reader;
@@ -436,7 +437,7 @@ pub fn spawn_argv(
                             *g = g.split_off(cut);
                         }
                     }
-                    let _ = app_data.emit(
+                    events_data.emit(
                         &format!("pty:data:{id_data}"),
                         json!({ "id": id_data, "data": chunk }),
                     );
@@ -458,7 +459,7 @@ pub fn spawn_argv(
 
     // Exit-watch thread: waits on the child + emits pty:exit:<id>.
     let id_exit = id.clone();
-    let app_exit = app.clone();
+    let events_exit = events.clone();
     thread::spawn(move || {
         // Loop polling until the entry is gone or the child reports an exit.
         loop {
@@ -474,7 +475,7 @@ pub fn spawn_argv(
                     drop(guard);
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     record_finished(&id_exit, &output, code);
-                    let _ = app_exit.emit(
+                    events_exit.emit(
                         &format!("pty:exit:{id_exit}"),
                         json!({ "id": id_exit, "exitCode": code }),
                     );
@@ -706,7 +707,7 @@ mod tests {
         // `spawn_command`, applies the defaults. Test modules left out.
         for (file, source) in [
             ("pty.rs", include_str!("pty.rs")),
-            ("ipc/github.rs", include_str!("ipc/github.rs")),
+            ("gh_login.rs", include_str!("gh_login.rs")),
         ] {
             let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
             let mut rest = code;

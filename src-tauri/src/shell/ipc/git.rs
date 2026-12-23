@@ -281,7 +281,7 @@ pub async fn git_watch_head(
     folder: String,
     key: String,
 ) -> serde_json::Value {
-    head_watcher::watch(std::sync::Arc::new(TauriHost::new(app)), &folder, &key).await
+    head_watcher::watch(TauriHost::events(app), &folder, &key).await
 }
 
 #[tauri::command]

@@ -4,6 +4,7 @@
 
 use serde_json::{json, Value};
 
+use crate::shell::desktop_host::TauriHost;
 use crate::shell::pty;
 
 /// How long the backend may take to hand back the terminal's command: a
@@ -138,5 +139,13 @@ async fn open(
                 .collect::<Option<Vec<String>>>()
         })
         .ok_or_else(|| "the app's backend gave no command".to_string())?;
-    pty::spawn_argv(app, program, args, None, None, cols, rows)
+    pty::spawn_argv(
+        TauriHost::events(app),
+        program,
+        args,
+        None,
+        None,
+        cols,
+        rows,
+    )
 }

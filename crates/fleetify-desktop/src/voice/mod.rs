@@ -18,9 +18,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
 
-use crate::shell::auth;
+use crate::auth;
+use crate::events::EventSink;
 
 pub mod capture;
 
@@ -29,9 +29,9 @@ mod engine_local;
 #[cfg(feature = "local-whisper")]
 mod models;
 
-/// Managed state: one live recording at a time.
+/// State the app keeps: one live recording at a time.
 /// Wrapped in Arc so IPC commands can clone the Arc before any `.await`,
-/// keeping State<'_> out of async futures (required for 'static bound).
+/// keeping Tauri's State<'_> out of async futures (required for 'static bound).
 pub struct VoiceCaptureState(pub Arc<tokio::sync::Mutex<Option<capture::RecordingState>>>);
 
 /// Cancellation flag for an in-progress model download.
@@ -427,24 +427,27 @@ pub fn list_models() -> Value {
 }
 
 #[cfg(feature = "local-whisper")]
-pub async fn download_model(app: AppHandle, id: String) -> Value {
-    // Clone the Arc before any await so State<'_> never crosses an await point.
-    let cancel: Arc<std::sync::atomic::AtomicBool> =
-        Arc::clone(&app.state::<DownloadCancelState>().0);
+pub async fn download_model(
+    events: &dyn EventSink,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    id: String,
+) -> Value {
     cancel.store(false, std::sync::atomic::Ordering::Relaxed);
-    models::download(app, id, cancel).await
+    models::download(events, id, cancel).await
 }
 #[cfg(not(feature = "local-whisper"))]
-pub async fn download_model(_app: AppHandle, _id: String) -> Value {
+pub async fn download_model(
+    _events: &dyn EventSink,
+    _cancel: Arc<std::sync::atomic::AtomicBool>,
+    _id: String,
+) -> Value {
     fail(
         "LOCAL_UNAVAILABLE",
         "Local Whisper engine not built in this binary.",
     )
 }
 
-pub fn cancel_download(app: AppHandle) -> Value {
-    let cancel: Arc<std::sync::atomic::AtomicBool> =
-        Arc::clone(&app.state::<DownloadCancelState>().0);
-    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+pub fn cancel_download(state: &DownloadCancelState) -> Value {
+    state.0.store(true, std::sync::atomic::Ordering::Relaxed);
     json!({ "ok": true })
 }

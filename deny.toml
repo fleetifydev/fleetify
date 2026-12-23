@@ -29,8 +29,8 @@ ignore = [
   # unmaintained, come only from portable-pty 0.8; portable-pty 0.9 uses
   # neither. The backend stays on 0.8 until its PTY bridge answers the
   # cursor-position query that 0.9's Windows ConPTY sends at startup.
-  { id = "RUSTSEC-2017-0008", reason = "fleetify-backend stays on portable-pty 0.8 (src-tauri is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
-  { id = "RUSTSEC-2026-0441", reason = "fleetify-backend stays on portable-pty 0.8 (src-tauri is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
+  { id = "RUSTSEC-2017-0008", reason = "fleetify-backend stays on portable-pty 0.8 (fleetify-desktop is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
+  { id = "RUSTSEC-2026-0441", reason = "fleetify-backend stays on portable-pty 0.8 (fleetify-desktop is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
 
   # Upstream: the fix needs a dependency release Fleetify can't take yet.
   { id = "RUSTSEC-2025-0075", reason = "tauri-utils upstream: unic-char-range (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },

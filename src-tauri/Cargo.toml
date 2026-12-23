@@ -33,45 +33,27 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = { version = "~2.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tokio.workspace = true
 tracing.workspace = true
-# Workspace already pins tracing-subscriber@0.3 with env-filter + json
-# features, both of which the file logger relies on.
-tracing-subscriber.workspace = true
-tracing-appender = "0.2"
 # Used by logs_export to bundle logs + system info into a single zip
 # the user can attach to a bug report.
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 serde.workspace = true
 serde_json.workspace = true
-# Same feature set as fleetify-backend (rationale there): the Secret Service
-# store keeps Linux sign-in and provider keys across reboots.
-keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
-sha2 = "0.10"
 base64 = "0.22"
 # Decodes the request paths the embedded UI files are looked up by
 # (shell::ui_files). Already in the tree through url and tauri.
 percent-encoding = "2"
 arboard = "3"
-portable-pty = "0.9"
 # `shell_install_provider` resolves the user's Python via PATHEXT-aware
 # lookup before piping a pip install — matches how fleetify-backend
 # locates CLI binaries so install + dispatch agree on the interpreter.
 which = "8"
-uuid = { version = "1", features = ["v4"] }
 # The desktop picture's watcher (shell::wallpaper): debouncer-mini wraps
 # `notify` and collapses a burst of writes into a single event.
 notify = "6"
 notify-debouncer-mini = "0.4"
 # The timestamps in diagnostics and in saved screenshots' names.
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-
-# Voice dictation — native mic capture (cpal, always enabled) +
-# on-device Whisper engine (whisper.cpp via whisper-rs, optional) +
-# WAV decode for local engine (hound, optional). cpal uses WASAPI on
-# Windows (no extra system deps); ALSA/PulseAudio headers needed on Linux.
-cpal = "0.18"
-whisper-rs = { version = "0.16.0", optional = true }
-hound = { version = "3.5.1", optional = true }
 
 # macOS only: unlocks WKWebView's 60 FPS cap on macOS 13–15 so
 # CSS animations, scrolling, requestAnimationFrame, and xterm
@@ -120,11 +102,6 @@ tauri = { version = "2", features = ["tray-icon"] }
 winreg = "0.55"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
 
-# libc: `killpg`, so cancelling a piped sign-in (shell/pty.rs) ends the
-# binary an npm launcher script started too. Already in the lockfile.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 # x11-dl: install a non-fatal X error handler (see setup() in lib.rs) — GDK
 # aborts the whole app on any async X error otherwise. Already in the
 # lockfile via tao/wry.
@@ -166,7 +143,7 @@ tauri-runtime-wry = { version = "2", default-features = false }
 # For a lean cloud-only build (no whisper.cpp, no toolchain required):
 #   cargo build --no-default-features      (or drop it from tauri build)
 default = ["local-whisper"]
-local-whisper = ["dep:whisper-rs", "dep:hound"]
+local-whisper = ["fleetify-desktop/local-whisper"]
 # Opt a RELEASE build into the embedded-webview devtools (browser_embed_devtools).
 # Debug builds always have them; this just declares the cfg so the
 # `#[cfg(feature = "devtools")]` gates aren't "unexpected_cfgs" warnings.

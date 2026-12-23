@@ -19,6 +19,11 @@ impl TauriHost {
         Self(app)
     }
 
+    /// `app`'s event bus, for a service that keeps it.
+    pub fn events(app: AppHandle) -> Arc<dyn EventSink> {
+        Arc::new(Self(app))
+    }
+
     /// The app's data folder; the working directory when the system names none.
     pub fn data_dir(&self) -> PathBuf {
         let dir = self.0.path().app_data_dir();

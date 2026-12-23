@@ -2,6 +2,7 @@
 
 use tauri::Manager;
 
+use crate::shell::desktop_host::TauriHost;
 use crate::shell::voice;
 
 // ── Voice dictation ───────────────────────────────────────────────
@@ -88,10 +89,12 @@ pub async fn voice_list_models() -> serde_json::Value {
 
 #[tauri::command]
 pub async fn voice_download_model(app: tauri::AppHandle, id: String) -> serde_json::Value {
-    voice::download_model(app, id).await
+    // Clone the Arc before any await so State<'_> never crosses an await point.
+    let cancel = std::sync::Arc::clone(&app.state::<voice::DownloadCancelState>().0);
+    voice::download_model(&TauriHost::new(app), cancel, id).await
 }
 
 #[tauri::command]
 pub fn voice_cancel_download(app: tauri::AppHandle) -> serde_json::Value {
-    voice::cancel_download(app)
+    voice::cancel_download(&app.state::<voice::DownloadCancelState>())
 }
