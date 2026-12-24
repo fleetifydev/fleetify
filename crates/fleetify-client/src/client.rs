@@ -9,11 +9,12 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
-    CatalogCheck, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile,
-    FoundOllama, KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle, McpProbe, McpServer,
-    Message, NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand, ProviderScan,
-    RoutingModels, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
-    ServerTest, Session, SessionChange, Stopped, Switched, TestAnswer, TokenCheck,
+    CatalogCheck, Cloned, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features,
+    FoundFile, FoundOllama, KeptConversation, KeyCheck, KeyChecks, ListedModels, McpAnswer,
+    McpBundle, McpProbe, McpServer, Message, NewAccount, NewSession, OllamaModel, OllamaModels,
+    PluginCommand, ProviderScan, RemoteBranches, RoutingModels, Rules, ScannedAgent, Server,
+    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped, Switched,
+    TestAnswer, TokenCheck,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -77,6 +78,49 @@ impl Client {
         let body = serde_json::to_value(session)?;
         self.call(Method::Post, "/api/sessions".into(), vec![], Some(body))
             .await
+    }
+
+    /// Clones the repository at `url` to this computer, or brings the clone up
+    /// to date. `branch` is checked out in it.
+    pub async fn clone_repository(
+        &self,
+        url: &str,
+        branch: Option<&str>,
+    ) -> Result<Cloned, ClientError> {
+        let mut body = json!({ "url": url });
+        if let Some(branch) = branch {
+            body["branch"] = branch.into();
+        }
+        self.call_slowly("/api/git/clone".into(), Some(body)).await
+    }
+
+    /// The branches of the repository at `url`. Nothing is cloned.
+    pub async fn remote_branches(&self, url: &str) -> Result<RemoteBranches, ClientError> {
+        let body = json!({ "url": url });
+        self.call(Method::Post, "/api/git/branches".into(), vec![], Some(body))
+            .await
+    }
+
+    /// Whether the repository at `url` can be read. The error says why not.
+    pub async fn check_repository(&self, url: &str) -> Result<(), ClientError> {
+        let body = json!({ "url": url });
+        self.call(Method::Post, "/api/git/check".into(), vec![], Some(body))
+            .await
+            .map(done)
+    }
+
+    /// The conversations that Claude Code's own command line kept, newest
+    /// first: those of `folder`, or of every folder.
+    pub async fn kept_conversations(
+        &self,
+        folder: Option<&str>,
+    ) -> Result<Vec<KeptConversation>, ClientError> {
+        let query = folder.map(|folder| ("path", folder.to_owned()));
+        let query = query.into_iter().collect();
+        let rows: Value = self
+            .call(Method::Get, "/api/claude-sessions".into(), query, None)
+            .await?;
+        Ok(readable(rows)?)
     }
 
     /// Changes `session_id`, and gives it as it is now.
@@ -533,7 +577,7 @@ impl Client {
     pub async fn test_server(&self, setup: &ServerSetup) -> Result<ServerTest, ClientError> {
         let body = serde_json::to_value(setup)?;
         let answer: TestAnswer = self
-            .call_asking(format!("{SERVERS}/test"), Some(body))
+            .call_slowly(format!("{SERVERS}/test"), Some(body))
             .await?;
         Ok(answer.into())
     }
@@ -542,7 +586,7 @@ impl Client {
     /// ([`servers`](crate::servers)).
     pub async fn connect_server(&self, id: &str) -> Result<(), ClientError> {
         let path = format!("{}/connect", server_path(id));
-        self.call_asking(path, None).await.map(done)
+        self.call_slowly(path, None).await.map(done)
     }
 
     /// Leaves a server, or stops connecting to it.
@@ -555,7 +599,7 @@ impl Client {
     /// be. What it finds comes as an event too.
     pub async fn probe_server(&self, id: &str) -> Result<(), ClientError> {
         let path = format!("{}/probe", server_path(id));
-        self.call_asking(path, None).await.map(done)
+        self.call_slowly(path, None).await.map(done)
     }
 
     /// The hosts of the user's `~/.ssh/config` that aren't saved yet.
@@ -684,7 +728,7 @@ impl Client {
             path,
             query: vec![],
             body,
-            asks_user: false,
+            is_slow: false,
         };
         let answer: McpAnswer = self.ask(request).await?;
         if answer.ok == Some(false) {
@@ -719,13 +763,13 @@ impl Client {
             path,
             query,
             body: body.map(Body::Json),
-            asks_user: false,
+            is_slow: false,
         })
         .await
     }
 
-    /// Posts to a route that may ask the user something before it answers.
-    async fn call_asking<T: DeserializeOwned>(
+    /// Posts to a route whose answer can take many minutes.
+    async fn call_slowly<T: DeserializeOwned>(
         &self,
         path: String,
         body: Option<Value>,
@@ -735,7 +779,7 @@ impl Client {
             path,
             query: vec![],
             body: body.map(Body::Json),
-            asks_user: true,
+            is_slow: true,
         })
         .await
     }

@@ -112,6 +112,8 @@ pub struct PluginCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Features {
+    /// Whether it has Fleet, which plans work and hands it out.
+    pub fleet: bool,
     /// Whether it picks agent and model for a message itself, if asked.
     pub auto_routing: bool,
     /// Whether it can write a draft better.
@@ -121,6 +123,7 @@ pub struct Features {
 impl Default for Features {
     fn default() -> Self {
         Self {
+            fleet: true,
             auto_routing: true,
             prompt_enhancer: true,
         }

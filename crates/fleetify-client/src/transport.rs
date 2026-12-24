@@ -63,9 +63,9 @@ pub struct Request {
     /// The query's names and values, not encoded yet.
     pub query: Vec<(&'static str, String)>,
     pub body: Option<Body>,
-    /// The user is asked something before there is an answer, which can take
-    /// them a while.
-    pub asks_user: bool,
+    /// The answer can take many minutes: the user is asked something first, or
+    /// a repository is cloned.
+    pub is_slow: bool,
 }
 
 /// What a request carries.

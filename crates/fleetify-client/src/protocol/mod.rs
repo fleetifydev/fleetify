@@ -47,8 +47,8 @@ pub use remote::{
 };
 pub(crate) use remote::{ServerInUse, TestAnswer};
 pub use session::{
-    is_display_only, AgentMessage, Message, NewSession, Session, SessionChange, StatusChange,
-    Stopped,
+    is_display_only, AgentMessage, Cloned, KeptConversation, Message, NewSession, RemoteBranches,
+    Session, SessionChange, StatusChange, Stopped,
 };
 pub use settings::ElsewhereSwitch;
 pub(crate) use settings::{ElsewhereSwitches, Rules, Switched};
