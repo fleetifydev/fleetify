@@ -245,6 +245,8 @@ and Escape leave them.
 - **The dots of "Online" and "Offline"** are drawn. Today they are characters, and
   their size depends on which font has them. Arrows and "⋯" come from Geist
   itself, so they look a little different.
+- **A `FLEET.md` that can't be read** is said to be so, with a Retry. Today it
+  counts as empty, and saving replaces it.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.
 
 ### Settings that nothing reads

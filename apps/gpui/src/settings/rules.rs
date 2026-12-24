@@ -7,12 +7,12 @@ use gpui::{
 use gpui_base::input::{InputEditorStyle, InputEvent, TextareaState};
 
 use super::parts::{
-    button, card, code, filled, heading, intro, line, row, small_text, strong, value, Tone, Tones,
-    RED,
+    button, card, code, filled, heading, intro, line, medium, row, small_text, strong, value, Tone,
+    Tones, RED,
 };
 use crate::assets::{mono, Icon};
 use crate::state::AppState;
-use crate::theme::{palette, Palette};
+use crate::theme::{hsla, palette, Palette};
 use crate::ui::field::{area, show_area};
 use crate::ui::icon::icon;
 use crate::ui::rich::{rich, Look};
@@ -44,6 +44,9 @@ pub struct Rules {
     state: Entity<AppState>,
     /// What the file holds. Nothing until it is read.
     saved: Option<SharedString>,
+    /// It couldn't be read. It isn't taken for an empty one, which could be
+    /// written over.
+    has_failed: bool,
     /// What the user writes, while they do.
     draft: Option<Entity<TextareaState>>,
     is_saving: bool,
@@ -53,28 +56,38 @@ pub struct Rules {
 
 impl Rules {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let (client, runtime) = {
-            let state = state.read(cx);
-            (state.client.clone(), state.runtime.clone())
-        };
-        let asked = runtime.spawn(async move { client.fleet_rules().await });
-        cx.spawn(async move |this, cx| {
-            // What can't be read counts as empty, and can be written anew.
-            let rules = asked.await.ok().and_then(Result::ok).unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.saved = Some(rules.into());
-                cx.notify();
-            });
-        })
-        .detach();
-        Self {
+        let mut page = Self {
             state,
             saved: None,
+            has_failed: false,
             draft: None,
             is_saving: false,
             error: None,
             scroll: SmoothScroll::default(),
-        }
+        };
+        page.read(cx);
+        page
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        self.has_failed = false;
+        let (client, runtime) = {
+            let state = self.state.read(cx);
+            (state.client.clone(), state.runtime.clone())
+        };
+        let asked = runtime.spawn(async move { client.fleet_rules().await });
+        cx.spawn(async move |this, cx| {
+            let read = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                match read {
+                    Ok(Ok(Some(rules))) => this.saved = Some(rules.into()),
+                    _ => this.has_failed = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -121,8 +134,9 @@ impl Rules {
                 this.is_saving = false;
                 if let Ok(Ok(rules)) = saved {
                     this.saved = Some(rules.into());
-                    this.draft = None;
-                } else {
+                    // The user may have cancelled, and started another.
+                    this.draft.take_if(|open| *open == draft);
+                } else if this.draft.as_ref() == Some(&draft) {
                     this.error = Some("Failed to save Fleet rules".into());
                 }
                 cx.notify();
@@ -278,6 +292,22 @@ impl Rules {
                 .text_size(px(12.5))
                 .into_any_element()
         };
+        if self.has_failed {
+            let error = hsla(palette.theme.color.error.text);
+            let again = button("Retry", Tones::outline(palette), 8.0, true, window, cx);
+            let again = medium(again).text_size(px(12.0)).child(label("Retry"));
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .child(
+                    small_text("Couldn't read FLEET.md.", error)
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .child(again.on_click(cx.listener(|this, _, _, cx| this.read(cx))))
+                .into_any_element();
+        }
         let Some(saved) = &self.saved else {
             return quiet("Loading…");
         };

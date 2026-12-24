@@ -326,11 +326,12 @@ impl Client {
         self.call(Method::Put, path, vec![], Some(body)).await
     }
 
-    /// Fleet's rules, the text of `FLEET.md`. Empty when there are none.
-    pub async fn fleet_rules(&self) -> Result<String, ClientError> {
+    /// Fleet's rules, the text of `FLEET.md`. Empty when there are none, and
+    /// `None` when the file is there but the backend can't read it.
+    pub async fn fleet_rules(&self) -> Result<Option<String>, ClientError> {
         let path = "/api/fleet/rules".to_owned();
         let rules: Rules = self.call(Method::Get, path, vec![], None).await?;
-        Ok(rules.content)
+        Ok((!rules.unreadable).then_some(rules.content))
     }
 
     /// Saves them, and answers what was saved.

@@ -39,9 +39,15 @@ async fn set_agent_mode(
 }
 
 /// `GET /api/fleet/rules` — the current FLEET.md text (empty when absent).
+/// `unreadable` says that the file is there but can't be read, so an editor
+/// doesn't take it for an empty one and save over it.
 async fn get_rules() -> Json<Value> {
-    let content = crate::services::fleet_rules::read_raw(&fleetify_core::fleetify_home());
-    Json(json!({ "content": content }))
+    let read = crate::services::fleet_rules::read(&fleetify_core::fleetify_home());
+    if let Err(error) = &read {
+        tracing::warn!(%error, "FLEET.md can't be read");
+    }
+    let unreadable = read.is_err();
+    Json(json!({ "content": read.unwrap_or_default(), "unreadable": unreadable }))
 }
 
 #[derive(Deserialize, Default)]

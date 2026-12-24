@@ -26,4 +26,7 @@ pub(crate) struct ElsewhereSwitches {
 pub(crate) struct Rules {
     #[serde(default)]
     pub content: String,
+    /// The file is there, but can't be read.
+    #[serde(default)]
+    pub unreadable: bool,
 }
