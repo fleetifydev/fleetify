@@ -14,6 +14,7 @@ use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
+use fleetify_viewmodel::draft;
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
@@ -24,6 +25,7 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
+use crate::draft::Composing;
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
@@ -131,6 +133,13 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// The session that isn't started yet, while its chat shows.
+    pub(crate) composing: Option<Composing>,
+    /// How many there were.
+    pub(crate) drafts: usize,
+    /// The chat of the session that was started from it, until the session is
+    /// in the list and its chat shows.
+    pub(crate) handed_over: Option<ChatTranscriptVm>,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -206,6 +215,9 @@ impl AppState {
             voice,
             remote,
             mcp,
+            composing: None,
+            drafts: 0,
+            handed_over: None,
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
@@ -220,15 +232,26 @@ impl AppState {
         &self.list.snapshot
     }
 
+    /// Every session there is.
+    pub fn sessions(&self) -> impl Iterator<Item = &Arc<Session>> {
+        self.sessions.snapshot.0.iter()
+    }
+
+    /// The session `id`, which may be the one that isn't started yet.
     pub fn session(&self, id: &str) -> Option<&Session> {
-        let all = &self.sessions.snapshot.0;
-        all.iter().find(|session| session.id == id).map(|s| &**s)
+        self.find(id).map(|session| &**session)
+    }
+
+    fn find(&self, id: &str) -> Option<&Arc<Session>> {
+        if id == draft::ID {
+            return self.draft().map(|draft| draft.session());
+        }
+        self.sessions().find(|session| session.id == id)
     }
 
     /// As [`session`](Self::session), to keep.
     pub fn session_row(&self, id: &str) -> Option<Arc<Session>> {
-        let all = &self.sessions.snapshot.0;
-        all.iter().find(|session| session.id == id).cloned()
+        self.find(id).cloned()
     }
 
     /// The agents and models to pick from.
@@ -243,9 +266,18 @@ impl AppState {
     }
 
     /// The chat of a session, to show it.
-    pub fn chat(&self, id: &str, cx: &mut Context<Self>) -> ChatTranscriptVm {
+    pub fn chat(&mut self, id: &str, cx: &mut Context<Self>) -> ChatTranscriptVm {
+        if id == draft::ID {
+            return self.draft_chat();
+        }
         self.ask_for_servers(id, cx);
-        self.chats.open(id)
+        let handed_over = self.handed_over.take();
+        let handed_over = handed_over.filter(|chat| chat.session_id() == id);
+        handed_over.unwrap_or_else(|| self.chats.open(id))
+    }
+
+    pub(crate) fn chats(&self) -> &ChatsVm {
+        &self.chats
     }
 
     fn ask_for_servers(&self, id: &str, cx: &mut Context<Self>) {
@@ -344,17 +376,24 @@ impl AppState {
         self.moved(cx);
     }
 
-    /// The session whose chat shows. One that is gone doesn't.
+    /// The session whose chat shows, the one that isn't started yet too. One
+    /// that is gone doesn't.
     pub fn open(&self) -> Option<&Session> {
-        self.session(self.history.here().session.as_deref()?)
+        match self.draft() {
+            Some(draft) => Some(draft.session()),
+            None => self.session(self.history.here().session.as_deref()?),
+        }
     }
 
-    /// The page that shows, when no session does.
+    /// The page that shows, when no session does. A session that isn't started
+    /// yet is Fleet's.
     pub fn page(&self) -> Option<Page> {
-        self.open().is_none().then(|| self.history.here().page)
+        let has_page = self.draft().is_some() || self.open().is_none();
+        has_page.then(|| self.history.here().page)
     }
 
-    fn moved(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn moved(&mut self, cx: &mut Context<Self>) {
+        self.drop_draft();
         let open = self.history.here().session.clone();
         self.vm.set_open(open.into_iter().collect());
         cx.notify();
@@ -513,6 +552,7 @@ fn follow<S: Snapshot + Default>(
             let kept = this.update(cx, |this, cx| {
                 cx.notify();
                 let kept = shown(this).update(update);
+                this.look_at_draft(cx);
                 this.remember_list();
                 kept
             });

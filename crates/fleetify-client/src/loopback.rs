@@ -23,9 +23,9 @@ const API_TOKEN_HEADER: &str = "X-Fleetify-Token";
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// How long a request may take. A stop waits for the agent to exit.
 const REQUEST_WAIT: Duration = Duration::from_secs(120);
-/// How long one may take that asks the user something. The backend gives up
-/// on them long before.
-const USER_WAIT: Duration = Duration::from_secs(60 * 60);
+/// How long one may take that asks the user something or clones a repository.
+/// The backend gives up on it long before.
+const SLOW_WAIT: Duration = Duration::from_secs(60 * 60);
 /// How long an event stream may be silent. The backend writes a comment every
 /// 30 seconds.
 const STREAM_SILENCE: Duration = Duration::from_secs(90);
@@ -98,8 +98,8 @@ impl LoopbackTransport {
             .request(method, url)
             .header(API_TOKEN_HEADER, &self.api_token)
             .bearer_auth(token);
-        if request.asks_user {
-            call = call.timeout(USER_WAIT);
+        if request.is_slow {
+            call = call.timeout(SLOW_WAIT);
         }
         if !request.query.is_empty() {
             call = call.query(&request.query);

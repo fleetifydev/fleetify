@@ -66,7 +66,7 @@ impl Sidebar {
     }
 }
 
-type Rename = Box<dyn Fn(&mut Window, &mut App)>;
+pub type Rename = Box<dyn Fn(&mut Window, &mut App)>;
 type Clear = Box<dyn Fn(&mut App)>;
 
 /// What the menu does in the header of the session's chat.
@@ -174,7 +174,7 @@ impl ListMenu {
         div()
             .child(self.run(
                 words("New session"),
-                |state, window, cx| not_here_yet(state, "The composer", window, cx),
+                |state, _, cx| state.update(cx, |state, cx| state.new_session(cx)),
                 cx,
             ))
             .child(separator(Kind::Words, palette))
@@ -276,7 +276,7 @@ struct Of {
 }
 
 /// What the system calls the app that shows folders.
-const FILES: &str = if cfg!(target_os = "macos") {
+pub const FILES: &str = if cfg!(target_os = "macos") {
     "Finder"
 } else if cfg!(windows) {
     "File Explorer"

@@ -1,8 +1,8 @@
 # Native apps: Phase 2 (screens)
 
-> **Status (2026-12-24):** the window's layout, the sidebar, the chat and eight of
-> the eleven settings pages are written for Windows and Linux. Next: the other
-> settings pages, then the rest. The macOS app still has M5's placeholder window.
+> **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
+> new session and the settings are written for Windows and Linux. Next: Fleet's map
+> and chat, then the rest. The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -24,8 +24,9 @@ on its own.
 |---|---|---|
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | to do |
 | Chat, with its composer | [written](#chat) | to do |
-| Settings | [eight of eleven pages](#settings) | to do |
-| Fleet's map and chat | to do | to do |
+| A new session | [written](#a-new-session) | to do |
+| Settings | [written](#settings) | to do |
+| Fleet's map and chat | to do, but for the note of a build without Fleet | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
@@ -49,8 +50,8 @@ and to pin, change its width, and pick the theme.
 
 ### What it leaves out
 
-- **Pages.** The page area names what belongs there. "New session", Search
-  (Ctrl+K), Library and feedback say that they aren't here yet.
+- **Pages.** The page area names what belongs there. Search (Ctrl+K), Library and
+  feedback say that they aren't here yet.
 - **In the sidebar:** the usage line and bars with their cost, the read-only
   sections (sessions of other backends, "On other devices"), Export, and the
   models' display names: the card shows the model's ID.
@@ -158,8 +159,7 @@ These say that they aren't here yet where the user can reach them.
   that writes it better.
 - **Under the composer:** the branch menus, the counts of changes, and everything
   about pull requests. The branches' names are there.
-- **A new session:** the composer that starts one, `/new`, and the introduction
-  that an empty session writes itself.
+- **The introduction** that an empty session writes itself.
 - **A session run elsewhere** has no line that says so over the composer.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
@@ -222,6 +222,66 @@ a pixel that Chromium keeps for each box add up otherwise.
 
 **Not checked:** what the sidebar's list names, dropping files, agents other than
 Claude Code, and dictation with a real microphone or a real service.
+
+## A new session
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/draft/` | A session that isn't started yet: where it is going to work, its branches, the conversations it can go on with, and the request that starts it |
+| `apps/gpui/src/draft.rs` | The draft in the window's state: it opens, is set up, clones what is to be cloned, and becomes a session with its first message |
+| `apps/gpui/src/chat/landing.rs` | The line over a composer in the middle of the page, and how both move when the first message comes |
+| `apps/gpui/src/chat/composer/setup/` | The row over the composer: the source, the folder, the branch, the worktree and the history, with their menus |
+| `apps/gpui/src/chat/composer/starting.rs` | The first message, and what is said when a folder is missing |
+| `apps/gpui/src/fleet.rs` | What stands in Fleet's place in a build without it |
+
+"New session" in the sidebar and in the list's menu, Ctrl+T and `/new` open it.
+
+### What it leaves out
+
+These say that they aren't here yet.
+
+- **The Remote and Container tabs** of the source's menu.
+- **Connecting GitHub.** With the GitHub CLI signed in, or an account that is
+  connected already, the user's repositories are listed.
+
+Also missing is the row over the composer of a session that was started but holds no
+message. Today it shows there too, and changes the folder of a session.
+
+### What differs on purpose
+
+- **What was typed comes back** when a session can't be started, with its files and
+  before what was typed since, and the reason stands over it. A user who went on to
+  something else is told in a dialog, which opens the session again. Today the
+  message is lost.
+- **One message starts one session.** Sending again while it is being started does
+  nothing. Today it makes a second one.
+- **A user who went on to something else stays there** when the session has
+  started. Today its chat opens over what they look at.
+- **Picking a folder forgets the repository** that was picked before, also one whose
+  address is still being checked. Today the repository is cloned all the same.
+- **The menu under the title says "Show in Files"** or "File Explorer", as "Open in"
+  does.
+- **The line over the composer** has the first of these fonts that is installed:
+  Segoe UI, Noto Sans, Ubuntu, DejaVu Sans. Today it has the desktop's own. That one
+  is often a variable font by now, which GPUI shows in its default weight only.
+- **The head's height** gives way little by little as the composer moves down, not
+  at once.
+
+### Checked
+
+As for the chat, with repositories and conversations made for the purpose.
+
+- **Both themes:** the page without a folder, the Git tab.
+- **Dark only:** the source's menu, the page with a folder, the branches of a folder,
+  the conversations, the run panel.
+- **Light only:** the menu under the title, and the note of a build without Fleet.
+- **Without today's beside it:** starting a session in a folder with a worktree, from
+  a conversation and from a clone, sending without a folder, a repository that isn't
+  there, a clone that fails, also after going on to another session, searching a
+  repository's branches, and switching a folder's branch, also where git refuses.
+
+**Not checked:** the list of repositories, and picking a folder in the system's own
+dialog.
 
 ## Settings
 

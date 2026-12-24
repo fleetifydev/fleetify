@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::chat::{self, ChatPage};
+use crate::fleet::unavailable;
 use crate::overlays::Overlays;
 use crate::remote::Prompts;
 use crate::settings::{SettingsPage, Tab};
@@ -169,12 +170,17 @@ impl Shell {
             let state = self.state.read(cx);
             let is_up = !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending);
             let open = state.open().filter(|_| is_up);
-            open.map(|session| session.id.clone())
+            open.map(|session| (session.id.clone(), state.draft_number()))
         };
-        let shows = self.chat.as_ref().map(|chat| chat.read(cx).session());
-        if shows != open.as_deref() {
+        let is_shown = match (&self.chat, &open) {
+            (Some(chat), Some((id, draft))) => chat.read(cx).is_of(id, *draft),
+            (chat, open) => chat.is_none() && open.is_none(),
+        };
+        if !is_shown {
+            let before = self.chat.take();
             let state = self.state.clone();
-            self.chat = open.map(|id| cx.new(|cx| ChatPage::new(state, &id, window, cx)));
+            self.chat =
+                open.map(|(id, _)| cx.new(|cx| ChatPage::new(state, &id, before, window, cx)));
         }
         self.chat.clone()
     }
@@ -196,8 +202,28 @@ impl Shell {
     }
 
     /// What the page area says until its screens are written.
-    fn page(&self, palette: Palette, cx: &App) -> impl IntoElement {
+    fn page(
+        &self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let state = self.state.read(cx);
+        let is_up = !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending);
+        let has_fleet = state.lineup().features.fleet;
+        let is_fleet = matches!(state.page(), None | Some(Page::Fleet));
+        if is_up && is_fleet && !has_fleet {
+            return div()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                // What is dragged by, as in a chat.
+                .pt(px(44.0))
+                .child(unavailable(palette, window, cx));
+        }
         let (title, message) = match (&state.start, state.open(), state.page()) {
             (BackendStart::Failed(why), _, _) => (
                 "Fleetify's core didn't start".to_owned(),
@@ -270,7 +296,7 @@ impl Render for Shell {
                 let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
                 match self.chat(window, cx) {
                     Some(chat) => below.child(chat),
-                    None => below.child(self.page(palette, cx)),
+                    None => below.child(self.page(palette, window, cx)),
                 }
             });
         div()
@@ -315,14 +341,15 @@ impl Render for Shell {
                     return;
                 }
                 this.state.update(cx, |state, cx| {
-                    if let Some(id) = state.open().map(|session| session.id.clone()) {
+                    let open = state.open().filter(|_| state.draft().is_none());
+                    if let Some(id) = open.map(|session| session.id.clone()) {
                         state.archive(&id, cx);
                     }
                 });
             }))
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+            .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 if !this.is_busy(cx) {
-                    not_here_yet(&this.state, "The composer", window, cx);
+                    this.state.update(cx, |state, cx| state.new_session(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {

@@ -565,10 +565,10 @@ impl Composer {
     }
 
     /// Changes the effort a step, as the wheel does over the button.
-    pub(super) fn turn_effort(&self, up: bool, cx: &Context<Self>) {
+    pub(super) fn turn_effort(&self, up: bool, cx: &mut Context<Self>) {
         let next = step_effort(&self.choices.efforts, self.choices.effort(), up);
-        if let Some(next) = next {
-            self.set_effort(next, cx);
+        if let Some(next) = next.map(str::to_owned) {
+            self.set_effort(&next, cx);
         }
     }
 }

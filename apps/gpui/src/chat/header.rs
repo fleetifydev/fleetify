@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use fleetify_client::protocol::Session;
+use fleetify_client::protocol::{Session, SessionChange};
+use fleetify_viewmodel::draft;
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, App, Bounds, Context, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, MouseButton, Pixels, Subscription,
@@ -11,6 +12,7 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, InputState};
 
+use super::draft_menu::open_draft_menu;
 use crate::assets::Icon;
 use crate::sidebar::menus::{open_session_menu, FromHeader};
 use crate::state::AppState;
@@ -96,8 +98,18 @@ impl Header {
         };
         let name = renaming.field.read(cx).value().trim().to_owned();
         if !name.is_empty() && Some(&name) != self.title(cx).as_ref() {
-            let state = self.state.read(cx);
-            state.note("rename", state.vm.rename(&self.session, &name));
+            self.state.update(cx, |state, cx| {
+                if self.session == draft::ID {
+                    let title = Some(name);
+                    let change = SessionChange {
+                        title,
+                        ..SessionChange::default()
+                    };
+                    state.change_draft(&change, cx);
+                } else {
+                    state.note("rename", state.vm.rename(&self.session, &name));
+                }
+            });
         }
         give_back(&renaming, window, cx);
         cx.notify();
@@ -114,14 +126,18 @@ impl Header {
         let at = self.at.get();
         let at = gpui::point(at.left(), at.bottom() + px(6.0));
         let (header, clears) = (cx.entity(), cx.entity());
+        let rename = Box::new(move |window: &mut Window, cx: &mut App| {
+            // The menu gives the keyboard back first.
+            let header = header.clone();
+            window.defer(cx, move |window, cx| {
+                header.update(cx, |header, cx| header.rename(window, cx));
+            });
+        });
+        if self.session == draft::ID {
+            return open_draft_menu(&self.state, at, rename, window, cx);
+        }
         let from = FromHeader {
-            rename: Box::new(move |window, cx| {
-                // The menu gives the keyboard back first.
-                let header = header.clone();
-                window.defer(cx, move |window, cx| {
-                    header.update(cx, |header, cx| header.rename(window, cx));
-                });
-            }),
+            rename,
             clear: self.can_clear.then(|| {
                 let clear = move |cx: &mut App| clears.update(cx, |_, cx| cx.emit(Clear));
                 Box::new(clear) as Box<dyn Fn(&mut App)>

@@ -7,7 +7,7 @@ mod bypass;
 mod devices;
 mod diagnostics;
 mod general;
-mod parts;
+pub mod parts;
 mod plugins;
 mod providers;
 mod remote;

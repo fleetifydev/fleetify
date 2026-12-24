@@ -22,6 +22,7 @@ use super::state::Chat;
 use super::transcript::Transcript;
 use crate::agents::Lineup;
 use crate::clock;
+use crate::draft;
 use crate::observe::{Observable, Pace, Publisher, Subscription};
 use crate::sessions::{CommandError, SessionListVm, Sessions};
 use crate::work::{Asks, Calls, Closed, Step};
@@ -114,6 +115,28 @@ impl ChatsVm {
             asks: self.asks.clone(),
             number,
             session_id: session_id.to_owned(),
+        });
+        ChatTranscriptVm { window, transcript }
+    }
+
+    /// A window on the chat of the session that isn't started yet. It is
+    /// empty: nothing of an earlier one is left, and nothing is fetched.
+    pub fn open_draft(&self) -> ChatTranscriptVm {
+        let mut first = Transcript::default();
+        first.history.loaded = true;
+        first.history.older = false;
+        let shown = Publisher::new(first.clone());
+        let transcript = shown.observable();
+        let number = NEXT_WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.asks.tell(move |core| {
+            core.board.start_draft(draft::ID, first);
+            let windows = BTreeMap::from([(number, shown)]);
+            core.windows.insert(draft::ID.to_owned(), windows);
+        });
+        let window = Arc::new(Window {
+            asks: self.asks.clone(),
+            number,
+            session_id: draft::ID.to_owned(),
         });
         ChatTranscriptVm { window, transcript }
     }
@@ -253,6 +276,13 @@ impl ChatTranscriptVm {
         self.window
             .asks
             .tell(move |core| core.note(&id, role, block));
+    }
+
+    /// Shows `text` as the message `id`, in place of what that one said
+    /// before. No agent gets it, and the chat's history doesn't keep it.
+    pub fn put(&self, id: &str, role: Role, text: &str) {
+        let (id, text) = (id.to_owned(), text.to_owned());
+        self.act(move |chat, cx| chat.put(id, role, text, clock::text(cx.now)));
     }
 
     /// Answers `order`, one of the app's own commands that the user gave as

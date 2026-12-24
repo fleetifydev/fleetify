@@ -8,7 +8,9 @@
  *     node scripts/native/gpui-icons.mjs
  *
  * An icon is written with Lucide's own stroke width of 2; the app sets another
- * one while it loads the file (apps/gpui/src/assets.rs). The logos the React UI
+ * one while it loads the file (apps/gpui/src/assets.rs). `github.svg`, which
+ * Lucide no longer has, is written by hand after
+ * `ui/src/components/brand/github-icon.ts`. The logos the React UI
  * draws in its own code (`provider-logo.tsx`, `logo-mark.tsx`) are in `assets/logos/drawn`,
  * written by hand.
  */
@@ -27,7 +29,7 @@ const ICONS = [
   "activity", "apple", "arrow-down-wide-narrow", "arrow-left", "arrow-right-left",
   "arrow-up",
   "arrow-up-right", "at-sign", "beer", "book-open", "bookmark",
-  "bookmark-check", "bot", "braces", "brain", "bug", "chart-column",
+  "bookmark-check", "bot", "box", "braces", "brain", "bug", "chart-column",
   "chart-no-axes-column",
   "check", "chevron-down", "chevron-left", "chevron-right", "chevrons-up-down",
   "circle-check", "circle-exclamation-point", "circle-question-mark",
@@ -45,7 +47,7 @@ const ICONS = [
   "monitor", "moon", "network", "notebook-pen", "octagon-x", "package",
   "package-open", "palette", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
   "pin-off", "play", "plug", "plus", "power", "radio", "refresh-cw", "repeat", "replace",
-  "rotate-cw", "route",
+  "rotate-ccw-clock", "rotate-cw", "route",
   "scissors", "scroll-text", "search", "search-code", "server", "settings",
   "settings-2", "share-2", "shield", "shield-check", "shield-exclamation-point",
   "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "square",

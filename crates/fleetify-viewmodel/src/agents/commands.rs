@@ -94,6 +94,20 @@ const OF_EVERY_SESSION: &[(&str, &str)] = &[
     ("/prompts", "Browse & send a saved prompt"),
 ];
 
+/// The commands of a session that isn't started yet.
+pub fn of_draft() -> Vec<Command> {
+    OF_FLEET.iter().map(own).collect()
+}
+
+/// One of the app's own.
+fn own((name, about): &(&str, &str)) -> Command {
+    Command {
+        name: (*name).to_owned(),
+        about: (*about).to_owned(),
+        text: None,
+    }
+}
+
 /// The commands of a session that `tool` runs: those of `plugins`, the app's
 /// own, then those the agent lists. The first of a name is the one.
 pub fn of_session(tool: &str, plugins: &[PluginCommand], listed: &[SlashCommand]) -> Vec<Command> {
@@ -121,11 +135,7 @@ pub fn of_session(tool: &str, plugins: &[PluginCommand], listed: &[SlashCommand]
         })
         .filter(|text| !text.body.is_empty()),
     });
-    let own = of_fleet.chain(of_session()).map(|(name, about)| Command {
-        name: (*name).to_owned(),
-        about: (*about).to_owned(),
-        text: None,
-    });
+    let own = of_fleet.chain(of_session()).map(own);
     let listed = listed.iter().map(|command| Command {
         name: format!("/{}", command.name),
         about: command.description.clone(),

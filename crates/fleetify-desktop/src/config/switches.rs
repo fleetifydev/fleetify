@@ -93,6 +93,15 @@ pub fn session_default_from(cfg: &Value) -> SessionDefault {
     }
 }
 
+/// The agent and model for whoever hasn't used one yet, as the providers'
+/// page keeps them.
+pub fn first_model_from(cfg: &Value) -> Option<(String, String)> {
+    let text = |key: &str| cfg.get(key).and_then(Value::as_str);
+    let provider = text("defaultProvider").filter(|provider| !provider.is_empty())?;
+    let model = text("defaultModel").unwrap_or_default();
+    Some((provider.to_owned(), model.to_owned()))
+}
+
 /// Saves it. What it leaves out is forgotten.
 pub fn save_session_default(dir: &Path, default: &SessionDefault) -> Result<(), String> {
     let (provider, model) = match &default.model {

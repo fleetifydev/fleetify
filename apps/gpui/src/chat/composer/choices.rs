@@ -6,9 +6,11 @@ use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::agents::models::{self, AUTO};
 use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
 use fleetify_viewmodel::agents::{Group, Lineup};
+use fleetify_viewmodel::chat::branches::Git;
 use gpui::Context;
 
 use super::Composer;
+use fleetify_viewmodel::draft;
 
 /// What the composer picks from, for the session as it is now.
 #[derive(Default)]
@@ -30,6 +32,12 @@ pub(super) struct Choices {
 impl Choices {
     pub fn session(&self) -> Option<&Session> {
         self.session.as_deref()
+    }
+
+    /// Whether the session isn't started yet.
+    pub fn is_draft(&self) -> bool {
+        self.session()
+            .is_some_and(|session| session.id == draft::ID)
     }
 
     pub fn is_linked(&self) -> bool {
@@ -114,13 +122,27 @@ impl Composer {
         if is_new_agent {
             self.ask_for_plugins(cx);
         }
+        self.look_at_folder(cx);
         self.speak(cx);
         cx.notify();
     }
 
+    /// Asks git anew once a session that isn't started gets another folder.
+    fn look_at_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = self.choices.session().filter(|_| self.choices.is_draft());
+        let folder = folder.map_or("", |session| &*session.project_path);
+        if self.git_folder != folder {
+            self.git_folder = folder.to_owned();
+            self.git = Git::default();
+            self._asks_git = self.ask_git(cx);
+        }
+    }
+
     /// The commands of the plugins that the session's agent has.
     pub(super) fn ask_for_plugins(&self, cx: &mut Context<Self>) {
-        let Some(session) = self.choices.session() else {
+        // One that isn't started has only the app's own commands.
+        let session = self.choices.session();
+        let Some(session) = session.filter(|_| !self.choices.is_draft()) else {
             return;
         };
         let state = self.state.read(cx);
@@ -140,7 +162,7 @@ impl Composer {
         .detach();
     }
 
-    pub(super) fn set_mode(&self, mode: &str, cx: &Context<Self>) {
+    pub(super) fn set_mode(&self, mode: &str, cx: &mut Context<Self>) {
         let change = SessionChange {
             permission_mode: Some(mode.to_owned()),
             ..SessionChange::default()
@@ -150,7 +172,7 @@ impl Composer {
 
     /// Goes to the mode after the one that is on. False for an agent with no
     /// choice of them.
-    pub(super) fn next_mode(&self, cx: &Context<Self>) -> bool {
+    pub(super) fn next_mode(&self, cx: &mut Context<Self>) -> bool {
         let Some(mode) = self.choices.mode() else {
             return false;
         };
@@ -161,7 +183,7 @@ impl Composer {
         true
     }
 
-    pub(super) fn set_effort(&self, level: &str, cx: &Context<Self>) {
+    pub(super) fn set_effort(&self, level: &str, cx: &mut Context<Self>) {
         let change = SessionChange {
             effort: Some(level.to_owned()),
             ..SessionChange::default()
@@ -170,7 +192,7 @@ impl Composer {
     }
 
     /// Has `model` of the group `group` answer from now on.
-    pub(super) fn set_model(&self, group: &Group, model: &str, cx: &Context<Self>) {
+    pub(super) fn set_model(&self, group: &Group, model: &str, cx: &mut Context<Self>) {
         let agent = group.agent();
         let is_same = self.choices.session().is_some_and(|s| s.tool == agent);
         let mut change = SessionChange {

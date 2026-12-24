@@ -323,7 +323,10 @@ impl Sidebar {
         [
             SideRow::new("New session", plus)
                 .show(palette, window, cx)
-                .on_click(later("The composer"))
+                .on_click({
+                    let state = self.state.clone();
+                    move |_, _, cx| state.update(cx, |state, cx| state.new_session(cx))
+                })
                 .into_any_element(),
             SideRow::new("Search", icon_of(Icon::Search))
                 .hint(&shortcut("K"))

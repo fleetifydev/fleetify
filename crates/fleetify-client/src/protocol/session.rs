@@ -10,7 +10,7 @@ pub fn is_display_only(session_id: &str) -> bool {
 }
 
 /// A session, as the list and the create route answer it. Times are RFC 3339.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
     pub title: String,
@@ -130,7 +130,7 @@ pub struct AgentMessage {
 }
 
 /// What a session is created with. The backend fills in the rest.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct NewSession {
     pub title: String,
     /// The folder its agent works in.
@@ -141,6 +141,47 @@ pub struct NewSession {
     pub model_name: Option<String>,
     /// Whether the agent works in a git worktree of its own.
     pub use_worktree: bool,
+    /// The branch that worktree starts from. The repository's own without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The agent's own conversation to go on with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_session_id: Option<String>,
+}
+
+/// A repository that was cloned to this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Cloned {
+    pub path: String,
+}
+
+/// The branches a repository has where it comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RemoteBranches {
+    pub default_branch: Option<String>,
+    #[serde(default)]
+    pub branches: Vec<String>,
+}
+
+/// A conversation that Claude Code's own command line kept.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct KeptConversation {
+    pub session_id: String,
+    #[serde(default)]
+    pub summary: String,
+    /// When it was last written to.
+    #[serde(default)]
+    pub updated_at: String,
+    /// The folder of the account it belongs to, for one that isn't the
+    /// system's.
+    #[serde(default)]
+    pub account_label: Option<String>,
+    #[serde(default)]
+    pub project_path: Option<String>,
 }
 
 /// What to change of a session. What is `None` stays.

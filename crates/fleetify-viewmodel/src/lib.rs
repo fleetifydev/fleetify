@@ -4,6 +4,7 @@ pub mod agents;
 pub mod chat;
 mod clock;
 mod collation;
+pub mod draft;
 pub mod fleet;
 mod js;
 pub mod mcp;
