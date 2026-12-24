@@ -92,7 +92,7 @@ Ollama Cloud is the exception: like a local Ollama, it is chat only.
 
 | Provider | Catalog id | Default URL | Notes |
 |---|---|---|---|
-| Ollama | `ollama` | `http://127.0.0.1:11434` | No auth. Auto-detects models via `/api/tags`. To drive a remote rig, enter its LAN URL (e.g. `http://192.168.1.50:11434`) in the first-run setup, or set `OLLAMA_HOST`; the saved URL wins. Chat only: no tool-use loop. |
+| Ollama | `ollama` | `http://127.0.0.1:11434` | No auth. Auto-detects models via `/api/tags`. To drive a remote rig, set `OLLAMA_HOST` to its LAN URL (e.g. `http://192.168.1.50:11434`), or enter that in the first-run setup, which asks for it when no Ollama answers. The saved URL wins; change it later in `fleet.config.json`. Chat only: no tool-use loop. |
 
 ---
 
