@@ -179,7 +179,7 @@ impl Composer {
             return false;
         }
         let is_draft = self.choices.is_draft();
-        if is_draft && text == "/new" {
+        if text == "/new" {
             self.sent_it(keeps, window, cx);
             self.state.update(cx, |state, cx| state.new_session(cx));
             return true;
