@@ -500,6 +500,9 @@ document.addEventListener("mousedown", function (e) {
             prompt: String(prompt || ""),
           });
         },
+        discardRecording: function () {
+          return invoke("voice_discard_recording");
+        },
         // Legacy base64 path — kept for compat, prefer start/stopRecording.
         transcribe: function (audioBase64, engine, language, model, prompt) {
           return invoke("voice_transcribe", {

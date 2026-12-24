@@ -46,6 +46,8 @@ interface VoiceAPI {
   listDevices: () => Promise<{ ok: boolean; devices: VoiceDevice[] }>;
   startRecording: (deviceName: string | null) => Promise<{ ok: boolean; code?: string; error?: string }>;
   stopRecording: (engine: string, language: string, model: string, prompt: string) => Promise<VoiceTranscribeResult>;
+  /** Closes the microphone and throws the audio away, with no transcription. */
+  discardRecording: () => Promise<{ ok: boolean }>;
   transcribe: (audioBase64: string, engine: string, language: string, model: string, prompt: string) => Promise<VoiceTranscribeResult>;
   setByokKey: (provider: string, key: string) => Promise<{ ok: boolean; error?: string }>;
   hasByokKey: (provider: string) => Promise<{ ok: boolean; present: boolean }>;
@@ -64,6 +66,7 @@ function api(): VoiceAPI {
       listDevices: async () => ({ ok: true, devices: [] }),
       startRecording: async () => ({ ok: false, code: "ELECTRON_UNAVAILABLE", error: "voice unavailable" }),
       stopRecording: async () => ({ ok: false, code: "ELECTRON_UNAVAILABLE", error: "voice unavailable" }),
+      discardRecording: async () => ({ ok: false }),
       transcribe: async () => ({ ok: false, code: "ELECTRON_UNAVAILABLE", error: "voice unavailable" }),
       setByokKey: async () => ({ ok: false, error: "voice unavailable" }),
       hasByokKey: async () => ({ ok: true, present: false }),
@@ -80,6 +83,7 @@ export const voice = {
   startRecording: (deviceName: string | null) => api().startRecording(deviceName),
   stopRecording: (engine: string, language: string, model: string, prompt: string) =>
     api().stopRecording(engine, language, model, prompt),
+  discardRecording: () => api().discardRecording(),
   transcribe: (audioBase64: string, engine: string, language: string, model: string, prompt: string) =>
     api().transcribe(audioBase64, engine, language, model, prompt),
   setByokKey: (provider: string, key: string) => api().setByokKey(provider, key),

@@ -31,8 +31,9 @@ pub struct VoiceDevice {
 pub struct RecordingState {
     /// Dropping this sender signals the audio thread to drop the stream + exit.
     stop: mpsc::Sender<()>,
-    /// The audio thread. Joined in `stop_and_encode` so the stream is fully
-    /// dropped (cpal callbacks stopped) before we read the captured samples.
+    /// The audio thread. Joined when the recording ends, so the stream is fully
+    /// dropped (cpal callbacks stopped) before the captured samples are read or
+    /// thrown away.
     audio: JoinHandle<()>,
     samples: Arc<Mutex<Vec<f32>>>,
     sample_rate: u32,
@@ -188,6 +189,13 @@ fn build_and_play(
 
     tracing::info!(target: "voice", device = device_name.unwrap_or("default"), sample_rate, "recording started");
     Ok((stream, sample_rate))
+}
+
+/// Stop the stream and throw the captured samples away.
+pub fn discard(state: RecordingState) {
+    drop(state.stop);
+    let _ = state.audio.join();
+    tracing::info!(target: "voice", "recording discarded");
 }
 
 /// Stop the stream, encode captured samples to 16-bit mono 16 kHz WAV.
