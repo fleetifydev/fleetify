@@ -6,6 +6,7 @@ mod clock;
 mod collation;
 pub mod fleet;
 mod js;
+pub mod mcp;
 pub mod mentions;
 pub mod navigation;
 pub mod observe;
