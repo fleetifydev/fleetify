@@ -32,6 +32,17 @@ pub enum FleetView {
     Chat,
 }
 
+/// The two halves of the Providers settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProvidersTab {
+    /// The agents that run as programs.
+    Agents,
+    /// The providers that are reached with a key, and local models.
+    #[default]
+    Models,
+}
+
 /// What is remembered from one launch to the next. A value the file leaves out
 /// is the default, so a new one needs no migration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +58,7 @@ pub struct UiState {
     pub completion_sound: bool,
     /// When the user's account first showed here, in Unix milliseconds.
     pub member_since: Option<i64>,
+    pub providers_tab: ProvidersTab,
 }
 
 /// [`SortBy`], as the file has it.
