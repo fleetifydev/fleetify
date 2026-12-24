@@ -10,8 +10,14 @@ use crate::ui::button::{give_back, is_ringed};
 use crate::ui::dialog::{Dialog, Question};
 use crate::ui::nudged;
 
+/// What had the keyboard, and whether that showed.
+type Before = Option<(FocusHandle, bool)>;
+
 struct Opened {
     view: AnyView,
+    is_menu: bool,
+    /// Gets the keyboard back.
+    before: Before,
     focus: FocusHandle,
     /// Where Tab goes round in while it is open.
     around: FocusHandle,
@@ -24,10 +30,8 @@ struct Opened {
 #[derive(Default)]
 pub struct Overlays {
     card: Option<AnyView>,
-    menu: Option<Opened>,
-    dialogs: Vec<Opened>,
-    /// What had the keyboard before the first of them, and whether it showed.
-    before: Option<(FocusHandle, bool)>,
+    /// Of the menus, one at the most.
+    open: Vec<Opened>,
 }
 
 impl Overlays {
@@ -41,16 +45,15 @@ impl Overlays {
 
     /// Whether a menu or a dialog is open.
     pub fn is_busy(&self) -> bool {
-        self.menu.is_some() || !self.dialogs.is_empty()
+        !self.open.is_empty()
     }
 
     /// Where the keyboard belongs while something is open.
     pub fn focus(&self) -> Option<&FocusHandle> {
-        let top = self.dialogs.last().or(self.menu.as_ref());
-        top.map(|opened| &opened.focus)
+        self.open.last().map(|top| &top.focus)
     }
 
-    /// Opens a menu in place of the one that is open.
+    /// Opens a menu over the rest, in place of the one that is open.
     pub fn open_menu<M: ManagedView>(
         &mut self,
         menu: &Entity<M>,
@@ -58,10 +61,18 @@ impl Overlays {
         cx: &mut Context<Self>,
     ) {
         self.card = None;
-        let opened = self.opened(menu, window, cx);
-        if let Some(before) = self.menu.replace(opened) {
-            (before.dismiss)(cx);
+        let mut before = None;
+        if let Some(nth) = self.open.iter().position(|opened| opened.is_menu) {
+            (self.open[nth].dismiss)(cx);
+            before = self.take(nth);
         }
+        let mut opened = self.opened(menu, window, cx);
+        opened.is_menu = true;
+        // The keyboard may have been in the menu that is gone.
+        if before.is_some() {
+            opened.before = before;
+        }
+        self.open.push(opened);
     }
 
     /// Asks the user something. `answer` is called when they agree, with what
@@ -85,7 +96,7 @@ impl Overlays {
         cx: &mut Context<Self>,
     ) {
         let opened = self.opened(dialog, window, cx);
-        self.dialogs.push(opened);
+        self.open.push(opened);
     }
 
     /// Tells the user something, with nothing to choose.
@@ -112,12 +123,10 @@ impl Overlays {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Opened {
-        if !self.is_busy() {
-            self.before = window.focused(cx).map(|focus| {
-                let ringed = is_ringed(&focus, window, cx);
-                (focus, ringed)
-            });
-        }
+        let before = window.focused(cx).map(|focus| {
+            let ringed = is_ringed(&focus, window, cx);
+            (focus, ringed)
+        });
         let focus = view.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         // Else the press that opens a menu gives the keyboard to what is under it.
@@ -125,6 +134,8 @@ impl Overlays {
         cx.notify();
         Opened {
             view: view.clone().into(),
+            is_menu: false,
+            before,
             focus,
             around: cx.focus_handle(),
             dismiss: Box::new({
@@ -139,30 +150,42 @@ impl Overlays {
 
     /// Closes what is on top, wherever the keyboard is.
     pub fn close_top(&self, cx: &mut App) {
-        if let Some(top) = self.dialogs.last().or(self.menu.as_ref()) {
+        if let Some(top) = self.open.last() {
             (top.dismiss)(cx);
         }
     }
 
     fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu.take_if(|menu| menu.view.entity_id() == id);
-        self.dialogs.retain(|dialog| dialog.view.entity_id() != id);
-        if !self.is_busy() {
-            if let Some((before, ringed)) = self.before.take() {
-                give_back(&before, ringed, window, cx);
-            }
+        let mut open = self.open.iter();
+        let Some(nth) = open.position(|opened| opened.view.entity_id() == id) else {
+            return;
+        };
+        if let Some((before, ringed)) = self.take(nth) {
+            give_back(&before, ringed, window, cx);
         }
         cx.notify();
+    }
+
+    /// Takes one away. What had the keyboard before it, if that gets it back
+    /// now: what is open over it does so later.
+    fn take(&mut self, nth: usize) -> Before {
+        let taken = self.open.remove(nth);
+        match self.open.get_mut(nth) {
+            Some(over) => {
+                over.before = taken.before;
+                None
+            }
+            None => taken.before,
+        }
     }
 }
 
 impl Render for Overlays {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let menu = self.menu.iter().chain(&self.dialogs);
         let page = window.viewport_size();
         nudged()
             .children(self.card.clone())
-            .children(menu.map(|opened| {
+            .children(self.open.iter().map(|opened| {
                 let id = ("overlay", opened.view.entity_id());
                 // The trap takes no room: it would keep a press beside a menu
                 // from the text there.

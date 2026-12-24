@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use gpui::{
-    div, prelude::*, px, relative, rgba, Animation, AnimationExt as _, App, Context, DismissEvent,
-    Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, SharedString,
-    Stateful, Window,
+    div, prelude::*, px, relative, rgba, Animation, AnimationExt as _, AnyElement, App, Context,
+    DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    Pixels, SharedString, Stateful, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 
@@ -111,27 +111,7 @@ impl Dialog {
     }
 
     fn buttons(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
-        let border = hsla(palette.theme.color.border.sidebar);
-        let [on_agree, on_cancel] =
-            [&self.agree, &self.cancel].map(|focus| is_ringed(focus, window, cx));
-        let button =
-            |id: &'static str, name: &SharedString, focus: &FocusHandle, on| -> Stateful<Div> {
-                pressable(id, name.clone())
-                    .track_focus(focus)
-                    .justify_center()
-                    .h(px(26.0))
-                    .px(px(10.0))
-                    .rounded(px(7.0))
-                    .border_1()
-                    .border_color(border)
-                    .text_size(px(11.5))
-                    .line_height(relative(1.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(label(name.clone()))
-                    .relative()
-                    .children(own_ring(on, 7.0, 1.0))
-            };
-        let agree = button("agree", &self.question.agree, &self.agree, on_agree)
+        let agree = button("agree", &self.question.agree, &self.agree, window, cx)
             .on_click(cx.listener(|this, _, window, cx| this.agree(window, cx)));
         let agree = if self.question.is_destructive {
             agree
@@ -140,105 +120,169 @@ impl Dialog {
                 .text_color(gpui::rgb(0xfc_a5_a5))
                 .hover(|style| style.bg(rgba(0xf8_71_71_38)))
         } else {
-            agree
-                .bg(hsla(palette.theme.color.surface.active))
-                .text_color(palette.high())
+            agreeing(agree, palette)
         };
-        div()
-            .flex()
-            .justify_end()
-            .gap(px(6.0))
-            .mt(px(18.0))
-            .when(!self.question.is_notice, |buttons| {
-                buttons.child(
-                    button("cancel", &"Cancel".into(), &self.cancel, on_cancel)
-                        .text_color(palette.med())
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                )
-            })
-            .child(agree)
+        let cancel = (!self.question.is_notice).then(|| {
+            button("cancel", &"Cancel".into(), &self.cancel, window, cx)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+        });
+        buttons(cancel, agree)
     }
+}
+
+/// One of the buttons under a question.
+pub fn button(
+    id: &'static str,
+    name: &SharedString,
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let palette = palette(window, cx);
+    let is_ringed = is_ringed(focus, window, cx);
+    pressable(id, name.clone())
+        .track_focus(focus)
+        .justify_center()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(hsla(palette.theme.color.border.sidebar))
+        .text_size(px(11.5))
+        .line_height(relative(1.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.med())
+        .child(label(name.clone()))
+        .relative()
+        .children(own_ring(is_ringed, 7.0, 1.0))
+}
+
+/// As the one that agrees looks.
+pub fn agreeing(button: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+    button
+        .bg(hsla(palette.theme.color.surface.active))
+        .text_color(palette.high())
+}
+
+/// The buttons, at the end of the panel.
+pub fn buttons(cancel: Option<Stateful<Div>>, agree: Stateful<Div>) -> Div {
+    div()
+        .flex()
+        .justify_end()
+        .gap(px(6.0))
+        .mt(px(18.0))
+        .children(cancel)
+        .child(agree)
+}
+
+/// How wide the text in the panel is.
+pub fn text_width(window: &Window) -> Pixels {
+    let width = (window.viewport_size().width - px(2.0 * AROUND)).min(px(WIDTH));
+    width - px(2.0 * (1.0 + PADDING))
+}
+
+/// The panel of a question, with `content` under what it asks. It comes in
+/// from a little below.
+pub fn panel(
+    title: SharedString,
+    message: Option<SharedString>,
+    content: Vec<AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let palette = palette(window, cx);
+    let title = paragraph(title).spacing(-0.005).within(text_width(window));
+    div()
+        .id("panel")
+        .occlude()
+        .relative()
+        .w_full()
+        .max_w(px(WIDTH))
+        .p(px(PADDING))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(hsla(palette.theme.color.border.sidebar))
+        .bg(hsla(palette.theme.color.surface.sidebar))
+        .shadow(palette.shadows(palette.theme.shadow.confirm))
+        // A press on the panel isn't one on what is around it.
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .text_size(px(14.0))
+                .line_height(relative(1.3))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.high())
+                .child(title),
+        )
+        .children(message.map(|message| {
+            div()
+                .mt(px(6.0))
+                .text_size(px(12.0))
+                .line_height(relative(1.5))
+                .text_color(palette.dim())
+                .child(paragraph(message))
+        }))
+        .children(content)
+        .with_animation(
+            "pop",
+            Animation::new(POPS).with_easing(curve(easing::ARRIVE)),
+            |panel, time| panel.opacity(time).top(px(8.0 * (1.0 - time))),
+        )
+}
+
+/// What is around the panel, over the whole window.
+pub fn scrim(panel: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id("scrim")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(AROUND))
+        .bg(gpui::black().opacity(0.55))
+        .child(panel)
+}
+
+pub fn coming_in(scrim: Stateful<Div>) -> impl IntoElement {
+    scrim.with_animation(
+        "fade",
+        Animation::new(FADES).with_easing(curve(easing::EASE_OUT)),
+        |scrim, time| scrim.opacity(time),
+    )
+}
+
+/// A box in the panel, with the room around its content.
+pub fn boxed([y, x, radius]: [f32; 3], palette: Palette) -> Div {
+    div()
+        .mt(px(12.0))
+        .py(px(y))
+        .px(px(x))
+        .rounded(px(radius))
+        .border_1()
+        .border_color(hsla(palette.theme.color.border.sidebar))
+        .bg(palette.srf())
 }
 
 impl Render for Dialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
-        let field = self.field.clone();
-        let field = field.map(|field| field::show(&field, palette, cx).into_any_element());
-        let border = hsla(palette.theme.color.border.sidebar);
-        let width = (window.viewport_size().width - px(2.0 * AROUND)).min(px(WIDTH));
-        let within = width - px(2.0 * (1.0 + PADDING));
-        let panel = div()
-            .id("panel")
-            .occlude()
-            .relative()
-            .w_full()
-            .max_w(px(WIDTH))
-            .p(px(PADDING))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(border)
-            .bg(hsla(palette.theme.color.surface.sidebar))
-            .shadow(palette.shadows(palette.theme.shadow.confirm))
-            // A press on the panel isn't one on what is around it.
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .line_height(relative(1.3))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.high())
-                    .child(
-                        paragraph(self.question.title.clone())
-                            .spacing(-0.005)
-                            .within(within),
-                    ),
-            )
-            .children(self.question.message.clone().map(|message| {
-                div()
-                    .mt(px(6.0))
-                    .text_size(px(12.0))
-                    .line_height(relative(1.5))
-                    .text_color(palette.dim())
-                    .child(paragraph(message))
-            }))
-            .children(field.map(|field| {
-                div()
-                    .mt(px(12.0))
-                    .py(px(5.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(border)
-                    .bg(palette.srf())
-                    .text_size(px(12.5))
-                    .text_color(palette.high())
-                    .child(field)
-            }))
-            .child(self.buttons(palette, window, cx))
-            .with_animation(
-                "pop",
-                Animation::new(POPS).with_easing(curve(easing::ARRIVE)),
-                |panel, time| panel.opacity(time).top(px(8.0 * (1.0 - time))),
-            );
-        div()
-            .id("scrim")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(AROUND))
-            .bg(gpui::black().opacity(0.55))
-            .on_key_down(cx.listener(Self::on_key))
-            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
-            .child(panel)
-            .with_animation(
-                "fade",
-                Animation::new(FADES).with_easing(curve(easing::EASE_OUT)),
-                |scrim, time| scrim.opacity(time),
-            )
+        let field = self.field.clone().map(|field| {
+            boxed([5.0, 10.0, 8.0], palette)
+                .text_size(px(12.5))
+                .text_color(palette.high())
+                .child(field::show(&field, palette, cx))
+                .into_any_element()
+        });
+        let buttons = self.buttons(palette, window, cx).into_any_element();
+        let content = field.into_iter().chain([buttons]).collect();
+        let (title, message) = (self.question.title.clone(), self.question.message.clone());
+        coming_in(
+            scrim(panel(title, message, content, window, cx))
+                .on_key_down(cx.listener(Self::on_key))
+                .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+        )
     }
 }
