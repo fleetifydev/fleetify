@@ -10,6 +10,7 @@ mod general;
 mod parts;
 mod plugins;
 mod providers;
+mod routers;
 mod rules;
 
 use gpui::{div, prelude::*, px, relative, AnyView, App, Context, Entity, FontWeight, Window};
@@ -20,6 +21,7 @@ use self::diagnostics::Diagnostics;
 use self::general::General;
 use self::plugins::Plugins;
 use self::providers::Providers;
+use self::routers::RoutersPage;
 use self::rules::Rules;
 use crate::assets::Icon;
 use crate::sidebar::footer::{ask_for_feedback, footer, open_docs, AccountRow};
@@ -130,7 +132,8 @@ impl SettingsPage {
             Tab::Rules => cx.new(|cx| Rules::new(state, cx)).into(),
             Tab::Diagnostics => cx.new(|_| Diagnostics::new(state)).into(),
             Tab::Providers => cx.new(|cx| Providers::new(state, window, cx)).into(),
-            Tab::Remote | Tab::Voice | Tab::Routers | Tab::Tools => return None,
+            Tab::Routers => cx.new(|cx| RoutersPage::new(state, window, cx)).into(),
+            Tab::Remote | Tab::Voice | Tab::Tools => return None,
         };
         Some(section)
     }

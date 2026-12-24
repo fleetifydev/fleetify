@@ -232,7 +232,17 @@ pub fn switch(
     turn: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let shown = if is_enabled { 1.0 } else { DIMMED };
-    any_switch(name.into(), is_on, is_enabled, shown, window, cx, turn)
+    let looks = Off::Quiet;
+    any_switch(
+        name.into(),
+        is_on,
+        looks,
+        is_enabled,
+        shown,
+        window,
+        cx,
+        turn,
+    )
 }
 
 /// A switch that works, of which this much is seen.
@@ -244,12 +254,41 @@ pub fn dimmed_switch(
     cx: &mut App,
     turn: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    any_switch(name.into(), is_on, true, shown, window, cx, turn)
+    any_switch(
+        name.into(),
+        is_on,
+        Off::Quiet,
+        true,
+        shown,
+        window,
+        cx,
+        turn,
+    )
 }
 
+/// A switch whose thumb is white while it is off too.
+pub fn bright_switch(
+    name: impl Into<SharedString>,
+    is_on: bool,
+    window: &mut Window,
+    cx: &mut App,
+    turn: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    any_switch(name.into(), is_on, Off::Bright, true, 1.0, window, cx, turn)
+}
+
+/// How a switch looks that is off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Off {
+    Quiet,
+    Bright,
+}
+
+#[expect(clippy::too_many_arguments, reason = "the public ones take fewer")]
 fn any_switch(
     name: SharedString,
     is_on: bool,
+    off: Off,
     is_enabled: bool,
     shown: f32,
     window: &mut Window,
@@ -262,10 +301,11 @@ fn any_switch(
     window.with_id(ElementId::Name(name.clone()), |window| {
         let slides = over(SLIDES, easing::STANDARD);
         let left = transition("left", if is_on { 17.0 } else { 2.0 }, slides, window, cx);
-        let (track, thumb): (Hsla, Hsla) = if is_on {
-            (gpui::rgb(ON).into(), gpui::white())
-        } else {
-            (filled(palette), palette.ghost())
+        let is_bright = off == Off::Bright;
+        let (track, thumb): (Hsla, Hsla) = match off {
+            _ if is_on => (gpui::rgb(ON).into(), gpui::white()),
+            Off::Quiet => (filled(palette), palette.ghost()),
+            Off::Bright => (palette.srf(), gpui::white()),
         };
         let card = hsla(palette.theme.color.surface.card);
         let seen = |color: Hsla| {
@@ -279,7 +319,8 @@ fn any_switch(
         let thumb = faded("thumb", seen(thumb), SLIDES, window, cx);
         let focus = own_focus("focus", window, cx).tab_stop(is_enabled);
         let ring = accent_ring(is_ringed(&focus, window, cx), RADIUS, 1.0, palette);
-        let shadow = cast(gpui::black().opacity(0.2), [0.0, 1.0], 2.0, 0.0);
+        let depth = if is_bright { 0.25 } else { 0.2 };
+        let shadow = cast(gpui::black().opacity(depth), [0.0, 1.0], 2.0, 0.0);
         // `with_id` names what is kept, not the element.
         pressable(ElementId::Name(name.clone()), name)
             .role(Role::Switch)
@@ -291,7 +332,7 @@ fn any_switch(
             .h(px(21.0))
             .rounded(px(RADIUS))
             .border_1()
-            .border_color(if is_on {
+            .border_color(if is_on && !is_bright {
                 gpui::transparent_black()
             } else {
                 seen(line(palette))
@@ -305,7 +346,7 @@ fn any_switch(
                     .size(px(15.0))
                     .rounded_full()
                     .bg(thumb)
-                    .when(is_on, |thumb| thumb.shadow(vec![shadow])),
+                    .when(is_on || is_bright, |thumb| thumb.shadow(vec![shadow])),
             )
             .children(ring)
             .map(|switch| {

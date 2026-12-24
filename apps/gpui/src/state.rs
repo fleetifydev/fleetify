@@ -8,6 +8,7 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_content::links::LinkTarget;
 use fleetify_desktop::host::DesktopHost;
+use fleetify_desktop::routers::list_routers;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
@@ -17,6 +18,7 @@ use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
+use fleetify_viewmodel::settings::routers::Routers;
 use gpui::{App, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -114,6 +116,10 @@ pub struct AppState {
     /// They are to point the user at the switch for the modes that never ask.
     pub points_at_bypass: bool,
     pub account: Account,
+    /// The services that route, once they were asked for.
+    pub routers: Option<Arc<Routers>>,
+    /// How often they were.
+    routers_asked: usize,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -180,6 +186,8 @@ impl AppState {
             settings: None,
             points_at_bypass: false,
             account: Account::default(),
+            routers: None,
+            routers_asked: 0,
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
@@ -387,6 +395,30 @@ impl AppState {
             let _ = this.update(cx, Self::ask_who_is_signed_in);
         })
         .detach();
+    }
+
+    /// Reads the services that route again. Done once they are here.
+    pub fn read_routers(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.routers_asked += 1;
+        let asked = self.routers_asked;
+        let services = self.services.clone();
+        let listed = self
+            .runtime
+            .spawn(async move { list_routers(&*services).await });
+        cx.spawn(async move |this, cx| {
+            let answer = listed.await.unwrap_or_default();
+            let routers = serde_json::from_value(answer).unwrap_or_else(|error| {
+                tracing::warn!(%error, "the routers can't be read");
+                Routers::default()
+            });
+            let _ = this.update(cx, |this, cx| {
+                // One that was asked for later knows more.
+                if this.routers_asked == asked {
+                    this.routers = Some(Arc::new(routers));
+                    cx.notify();
+                }
+            });
+        })
     }
 
     /// Asks again who is signed in, after something may have changed it.
