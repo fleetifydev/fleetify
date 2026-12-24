@@ -362,7 +362,7 @@ fn any_switch(
 /// The ring in the accent's colour that a control gets from the keyboard:
 /// `box-shadow: 0 0 0 3px`. Goes into the control, whose corners are `radius`
 /// and whose border is `border`.
-fn accent_ring(
+pub fn accent_ring(
     is_shown: bool,
     radius: f32,
     border: f32,

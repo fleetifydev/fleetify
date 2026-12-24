@@ -5,17 +5,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, prelude::*, px, App, Bounds, Context, DismissEvent, Div, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, ScrollHandle, SharedString,
-    Window,
+    canvas, div, prelude::*, px, AnyElement, App, Bounds, Context, DismissEvent, Div, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::assets::{mono, Icon};
-use crate::settings::parts::line;
+use crate::settings::parts::{line, strong_line};
 use crate::shell::Cancel;
 use crate::state::AppState;
 use crate::theme::{cast, hsla, palette, Palette};
-use crate::ui::button::{is_ringed, own_ring, pressable, ringed};
+use crate::ui::button::{is_ringed, own_focus, own_ring, pressable, ringed};
 use crate::ui::icon::icon;
 use crate::ui::text::label;
 
@@ -45,6 +45,10 @@ pub struct Select {
     /// Each as it is kept, and as it is shown.
     options: Vec<(String, SharedString)>,
     picked: usize,
+    /// The first of them only says what to pick.
+    has_hint: bool,
+    /// Its edge is stronger while it has the keyboard, in place of a ring.
+    is_lit: bool,
     at: Rc<Cell<Bounds<Pixels>>>,
     list: Option<Entity<List>>,
 }
@@ -62,9 +66,23 @@ impl Select {
             shape,
             options,
             picked: 0,
+            has_hint: false,
+            is_lit: false,
             at: Rc::default(),
             list: None,
         }
+    }
+
+    /// Has the first of the values say what to pick, and not be one itself.
+    pub fn hinted(mut self) -> Self {
+        self.has_hint = true;
+        self
+    }
+
+    /// Shows that it has the keyboard as a text field does.
+    pub fn lit(mut self) -> Self {
+        self.is_lit = true;
+        self
     }
 
     /// Starts with `value`, where it is one of them.
@@ -144,47 +162,55 @@ impl Render for Select {
         } else {
             palette.srf()
         };
-        ringed(
-            pressable("select", self.name),
-            "select",
-            shape.radius,
-            window,
-            cx,
-        )
-        .role(Role::ComboBox)
-        .aria_expanded(self.list.is_some())
-        .flex_none()
-        .when(shape.is_wide, |field| field.w_full())
-        .py(px(shape.y))
-        .pl(px(shape.before))
-        .pr(px(shape.after))
-        .rounded(px(shape.radius))
-        .border_1()
-        .border_color(line(palette))
-        .bg(fill)
-        .text_size(px(shape.size))
-        .text_color(palette.high())
-        .when(shape.is_mono, |field| field.font_family(mono(cx)))
-        .child(places.absolute().inset(px(-1.0)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .children(widest)
-                .child(div().flex().child(label(shown))),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(shape.arrow))
-                .top_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .text_color(palette.dim())
-                .child(icon(Icon::ChevronDown, shape.mark)),
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)))
+        let select = pressable("select", self.name);
+        let (select, edge) = if self.is_lit {
+            let focus = own_focus("focus", window, cx);
+            let is_on = self.list.is_some() || focus.is_focused(window);
+            let edge = if is_on {
+                strong_line(palette)
+            } else {
+                line(palette)
+            };
+            (select.track_focus(&focus).relative(), edge)
+        } else {
+            let select = ringed(select, "select", shape.radius, window, cx);
+            (select, line(palette))
+        };
+        select
+            .role(Role::ComboBox)
+            .aria_expanded(self.list.is_some())
+            .flex_none()
+            .when(shape.is_wide, |field| field.w_full())
+            .py(px(shape.y))
+            .pl(px(shape.before))
+            .pr(px(shape.after))
+            .rounded(px(shape.radius))
+            .border_1()
+            .border_color(edge)
+            .bg(fill)
+            .text_size(px(shape.size))
+            .text_color(palette.high())
+            .when(shape.is_mono, |field| field.font_family(mono(cx)))
+            .child(places.absolute().inset(px(-1.0)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(widest)
+                    .child(div().flex().child(label(shown))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(shape.arrow))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .text_color(palette.dim())
+                    .child(icon(Icon::ChevronDown, shape.mark)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)))
     }
 }
 
@@ -193,6 +219,7 @@ struct List {
     of: Entity<Select>,
     rows: Vec<(SharedString, FocusHandle)>,
     picked: usize,
+    has_hint: bool,
     shape: Shape,
     at: Rc<Cell<Bounds<Pixels>>>,
     scroll: ScrollHandle,
@@ -202,8 +229,13 @@ impl EventEmitter<DismissEvent> for List {}
 
 impl Focusable for List {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        let picked = self.rows.get(self.picked).or(self.rows.first());
-        picked.map_or_else(|| cx.focus_handle(), |(_, focus)| focus.clone())
+        // The hint has no row to be on.
+        let first = self.rows.get(usize::from(self.has_hint));
+        let picked = self.rows.get(self.picked);
+        let picked = picked.filter(|_| !self.has_hint || self.picked > 0);
+        picked
+            .or(first)
+            .map_or_else(|| cx.focus_handle(), |(_, focus)| focus.clone())
     }
 }
 
@@ -223,6 +255,7 @@ impl List {
             of: of.clone(),
             rows: rows.collect(),
             picked: select.picked,
+            has_hint: select.has_hint,
             shape: select.shape,
             at,
             scroll,
@@ -242,6 +275,7 @@ impl List {
             ("end", _) => last,
             _ => return,
         };
+        let to = to.max(usize::from(self.has_hint));
         cx.stop_propagation();
         if let Some((_, focus)) = self.rows.get(to) {
             focus.focus(window, cx);
@@ -256,9 +290,19 @@ impl List {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let (shown, focus) = &self.rows[nth];
         let washed = palette.fg(0.06);
+        if self.has_hint && nth == 0 {
+            return div()
+                .flex()
+                .flex_none()
+                .py(px(5.0))
+                .px(px(self.shape.before - 4.0))
+                .text_color(palette.dim())
+                .child(label(shown.clone()))
+                .into_any_element();
+        }
         pressable(ElementId::from(("option", nth)), shown.clone())
             .role(Role::ListBoxOption)
             .track_focus(focus)
@@ -284,6 +328,7 @@ impl List {
                 this.of.update(cx, |of, cx| of.pick(nth, cx));
                 cx.emit(DismissEvent);
             }))
+            .into_any_element()
     }
 }
 
@@ -295,7 +340,7 @@ impl Render for List {
         let palette = palette(window, cx);
         let field = self.at.get();
         let rows: Vec<_> = (0..self.rows.len())
-            .map(|nth| self.row(nth, palette, window, cx).into_any_element())
+            .map(|nth| self.row(nth, palette, window, cx))
             .collect();
         let under = window.viewport_size().height - field.bottom();
         let is_low = under < most && field.top() > under;
