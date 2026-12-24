@@ -1,6 +1,6 @@
 # Native apps: Phase 2 (screens)
 
-> **Status (2026-12-24):** the window's layout, the sidebar, the chat and six of
+> **Status (2026-12-24):** the window's layout, the sidebar, the chat and seven of
 > the eleven settings pages are written for Windows and Linux. Next: the other
 > settings pages, then the rest. The macOS app still has M5's placeholder window.
 
@@ -24,7 +24,7 @@ on its own.
 |---|---|---|
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | to do |
 | Chat, with its composer | [written](#chat) | to do |
-| Settings | [six of eleven pages](#settings) | to do |
+| Settings | [seven of eleven pages](#settings) | to do |
 | Fleet's map and chat | to do | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
@@ -217,7 +217,10 @@ than Claude Code.
 | `apps/gpui/src/settings/general.rs`, `bypass.rs` | General, and the warning before Bypass permissions is allowed |
 | `apps/gpui/src/settings/account.rs`, `devices.rs` | Account, with the computers and phones that are signed in |
 | `apps/gpui/src/settings/appearance.rs`, `rules.rs`, `plugins.rs`, `diagnostics.rs` | Theme, Rules, Plugins, Diagnostics |
+| `apps/gpui/src/settings/providers/` | Providers: what new sessions start with and its picker (`default_model.rs`, `picker.rs`), the agents (`agents.rs`, `agent_card.rs`, `sign_in.rs`), the providers with a key (`models.rs`, `provider_card.rs`, `cloudflare.rs`, `checklist.rs`), Ollama (`ollama.rs`, `ollama_models.rs`), and the accounts of both (`accounts.rs`) |
 | `crates/fleetify-desktop/src/config/switches.rs`, `sound.rs` | The switches in `fleet.config.json`, and the completion sound |
+| `crates/fleetify-host/src/agent_setup.rs`, `provider_health.rs` | The scan of the agents and their sign-ins, which go on while the page is closed, and whether each key and Ollama answer |
+| `crates/fleetify-viewmodel/src/settings/providers.rs`, `sign_in.rs`, `ollama.rs` | What a card says of its agent or provider, how a sign-in goes on, and the models that can be pulled |
 | `crates/fleetify-host/src/telemetry.rs` | Turning dashboard sync and product analytics on and off |
 | `crates/fleetify-viewmodel/src/settings/devices.rs` | The devices, and what can be done with each |
 
@@ -227,7 +230,7 @@ and Escape leave them.
 
 ### What they leave out
 
-- **Pages:** Providers, Remote, Voice, Routers, and Tools & MCPs say that they
+- **Pages:** Remote, Voice, Routers, and Tools & MCPs say that they
   aren't here yet.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
@@ -247,6 +250,14 @@ and Escape leave them.
   itself, so they look a little different.
 - **A `FLEET.md` that can't be read** is said to be so, with a Retry. Today it
   counts as empty, and saving replaces it.
+- **Providers: a key saved since the app started** is tried, and its card says how
+  it stands. Today the card says "Not connected" until the next start, because the
+  backend tries the keys only as it starts.
+- **Providers: "✕ Disconnect"** is on one line. Today the cross is above the word.
+- **Providers: an Ollama that wants a key** is asked again as soon as one is saved.
+  Today the hint sends you to a "Detect again" that isn't there.
+- **Providers: the check boxes, the menus of sizes and the questions** are drawn by
+  the app instead of the browser or the system, and a pull's percentage is rounded.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.
 
 ### Settings that nothing reads
@@ -260,12 +271,17 @@ switches and "Completion sound".
 As for the sidebar. The devices came from a sample list, because nobody is signed in
 there.
 
-- **Both themes:** General, Account with its devices, Theme, Rules, Diagnostics, and
-  the warning before Bypass permissions.
+- **Both themes:** General, Account with its devices, Theme, Rules, Diagnostics,
+  the warning before Bypass permissions, and Providers: its two lists, an open agent,
+  an open provider, Ollama with its models, and the picker.
 - **Dark only:** Plugins, a device's menu, renaming a device, the question before one
-  is signed out, the editor of `FLEET.md`, a small window.
+  is signed out, the editor of `FLEET.md`, a small window; of Providers a saved key,
+  one that is refused, replacing one, the search in a long list of models, Cloudflare's
+  form, an Ollama that is missing or wants a key, a pull and one that fails, an
+  account that is added, fails to sign in and is deleted, and an agent turned off.
 - **What they do:** the switches save, and the run panel follows them; the theme
   changes at once; `FLEET.md` is written and read; the diagnostics are copied.
+  Keys went to a keychain of their own, and Ollama's side was a stand-in.
 - **The keyboard:** Tab, the arrow keys in a menu, renaming, the warning's buttons,
   Escape.
 
@@ -273,4 +289,6 @@ What is left is at most two pixels, and a line of the `FLEET.md` editor is 19 px
 instead of 19.4.
 
 **Not checked:** a real account's devices, the sound, the system's dialogs for a
-folder and for saving the logs, and opening the log folder.
+folder and for saving the logs, and opening the log folder. Of Providers: installing
+an agent or Ollama, a sign-in that succeeds in the browser, a key that is accepted,
+and Cloudflare's connection.

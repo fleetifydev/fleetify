@@ -23,7 +23,7 @@ const SLIDES: Duration = Duration::from_millis(180);
 /// leaves room for letters like a `g`.
 const UNDER: f32 = 4.5;
 /// How much is seen of a setting that has no effect now.
-const DIMMED: f32 = 0.55;
+pub const DIMMED: f32 = 0.55;
 
 /// What is said of something that went wrong, and of something that worked.
 pub const RED: u32 = 0xf8_71_71;
@@ -231,10 +231,34 @@ pub fn switch(
     cx: &mut App,
     turn: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let shown = if is_enabled { 1.0 } else { DIMMED };
+    any_switch(name.into(), is_on, is_enabled, shown, window, cx, turn)
+}
+
+/// A switch that works, of which this much is seen.
+pub fn dimmed_switch(
+    name: impl Into<SharedString>,
+    is_on: bool,
+    shown: f32,
+    window: &mut Window,
+    cx: &mut App,
+    turn: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    any_switch(name.into(), is_on, true, shown, window, cx, turn)
+}
+
+fn any_switch(
+    name: SharedString,
+    is_on: bool,
+    is_enabled: bool,
+    shown: f32,
+    window: &mut Window,
+    cx: &mut App,
+    turn: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     const ON: u32 = 0x40_b4_78;
     const RADIUS: f32 = 10.5;
     let palette = palette(window, cx);
-    let name = name.into();
     window.with_id(ElementId::Name(name.clone()), |window| {
         let slides = over(SLIDES, easing::STANDARD);
         let left = transition("left", if is_on { 17.0 } else { 2.0 }, slides, window, cx);
@@ -245,10 +269,10 @@ pub fn switch(
         };
         let card = hsla(palette.theme.color.surface.card);
         let seen = |color: Hsla| {
-            if is_enabled {
-                color
+            if shown < 1.0 {
+                card.blend(color.opacity(shown))
             } else {
-                card.blend(color.opacity(DIMMED))
+                color
             }
         };
         let track = faded("track", seen(track), SLIDES, window, cx);
