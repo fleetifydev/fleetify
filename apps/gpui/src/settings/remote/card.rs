@@ -169,7 +169,9 @@ impl Remote {
             ServerState::NeedsYou { prompt_id } => Some(prompt_id.clone()),
             _ => None,
         };
-        let button = pressed_by(name, Kind::Outline, is_enabled, window, cx)
+        // One button whatever it says, so that it keeps the keyboard.
+        let button = pressed_by("connection", Kind::Outline, is_enabled, window, cx)
+            .aria_label(name)
             .py(px(5.0))
             .px(px(11.0))
             .child(label(name))
