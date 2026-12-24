@@ -27,11 +27,16 @@ impl Kind {
         }
     }
 
-    /// What `config` says. The backend starts what says nothing.
+    /// What `config` says. The backend starts what says nothing. Whatever else
+    /// may be in the file has an address, as `streamable_http` does, which is
+    /// another name for `http`.
     pub fn of(config: &Value) -> Self {
+        let says = text(&config["type"]);
+        if says.is_empty() {
+            return Self::Stdio;
+        }
         let mut all = Self::ALL.into_iter();
-        all.find(|kind| config["type"] == kind.name())
-            .unwrap_or(Self::Stdio)
+        all.find(|kind| says == kind.name()).unwrap_or(Self::Http)
     }
 }
 
@@ -101,7 +106,7 @@ impl Form {
         };
         if kind == Kind::Stdio {
             form.command = text(&config["command"]);
-            form.args = texts(&config["args"]).join("\n");
+            form.args = lines(&config["args"]);
             form.env = pairs(&config["env"]);
             return form;
         }
@@ -137,7 +142,7 @@ impl Form {
             .unwrap_or_default();
         config.insert("type".to_owned(), self.kind.name().into());
         if self.kind == Kind::Stdio {
-            self.fill_command(&mut config)?;
+            self.fill_command(&mut config, saved)?;
         } else {
             self.fill_address(&mut config, saved)?;
         }
@@ -147,14 +152,25 @@ impl Form {
         Ok(config)
     }
 
-    fn fill_command(&self, config: &mut Map<String, Value>) -> Result<(), &'static str> {
+    fn fill_command(
+        &self,
+        config: &mut Map<String, Value>,
+        saved: Option<&Value>,
+    ) -> Result<(), &'static str> {
         let command = filled(&self.command).ok_or("Command is required")?;
         for of_an_address in ["url", "headers", "oauth", "headersHelper"] {
             config.remove(of_an_address);
         }
-        let args: Vec<_> = self.args.split('\n').filter_map(filled).collect();
         config.insert("command".to_owned(), command.into());
-        config.insert("args".to_owned(), args.into());
+        // Lines can't say what every argument is: one can have a line break in
+        // it, or nothing. Those that nobody touched stay as they are.
+        let args = saved.map(|saved| &saved["args"]);
+        let is_same = |args: &&Value| args.is_array() && lines(args) == self.args;
+        let args = args.filter(is_same).cloned().unwrap_or_else(|| {
+            let args = self.args.split('\n').filter_map(filled);
+            args.collect::<Vec<_>>().into()
+        });
+        config.insert("args".to_owned(), args);
         config.insert("env".to_owned(), record(&self.env));
         Ok(())
     }
@@ -171,6 +187,8 @@ impl Form {
         for of_a_command in ["command", "args", "env"] {
             config.remove(of_a_command);
         }
+        // A sign-in is for one address: what it gives must not go to another.
+        let was_there = saved.is_some_and(|saved| trim(&text(&saved["url"])) == url);
         config.insert("url".to_owned(), url.into());
         config.insert("headers".to_owned(), record(&self.headers));
         if self.sign_in == SignIn::Own {
@@ -178,11 +196,20 @@ impl Form {
             let metadata = filled(&self.metadata_url).filter(|url| url.starts_with("https://"));
             let metadata = metadata.ok_or(NO_METADATA)?;
             let mut oauth = json!({ "client_id": id, "auth_server_metadata_url": metadata });
-            if let Some(secret) = filled(&self.client_secret) {
-                oauth["client_secret"] = secret.into();
+            let known = saved.map(|saved| &saved["oauth"]).filter(|known| {
+                let is_same = |name| known[name] == oauth[name];
+                was_there && is_same("client_id") && is_same("auth_server_metadata_url")
+            });
+            // With what was found out about that client.
+            if let Some(known) = known {
+                oauth = known.clone();
+            }
+            if let Some(oauth) = oauth.as_object_mut() {
+                let secret = filled(&self.client_secret).map(Value::from);
+                set(oauth, "client_secret", secret);
             }
             config.insert("oauth".to_owned(), oauth);
-        } else if saved.is_some_and(|saved| is_own_client(&saved["oauth"])) {
+        } else if !was_there || saved.is_some_and(|saved| is_own_client(&saved["oauth"])) {
             // The app has to find out anew.
             config.remove("oauth");
         }
@@ -227,6 +254,10 @@ fn filled(field: &str) -> Option<String> {
 
 fn texts(list: &Value) -> Vec<String> {
     list.as_array().into_iter().flatten().map(text).collect()
+}
+
+fn lines(list: &Value) -> String {
+    texts(list).join("\n")
 }
 
 fn pairs(record: &Value) -> Vec<(String, String)> {

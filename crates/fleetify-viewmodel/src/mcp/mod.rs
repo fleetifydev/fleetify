@@ -118,6 +118,8 @@ pub fn is_settled(probe: &McpProbe) -> bool {
 /// What a server runs, or where it is.
 pub fn summary(config: &Value) -> String {
     let kind = Kind::of(config);
+    let says = Some(text(&config["type"])).filter(|says| !says.is_empty());
+    let says = says.unwrap_or_else(|| kind.name().to_owned());
     let what = if kind == Kind::Stdio {
         let args = config["args"].as_array().into_iter().flatten().map(text);
         let words: Vec<_> = [text(&config["command"])].into_iter().chain(args).collect();
@@ -125,7 +127,7 @@ pub fn summary(config: &Value) -> String {
     } else {
         text(&config["url"])
     };
-    format!("{} · {what}", kind.name())
+    format!("{says} · {what}")
 }
 
 /// What to say of a call about MCP servers that didn't work.
