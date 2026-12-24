@@ -24,6 +24,7 @@ use crate::ui::glow::Glow;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
 use crate::ui::nudged;
 use crate::ui::text::{label, lettered, paragraph};
+use crate::ui::tooltip;
 
 actions!(
     fleetify,
@@ -354,6 +355,7 @@ impl Render for Shell {
             .id("shell")
             .key_context(context)
             .track_focus(&self.focus)
+            .capture_any_mouse_down(|_, _, cx| tooltip::pressed(cx))
             .relative()
             .size_full()
             .overflow_hidden()
