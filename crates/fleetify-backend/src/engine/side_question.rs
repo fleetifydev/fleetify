@@ -87,6 +87,9 @@ pub(crate) fn side_question_bridge(
                 b.base_url = cloudflare_base_url()
                     .ok_or_else(|| "Cloudflare Workers AI has no account ID set.".to_string())?;
             }
+            if pid == "ollama" {
+                b.base_url = ollama_base_url();
+            }
             if pid == "ollama-cloud" {
                 b.base_url = ollama_cloud_base_url_from_cfg();
             }

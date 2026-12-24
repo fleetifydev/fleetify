@@ -130,6 +130,13 @@ pub(super) async fn providers_reload(
         if let Some(cf) = v.get("cloudflare_account_id") {
             crate::providers::keys::set_cloudflare_account_id(cf.as_str().map(String::from));
         }
+        // The saved Ollama addresses (non-secret), under the same rule.
+        if let Some(url) = v.get("ollama_base_url") {
+            crate::providers::keys::set_ollama_base_url(url.as_str().map(String::from));
+        }
+        if let Some(url) = v.get("ollama_cloud_base_url") {
+            crate::providers::keys::set_ollama_cloud_base_url(url.as_str().map(String::from));
+        }
     }
     Ok(Json(
         json!({ "ok": true, "cached_keys": crate::providers::keys::len() }),

@@ -75,7 +75,7 @@ pub use bridge_factory::{fleet_prompt, system_prompt_for};
 pub(crate) use dispatched_turn::run_dispatched_task_internal;
 pub use dispatched_turn::{spawn_dispatched_task, DispatchRun};
 pub(crate) use exchange::run_send_exchange;
-pub(crate) use provider_urls::ollama_cloud_base_url_from_cfg;
+pub(crate) use provider_urls::{ollama_base_url, ollama_cloud_base_url_from_cfg};
 pub(crate) use read_agent::asks_user;
 pub use read_agent::staff_text;
 pub use read_agent::MAX_HISTORY_ROUNDS;

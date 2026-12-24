@@ -39,12 +39,16 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     // empty, bridges fall back to env-var hints from the catalog).
     let mut keys: HashMap<String, String> = HashMap::new();
     let mut cloudflare_account_id: Option<String> = None;
+    let mut ollama_base_url: Option<String> = None;
+    let mut ollama_cloud_base_url: Option<String> = None;
     // Signed out, nothing goes: the push then clears what the backend holds.
     let user = auth::get_user_id().await;
     if let Ok(dir) = app.path().app_data_dir() {
         let cfg = config::load_config_from(&dir);
         let providers_cfg = config::providers_from(&cfg);
         cloudflare_account_id = providers_cfg.cloudflare_account_id.clone();
+        ollama_base_url = providers_cfg.ollama_base_url.clone();
+        ollama_cloud_base_url = providers_cfg.ollama_cloud_base_url.clone();
         if let Some(uid) = user.as_deref() {
             for (provider_id, connected) in providers_cfg.connected.iter() {
                 if !connected {
@@ -100,6 +104,8 @@ pub async fn reload_backend(app: &tauri::AppHandle) {
     let payload = json!({
         "keys": keys,
         "cloudflare_account_id": cloudflare_account_id,
+        "ollama_base_url": ollama_base_url,
+        "ollama_cloud_base_url": ollama_cloud_base_url,
         "account_keys": account_keys,
     });
     let key_count = keys.len();

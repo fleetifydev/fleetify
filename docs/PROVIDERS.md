@@ -92,7 +92,7 @@ Ollama Cloud is the exception: like a local Ollama, it is chat only.
 
 | Provider | Catalog id | Default URL | Notes |
 |---|---|---|---|
-| Ollama | `ollama` | `http://localhost:11434` | No auth. Auto-detects models via `/api/tags`; point Settings → Models at a LAN URL (e.g. `http://192.168.1.50:11434`) to drive a remote rig. Chat only: no tool-use loop. |
+| Ollama | `ollama` | `http://127.0.0.1:11434` | No auth. Auto-detects models via `/api/tags`. To drive a remote rig, set `OLLAMA_HOST` to its LAN URL (e.g. `http://192.168.1.50:11434`), or enter that in the first-run setup, which asks for it when no Ollama answers. The saved URL wins; change it later in `fleet.config.json`. Chat only: no tool-use loop. |
 
 ---
 
@@ -131,6 +131,9 @@ Settings → Models
 The cache (`providers::keys::PROVIDER_KEYS`) is process-wide, so a key change in
 Settings is visible to the very next chat turn — no restart. A bridge that finds
 no cached key falls back to the spec's `auth.env_hint` env var.
+
+The same request carries the settings a turn needs beside the keys: the
+Cloudflare account id and the saved Ollama and Ollama Cloud URLs.
 
 ## Perplexity citations
 
