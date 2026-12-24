@@ -42,6 +42,9 @@ pub(super) struct BranchPart {
     pub has_git: bool,
     here: Option<Branches>,
     is_reading: bool,
+    /// The folder may not be a repository yet: it is made one before its
+    /// branches are read.
+    is_setting_up: bool,
     there: Option<There>,
     is_switching: bool,
     search: Entity<InputState>,
@@ -62,6 +65,7 @@ impl BranchPart {
             has_git: true,
             here: None,
             is_reading: false,
+            is_setting_up: false,
             there: None,
             is_switching: false,
             search,
@@ -116,10 +120,14 @@ impl Setup {
     pub(super) fn read_branches(&mut self, is_new: bool, cx: &mut Context<Self>) {
         if is_new {
             self.branches.here = None;
+        } else if self.branches.is_setting_up {
+            // That ends with reading them.
+            return;
         }
         let folder = self.draft.as_ref().and_then(Draft::folder);
         let Some(folder) = folder.filter(|folder| is_on_this_machine(folder)) else {
             self.branches.is_reading = false;
+            self.branches.is_setting_up = false;
             self.branches._reads = Task::ready(());
             return;
         };
@@ -131,6 +139,7 @@ impl Setup {
             (state.runtime.clone(), name, email)
         };
         self.branches.is_reading = true;
+        self.branches.is_setting_up = is_new;
         self.branches._reads = cx.spawn(async move |this, cx| {
             if is_new {
                 cx.background_executor().timer(WAITS).await;
@@ -147,6 +156,7 @@ impl Setup {
             let said = read.await.unwrap_or(Value::Null);
             let _ = this.update(cx, |this, cx| {
                 this.branches.is_reading = false;
+                this.branches.is_setting_up = false;
                 this.branches.here = Some(Branches::read(&said));
                 cx.notify();
             });
