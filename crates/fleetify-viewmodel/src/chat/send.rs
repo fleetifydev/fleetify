@@ -66,6 +66,9 @@ pub(super) struct Sending {
     commands: HashMap<String, Sent>,
     /// The messages that wait for the turn to end.
     waiting: VecDeque<Waiting>,
+    /// How many changes of how the agent runs are on their way. What is sent
+    /// waits for them: it was written for the agent as changed.
+    pub setting_up: usize,
     /// When the last turn ended.
     pub free_since: Option<i64>,
     /// The last message sent, until it is known what came of it.
@@ -226,7 +229,8 @@ impl Chat {
     }
 
     pub fn queue(&mut self, cx: &mut Cx, message: Outgoing, origin: Origin) {
-        if self.running() || !self.sending.waiting.is_empty() {
+        let sending = &self.sending;
+        if self.running() || sending.setting_up > 0 || !sending.waiting.is_empty() {
             self.sending.waiting.push_back(Waiting {
                 message,
                 origin,
@@ -271,7 +275,7 @@ impl Chat {
     /// When the next message that waits goes out.
     pub fn next_send(&self) -> Option<i64> {
         let next = self.sending.waiting.front()?;
-        if self.running() {
+        if self.running() || self.sending.setting_up > 0 {
             return Some(next.until);
         }
         let free = self.sending.free_since.map_or(0, |at| at + BREATH_MS);

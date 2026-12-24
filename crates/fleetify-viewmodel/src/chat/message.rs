@@ -1,8 +1,7 @@
 //! A chat's messages and what they are made of.
 
-use fleetify_client::protocol::{
-    AgentMessage, Artifact, AttachedServer, LoginKind, Message as Stored, SpawnForm,
-};
+pub use fleetify_client::protocol::Attachment;
+use fleetify_client::protocol::{AgentMessage, Artifact, LoginKind, Message as Stored, SpawnForm};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -333,13 +332,4 @@ pub(super) fn patched(input: &mut Value, patch: &Map<String, Value>) {
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
     }
-}
-
-/// A server attached to a session, and the name its tools go by.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attachment {
-    /// The `<slug>` of `server_<slug>__<tool>`.
-    pub slug: String,
-    #[serde(flatten)]
-    pub server: AttachedServer,
 }

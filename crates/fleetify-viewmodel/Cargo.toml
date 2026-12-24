@@ -19,6 +19,7 @@ uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
+url = "2"
 # How names sort: by the user's language, as the browser's `localeCompare`.
 icu_collator = "2.2"
 icu_locale_core = "2.2"

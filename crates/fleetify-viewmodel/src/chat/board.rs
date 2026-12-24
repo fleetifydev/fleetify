@@ -13,6 +13,7 @@ use super::connection::{GRACE_MS, IDLE_MS};
 use super::context::{Cx, Effect, EnhanceError, Ids, Known, World};
 use super::history::Messages;
 use super::message::{Attachment, Block, Decision, Page, PageKind};
+use super::orders::Context;
 use super::prompts::Asker;
 use super::state::{Bill, Chat};
 
@@ -415,6 +416,9 @@ fn show(chat: &mut Chat, cx: &mut Cx, event: Event) {
                 usage: Some(usage).filter(|usage| !usage.is_null()),
             };
             chat.on_cost(cx, bill, continues);
+        }
+        Event::Context { used, window } => {
+            chat.shown.context = (window > 0).then_some(Context { used, most: window });
         }
         Event::AvailableModelsUpdate {
             models,

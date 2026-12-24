@@ -3018,6 +3018,7 @@ dependencies = [
  "time",
  "tokio",
  "uniffi",
+ "url",
  "uuid",
 ]
 
