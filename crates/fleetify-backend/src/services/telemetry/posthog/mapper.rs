@@ -171,11 +171,8 @@ pub fn to_posthog_event(distinct_id: &str, fleetify: &Value) -> Option<Value> {
 }
 
 fn hash_short(s: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(s.as_bytes());
-    let digest = hasher.finalize();
-    let hex = format!("{digest:x}");
-    hex.chars().take(16).collect()
+    let digest = Sha256::digest(s.as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
