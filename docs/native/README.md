@@ -3,9 +3,10 @@
 > **Status (2026-12-24): all eight milestones are written,** each on top of the one
 > before: `refactor/desktop-crate`, `refactor/host-client`,
 > `refactor/viewmodel-content`, `build/design-tokens`, `build/gpui-skeleton`,
-> `build/macos-skeleton`, `ci/native`. None is merged. The macOS app has never been
-> on a Mac ([what to do there first](#running-the-macos-app)), nor the GPUI app on
-> Windows; M7's jobs do both once the branches are pushed.
+> `build/macos-skeleton`, `ci/native`. Each has a draft pull request; none is
+> merged. M7's jobs have built and started the macOS app on a Mac and the GPUI app
+> on Windows. Nobody has used either there yet
+> ([what to do on a Mac first](#running-the-macos-app)).
 > The real screens follow in [Phase 2](SCREENS.md).
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
@@ -707,7 +708,8 @@ on Windows and everything on a Mac.
 5. **macOS needs a Mac.** M5 was written on Linux. Its Rust, its generated Swift
    and its logic were checked there, its windows and its Xcode build weren't
    ([M5 progress](#m5-progress)). `.github/workflows/macos-app.yml` builds and
-   starts it on GitHub's macOS machine once the branch is pushed.
+   starts it on GitHub's macOS machine, which it passed. How it looks and feels
+   there is still to be checked.
 6. **Two copies of the steps around the backend's start.** The start itself is
    shared since M2; the warm-up's order, `identity_changed` and the shutdown are
    not ([M2 progress](#m2-progress)).
