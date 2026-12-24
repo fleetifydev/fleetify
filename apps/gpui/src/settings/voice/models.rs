@@ -139,6 +139,8 @@ impl VoiceModels {
             if let Some(models) = &mut self.models {
                 models.arrived(&id);
             }
+            // A read that is under way may have looked before it came.
+            self.read(cx);
         } else if answer["code"] != "CANCELLED" {
             let of = id.clone();
             let forget = cx.spawn(async move |this, cx| {
