@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use tauri::Manager;
 
+use crate::shell::desktop_host::TauriHost;
 use crate::shell::{config, git, head_watcher};
 
 // ── git ──────────────────────────────────────────────────────────
@@ -280,7 +281,7 @@ pub async fn git_watch_head(
     folder: String,
     key: String,
 ) -> serde_json::Value {
-    head_watcher::watch(app, &folder, &key).await
+    head_watcher::watch(TauriHost::events(app), &folder, &key).await
 }
 
 #[tauri::command]

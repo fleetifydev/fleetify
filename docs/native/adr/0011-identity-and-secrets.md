@@ -17,8 +17,8 @@ in process (`cloud_auth::set_bearer_source`). `FLEETIFY_NOAUTH=1` swaps sign-in
 for a stub in development, and an installer can't set it. Provider API keys are
 in the OS keychain too ([ARCHITECTURE.md](../../ARCHITECTURE.md#on-disk-layout-fleetify)).
 
-Almost all of this is plain Rust; the Tauri parts are the app handle it keeps
-for opening the browser and telling the window about state changes.
+Almost all of this is plain Rust; the Tauri part is the app handle it keeps for
+telling the window about state changes.
 
 ## Options
 
@@ -35,11 +35,11 @@ for opening the browser and telling the window about state changes.
   redirect, token refresh, the keyring entries and the no-auth stub, with the
   same keyring service names, so a user who signed in with the Tauri app is
   still signed in after switching to a native one, and back.
-- **The platform only opens the browser and shows state.** `fleetify-desktop`
-  asks the host to open a URL (macOS: `NSWorkspace`; Windows and Linux: the
-  default browser) and publishes sign-in state as a stream
-  ([ADR-0004](0004-state-and-threads.md)). The loopback captures the redirect in
-  Rust on every platform; no platform-specific auth session API is needed.
+- **The platform only shows state.** `fleetify-desktop` publishes sign-in state as
+  a stream ([ADR-0004](0004-state-and-threads.md)), and opens the browser itself,
+  through `fleetify_backend::open_external`, as the Tauri app always did. The
+  loopback captures the redirect in Rust on every platform; no platform-specific
+  auth session API is needed.
 - **Secrets stay in the OS credential store through `keyring`**, as today. No
   secret is written to `FLEETIFY_HOME`, logged, or passed to a UI that doesn't
   need it. The native UIs never hold the refresh token; the access token is

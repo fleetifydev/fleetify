@@ -1,0 +1,213 @@
+//! Links, files and folders opened in the OS, editors and the clipboard.
+
+// ── links and files ─────────────────────────────────────────────────────────
+/// What the renderer is told for a link `open_external` won't open:
+/// anything but a web or email link (see `fleetify_backend::open_external`).
+pub const LINK_REFUSED: &str = "This link can't be opened: only web and email links are supported.";
+
+pub async fn open_external(url: String) -> serde_json::Value {
+    use fleetify_backend::open_external::{open_url, OpenError};
+    match open_url(&url) {
+        Ok(()) => serde_json::json!({ "ok": true }),
+        Err(OpenError::Rejected(_)) => serde_json::json!({ "ok": false, "error": LINK_REFUSED }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/// What the renderer is told for a path `open_path` won't open.
+pub const PATH_REFUSED: &str = "This file can't be opened from Fleetify.";
+
+/// Opens a local folder, or a document file, with the system's default
+/// handler: Library → "Open raw file" and the "Open in" menu's "Open folder".
+/// `open_external::open_ui_path` resolves the path and opens it only when it
+/// is an existing folder, or a file with a document extension: on Windows,
+/// ShellExecute runs executables, scripts and shortcuts. A Windows network
+/// path is refused before anything looks at it.
+pub async fn open_path(path: String) -> serde_json::Value {
+    use fleetify_backend::open_external::{open_ui_path, OpenPathError};
+    match open_ui_path(std::path::Path::new(&path)) {
+        Ok(()) => serde_json::json!({ "ok": true }),
+        Err(OpenPathError::Refused(_)) => serde_json::json!({ "ok": false, "error": PATH_REFUSED }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+pub async fn show_item_in_folder(path: String) -> serde_json::Value {
+    // Reveal the item in the OS file manager with the file *selected* —
+    // matches Electron's `shell.showItemInFolder` semantics every caller
+    // here was written against. The previous implementation called
+    // `open::that(parent_dir)` which only opened the folder; the user
+    // then had to scroll/search to find the freshly-written file (and
+    // for the diagnostics zip in a tmp dir, that meant scanning hundreds
+    // of unrelated entries).
+    //
+    // Per-OS handlers:
+    //   * Windows: `explorer.exe /select,<path>` — Explorer pops with
+    //     the item highlighted. Path must be canonical; UNC + spaces
+    //     are handled by Command's automatic argv quoting (NOT a shell).
+    //   * macOS:   `open -R <path>` — Finder reveals the item.
+    //   * Linux:   `dbus-send` to `org.freedesktop.FileManager1.ShowItems`
+    //     which Nautilus/Nemo/Dolphin/Caja all implement. Falls back to
+    //     `xdg-open <parent>` (no selection) when the D-Bus service is
+    //     unavailable — better than failing entirely on a minimal WM.
+    //
+    // The path is checked and resolved first (`open_external::path_to_reveal`):
+    // a Windows network path is refused before anything looks at it, since
+    // even checking that it exists signs in to the host, and the file manager
+    // is handed the item itself in its resolved folder (a symlink, not its
+    // target).
+    use fleetify_backend::open_external::{path_to_reveal, PathRefused};
+    let p = match path_to_reveal(std::path::Path::new(&path)) {
+        Ok(resolved) => resolved,
+        Err(PathRefused::Unresolvable(_)) => {
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("path does not exist: {path}")
+            });
+        }
+        Err(_) => return serde_json::json!({ "ok": false, "error": PATH_REFUSED }),
+    };
+    let result = reveal_in_file_manager(&p);
+    match result {
+        Ok(()) => serde_json::json!({ "ok": true }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    }
+}
+
+fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        // explorer.exe returns a non-zero exit code (1) even on a
+        // successful /select,<path> reveal — quirky but documented.
+        // Treat spawn success as the success signal; ignore status.
+        let arg = format!("/select,{}", path.display());
+        fleetify_core::process::command("explorer.exe")
+            .arg(arg)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("explorer /select: {e}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fleetify_core::process::command("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("open -R: {e}"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // FileManager1 is the freedesktop standard; every mainstream
+        // Linux file manager (Nautilus / Nemo / Dolphin / Caja / Thunar
+        // ≥4.18) registers it. The `array:string` payload is a list of
+        // file URIs to select within their parent dirs.
+        let uri = format!("file://{}", path.display());
+        let dbus = fleetify_core::process::command("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--dest=org.freedesktop.FileManager1",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .status();
+        match dbus {
+            Ok(s) if s.success() => Ok(()),
+            _ => {
+                // Fall back to opening the parent dir — better than
+                // erroring out on a box without a FileManager1
+                // implementation (sway+thunar<4.18, headless CI, etc.).
+                let parent = path.parent().unwrap_or(path);
+                fleetify_backend::open_external::open_path(parent)
+                    .map_err(|e| format!("dbus-send unavailable and xdg-open fallback failed: {e}"))
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        fleetify_backend::open_external::open_path(path.parent().unwrap_or(path))
+            .map_err(|e| e.to_string())
+    }
+}
+
+// ── open in editor ────────────────────────────────────────────────
+/// Editors we can launch a project folder in, in menu order.
+/// (renderer id, PATH binary, display label). The renderer sends `id`
+/// back to `open_in_editor`; we map it to the binary here so the wire
+/// never carries a raw executable name.
+const EDITOR_CANDIDATES: &[(&str, &str, &str)] = &[
+    ("vscode", "code", "VS Code"),
+    ("vscode-insiders", "code-insiders", "VS Code Insiders"),
+    ("cursor", "cursor", "Cursor"),
+    ("vs", "devenv", "Visual Studio"),
+    ("sublime", "subl", "Sublime Text"),
+    ("intellij", "idea", "IntelliJ IDEA"),
+];
+
+/// Map a renderer editor id to its PATH binary. Pure — unit-tested.
+pub fn editor_bin(id: &str) -> Option<&'static str> {
+    EDITOR_CANDIDATES
+        .iter()
+        .find(|(eid, _, _)| *eid == id)
+        .map(|(_, bin, _)| *bin)
+}
+
+/// List editors installed on PATH, in menu order. `which` resolves
+/// platform suffixes (e.g. `code.cmd` on Windows) so this matches what
+/// `open_in_editor` will later be able to launch.
+pub async fn detect_editors() -> serde_json::Value {
+    let editors: Vec<serde_json::Value> = EDITOR_CANDIDATES
+        .iter()
+        .filter(|(_, bin, _)| which::which(bin).is_ok())
+        .map(|(id, _, label)| serde_json::json!({ "id": id, "label": label }))
+        .collect();
+    serde_json::json!({ "editors": editors })
+}
+
+/// The path to open in an editor, checked and resolved the way Reveal checks
+/// it (`open_external::path_to_reveal`), or the message the renderer is told
+/// when it is refused. It must be absolute and exist, and a Windows network
+/// or device path is refused before anything looks at it, since even
+/// checking that it exists signs in to the host.
+pub fn editor_target(path: &str) -> Result<std::path::PathBuf, String> {
+    use fleetify_backend::open_external::{path_to_reveal, PathRefused};
+    path_to_reveal(std::path::Path::new(path)).map_err(|refused| match refused {
+        PathRefused::Unresolvable(_) => format!("path does not exist: {path}"),
+        _ => PATH_REFUSED.to_string(),
+    })
+}
+
+/// Launch the project directory in the chosen editor. The path is checked
+/// first (`editor_target`), then the resolved absolute binary is spawned
+/// with the resolved path as its sole argument — same detached-spawn
+/// pattern as `reveal_in_file_manager`, no shell.
+pub async fn open_in_editor(editor_id: String, path: String) -> serde_json::Value {
+    let Some(bin) = editor_bin(&editor_id) else {
+        return serde_json::json!({ "ok": false, "error": format!("unknown editor: {editor_id}") });
+    };
+    let target = match editor_target(&path) {
+        Ok(target) => target,
+        Err(error) => return serde_json::json!({ "ok": false, "error": error }),
+    };
+    let exe = match which::which(bin) {
+        Ok(e) => e,
+        Err(e) => {
+            return serde_json::json!({ "ok": false, "error": format!("{bin} not found: {e}") })
+        }
+    };
+    match fleetify_core::process::command(exe).arg(&target).spawn() {
+        Ok(_) => serde_json::json!({ "ok": true }),
+        Err(e) => serde_json::json!({ "ok": false, "error": format!("launch {bin}: {e}") }),
+    }
+}
+
+// ── clipboard ─────────────────────────────────────────────────────
+pub async fn clipboard_write(text: String) -> serde_json::Value {
+    match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+        Ok(_) => serde_json::json!({ "ok": true }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}

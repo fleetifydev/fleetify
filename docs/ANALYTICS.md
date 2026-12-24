@@ -389,7 +389,7 @@ from another device. It does this whether or not dashboard sync is on:
 it is part of keeping the account secure, not telemetry. The app sends it
 right after you sign in, when it starts, after each token refresh and
 every 15 minutes. The shell code is in
-`src-tauri/src/shell/account_devices.rs`.
+`crates/fleetify-desktop/src/account_devices.rs`.
 
 Each report is one request to `fleetify.dev`, made with your sign-in, and
 carries:

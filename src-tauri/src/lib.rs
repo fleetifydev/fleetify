@@ -389,7 +389,7 @@ pub fn run_with(parts: AppParts) {
             // in the log file. The returned WorkerGuard is parked on
             // the app's state container so the non-blocking writer's
             // flush thread lives as long as the process.
-            if let Some(guard) = shell::logging::init(app.handle()) {
+            if let Some(guard) = shell::logging::init(|| app.path().app_log_dir().ok()) {
                 app.manage(guard);
             }
             // The single-instance check ran before the log was up: say here
@@ -401,8 +401,10 @@ pub fn run_with(parts: AppParts) {
                 );
             }
 
-            // Auth module emits `fleet:auth-event` via this handle.
-            shell::auth::set_app_handle(app.handle().clone());
+            // The desktop services (sign-in and the rest of fleetify-desktop)
+            // get the app's event bus and runtime here: sign-in emits
+            // `fleet:auth-event` through it.
+            shell::desktop_host::install(app.handle());
 
             // Decide Fleetify cloud sync for this launch before anything
             // else reads or writes fleet.config.json: ahead of the key
@@ -429,7 +431,18 @@ pub fn run_with(parts: AppParts) {
             // secret-service) doesn't block the rest of setup().
             let app_for_migration = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                shell::migration::migrate_api_keys_to_keychain(&app_for_migration).await;
+                let dir = app_for_migration.path().app_data_dir().ok();
+                if shell::migration::migrate_api_keys_to_keychain(dir.as_deref()).await {
+                    // Hydrate the backend key cache so the freshly-migrated
+                    // keys are usable on the very next chat turn, not after
+                    // the next restart. Race-tolerant:
+                    // providers_setup::reload_backend sends nothing until the
+                    // app's backend has reported its bind. When this runs
+                    // first, the boot warm-up after the bind reads the
+                    // keychain, migrated keys included; the next reload
+                    // trigger catches anything later.
+                    shell::providers_setup::reload_backend(&app_for_migration).await;
+                }
             });
 
             // The ports, parsed once: the main window loads the app from
@@ -812,7 +825,9 @@ pub fn run_with(parts: AppParts) {
             let handle = app.handle().clone();
             // GitHub's MCP servers read the app's GitHub sign-in through the
             // shell, which renews the OAuth link's token when GitHub refuses it.
-            crate::shell::github_link::register_mcp_renewer(handle.clone());
+            crate::shell::github_link::register_mcp_renewer(
+                shell::desktop_host::TauriHost::events(handle.clone()),
+            );
             let warm_up_start = backend_start_rx.clone();
             tauri::async_runtime::spawn(async move {
                 // Both telemetry gates start closed in the backend. Open the
