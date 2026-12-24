@@ -13,6 +13,7 @@
 //! builds only) runs it without a sign-in.
 
 mod assets;
+mod chat;
 mod overlays;
 mod session_actions;
 mod shell;
@@ -72,8 +73,12 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
 
     let remembered = UiStateStore::open(&data_dir, host.handle().clone());
     let options = remembered.get().list_options();
+    let models = host.view_models("en-US", options);
     let core = Core {
-        sessions: host.view_models("en-US", options).sessions,
+        sessions: models.sessions,
+        chats: models.chats,
+        agents: models.agents,
+        client: host.client().clone(),
         started: host.started(),
         runtime: host.handle().clone(),
         remembered,

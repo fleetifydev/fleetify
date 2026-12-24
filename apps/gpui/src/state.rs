@@ -1,14 +1,19 @@
 //! What the parts of the window share: the sessions, where the user is, how
 //! the window is set up, and who is signed in.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use fleetify_client::protocol::Session;
+use fleetify_client::protocol::{Attachment, Session};
+use fleetify_client::Client;
+use fleetify_content::links::LinkTarget;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
+use fleetify_viewmodel::agents::{AgentsVm, Lineup};
+use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
-use fleetify_viewmodel::sessions::list::is_studio_tool;
+use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use gpui::{App, Context, Entity, Task, Window};
 use serde_json::Value;
@@ -21,10 +26,15 @@ use crate::theme::Picked;
 /// The sidebar's width, and how far a drag can take it.
 pub const SIDEBAR_WIDTH: f32 = 256.0;
 pub const SIDEBAR_WIDTHS: (f32, f32) = (170.0, 360.0);
+/// What stays free between a page and the window's right edge.
+pub const PAGE_GAP: f32 = 8.0;
 
 /// What the window is made from: the core's side of it.
 pub struct Core {
     pub sessions: SessionListVm,
+    pub chats: ChatsVm,
+    pub agents: AgentsVm,
+    pub client: Client,
     pub started: watch::Receiver<BackendStart>,
     /// The core's threads, for what waits on the network, git or a file.
     pub runtime: Handle,
@@ -74,6 +84,9 @@ impl Account {
 /// The state behind the window. The views watch it.
 pub struct AppState {
     pub vm: SessionListVm,
+    pub client: Client,
+    chats: ChatsVm,
+    pub agents: AgentsVm,
     pub runtime: Handle,
     pub remembered: UiStateStore,
     pub overlays: Entity<Overlays>,
@@ -85,7 +98,12 @@ pub struct AppState {
     pub account: Account,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
+    lineup: Shown<Lineup>,
+    /// The servers attached to each session whose chat was opened.
+    servers: HashMap<String, Arc<[Attachment]>>,
     _tasks: [Task<()>; 4],
+    /// Asks who is signed in.
+    signing: Task<()>,
     /// The sessions that are being deleted, which can take git a while.
     pub deleting: HashSet<String>,
 }
@@ -94,6 +112,9 @@ impl AppState {
     pub fn new(core: Core, overlays: Entity<Overlays>, cx: &mut Context<Self>) -> Self {
         let Core {
             sessions: vm,
+            chats,
+            agents,
+            client,
             mut started,
             runtime,
             remembered,
@@ -104,6 +125,7 @@ impl AppState {
         let tasks = [
             follow(vm.list().clone(), |this| &mut this.list, cx),
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
+            follow(agents.lineup().clone(), |this| &mut this.lineup, cx),
             cx.spawn(async move |this, cx| {
                 while started.changed().await.is_ok() {
                     let start = started.borrow_and_update().clone();
@@ -116,10 +138,13 @@ impl AppState {
                     }
                 }
             }),
-            who_is_signed_in(&runtime, cx),
         ];
+        let signing = who_is_signed_in(&runtime, cx);
         Self {
             vm,
+            client,
+            chats,
+            agents,
             runtime,
             remembered,
             overlays,
@@ -131,7 +156,10 @@ impl AppState {
             account: Account::default(),
             list: Shown::default(),
             sessions: Shown::default(),
+            lineup: Shown::default(),
+            servers: HashMap::new(),
             _tasks: tasks,
+            signing,
             deleting: HashSet::new(),
         }
     }
@@ -143,6 +171,56 @@ impl AppState {
     pub fn session(&self, id: &str) -> Option<&Session> {
         let all = &self.sessions.snapshot.0;
         all.iter().find(|session| session.id == id).map(|s| &**s)
+    }
+
+    /// As [`session`](Self::session), to keep.
+    pub fn session_row(&self, id: &str) -> Option<Arc<Session>> {
+        let all = &self.sessions.snapshot.0;
+        all.iter().find(|session| session.id == id).cloned()
+    }
+
+    /// The agents and models to pick from.
+    pub fn lineup(&self) -> &Lineup {
+        &self.lineup.snapshot
+    }
+
+    /// Every session's title and its folder's name.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let all = self.sessions.snapshot.0.iter();
+        all.flat_map(|session| [&*session.title, folder_name(&session.project_path)])
+    }
+
+    /// The chat of a session, to show it.
+    pub fn chat(&self, id: &str, cx: &mut Context<Self>) -> ChatTranscriptVm {
+        self.ask_for_servers(id, cx);
+        self.chats.open(id)
+    }
+
+    fn ask_for_servers(&self, id: &str, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), id.to_owned());
+        let asked = self.runtime.spawn(async move {
+            let servers = client.attached_servers(&id).await;
+            (id, servers)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((id, Ok(servers))) = asked.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.chats.set_servers(&id, servers.clone());
+                this.servers.insert(id, servers.into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The name of the server that the session's tools call `slug`.
+    pub fn server_name(&self, session_id: &str, slug: &str) -> String {
+        let servers = self.servers.get(session_id);
+        let mut servers = servers.into_iter().flat_map(|servers| servers.iter());
+        let server = servers.find(|server| server.slug == slug);
+        server.map_or_else(|| slug.to_owned(), |server| server.server.name.clone())
     }
 
     /// How many agents there are, whatever the list is searched for.
@@ -263,7 +341,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let _ = done.await;
             let _ = this.update(cx, |this, cx| {
-                this._tasks[3] = who_is_signed_in(&this.runtime.clone(), cx);
+                this.signing = who_is_signed_in(&this.runtime.clone(), cx);
             });
         })
         .detach();
@@ -289,6 +367,15 @@ pub fn not_here_yet(state: &Entity<AppState>, what: &str, window: &mut Window, c
             cx,
         );
     });
+}
+
+/// Goes where a link in a text leads.
+pub fn follow_link(state: &Entity<AppState>, link: &LinkTarget, window: &mut Window, cx: &mut App) {
+    match link {
+        LinkTarget::External(url) => cx.open_url(url),
+        LinkTarget::File(_) => not_here_yet(state, "The editor", window, cx),
+        LinkTarget::Anchor(_) | LinkTarget::Blocked => {}
+    }
 }
 
 fn who_is_signed_in(runtime: &Handle, cx: &mut Context<AppState>) -> Task<()> {

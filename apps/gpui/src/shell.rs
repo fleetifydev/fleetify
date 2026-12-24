@@ -3,25 +3,24 @@
 
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::ui_state::FleetView;
-use fleetify_tokens::typography;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
-    actions, div, prelude::*, px, relative, App, Context, CursorStyle, Decorations, DragMoveEvent,
-    Empty, Entity, FocusHandle, KeyBinding, MouseButton, MouseDownEvent, Pixels, ResizeEdge,
+    actions, div, prelude::*, px, App, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
+    Entity, FocusHandle, KeyBinding, MouseButton, MouseDownEvent, Pixels, ResizeEdge,
     StyleRefinement, Window,
 };
 
-use crate::assets::FAMILY;
+use crate::chat::{self, ChatPage};
 use crate::overlays::Overlays;
 use crate::sidebar::Sidebar;
-use crate::state::{not_here_yet, AppState, SIDEBAR_WIDTHS};
+use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
 use crate::theme::{hsla, mixed, palette, Palette};
 use crate::title_bar::{self, TitleBar};
 use crate::ui::glow::Glow;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
 use crate::ui::nudged;
-use crate::ui::text::{label, paragraph};
+use crate::ui::text::{label, lettered, paragraph};
 
 actions!(
     fleetify,
@@ -43,6 +42,7 @@ struct OpenNth(u8);
 
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
+    chat::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
         KeyBinding::new("ctrl-w", ArchiveSession, None),
@@ -67,6 +67,8 @@ pub struct Shell {
     sidebar: Entity<Sidebar>,
     fleet_underway: Entity<FleetUnderway>,
     overlays: Entity<Overlays>,
+    /// The chat of the session that is open.
+    chat: Option<Entity<ChatPage>>,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags the sidebar's edge.
@@ -92,6 +94,7 @@ impl Shell {
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
             overlays: state.read(cx).overlays.clone(),
+            chat: None,
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -159,6 +162,22 @@ impl Shell {
             )
     }
 
+    /// The chat of the session that is open, once the core is up.
+    fn chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<ChatPage>> {
+        let open = {
+            let state = self.state.read(cx);
+            let is_up = !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending);
+            let open = state.open().filter(|_| is_up);
+            open.map(|session| session.id.clone())
+        };
+        let shows = self.chat.as_ref().map(|chat| chat.read(cx).session());
+        if shows != open.as_deref() {
+            let state = self.state.clone();
+            self.chat = open.map(|id| cx.new(|cx| ChatPage::new(state, &id, window, cx)));
+        }
+        self.chat.clone()
+    }
+
     /// What the page area says until its screens are written.
     fn page(&self, palette: Palette, cx: &App) -> impl IntoElement {
         let state = self.state.read(cx);
@@ -168,8 +187,7 @@ impl Shell {
                 format!("{why:?}"),
             ),
             (BackendStart::Pending, _, _) => ("Starting…".to_owned(), String::new()),
-            (_, Some(session), _) => (session.title.clone(), "Its chat isn't here yet.".to_owned()),
-            (_, None, page) => {
+            (_, _, page) => {
                 let name = match page {
                     Some(Page::Routines) => "Routines",
                     Some(Page::Plugins) => "Plugins",
@@ -225,8 +243,12 @@ impl Render for Shell {
             .flex_1()
             .min_h_0()
             .w_full()
+            .pr(px(PAGE_GAP))
             .children(is_open.then(|| self.sidebar(width, palette, cx)))
-            .child(self.page(palette, cx));
+            .map(|below| match self.chat(window, cx) {
+                Some(chat) => below.child(chat),
+                None => below.child(self.page(palette, cx)),
+            });
         div()
             .id("shell")
             .key_context("Shell")
@@ -235,10 +257,7 @@ impl Render for Shell {
             .size_full()
             .overflow_hidden()
             .bg(hsla(palette.theme.color.surface.card))
-            .font_family(FAMILY)
-            .text_size(px(typography::body::SIZE))
-            .line_height(relative(typography::body::LEADING))
-            .text_color(palette.high())
+            .map(|shell| lettered(shell, palette))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 if !this.is_busy(cx) {
                     this.state.update(cx, |state, cx| state.toggle_sidebar(cx));
@@ -248,6 +267,13 @@ impl Render for Shell {
                 if this.is_busy(cx) {
                     this.overlays
                         .update(cx, |overlays, cx| overlays.close_top(cx));
+                    return;
+                }
+                if this
+                    .chat
+                    .clone()
+                    .is_some_and(|chat| chat.update(cx, |chat, cx| chat.escape(cx)))
+                {
                     return;
                 }
                 this.state.update(cx, |state, cx| {

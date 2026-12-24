@@ -4,7 +4,7 @@
 mod card;
 mod footer;
 mod list;
-mod menus;
+pub mod menus;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

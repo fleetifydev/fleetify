@@ -56,17 +56,67 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.close_card(cx);
-        let menu = cx.new(|cx| SessionMenu {
-            state: self.state.clone(),
-            row: row.clone(),
-            at,
-            page: SessionPage::Main,
-            editors: None,
-            focus: cx.focus_handle(),
-        });
-        let overlays = self.state.read(cx).overlays.clone();
-        overlays.update(cx, |overlays, cx| overlays.open_menu(&menu, window, cx));
+        let of = Of {
+            id: row.id.clone(),
+            pinned: row.pinned,
+            nest: row.nest,
+            nest_folded: row.nest_folded,
+        };
+        open_menu(&self.state, of, at, None, window, cx);
     }
+}
+
+type Rename = Box<dyn Fn(&mut Window, &mut App)>;
+type Clear = Box<dyn Fn(&mut App)>;
+
+/// What the menu does in the header of the session's chat.
+pub struct FromHeader {
+    /// Changes the title in place.
+    pub rename: Rename,
+    /// Empties the chat, when it holds something.
+    pub clear: Option<Clear>,
+}
+
+/// Opens the menu of a session, in the list or not.
+pub fn open_session_menu(
+    state: &Entity<AppState>,
+    session_id: &str,
+    at: Point<Pixels>,
+    from: Option<FromHeader>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(pinned) = state.read(cx).session(session_id).map(|one| one.pinned) else {
+        return;
+    };
+    let of = Of {
+        id: session_id.to_owned(),
+        pinned,
+        nest: 0,
+        nest_folded: false,
+    };
+    open_menu(state, of, at, from, window, cx);
+}
+
+fn open_menu(
+    state: &Entity<AppState>,
+    of: Of,
+    at: Point<Pixels>,
+    from: Option<FromHeader>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let menu = cx.new(|cx| SessionMenu {
+        state: state.clone(),
+        of,
+        at,
+        page: SessionPage::Main,
+        editors: None,
+        from,
+        focus: cx.focus_handle(),
+    });
+    let overlays = state.read(cx).overlays.clone();
+    overlays.update(cx, |overlays, cx| overlays.open_menu(&menu, window, cx));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,6 +267,14 @@ enum SessionPage {
     Export,
 }
 
+/// The session a menu is of, and how many the list nests below it.
+struct Of {
+    id: String,
+    pinned: bool,
+    nest: usize,
+    nest_folded: bool,
+}
+
 /// What the system calls the app that shows folders.
 const FILES: &str = if cfg!(target_os = "macos") {
     "Finder"
@@ -229,11 +287,13 @@ const FILES: &str = if cfg!(target_os = "macos") {
 /// What can be done with one session.
 struct SessionMenu {
     state: Entity<AppState>,
-    row: Row,
+    of: Of,
     at: Point<Pixels>,
     page: SessionPage,
     /// The editors on this machine, each with its id and name, once known.
     editors: Option<Vec<(String, SharedString)>>,
+    /// Set when it is the menu in the chat's header.
+    from: Option<FromHeader>,
     focus: FocusHandle,
 }
 
@@ -258,18 +318,20 @@ enum Action {
     Archive,
     Delete,
     Export,
+    Clear,
+    Feedback,
 }
 
 impl SessionMenu {
     fn is_active(&self, cx: &App) -> bool {
-        let session = self.state.read(cx).session(&self.row.id);
+        let session = self.state.read(cx).session(&self.of.id);
         session
             .is_some_and(|session| matches!(&*session.status, "running" | "waiting" | "starting"))
     }
 
     /// The session's folder, if it is on this machine.
     fn folder(&self, cx: &App) -> Option<String> {
-        let session = self.state.read(cx).session(&self.row.id)?;
+        let session = self.state.read(cx).session(&self.of.id)?;
         if session.exec_mode == "ssh" {
             return None;
         }
@@ -284,16 +346,25 @@ impl SessionMenu {
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
         let state = self.state.clone();
-        let Some(session) = state.read(cx).session(&self.row.id).cloned() else {
+        let Some(session) = state.read(cx).session(&self.of.id).cloned() else {
             return;
         };
         let id = &session.id;
         match action {
             // What the row said, whatever changed since.
-            Action::Pin => state.read(cx).pin(id, !self.row.pinned),
-            Action::Rename => session_actions::rename(&state, &session, window, cx),
+            Action::Pin => state.read(cx).pin(id, !self.of.pinned),
+            Action::Rename => match &self.from {
+                Some(from) => (from.rename)(window, cx),
+                None => session_actions::rename(&state, &session, window, cx),
+            },
+            Action::Clear => {
+                if let Some(clear) = self.from.as_ref().and_then(|from| from.clear.as_ref()) {
+                    clear(cx);
+                }
+            }
+            Action::Feedback => not_here_yet(&state, "Feedback", window, cx),
             Action::Fork => state.update(cx, |state, cx| state.fork(id, cx)),
-            Action::Nest => state.read(cx).vm.fold_nest(id, !self.row.nest_folded),
+            Action::Nest => state.read(cx).vm.fold_nest(id, !self.of.nest_folded),
             Action::Stop => state.read(cx).stop(id),
             Action::Restart => state.read(cx).restart(id),
             Action::Reset => session_actions::reset(&state, &session, window, cx),
@@ -351,12 +422,13 @@ impl SessionMenu {
     fn main(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let words = |name: &str| row(Kind::Words, name.to_owned());
         let folder = self.folder(cx).is_some();
-        let nest = if self.row.nest_folded {
+        let nest = if self.of.nest_folded {
             "Show nested sessions"
         } else {
             "Hide nested sessions"
         };
-        let pin = if self.row.pinned { "Unpin" } else { "Pin" };
+        let pin = if self.of.pinned { "Unpin" } else { "Pin" };
+        let can_clear = self.from.as_ref().is_some_and(|from| from.clear.is_some());
         div()
             .when(folder, |menu| {
                 let open_in = self.turn(words("Open in").more(), SessionPage::OpenIn, cx);
@@ -365,12 +437,18 @@ impl SessionMenu {
             .child(self.row(pin, Action::Pin, cx).key("P"))
             .child(self.row("Rename", Action::Rename, cx).key("R"))
             .child(self.row("Fork", Action::Fork, cx).key("F"))
-            .when(self.row.nest > 0, |menu| {
-                let count = self.row.nest.to_string();
+            .when(self.of.nest > 0, |menu| {
+                let count = self.of.nest.to_string();
                 menu.child(self.row(nest, Action::Nest, cx).note(count))
             })
             .child(self.turn(words("Export").more(), SessionPage::Export, cx))
+            .when(self.from.is_some(), |menu| {
+                menu.child(self.row("Send feedback", Action::Feedback, cx))
+            })
             .child(separator(Kind::Words, palette))
+            .when(can_clear, |menu| {
+                menu.child(self.row("Clear chat", Action::Clear, cx))
+            })
             .when(self.is_active(cx), |menu| {
                 menu.child(self.row("Stop agent", Action::Stop, cx).key("S"))
             })
