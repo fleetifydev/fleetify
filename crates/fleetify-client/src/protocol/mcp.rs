@@ -3,6 +3,8 @@
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::chat::{readable, words};
+
 /// A saved MCP server.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct McpServer {
@@ -22,7 +24,7 @@ pub struct McpProbe {
     pub status: McpStatus,
     #[serde(default)]
     pub tool_count: usize,
-    #[serde(default, deserialize_with = "super::readable")]
+    #[serde(default, deserialize_with = "readable")]
     pub tools: Vec<McpTool>,
     #[serde(default)]
     pub error: Option<String>,
@@ -56,13 +58,13 @@ pub struct McpBundle {
     /// Installs it.
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "words")]
     pub display_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "words")]
     pub version: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "words")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "words")]
     pub server_type: Option<String>,
     /// What its server will be called.
     pub server_name: String,
