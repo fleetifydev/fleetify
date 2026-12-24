@@ -29,6 +29,8 @@ use std::sync::Arc;
 
 use anyhow::{ensure, Context as _};
 use fleetify_desktop::events::EventSink;
+use fleetify_desktop::ollama;
+use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::{environment, Host, HostOptions};
@@ -38,6 +40,7 @@ use gpui::{
 };
 use gpui_base::Root;
 use serde_json::Value;
+use tokio::sync::broadcast;
 
 use crate::assets::Assets;
 use crate::overlays::Overlays;
@@ -62,7 +65,11 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
         std::env::var_os("FLEETIFY_HOME").is_some_and(|home| !home.is_empty()),
         "set FLEETIFY_HOME to a folder of its own"
     );
-    let mut options = HostOptions::new(parts, Arc::new(LoggedEvents));
+    let pulls = broadcast::Sender::new(PULL_EVENTS);
+    let events = AppEvents {
+        pulls: pulls.clone(),
+    };
+    let mut options = HostOptions::new(parts, Arc::new(events));
     // The settings and the log too: by default they are the installed app's.
     let home = fleetify_core::fleetify_home();
     let data_dir = home.join("app-data");
@@ -81,6 +88,12 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
         agents: models.agents,
         client: host.client().clone(),
         services: host.services(),
+        setup: AgentSetup::new(
+            host.client().clone(),
+            host.services(),
+            host.handle().clone(),
+        ),
+        pulls,
         started: host.started(),
         runtime: host.handle().clone(),
         remembered,
@@ -139,12 +152,22 @@ fn application() -> anyhow::Result<Application> {
     Ok(gpui_platform::application())
 }
 
-/// Notes what the desktop services tell the app. Only the names: what comes
-/// with an event may be the user's own.
-struct LoggedEvents;
+/// How many things the pulls of models can say before the window hears them.
+const PULL_EVENTS: usize = 1024;
 
-impl EventSink for LoggedEvents {
-    fn emit(&self, event: &str, _payload: Value) {
+/// Takes what the desktop services tell the app, and notes it. Only the names:
+/// what comes with an event may be the user's own.
+struct AppEvents {
+    pulls: broadcast::Sender<Value>,
+}
+
+impl EventSink for AppEvents {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == ollama::PULL_PROGRESS {
+            // Nobody listens while no window shows them.
+            let _ = self.pulls.send(payload);
+            return;
+        }
         tracing::debug!(event, "app event");
     }
 }

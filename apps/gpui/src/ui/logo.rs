@@ -25,8 +25,9 @@ enum Art {
         dark: &'static str,
         light: &'static str,
     },
-    /// A shape in the colour of the text around it.
-    Mask(&'static str),
+    /// A shape in the colour of the text around it, and how wide it is for its
+    /// height, at most 1.
+    Mask(&'static str, f32),
 }
 
 fn art(tool: &str, size: f32) -> Art {
@@ -38,10 +39,10 @@ fn art(tool: &str, size: f32) -> Art {
             dark: "codex-dark.png",
             light: "codex-light.png",
         },
-        "ollama" | "ollama-cloud" => Mask("ollama.svg"),
+        "ollama" | "ollama-cloud" => Mask("ollama.svg", 1405.09 / 1857.06),
         "cloudflare-workers-ai" => Image("cloudflare.svg"),
         "kimi-code" | "kimi-api" => Image("kimi.svg"),
-        "openai" => Mask("drawn/openai.svg"),
+        "openai" => Mask("drawn/openai.svg", 1.0),
         "groq" => Image("drawn/groq.svg"),
         "deepseek" => Image("deepseek.svg"),
         "grok" | "grok-build" => Themed {
@@ -51,7 +52,7 @@ fn art(tool: &str, size: f32) -> Art {
         "nvidia-nim" => Image("nvidia.svg"),
         "perplexity" => Image("perplexity.svg"),
         "gemini-api" => Image("gemini.svg"),
-        "openrouter" => Mask("drawn/openrouter.svg"),
+        "openrouter" => Mask("drawn/openrouter.svg", 1.0),
         "higgsfield" => Image("higgsfield.svg"),
         // The official mark's blurred colours turn blocky when it is small.
         "antigravity-cli" | "antigravity" | "antigravity-sdk" if size >= 16.0 => {
@@ -60,16 +61,16 @@ fn art(tool: &str, size: f32) -> Art {
         "antigravity-cli" | "antigravity" | "antigravity-sdk" => {
             Image("drawn/antigravity-small.svg")
         }
-        "github-copilot" => Mask("drawn/copilot.svg"),
+        "github-copilot" => Mask("drawn/copilot.svg", 1.0),
         "opencode" => Themed {
             dark: "opencode.svg",
             light: "opencode-light.svg",
         },
         "hermes-agent" => Image("drawn/hermes.svg"),
-        "kilo-cli" => Mask("kilocode.svg"),
-        "cline-cli" => Mask("cline.svg"),
+        "kilo-cli" => Mask("kilocode.svg", 1.0),
+        "cline-cli" => Mask("cline.svg", 1.0),
         "qwen-code" => Image("qwen-color.svg"),
-        "goose" => Mask("goose.svg"),
+        "goose" => Mask("goose.svg", 1.0),
         "kiro-cli" => Image("kiro-color.svg"),
         "oh-my-pi" => Themed {
             dark: "oh-my-pi.svg",
@@ -89,7 +90,8 @@ struct Drawn(HashMap<(&'static str, u32), Option<Arc<RenderImage>>>);
 
 impl Global for Drawn {}
 
-/// `file` within a square of `pixels`.
+/// `file` drawn `pixels` wide, in its own proportions: one that is taller than
+/// wide reaches out of its square, as it does today.
 fn drawn(file: &'static str, pixels: u32, cx: &mut App) -> Option<Arc<RenderImage>> {
     if let Some(drawn) = cx.default_global::<Drawn>().0.get(&(file, pixels)) {
         return drawn.clone();
@@ -111,21 +113,20 @@ fn drawn(file: &'static str, pixels: u32, cx: &mut App) -> Option<Arc<RenderImag
 
 fn rendered(svg: &[u8], pixels: u32, cx: &App) -> Option<Arc<RenderImage>> {
     let renderer = cx.svg_renderer();
-    let longer_side = |scale: f32| {
+    let width = |scale: f32| {
         let image = renderer.render_single_frame(svg, scale).ok()?;
-        let size = image.size(0);
-        Some(size.width.0.max(size.height.0) as f32)
+        Some(image.size(0).width.0 as f32)
     };
-    // Its size says which scale fills the square. Some files are thousands of
+    // Its width says which scale is right. Some files are thousands of
     // pixels large, so it is asked for at a small scale first.
-    let (scale, side) = [1.0 / 64.0, 1.0 / 8.0]
+    let (scale, across) = [1.0 / 64.0, 1.0 / 8.0]
         .into_iter()
         .find_map(|scale| {
-            let side = longer_side(scale)?;
-            (side >= SURE).then_some((scale, side))
+            let across = width(scale)?;
+            (across >= SURE).then_some((scale, across))
         })
-        .or_else(|| Some((1.0, longer_side(1.0)?)))?;
-    let scale = scale * (pixels as f32 + 0.01) / side;
+        .or_else(|| Some((1.0, width(1.0)?)))?;
+    let scale = scale * (pixels as f32 + 0.01) / across;
     renderer.render_single_frame(svg, scale).ok()
 }
 
@@ -217,7 +218,10 @@ impl Element for Logo {
         cx: &mut App,
     ) {
         let file = match art(&self.tool, self.size) {
-            Art::Mask(file) => {
+            Art::Mask(file, across) => {
+                // GPUI fills the width, and a tall one would reach out.
+                let own = size(bounds.size.width * across, bounds.size.height);
+                let bounds = Bounds::centered_at(bounds.center(), own);
                 let name = SharedString::from(format!("logos/{file}"));
                 let unit = TransformationMatrix::unit();
                 paint_svg(bounds, name, logo_file(file), unit, window, cx);

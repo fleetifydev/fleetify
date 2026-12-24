@@ -1,6 +1,6 @@
 //! Text fields with none of a look of their own.
 
-use gpui::{div, prelude::*, px, Context, Entity, SharedString, Window};
+use gpui::{div, prelude::*, px, Context, Entity, Hsla, SharedString, Window};
 use gpui_base::input::{
     Input, InputEditorStyle, InputState, Textarea, TextareaState, WrappingIndent,
 };
@@ -43,10 +43,20 @@ pub fn show<V: 'static>(
     palette: Palette,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    hinted(field, palette.ghost(), palette, cx)
+}
+
+/// The same, with a hint in the color `hint`.
+pub fn hinted<V: 'static>(
+    field: &Entity<InputState>,
+    hint: Hsla,
+    palette: Palette,
+    cx: &mut Context<V>,
+) -> impl IntoElement {
     field.update(cx, |field, _| {
         field.set_editor_style(InputEditorStyle {
             foreground: palette.high(),
-            muted_foreground: palette.ghost(),
+            muted_foreground: hint,
             caret: palette.high(),
             selection: palette.fg(0.2),
             ..InputEditorStyle::default()

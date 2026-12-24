@@ -8,6 +8,7 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_content::links::LinkTarget;
 use fleetify_desktop::host::DesktopHost;
+use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
@@ -19,7 +20,7 @@ use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use gpui::{App, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::overlays::Overlays;
 use crate::settings::Tab;
@@ -39,6 +40,9 @@ pub struct Core {
     pub client: Client,
     /// What the desktop services ask of the app, and where its settings are.
     pub services: Arc<dyn DesktopHost>,
+    pub setup: AgentSetup,
+    /// What the pulls of models say.
+    pub pulls: broadcast::Sender<Value>,
     pub started: watch::Receiver<BackendStart>,
     /// The core's threads, for what waits on the network, git or a file.
     pub runtime: Handle,
@@ -95,6 +99,8 @@ pub struct AppState {
     pub services: Arc<dyn DesktopHost>,
     chats: ChatsVm,
     pub agents: AgentsVm,
+    pub setup: AgentSetup,
+    pub pulls: broadcast::Sender<Value>,
     pub runtime: Handle,
     pub remembered: UiStateStore,
     pub overlays: Entity<Overlays>,
@@ -128,6 +134,8 @@ impl AppState {
             agents,
             client,
             services,
+            setup,
+            pulls,
             mut started,
             runtime,
             remembered,
@@ -159,6 +167,8 @@ impl AppState {
             services,
             chats,
             agents,
+            setup,
+            pulls,
             runtime,
             remembered,
             overlays,

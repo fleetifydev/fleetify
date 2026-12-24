@@ -68,10 +68,64 @@ pub fn save_default_folder(dir: &Path, folder: Option<&str>) -> Result<(), Strin
     save_key(dir, DEFAULT_FOLDER, json!(folder.unwrap_or_default()))
 }
 
+const DEFAULT_PROVIDER: &str = "sessionDefaultProvider";
+const DEFAULT_MODEL: &str = "sessionDefaultModel";
+const DEFAULT_EFFORT: &str = "sessionDefaultEffort";
+
+/// What new sessions start with, as the user picked it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionDefault {
+    /// The agent or provider, and its model: `auto` twice to leave the pick
+    /// to Fleetify.
+    pub model: Option<(String, String)>,
+    pub effort: Option<String>,
+}
+
+pub fn session_default_from(cfg: &Value) -> SessionDefault {
+    let text = |key: &str| {
+        let value = cfg.get(key).and_then(Value::as_str);
+        value.filter(|value| !value.is_empty()).map(str::to_owned)
+    };
+    let model = text(DEFAULT_PROVIDER);
+    SessionDefault {
+        model: model.map(|provider| (provider, text(DEFAULT_MODEL).unwrap_or_default())),
+        effort: text(DEFAULT_EFFORT),
+    }
+}
+
+/// Saves it. What it leaves out is forgotten.
+pub fn save_session_default(dir: &Path, default: &SessionDefault) -> Result<(), String> {
+    let (provider, model) = match &default.model {
+        Some((provider, model)) => (Some(provider), Some(model)),
+        None => (None, None),
+    };
+    let keys = [
+        (DEFAULT_PROVIDER, provider),
+        (DEFAULT_MODEL, model),
+        (DEFAULT_EFFORT, default.effort.as_ref()),
+    ];
+    save(dir, "the session default", |cfg| {
+        for (key, value) in keys {
+            match (value, cfg.as_object_mut()) {
+                (Some(value), _) => cfg[key] = json!(value),
+                (None, Some(cfg)) => {
+                    cfg.remove(key);
+                }
+                (None, None) => {}
+            }
+        }
+    })
+}
+
 fn save_key(dir: &Path, key: &str, value: Value) -> Result<(), String> {
     // It changes nothing but an object.
-    update_config(dir, |cfg| cfg[key] = value).map_err(|error| {
-        tracing::warn!(%error, key, "settings not saved");
+    save(dir, key, |cfg| cfg[key] = value)
+}
+
+/// Changes the settings. `what` names the change in the log.
+fn save(dir: &Path, what: &str, change: impl FnOnce(&mut Value)) -> Result<(), String> {
+    update_config(dir, change).map_err(|error| {
+        tracing::warn!(%error, what, "settings not saved");
         format!("Couldn't save Fleetify's settings: {error}")
     })
 }

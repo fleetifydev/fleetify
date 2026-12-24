@@ -1,5 +1,6 @@
 //! The REST calls.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -7,9 +8,11 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{json, Value};
 
 use crate::protocol::{
-    readable, AgentMessage, Attachment, CatalogCheck, ElsewhereSwitch, ElsewhereSwitches, Features,
-    FoundFile, ListedModels, Message, NewSession, PluginCommand, Rules, Session, SessionChange,
-    Stopped, Switched,
+    readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
+    CatalogCheck, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile, FoundOllama,
+    KeyCheck, KeyChecks, ListedModels, Message, NewAccount, NewSession, OllamaModel, OllamaModels,
+    PluginCommand, ProviderScan, Rules, ScannedAgent, Session, SessionChange, Stopped, Switched,
+    TokenCheck,
 };
 use crate::transport::{Method, Request, Transport, TransportError};
 
@@ -342,6 +345,123 @@ impl Client {
         Ok(rules.content)
     }
 
+    /// How each provider answers with its saved key.
+    pub async fn check_keys(&self) -> Result<HashMap<String, KeyCheck>, ClientError> {
+        let path = "/api/providers/health".to_owned();
+        let checks: KeyChecks = self.call(Method::Get, path, vec![], None).await?;
+        Ok(checks.providers)
+    }
+
+    /// What there is of the agents on this computer, by their IDs. The backend
+    /// answers what it found a moment ago, unless `anew`.
+    pub async fn scan_agents(
+        &self,
+        anew: bool,
+    ) -> Result<HashMap<String, ScannedAgent>, ClientError> {
+        let path = "/api/agents/scan".to_owned();
+        let found: HashMap<String, Value> =
+            self.call(Method::Get, path, refreshed(anew), None).await?;
+        let read = found.into_iter().filter_map(|(id, agent)| {
+            let agent = serde_json::from_value(agent).ok()?;
+            Some((id, agent))
+        });
+        Ok(read.collect())
+    }
+
+    /// The Ollama of this computer. `anew` as for
+    /// [`scan_agents`](Self::scan_agents).
+    pub async fn find_ollama(&self, anew: bool) -> Result<FoundOllama, ClientError> {
+        let path = "/api/providers/scan".to_owned();
+        let scan: ProviderScan = self.call(Method::Get, path, refreshed(anew), None).await?;
+        Ok(scan.ollama)
+    }
+
+    /// Whether `agent` is signed in to `account`, or to its own login.
+    pub async fn agent_sign_in(
+        &self,
+        agent: &str,
+        account: Option<&str>,
+    ) -> Result<AgentSignIn, ClientError> {
+        let agent = utf8_percent_encode(agent, PATH_PART);
+        let path = format!("/api/agents/{agent}/auth");
+        let query = account.map(|id| ("account_id", id.to_owned()));
+        self.call(Method::Get, path, query.into_iter().collect(), None)
+            .await
+    }
+
+    /// The accounts of the agent or provider `id`, its own login first.
+    pub async fn accounts(&self, id: &str) -> Result<Vec<Account>, ClientError> {
+        let path = accounts_path(id);
+        let accounts: Accounts = self.call(Method::Get, path, vec![], None).await?;
+        Ok(accounts.accounts)
+    }
+
+    /// Adds an account named `label`. Its login or key is still to come.
+    pub async fn add_account(
+        &self,
+        id: &str,
+        label: &str,
+        kind: AccountKind,
+    ) -> Result<Account, ClientError> {
+        let body = json!({ "label": label, "kind": kind });
+        let path = accounts_path(id);
+        let added: NewAccount = self.call(Method::Post, path, vec![], Some(body)).await?;
+        Ok(added.account)
+    }
+
+    /// Has the new sessions of `id` run on `account`.
+    pub async fn set_main_account(&self, id: &str, account: &str) -> Result<(), ClientError> {
+        let path = format!("{}/default", account_path(id, account));
+        self.call(Method::Post, path, vec![], None).await.map(done)
+    }
+
+    /// Deletes `account`. One that sessions still use stays, unless `anyway`:
+    /// they go on with the agent's own login then.
+    pub async fn delete_account(
+        &self,
+        id: &str,
+        account: &str,
+        anyway: bool,
+    ) -> Result<Deleted, ClientError> {
+        let query = anyway.then(|| ("force", "1".to_owned()));
+        let path = account_path(id, account);
+        let query = query.into_iter().collect();
+        let deleted = self.call(Method::Delete, path, query, None).await;
+        match deleted.map(done) {
+            Err(ClientError::Refused {
+                status: 409,
+                message,
+            }) => match serde_json::from_str::<AccountInUse>(&message) {
+                Ok(refusal) if refusal.error == "account_in_use" => {
+                    Ok(Deleted::InUse(refusal.sessions))
+                }
+                _ => Err(ClientError::Refused {
+                    status: 409,
+                    message,
+                }),
+            },
+            deleted => deleted.map(|()| Deleted::Gone),
+        }
+    }
+
+    /// The models worth pulling into Ollama.
+    pub async fn ollama_models(&self) -> Result<Vec<OllamaModel>, ClientError> {
+        let path = "/api/providers/ollama/suggestions".to_owned();
+        let listed: OllamaModels = self.call(Method::Get, path, vec![], None).await?;
+        Ok(listed.models)
+    }
+
+    /// Asks Cloudflare whether `token` runs models on `account`.
+    pub async fn check_cloudflare(
+        &self,
+        token: &str,
+        account: &str,
+    ) -> Result<TokenCheck, ClientError> {
+        let path = "/api/providers/cloudflare/verify".to_owned();
+        let body = json!({ "token": token, "account_id": account });
+        self.call(Method::Post, path, vec![], Some(body)).await
+    }
+
     /// Reads the switch at `path`, or turns it `to` on or off.
     async fn switch(&self, path: &str, to: Option<bool>) -> Result<bool, ClientError> {
         let method = if to.is_some() {
@@ -387,6 +507,22 @@ impl Client {
 fn session_path(session_id: &str) -> String {
     let id = utf8_percent_encode(session_id, PATH_PART);
     format!("/api/sessions/{id}")
+}
+
+fn accounts_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("/api/providers/{id}/accounts")
+}
+
+fn account_path(id: &str, account: &str) -> String {
+    let account = utf8_percent_encode(account, PATH_PART);
+    format!("{}/{account}", accounts_path(id))
+}
+
+/// Has a scan look again, where its last answer won't do.
+fn refreshed(anew: bool) -> Vec<(&'static str, String)> {
+    let refresh = anew.then(|| ("refresh", "1".to_owned()));
+    refresh.into_iter().collect()
 }
 
 /// Takes an answer that says no more than that it was done.

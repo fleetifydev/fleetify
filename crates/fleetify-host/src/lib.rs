@@ -7,12 +7,14 @@
 //! framework here (docs/native/adr/0002-crate-boundaries.md).
 
 pub mod account_services;
+pub mod agent_setup;
 pub mod backend;
 pub mod backend_ready;
 pub mod environment;
 mod host;
 mod models;
 pub mod paths;
+pub mod provider_health;
 pub mod providers_setup;
 pub mod routing_setup;
 pub mod servers;
