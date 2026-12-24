@@ -73,11 +73,11 @@ impl Client {
             .await
     }
 
-    /// Creates a session. No agent starts until something is sent to it.
+    /// Creates a session. No agent starts until something is sent to it. The
+    /// answer waits for its worktree, which a big repository takes minutes for.
     pub async fn create_session(&self, session: &NewSession) -> Result<Session, ClientError> {
         let body = serde_json::to_value(session)?;
-        self.call(Method::Post, "/api/sessions".into(), vec![], Some(body))
-            .await
+        self.call_slowly("/api/sessions".into(), Some(body)).await
     }
 
     /// Clones the repository at `url` to this computer, or brings the clone up
