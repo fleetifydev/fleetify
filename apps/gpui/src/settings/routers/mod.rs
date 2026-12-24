@@ -5,7 +5,9 @@ mod kit;
 mod role;
 mod service;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use fleetify_desktop::routers::set_master_toggle;
 use fleetify_viewmodel::settings::routers::Role;
@@ -25,6 +27,8 @@ pub struct RoutersPage {
     roles: [Entity<RoleSwitch>; 2],
     /// By the service's ID.
     cards: HashMap<String, Entity<ServiceCard>>,
+    /// What smart routing was turned to, until that is saved.
+    turned: Rc<Cell<Option<bool>>>,
 }
 
 impl RoutersPage {
@@ -39,6 +43,7 @@ impl RoutersPage {
             roles: Role::ALL.map(|role| cx.new(|cx| RoleSwitch::new(state.clone(), role, cx))),
             state,
             cards: HashMap::new(),
+            turned: Rc::default(),
         };
         page.follow(window, cx);
         page
@@ -59,16 +64,27 @@ impl RoutersPage {
         }
     }
 
+    /// Turns smart routing on or off. One turn is saved after the other, so the
+    /// last one stays.
     fn turn(&self, on: bool, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.turned.replace(Some(on)).is_some() {
+            return;
+        }
         let state = self.state.read(cx);
-        let services = state.services.clone();
-        let done = state
-            .runtime
-            .spawn(async move { set_master_toggle(&*services, on).await });
-        let state = self.state.clone();
-        cx.spawn(async move |_, cx| {
-            let _ = done.await;
-            state.update(cx, AppState::read_routers).await;
+        let (services, runtime) = (state.services.clone(), state.runtime.clone());
+        let (state, turned) = (self.state.clone(), self.turned.clone());
+        cx.spawn(async move |this, cx| {
+            while let Some(on) = turned.get() {
+                let services = services.clone();
+                let done = runtime.spawn(async move { set_master_toggle(&*services, on).await });
+                let _ = done.await;
+                state.update(cx, AppState::read_routers).await;
+                if turned.get() == Some(on) {
+                    turned.set(None);
+                }
+            }
+            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -136,6 +152,7 @@ impl Render for RoutersPage {
         for (nth, card) in cards.iter().enumerate() {
             card.update(cx, |card, _| card.set_place(nth == 0, nth == last));
         }
+        let is_on = self.turned.get().unwrap_or(routers.enabled);
         let services = div()
             .flex()
             .flex_col()
@@ -153,7 +170,7 @@ impl Render for RoutersPage {
             .flex()
             .flex_col()
             .gap(px(18.0))
-            .child(self.master(routers.enabled, palette, window, cx))
+            .child(self.master(is_on, palette, window, cx))
             .child(roles)
             .child(services)
     }

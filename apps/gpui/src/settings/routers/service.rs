@@ -141,6 +141,10 @@ impl ServiceCard {
     }
 
     fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What goes on ends in the form that began it.
+        if self.is_busy {
+            return;
+        }
         if self.is_open {
             self.close(window, cx);
         } else {
@@ -153,6 +157,7 @@ impl ServiceCard {
             return;
         };
         self.is_open = true;
+        self.error = None;
         self.opened += 1;
         self.mode = service.mode();
         self.put_url(&service, window, cx);
@@ -298,20 +303,25 @@ impl ServiceCard {
             Saving::Model => None,
             Saving::Connect(details) => Some(details),
         };
+        let is_new = details.is_some();
+        if is_new && !service.connected {
+            let id = service.id.clone();
+            self.state
+                .update(cx, |state, _| state.unproven_routers.insert(id));
+        }
         let state = self.state.read(cx);
         let first_use = state
             .routers
             .as_ref()
-            .filter(|_| !service.connected)
+            .filter(|_| state.unproven_routers.contains(&service.id))
             .and_then(|routers| routers.first_use(&service));
         let (services, client) = (state.services.clone(), state.client.clone());
         // An empty one takes the saved one's place only if that was seen.
         let is_known = self.saved_model.is_some() || !draft.model.is_empty();
         let model = service.routing_model().filter(|_| is_known);
         let model = model.map(|_| draft.model);
-        self.run(window, cx, async move {
+        self.run(is_new, window, cx, async move {
             let Service { id, name, .. } = service;
-            let is_new = details.is_some();
             if let Some(details) = details {
                 let answer = connect(&*services, id.clone(), draft.key, details).await;
                 if answer["ok"] != true {
@@ -348,16 +358,18 @@ impl ServiceCard {
         }
         self.error = None;
         let (services, id) = (self.state.read(cx).services.clone(), self.id.clone());
-        self.run(window, cx, async move {
+        self.run(true, window, cx, async move {
             disconnect(&*services, id).await;
             Ok(())
         });
     }
 
     /// Does `work` and reads the services again. The form closes, or says what
-    /// went wrong.
+    /// went wrong. Whether the service `settles` with it: its key was accepted,
+    /// or it was left.
     fn run(
         &mut self,
+        settles: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         work: impl Future<Output = Result<(), SharedString>> + Send + 'static,
@@ -365,12 +377,18 @@ impl ServiceCard {
         self.is_busy = true;
         cx.notify();
         let done = self.state.read(cx).runtime.spawn(work);
-        let state = self.state.clone();
+        let (state, id) = (self.state.clone(), self.id.clone());
         cx.spawn_in(window, async move |this, cx| {
             let done = done
                 .await
                 .unwrap_or_else(|_| Err("Connection failed".into()));
-            state.update(cx, AppState::read_routers).await;
+            let read = state.update(cx, |state, cx| {
+                if settles && done.is_ok() {
+                    state.unproven_routers.remove(&id);
+                }
+                state.read_routers(cx)
+            });
+            read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
                 match done {

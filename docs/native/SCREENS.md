@@ -267,6 +267,9 @@ and Escape leave them.
   field says. Today the app then answers that a key is required.
 - **Routers: a new model saved together with a new mode or address** asks for the key.
   Today only the model is saved, and the rest is gone without a word.
+- **Routers: a service whose first key is refused** is put to use once it accepts
+  another one, as it is when the first one works. Today it isn't.
+- **Routers: a row that is connecting** stays open until it is done.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.
 
 ### Settings that nothing reads
@@ -293,7 +296,8 @@ there.
 - **What they do:** the switches save, and the run panel follows them; the theme
   changes at once; `FLEET.md` is written and read; the diagnostics are copied.
   Keys went to a keychain of their own, and Ollama's side was a stand-in. A router was
-  connected to an address that refuses it, put to use, given another model and left.
+  connected to a stand-in that refuses its key and then accepts another one, put to
+  use, given another model and left.
 - **The keyboard:** Tab, the arrow keys in a menu, renaming, the warning's buttons,
   Escape.
 
@@ -303,4 +307,4 @@ instead of 19.4.
 **Not checked:** a real account's devices, the sound, the system's dialogs for a
 folder and for saving the logs, and opening the log folder. Of Providers: installing
 an agent or Ollama, a sign-in that succeeds in the browser, a key that is accepted,
-and Cloudflare's connection. Of Routers: a service that accepts its key.
+and Cloudflare's connection. Of Routers: a real service.

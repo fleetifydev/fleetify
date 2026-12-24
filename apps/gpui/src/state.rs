@@ -120,6 +120,9 @@ pub struct AppState {
     pub routers: Option<Arc<Routers>>,
     /// How often they were.
     routers_asked: usize,
+    /// Those that were connected for the first time and haven't accepted a key
+    /// yet: they are still to be put to use.
+    pub unproven_routers: HashSet<String>,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -188,6 +191,7 @@ impl AppState {
             account: Account::default(),
             routers: None,
             routers_asked: 0,
+            unproven_routers: HashSet::new(),
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
