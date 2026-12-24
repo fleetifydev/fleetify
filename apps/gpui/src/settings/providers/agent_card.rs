@@ -194,10 +194,10 @@ impl AgentCard {
         self.is_saving = true;
         self.key_error = None;
         cx.notify();
-        let state = self.state.read(cx);
-        let (services, setup, of) = (state.services.clone(), state.setup.clone(), self.key());
-        let saved = state.runtime.spawn(async move {
-            let answer = providers::set_key(&*services, SDK.to_owned(), key).await;
+        let (setup, of) = (self.state.read(cx).setup.clone(), self.key());
+        // It turns the agent on too.
+        let saved = change(&self.state, cx, |host| async move {
+            let answer = providers::set_key(&*host, SDK.to_owned(), key).await;
             if answer["ok"] == true {
                 tokio::time::sleep(SETTLES).await;
                 setup.signed_in(of);
