@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use fleetify_client::protocol::KeyCheck;
 use fleetify_client::Client;
 use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::{installers, providers};
@@ -142,32 +143,26 @@ fn show(health: &watch::Sender<Health>, ollama: OllamaHealth) {
     health.send_modify(|health| health.ollama = ollama);
 }
 
-/// The backend tried the keys as it started. Until it has, they are tried
-/// here.
+/// The backend tried the keys as it started. Those it hasn't are tried here.
 async fn check_keys(
     client: &Client,
     services: Arc<dyn DesktopHost>,
     providers: Vec<(String, bool)>,
     health: &watch::Sender<Health>,
 ) {
-    let checks = client.check_keys().await.unwrap_or_default();
-    if !checks.is_empty() {
-        health.send_modify(|health| {
-            for (id, has_key) in providers {
-                let answer = KeyHealth::from_check(checks.get(&id), has_key);
-                health.keys.insert(id, answer);
-            }
-        });
-        return;
-    }
+    // It found no key where one was saved since then.
+    let mut checks = client.check_keys().await.unwrap_or_default();
+    checks.retain(|_, check| *check != KeyCheck::NoKey);
     health.send_modify(|health| {
         for (id, has_key) in &providers {
-            let untried = KeyHealth::from_check(None, *has_key);
-            health.keys.insert(id.clone(), untried);
+            let check = checks.get(id).filter(|_| *has_key);
+            let answer = KeyHealth::from_check(check, *has_key);
+            health.keys.insert(id.clone(), answer);
         }
     });
+    let untried = |(id, has_key): &(String, bool)| *has_key && !checks.contains_key(id);
     let mut tries = JoinSet::new();
-    for (id, _) in providers.into_iter().filter(|(_, has_key)| *has_key) {
+    for (id, _) in providers.into_iter().filter(untried) {
         let services = services.clone();
         tries.spawn(async move {
             // No key stands for the saved one.
