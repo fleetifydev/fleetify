@@ -31,7 +31,7 @@ pub struct Standing {
 }
 
 impl Standing {
-    fn new(tone: Tone, text: impl Into<String>) -> Self {
+    pub fn new(tone: Tone, text: impl Into<String>) -> Self {
         Self {
             tone,
             text: text.into(),
