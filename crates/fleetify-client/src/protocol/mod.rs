@@ -8,6 +8,7 @@ mod agents;
 mod chat;
 mod command;
 mod frames;
+mod providers;
 mod session;
 mod settings;
 
@@ -27,6 +28,13 @@ pub use command::{
 };
 pub use frames::{
     now_ms, Attach, Event, Frame, LogPos, RejectReason, RuntimeState, StreamFrame, TextDelta, Turn,
+};
+pub use providers::{
+    Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
+    OllamaModel, ScannedAgent, TokenCheck,
+};
+pub(crate) use providers::{
+    AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, ProviderScan,
 };
 pub use session::{
     is_display_only, AgentMessage, Message, NewSession, Session, SessionChange, StatusChange,
