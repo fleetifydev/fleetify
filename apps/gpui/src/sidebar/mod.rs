@@ -69,6 +69,9 @@ impl Sidebar {
     ) -> Self {
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.follow_search(window, cx);
+            if this.state.read(cx).settings.is_some() {
+                this.leave_row(cx);
+            }
             this.drop_stale_card(cx);
             cx.notify();
         })

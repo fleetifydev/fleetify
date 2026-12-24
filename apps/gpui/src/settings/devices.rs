@@ -77,32 +77,54 @@ struct RowState {
 
 pub struct Devices {
     state: Entity<AppState>,
+    /// Whose they are.
+    account: Option<String>,
     shown: Option<devices::Devices>,
     has_failed: bool,
     rows: HashMap<Which, RowState>,
     menu: Option<(Which, Entity<ActionsMenu>)>,
-    _refreshing: Task<()>,
+    refreshing: Task<()>,
 }
 
 impl Devices {
     pub fn new(state: Entity<AppState>, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        let runtime = state.read(cx).runtime.clone();
-        let refreshing = cx.spawn(async move |this, cx| loop {
+        cx.observe(&state, |this, state, cx| {
+            let now = state.read(cx).account.id.clone();
+            if now != this.account {
+                this.account = now;
+                // What shows is of the account that was left.
+                this.shown = None;
+                this.has_failed = false;
+                this.rows.clear();
+                this.refreshing = this.refresh(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut page = Self {
+            account: state.read(cx).account.id.clone(),
+            state,
+            shown: None,
+            has_failed: false,
+            rows: HashMap::new(),
+            menu: None,
+            refreshing: Task::ready(()),
+        };
+        page.refreshing = page.refresh(cx);
+        page
+    }
+
+    /// Lists them now, and again every while.
+    fn refresh(&self, cx: &mut Context<Self>) -> Task<()> {
+        let runtime = self.state.read(cx).runtime.clone();
+        cx.spawn(async move |this, cx| loop {
             let answer = runtime.spawn(account_devices::list()).await;
             let told = this.update(cx, |this, cx| this.listed(&answer.unwrap_or_default(), cx));
             if told.is_err() {
                 return;
             }
             cx.background_executor().timer(REFRESH).await;
-        });
-        Self {
-            state,
-            shown: None,
-            has_failed: false,
-            rows: HashMap::new(),
-            menu: None,
-            _refreshing: refreshing,
-        }
+        })
     }
 
     fn listed(&mut self, answer: &Value, cx: &mut Context<Self>) {
@@ -783,8 +805,10 @@ impl Render for Devices {
 struct Item {
     name: &'static str,
     is_danger: bool,
-    run: Rc<dyn Fn(&mut Window, &mut App)>,
+    run: Run,
 }
+
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The menu under a row's button.
 struct ActionsMenu {

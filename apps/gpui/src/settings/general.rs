@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -180,7 +180,7 @@ impl General {
     pub fn new(state: Entity<AppState>, scroll: SmoothScroll, cx: &mut Context<Self>) -> Self {
         let (dir, runtime, agents, services) = {
             let state = state.read(cx);
-            let dir = state.services.data_dir().unwrap_or_else(PathBuf::new);
+            let dir = state.services.data_dir().unwrap_or_default();
             (
                 dir,
                 state.runtime.clone(),

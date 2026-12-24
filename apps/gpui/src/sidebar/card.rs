@@ -60,6 +60,14 @@ impl Sidebar {
         });
     }
 
+    /// Forgets the row that the pointer is on. The sidebar leaves the window,
+    /// and no row says any more that the pointer left it.
+    pub(super) fn leave_row(&mut self, cx: &mut Context<Self>) {
+        if self.hovered.take().is_some() || self.carded.is_some() {
+            self.close_card(cx);
+        }
+    }
+
     fn open_card(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(beside) = self.rows.borrow().get(&id).copied() else {
             return;
