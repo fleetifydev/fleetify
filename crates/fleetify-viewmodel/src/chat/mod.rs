@@ -7,6 +7,7 @@ mod cards;
 pub mod composer;
 mod connection;
 mod context;
+pub mod dictation;
 mod fleet;
 mod glance;
 mod history;

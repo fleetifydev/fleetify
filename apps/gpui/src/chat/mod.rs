@@ -113,8 +113,8 @@ impl ChatPage {
         self.composer.update(cx, |composer, cx| composer.escape(cx))
     }
 
-    /// The composer. It is drawn anew only when something of it changed: its
-    /// mark, which moves all the time, lies over it.
+    /// The composer. It is drawn anew only when something of it changed: what
+    /// moves all the time lies over it.
     fn composer(&mut self, scale: f32) -> impl IntoElement {
         let height = self.composer_height.clone();
         if std::mem::replace(&mut self.is_measured, true) {
@@ -177,7 +177,8 @@ impl Render for ChatPage {
             self.composer
                 .update(cx, |composer, cx| composer.set_width(width, cx));
         }
-        let mark = self.composer.read(cx).mark();
+        let composer = self.composer.read(cx);
+        let (mark, wave) = (composer.mark(), composer.wave());
         let whole = StyleRefinement::default().size_full();
         div()
             .relative()
@@ -195,6 +196,7 @@ impl Render for ChatPage {
             )
             .child(self.composer(window.scale_factor()))
             .child(mark)
+            .child(wave)
             .child(self.header.clone())
     }
 }

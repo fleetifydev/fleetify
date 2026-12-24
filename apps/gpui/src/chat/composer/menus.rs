@@ -7,21 +7,25 @@ use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use gpui::{
     deferred, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Animation,
-    AnimationExt as _, AnyElement, BoxShadow, Context, Div, Hsla, MouseButton, MouseDownEvent,
-    Stateful, Window,
+    AnimationExt as _, AnyElement, App, BoxShadow, Context, Div, Hsla, MouseButton, MouseDownEvent,
+    SharedString, Stateful, Window,
 };
 
+use super::dictation::Mic;
 use super::{noted, Composer, Enhanced, Open};
 use crate::assets::Icon;
 use crate::state::not_here_yet;
 use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, pressable, soft_ring};
 use crate::ui::icon::icon;
+use crate::ui::mark::loader;
 use crate::ui::motion::Hover;
 use crate::ui::segments::{segments, Segment};
 use crate::ui::text::{label, lettered};
-use crate::ui::tooltip::titled;
+use crate::ui::tooltip::{titled, titled_by};
 
+/// The button at the end of the row.
+pub(super) const PRIMARY: &str = "primary";
 const WIDTH: f32 = 300.0;
 const COMES: Duration = Duration::from_millis(180);
 const FADES: Duration = Duration::from_millis(150);
@@ -32,11 +36,14 @@ const RED: u32 = 0xf0_6e_6e;
 pub(super) enum Menu {
     Attach,
     More,
+    Microphones,
 }
 
 /// What the last button does.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Does {
+pub(super) enum Does {
+    /// Nothing can go out now.
+    Nothing,
     Send,
     Queue,
     Stop,
@@ -82,7 +89,7 @@ impl Composer {
         let is_open = matches!(&self.open, Some(Open::Menu(open)) if *open == which);
         let menu = is_open.then(|| match which {
             Menu::Attach => self.attach_menu(palette, cx),
-            Menu::More => self.more_menu(palette, window, cx),
+            _ => self.more_menu(palette, window, cx),
         });
         let button = quiet(title, title, shown, is_open, palette, window, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(which, cx)));
@@ -95,18 +102,23 @@ impl Composer {
             .children(menu)
     }
 
-    fn toggle_menu(&mut self, which: Menu, cx: &mut Context<Self>) {
+    pub(super) fn toggle_menu(&mut self, which: Menu, cx: &mut Context<Self>) {
         let is_open = matches!(&self.open, Some(Open::Menu(open)) if *open == which);
         self.open = (!is_open).then_some(Open::Menu(which));
         cx.notify();
     }
 
-    fn close_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         cx.notify();
     }
 
-    fn menu(&self, id: &'static str, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn menu(
+        &self,
+        id: &'static str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let shadow = cast(gpui::black().opacity(0.6), [0.0, 18.0], 44.0, -14.0);
         div()
             .id(id)
@@ -245,58 +257,76 @@ impl Composer {
         rising(menu, palette)
     }
 
+    /// What the button at the end of the row does now.
+    pub(super) fn does(&self) -> Does {
+        let runs = self.seen.turn.running;
+        let is_locked = self.is_locked();
+        match &self.answering {
+            Some(_) if runs => Does::Stop,
+            Some(answering) if answering.is_answered(&self.text) => Does::Send,
+            Some(_) => Does::Nothing,
+            None if runs && !self.is_empty() && !is_locked => Does::Queue,
+            None if runs => Does::Stop,
+            None if is_locked => Does::Nothing,
+            None if self.is_empty() => Does::Listen,
+            None => Does::Send,
+        }
+    }
+
+    fn primary_title(&self) -> SharedString {
+        let does = self.does();
+        if let Some(mic) = self.dictation.mic(does == Does::Listen) {
+            return self.dictation.title(mic);
+        }
+        let title = match does {
+            Does::Queue => "Queue (Enter): sends when this turn ends",
+            Does::Stop => "Stop (Esc)",
+            _ => "Send (Enter)",
+        };
+        title.into()
+    }
+
     /// The button at the end of the row.
     pub(super) fn primary(
         &self,
+        does: Does,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let runs = self.seen.turn.running;
-        let does = match &self.answering {
-            Some(_) if runs => Does::Stop,
-            Some(answering) if answering.is_answered(&self.text) => Does::Send,
-            Some(_) => Does::Listen,
-            None if runs && !self.is_empty() && !self.is_locked() => Does::Queue,
-            None if runs => Does::Stop,
-            None if !self.is_empty() && !self.is_locked() => Does::Send,
-            None => Does::Listen,
-        };
-        let is_off = self.is_locked() || self.answering.is_some();
-        // While it is off there is no dictation: it is Send, at rest.
-        let is_idle = does == Does::Listen && is_off;
-        let title = match does {
-            Does::Queue => "Queue (Enter): sends when this turn ends",
-            Does::Stop => "Stop (Esc)",
-            Does::Send => "Send (Enter)",
-            Does::Listen if is_idle => "Send (Enter)",
-            Does::Listen => "Dictate: click to start, again to insert",
-        };
-        let name = match does {
-            Does::Queue => "Queue",
-            Does::Stop => "Stop",
-            Does::Listen if !is_idle => "Dictate",
+        let mic = self.dictation.mic(does == Does::Listen);
+        // Without dictation it is Send, at rest.
+        let is_idle = mic.is_none() && matches!(does, Does::Listen | Does::Nothing);
+        let name = match (mic, does) {
+            (Some(mic), _) => mic.name(),
+            (_, Does::Queue) => "Queue",
+            (_, Does::Stop) => "Stop",
             _ => "Send",
         };
+        // Pressing it changes what it does while the pointer rests on it.
+        let this = cx.entity();
+        let title = move |cx: &App| this.read(cx).primary_title();
         let red: Hsla = gpui::rgb(RED).into();
         let quick = Duration::from_millis(180);
-        window.with_id("primary", |window| {
+        window.with_id(PRIMARY, |window| {
             let hover = Hover::of("hover", window, cx);
             let on = hover.is_on(cx) && !is_idle;
+            let stops = mic.is_none() && does == Does::Stop;
             // In the light theme the arrow stands on a dark key.
-            let is_key = !palette.dark && matches!(does, Does::Send | Does::Queue);
-            let (color, wash) = match (does, on) {
+            let is_key = !palette.dark && mic.is_none() && matches!(does, Does::Send | Does::Queue);
+            let (color, wash) = match (mic, on) {
+                (Some(Mic::Listens), _) => (red, gpui::rgba(0xe8_54_54_1f).into()),
+                (Some(Mic::Writes), _) => (palette.med(), palette.fg(0.0)),
                 _ if is_key => (gpui::white(), palette.fg(0.0)),
-                (Does::Stop, true) => (red, red.opacity(0.08)),
-                (Does::Stop, false) => (palette.high(), red.opacity(0.0)),
-                (Does::Listen, false) => (palette.dim(), palette.fg(0.0)),
-                (Does::Listen, true) => (palette.high(), palette.fg(0.07)),
+                _ if stops && on => (red, red.opacity(0.08)),
+                _ if stops => (palette.high(), red.opacity(0.0)),
                 (_, true) => (palette.high(), palette.fg(0.07)),
+                _ if is_idle || mic.is_some() => (palette.dim(), palette.fg(0.0)),
                 (_, false) => (palette.high(), palette.fg(0.0)),
             };
             let color = faded("color", color, quick, window, cx);
             let wash = faded("wash", wash, quick, window, cx);
-            let ring = (does == Does::Stop).then(|| {
+            let ring = stops.then(|| {
                 let line = if on {
                     red.opacity(0.45)
                 } else {
@@ -309,22 +339,23 @@ impl Composer {
                     .border(px(1.5))
                     .border_color(line)
             });
-            let shown = match does {
-                Does::Stop => div()
+            let shown = match (mic, does) {
+                (Some(Mic::Listens), _) => self.dictation.waves(),
+                (Some(Mic::Writes), _) => loader(16.0, color).into_any_element(),
+                (Some(Mic::Rests), _) => swapped(Icon::Mic, "mic"),
+                (_, Does::Stop) => div()
                     .size(px(6.0))
                     .rounded(px(0.67))
                     .bg(color)
                     .into_any_element(),
-                Does::Queue => swapped(Icon::Clock, "queue"),
-                Does::Listen if !is_idle => swapped(Icon::Mic, "mic"),
+                (_, Does::Queue) => swapped(Icon::Clock, "queue"),
                 _ => swapped(Icon::ArrowUp, "send"),
             };
-            let button = titled(pressable("primary", name), title)
-                .relative()
+            let button = titled_by(pressable(PRIMARY, name), title);
+            let button = soft_ring(button, 8.0, palette, window, cx)
                 .justify_center()
                 .flex_none()
                 .size(px(28.0))
-                .ml(px(4.0))
                 .rounded(px(8.0))
                 .bg(wash)
                 .when(is_key, |button| key(button, on))
@@ -336,9 +367,9 @@ impl Composer {
             if is_idle {
                 return button.cursor_default();
             }
-            button.on_click(cx.listener(move |this, _, window, cx| match does {
-                Does::Listen => not_here_yet(&this.state, "Dictation", window, cx),
-                Does::Stop => this.chat.stop(),
+            button.on_click(cx.listener(move |this, _, window, cx| match (mic, does) {
+                (Some(_), _) => this.dictate(window, cx),
+                (_, Does::Stop) => this.chat.stop(),
                 _ => this.submit(window, cx),
             }))
         })
@@ -494,7 +525,7 @@ fn item(
 }
 
 /// Lets a menu come in over its button, and over the composer's own lines.
-fn rising(menu: Stateful<Div>, palette: Palette) -> AnyElement {
+pub(super) fn rising(menu: Stateful<Div>, palette: Palette) -> AnyElement {
     let rises = Animation::new(COMES).with_easing(curve(easing::GLIDE));
     let menu = lettered(menu, palette).with_animation("in", rises, |menu, time| {
         menu.opacity(time).bottom(px(34.0 - 5.0 * (1.0 - time)))

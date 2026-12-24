@@ -21,6 +21,16 @@ pub enum Engine {
 impl Engine {
     pub const ALL: [Self; 4] = [Self::Auto, Self::Broker, Self::Byok, Self::Local];
 
+    /// What the core knows it by.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Broker => "broker",
+            Self::Byok => "byok",
+            Self::Local => "local",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
@@ -113,6 +123,8 @@ pub struct VoicePrefs {
     pub model: String,
     /// Names and words to listen for.
     pub prompt: String,
+    /// The microphone that was picked. Without one it is the system's own.
+    pub microphone: Option<String>,
 }
 
 impl Default for VoicePrefs {
@@ -122,6 +134,7 @@ impl Default for VoicePrefs {
             language: LANGUAGES[0].0.to_owned(),
             model: String::new(),
             prompt: String::new(),
+            microphone: None,
         }
     }
 }

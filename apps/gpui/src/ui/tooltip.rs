@@ -2,8 +2,8 @@
 //! leaves it to the browser (`title`), which draws the system's.
 
 use gpui::{
-    div, font, prelude::*, px, relative, Context, Div, Pixels, SharedString, Stateful, TextRun,
-    Window,
+    div, font, prelude::*, px, relative, App, Context, Div, Pixels, SharedString, Stateful,
+    TextRun, Window,
 };
 
 use crate::assets::FAMILY;
@@ -24,7 +24,18 @@ struct Tooltip(Vec<SharedString>);
 /// Gives an element a tooltip.
 pub fn titled(element: Stateful<Div>, title: impl Into<SharedString>) -> Stateful<Div> {
     let title = title.into();
-    element.tooltip(move |_, cx| cx.new(|_| Tooltip(lines(&title))).into())
+    titled_by(element, move |_| title.clone())
+}
+
+/// Gives an element a tooltip whose words may have changed by the time it shows.
+pub fn titled_by(
+    element: Stateful<Div>,
+    title: impl Fn(&App) -> SharedString + 'static,
+) -> Stateful<Div> {
+    element.tooltip(move |_, cx| {
+        let lines = lines(&title(cx));
+        cx.new(|_| Tooltip(lines)).into()
+    })
 }
 
 /// Leaves out what is in the middle of a text that is too long: what went wrong

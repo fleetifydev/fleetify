@@ -10,7 +10,7 @@ use fleetify_tokens::CubicBezier;
 use fleetify_viewmodel::chat::composer::Presence;
 use gpui::{
     canvas, div, point, prelude::*, px, size, Animation, AnimationExt as _, App, Bounds,
-    ContentMask, Context, Hsla, MouseButton, Pixels, SharedString, TextStyleRefinement,
+    ContentMask, Context, Hsla, MouseButton, Pixels, SharedString, Size, TextStyleRefinement,
     TransformationMatrix, Window,
 };
 
@@ -22,12 +22,15 @@ use crate::ui::icon::paint_svg;
 use crate::ui::motion::Hover;
 use crate::ui::tooltip::titled;
 
-const SIZE: f32 = 18.0;
+const SIZE: Size<f32> = Size {
+    width: 18.0,
+    height: 18.0,
+};
 /// The lines' heights, lengths and opacities, on a grid of 24.
 const LINES: [(f32, f32, f32); 3] = [(4.0, 18.0, 1.0), (10.5, 11.0, 0.8), (17.0, 7.0, 0.6)];
 const LEFT: f32 = 3.0;
 
-const EASE_IN_OUT: CubicBezier = CubicBezier {
+pub(super) const EASE_IN_OUT: CubicBezier = CubicBezier {
     x1: 0.42,
     y1: 0.0,
     x2: 0.58,
@@ -97,7 +100,7 @@ struct Placed {
 
 impl Place {
     /// Leaves room for the mark, and notes where that is and in which colour.
-    pub fn keep(&self) -> impl IntoElement {
+    pub fn keep(&self, room: Size<f32>) -> impl IntoElement {
         let place = self.0.clone();
         canvas(
             |_, _, _| (),
@@ -110,7 +113,25 @@ impl Place {
             },
         )
         .flex_none()
-        .size(px(SIZE))
+        .w(px(room.width))
+        .h(px(room.height))
+    }
+
+    /// Draws there, in that colour.
+    pub fn draw(
+        &self,
+        draw: impl FnOnce(Bounds<Pixels>, Hsla, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let place = self.0.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                let Some(at) = place.get() else { return };
+                window.with_content_mask(Some(at.mask), |window| {
+                    draw(at.bounds, at.color, window, cx);
+                });
+            },
+        )
     }
 }
 
@@ -172,25 +193,18 @@ fn stir_after(passed: f32, from: f32) -> f32 {
 
 impl Render for Mark {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let place = self.place.0.clone();
+        let place = self.place.clone();
         let over = div().absolute();
         let drawn = move |lengths: [f32; 3]| {
-            let place = place.clone();
-            canvas(
-                |_, _, _| (),
-                move |_, (), window, cx| {
-                    let Some(at) = place.get() else { return };
-                    let colored = TextStyleRefinement {
-                        color: Some(at.color),
-                        ..Default::default()
-                    };
-                    window.with_text_style(Some(colored), |window| {
-                        window.with_content_mask(Some(at.mask), |window| {
-                            paint(at.bounds, lengths, window, cx);
-                        });
-                    });
-                },
-            )
+            place.draw(move |bounds, color, window, cx| {
+                let colored = TextStyleRefinement {
+                    color: Some(color),
+                    ..Default::default()
+                };
+                window.with_text_style(Some(colored), |window| {
+                    paint(bounds, lengths, window, cx);
+                });
+            })
         };
         let stir = STAYS + BACK;
         if let Some((at, from)) = self.stirred {
@@ -305,6 +319,6 @@ pub(super) fn button(
         .on_click(cx.listener(|this, _, window, cx| {
             not_here_yet(&this.state, "What the agent does", window, cx);
         }))
-        .child(place.keep())
+        .child(place.keep(SIZE))
     })
 }
