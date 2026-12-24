@@ -188,8 +188,9 @@ impl FleetPage {
 
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.scene
-            .update(cx, |scene, cx| scene.pressed(event.position, cx));
+        self.scene.update(cx, |scene, cx| {
+            scene.pressed(event.button, event.position, cx)
+        });
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -229,10 +230,8 @@ impl FleetPage {
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && is_pressed(&page, cx) {
-                        page.read(cx).scene.clone().update(cx, |scene, cx| {
-                            let (at, keys) = (event.position, event.modifiers);
-                            scene.released(at, event.click_count, keys, window, cx);
-                        });
+                        let scene = page.read(cx).scene.clone();
+                        scene.update(cx, |scene, cx| scene.released(event, window, cx));
                     }
                 });
             },

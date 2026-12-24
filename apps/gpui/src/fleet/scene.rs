@@ -23,8 +23,8 @@ use fleetify_viewmodel::fleet::selection::{numbered, up_from, Selection, SideSum
 use fleetify_viewmodel::fleet::FleetMapVm;
 use fleetify_viewmodel::observe::Shown;
 use gpui::{
-    font, px, App, Context, Entity, FontWeight, KeyDownEvent, Modifiers, MouseButton, Pixels,
-    Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
+    font, px, App, Context, Entity, FontWeight, KeyDownEvent, Modifiers, MouseButton, MouseUpEvent,
+    Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
 };
 
 use crate::assets::system_ui;
@@ -52,6 +52,8 @@ const FRAME: f64 = 1000.0 / 60.0;
 const TRACED: f64 = 50.0;
 /// Chats are read a few at a time.
 const LOADING: usize = 3;
+/// How long after a chat couldn't be read it is tried again.
+const READ_AGAIN: Duration = Duration::from_secs(30);
 /// Every so often, a few of a chat's changes become one of the map's.
 const SETTLE: Duration = Duration::from_millis(100);
 const LOOK_AROUND: Duration = Duration::from_millis(250);
@@ -83,10 +85,21 @@ struct Followed {
     shown: Shown<Transcript>,
     activity: Activity,
     is_stale: bool,
+    opened: Instant,
     _follows: Task<()>,
 }
 
+impl Followed {
+    /// Whether its messages couldn't be read, and it is time to try again.
+    fn is_due(&self) -> bool {
+        let shown = &self.shown.snapshot;
+        let has_failed = shown.history.trouble.is_some() && shown.messages.is_empty();
+        has_failed && self.opened.elapsed() >= READ_AGAIN
+    }
+}
+
 struct Drag {
+    button: MouseButton,
     from: (f64, f64),
     /// Where it was and when, for the last of its way and the point before.
     way: VecDeque<(f64, (f64, f64))>,
@@ -106,11 +119,14 @@ impl Drag {
     }
 
     /// How far it went in a frame at the end, in case it ends in a flick. A
-    /// mouse can report many times in a frame.
-    fn speed(&self) -> (f64, f64) {
+    /// mouse can report many times in a frame, and says nothing while it rests.
+    fn speed(&self, now: f64) -> (f64, f64) {
         let (Some((since, from)), Some((until, to))) = (self.way.front(), self.way.back()) else {
             return (0.0, 0.0);
         };
+        if now - until > TRACED {
+            return (0.0, 0.0);
+        }
         let frames = ((until - since) / FRAME).max(1.0);
         ((to.0 - from.0) / frames, (to.1 - from.1) / frames)
     }
@@ -328,42 +344,62 @@ impl Scene {
         for id in missing {
             self.state
                 .update(cx, |state, cx| state.need_servers(&id, cx));
-            let chat = self.state.read(cx).chats().open(&id);
-            let observed = chat.transcript().clone();
-            let session = id.clone();
-            let follows = cx.spawn_in(window, async move |this, cx| loop {
-                let mut changes = observed.subscribe();
-                loop {
-                    let Some(update) = changes.next().await else {
-                        return;
-                    };
-                    let kept = this.update_in(cx, |this, window, cx| {
-                        let Some(chat) = this.chats.get_mut(&session) else {
-                            return Ok(());
-                        };
-                        let kept = chat.shown.update(update);
-                        chat.is_stale = true;
-                        this.settle_soon(window, cx);
-                        kept
-                    });
-                    match kept {
-                        Ok(Ok(())) => {}
-                        // An update was missed: a new subscription starts from
-                        // the whole.
-                        Ok(Err(_)) => break,
-                        Err(_) => return,
-                    }
-                }
-            });
-            let followed = Followed {
-                _chat: chat,
-                shown: Shown::default(),
-                activity: Activity::default(),
-                is_stale: false,
-                _follows: follows,
-            };
-            self.chats.insert(id, followed);
+            self.follow(id, Shown::default(), window, cx);
         }
+        let due = self.chats.iter().filter(|(_, chat)| chat.is_due());
+        let due: Vec<_> = due
+            .map(|(id, chat)| (id.clone(), chat.shown.clone()))
+            .collect();
+        for (id, shown) in due {
+            self.follow(id, shown, window, cx);
+        }
+    }
+
+    /// Opens a chat, which reads its messages, and follows it from what is
+    /// `shown` of it.
+    fn follow(
+        &mut self,
+        id: String,
+        shown: Shown<Transcript>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chat = self.state.read(cx).chats().open(&id);
+        let observed = chat.transcript().clone();
+        let session = id.clone();
+        let follows = cx.spawn_in(window, async move |this, cx| loop {
+            let mut changes = observed.subscribe();
+            loop {
+                let Some(update) = changes.next().await else {
+                    return;
+                };
+                let kept = this.update_in(cx, |this, window, cx| {
+                    let Some(chat) = this.chats.get_mut(&session) else {
+                        return Ok(());
+                    };
+                    let kept = chat.shown.update(update);
+                    chat.is_stale = true;
+                    this.settle_soon(window, cx);
+                    kept
+                });
+                match kept {
+                    Ok(Ok(())) => {}
+                    // An update was missed: a new subscription starts from the
+                    // whole.
+                    Ok(Err(_)) => break,
+                    Err(_) => return,
+                }
+            }
+        });
+        let followed = Followed {
+            _chat: chat,
+            activity: Activity::of(&shown.snapshot),
+            shown,
+            is_stale: false,
+            opened: Instant::now(),
+            _follows: follows,
+        };
+        self.chats.insert(id, followed);
     }
 
     fn settle_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -602,6 +638,9 @@ impl Scene {
                 self.set_hover(self.spot_at(at), cx);
             }
         }
+        if self.chats.values().any(Followed::is_due) {
+            self.sync(window, cx);
+        }
         let second = unix_now() / 1000;
         let every = if self.is_working() { 1 } else { 30 };
         if second >= self.drawn_at + every {
@@ -746,11 +785,16 @@ impl Scene {
         };
     }
 
-    pub fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub fn pressed(&mut self, button: MouseButton, at: Point<Pixels>, cx: &mut Context<Self>) {
+        // One button after the other.
+        if self.drag.as_ref().is_some_and(|drag| drag.button != button) {
+            return;
+        }
         let at = self.local(at);
         self.map.pointer_pressed(self.now());
         self.map.hold();
         self.drag = Some(Drag {
+            button,
             from: at,
             way: VecDeque::from([(self.now(), at)]),
             is_on: false,
@@ -808,27 +852,24 @@ impl Scene {
         }
     }
 
-    pub fn released(
-        &mut self,
-        at: Point<Pixels>,
-        clicks: usize,
-        keys: Modifiers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.map.pointer_released();
-        let Some(drag) = self.drag.take() else {
+    pub fn released(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take_if(|drag| drag.button == event.button) else {
             return;
         };
+        self.map.pointer_released();
         cx.notify();
         if drag.is_on {
-            let (vx, vy) = drag.speed();
+            let (vx, vy) = drag.speed(self.now());
             self.map.flick(vx, vy);
             return self.wake(window, cx);
         }
-        let at = self.local(at);
-        let spot = self.spot_at(at);
-        if clicks == 2 {
+        // The middle one only drags.
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let keys = event.modifiers;
+        let spot = self.spot_at(self.local(event.position));
+        if event.click_count == 2 {
             return self.double_clicked(spot, window, cx);
         }
         match spot {
@@ -858,15 +899,12 @@ impl Scene {
             }
         }
         self.picked.clear();
-        if let Node::Fold(key) = &node {
-            return self.toggle_finished(&key.clone(), window, cx);
-        }
         self.choose(Some(node.clone()), window, cx);
-        let now = self.now();
         match &node {
-            Node::Hub => self.map.center_hub(now),
-            Node::Head(key) => self.fit_project(&key.clone()),
-            Node::Card(_) | Node::Fold(_) => {}
+            Node::Hub => self.map.center_hub(self.now()),
+            Node::Head(key) => self.fit_project(key),
+            Node::Fold(key) => self.toggle_finished(key, window, cx),
+            Node::Card(_) => {}
         }
         self.wake(window, cx);
     }
@@ -906,6 +944,10 @@ impl Scene {
 
     fn choose(&mut self, node: Option<Node>, window: &mut Window, cx: &mut Context<Self>) {
         self.selection.select(node);
+        self.chosen(window, cx);
+    }
+
+    fn chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.map.pick(self.selection.session().map(str::to_owned));
         cx.notify();
         // The ring glides there, or fades.
@@ -915,7 +957,8 @@ impl Scene {
     /// Selects a node and brings it into view: from up close, or as far as it
     /// takes to see it.
     fn go_to(&mut self, node: Node, walks: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose(Some(node.clone()), window, cx);
+        self.selection.go_to(node.clone());
+        self.chosen(window, cx);
         let now = self.now();
         match (&node, walks) {
             (Node::Hub, _) => self.map.center_hub(now),
@@ -988,17 +1031,15 @@ impl Scene {
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let motion = &self.motion;
-        if !self.selection.back(|node| motion.at(node).is_some()) {
+        let Some(node) = self.selection.back(|node| motion.at(node).is_some()) else {
             return;
-        }
-        self.map.pick(self.selection.session().map(str::to_owned));
+        };
+        self.chosen(window, cx);
         let now = self.now();
-        match self.selection.current().cloned() {
-            None | Some(Node::Hub) => self.map.center_hub(now),
-            Some(node) => self.map.focus(&node, 0.0, now),
+        match node {
+            Node::Hub => self.map.center_hub(now),
+            node => self.map.focus(&node, 0.0, now),
         }
-        self.wake(window, cx);
-        cx.notify();
     }
 
     /// Between a close look at what is selected and all that goes on.
@@ -1015,11 +1056,7 @@ impl Scene {
     /// Where up leads from what is selected.
     pub fn up(&self) -> Option<Node> {
         let node = self.selection.current()?;
-        let parent = match node {
-            Node::Card(id) => self.session(id).and_then(|s| s.parent_id.as_deref()),
-            _ => None,
-        };
-        let up = up_from(node, self.map.columns(), &self.merged, parent)?;
+        let up = up_from(node, self.map.columns(), &self.merged)?;
         // With the hub in sight there is no need for a way to it.
         let is_near = up == Node::Hub && self.is_hub_in_sight();
         (!is_near).then_some(up)

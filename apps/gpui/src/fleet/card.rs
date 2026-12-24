@@ -98,7 +98,8 @@ pub fn face(
         .as_ref()
         .filter(|_| fitted.lines > 0)
         .map(|doing| {
-            sized(DOING, e)
+            let line = sized(DOING, e)
+                .id("doing")
                 .mt(px(0.12 * e))
                 .text_color(palette.med())
                 .child(
@@ -106,7 +107,9 @@ pub fn face(
                         .spacing(SPACING / DOING)
                         .within(px(body))
                         .most(fitted.lines),
-                )
+                );
+            // There may be more of it than the card has room for.
+            titled(line, doing.clone())
         });
     let has_details = !fitted.rows.is_empty() || fitted.beside.is_some();
     let details = has_details.then(|| {
@@ -196,10 +199,14 @@ fn foot(face: &Face, facts: String, e: f32, palette: Palette) -> Div {
     let servers =
         servers.map(|(nth, server)| line().min_w_0().child(attached(nth, server, e, palette)));
     let changed = face.changed.as_ref();
-    let changed = changed.map(|(_, lines)| {
-        line()
-            .flex_none()
-            .child(diff(*lines, SMALL * e, SPACING / SMALL))
+    let changed = changed.map(|(files, lines)| {
+        let s = if *files == 1 { "" } else { "s" };
+        let lines =
+            line()
+                .id("changed")
+                .flex_none()
+                .child(diff(*lines, SMALL * e, SPACING / SMALL));
+        titled(lines, format!("{files} file{s} changed"))
     });
     div()
         .mt_auto()
@@ -313,14 +320,14 @@ fn detail(row: &Row, size: f32, palette: Palette) -> Div {
         Note::Lines(lines) => Some(div().ml_auto().child(diff(lines, size, spacing))),
         _ => None,
     };
-    let has_label = !row.label.is_empty();
+    let label_of = |label: &String| text(label, name).flex_none().w(em(5.4));
     div()
         .flex()
         .items_center()
         .gap(em(0.8))
         .h(em(1.4))
         .min_w_0()
-        .children(has_label.then(|| text(&row.label, name).flex_none().w(em(5.4))))
+        .children(row.label.as_ref().map(label_of))
         .children(row.graphic.as_ref().map(|of| graphic(of, size, palette)))
         .children((!row.value.is_empty()).then(|| text(&row.value, value).flex_auto()))
         .children(note)

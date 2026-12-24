@@ -332,7 +332,8 @@ Fleet's features on.
 
 - **Both themes:** the whole map, cards from near and far, a card that waits, the
   selection, the numbers, a chip for what is out of sight.
-- **Dark only:** agents at work, a project's finished sessions folded and unfolded.
+- **Dark only:** how the map comes in, agents at work, a project's finished sessions
+  folded and unfolded.
 - **Light only:** a card and a station under the pointer.
 - **Without today's beside it:** dragging, the wheel, a double click, a click on the
   hub, Escape, opening a session and coming back.

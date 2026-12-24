@@ -9,8 +9,8 @@ use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::motion::RING;
 use fleetify_viewmodel::fleet::selection::numbered;
 use gpui::{
-    div, prelude::*, px, rgba, BoxShadow, Context, Div, Entity, FontWeight, Hsla, Pixels, Render,
-    SharedString, Window,
+    div, prelude::*, px, rgba, AnyElement, BoxShadow, Context, Div, Entity, FontWeight, Hsla,
+    Pixels, Render, SharedString, Stateful, Window,
 };
 
 use super::card::{face, Scale};
@@ -53,10 +53,10 @@ struct Drawn {
 
 /// Everything on the map is as large as the camera makes it.
 fn drawn(scene: &Scene, node: &Node, now: f64) -> Option<Drawn> {
-    if !scene.motion.is_shown(node) {
+    let look = scene.motion.look(node, now);
+    if look.opacity <= 0.0 {
         return None;
     }
-    let look = scene.motion.look(node, now);
     let mut place = scene.place(node)?;
     place.x += look.slide + place.w * (1.0 - look.scale) / 2.0;
     place.y += place.h * (1.0 - look.scale) / 2.0;
@@ -132,13 +132,19 @@ impl Cards {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         let scene = self.scene.read(cx);
         let now = scene.now();
         let node = Node::Card(id.to_owned());
         let Drawn { at, scale, opacity } = drawn(scene, &node, now)?;
         let session = scene.session(id)?.clone();
         let says = scene.face(&session, state, cx);
+        let parent = session.parent_id.as_deref();
+        let parent = parent.and_then(|id| scene.session(id));
+        let title = match parent.map(|parent| &parent.title) {
+            Some(parent) if !parent.is_empty() => format!("Started by {parent}"),
+            _ => session.title.clone(),
+        };
         let zoom = scene.map.camera().2;
         let is_hovered = scene.hover == Some(Spot::Node(node.clone()));
         let is_selected = scene.selection.current() == Some(&node);
@@ -175,6 +181,11 @@ impl Cards {
         if let Some((state, since)) = changed {
             shadows.push(ring(state, ((now - since) / RING) as f32, scale));
         }
+        // GPUI draws them under the whole card, where they would show through as
+        // it comes in.
+        for shadow in &mut shadows {
+            shadow.color.a *= opacity * opacity;
+        }
         let least = px(1.0 / palette.scale);
         let around = if is_picked {
             line(palette.high(), 1.5, scale, least)
@@ -194,7 +205,9 @@ impl Cards {
             map: scale,
             text: text as f32 * scale,
         };
+        // Its name keeps what the pointer finds on it apart from other cards'.
         let card = placed(at)
+            .id(SharedString::from(id.to_owned()))
             .opacity(opacity)
             .rounded(px(RADIUS * scale))
             .bg(hsla(palette.theme.color.fleet.card))
@@ -205,7 +218,11 @@ impl Cards {
             .children(badge.map(|number| {
                 numeral(number, urgent(state).is_some(), scale, palette).font_family(mono(cx))
             }));
-        Some(card)
+        Some(if title.is_empty() {
+            card
+        } else {
+            titled(card, title)
+        })
     }
 
     fn head(&self, column: &TreeColumn, palette: Palette, cx: &Context<Self>) -> Option<Div> {
@@ -268,9 +285,7 @@ impl Cards {
         let scene = self.scene.read(cx);
         let node = Node::Fold(column.key.clone());
         let Drawn { at, scale, opacity } = drawn(scene, &node, scene.now())?;
-        let is_on = scene.hover == Some(Spot::Node(node.clone()))
-            || scene.selection.current() == Some(&node);
-        let color = if is_on {
+        let color = if scene.hover == Some(Spot::Node(node)) {
             palette.high()
         } else {
             palette.ghost()
@@ -386,11 +401,11 @@ impl Render for Cards {
         let columns = self.scene.read(cx).map.columns().to_vec();
         let numbers = numbered(&columns);
         let selected = self.scene.read(cx).selection.session().map(str::to_owned);
-        let mut nodes = Vec::new();
+        let mut nodes: Vec<AnyElement> = Vec::new();
         // The card in the ring lies over the ring's shadow.
         let mut top = None;
         for column in &columns {
-            nodes.extend(self.head(column, palette, cx));
+            nodes.extend(self.head(column, palette, cx).map(Div::into_any_element));
             for row in &column.rows {
                 let number = numbers.iter().position(|id| *id == row.id);
                 let number = number.map(|at| at + 1).filter(|number| *number <= 9);
@@ -398,10 +413,10 @@ impl Render for Cards {
                 if selected.as_ref() == Some(&row.id) {
                     top = card;
                 } else {
-                    nodes.extend(card);
+                    nodes.extend(card.map(Stateful::into_any_element));
                 }
             }
-            nodes.extend(self.fold(column, palette, cx));
+            nodes.extend(self.fold(column, palette, cx).map(Div::into_any_element));
         }
         let cursor = self.cursor(palette, window, cx);
         div()

@@ -686,7 +686,7 @@ impl Face {
             lines += file.lines;
         }
         let steps = activity.steps.iter().map(|step| Row {
-            label: step.verb.clone(),
+            label: Some(step.verb.clone()),
             value: step.target.clone(),
             note: step.at.map_or_else(String::new, |at| age(now - at)).into(),
             tone: if step.is_error {
@@ -778,7 +778,7 @@ impl Face {
         rows.extend(plan.then(|| self.plan_row()));
         rows.extend(pace.map(pace_row));
         rows.extend(ticks.then(|| Row {
-            label: "Steps".to_owned(),
+            label: Some("Steps".to_owned()),
             graphic: Some(Graphic::Ticks(
                 self.ticks[self.ticks.len().saturating_sub(40)..].to_vec(),
             )),
@@ -790,7 +790,7 @@ impl Face {
         rows.extend(speed.map(|speed| Row::new("Speed", speed)));
         let steps = self.steps[..steps].to_vec();
         let file = |at: usize, (name, lines): &(String, Lines)| Row {
-            label: if at == 0 && !is_beside { "Files" } else { "" }.to_owned(),
+            label: (!is_beside).then(|| if at == 0 { "Files" } else { "" }.to_owned()),
             value: name.clone(),
             note: Note::Lines(*lines),
             ..Row::default()
@@ -850,7 +850,7 @@ impl Face {
             Graphic::Share(done as f64 / self.plan.len() as f64)
         };
         Row {
-            label: "Plan".to_owned(),
+            label: Some("Plan".to_owned()),
             graphic: Some(graphic),
             value: at.map_or("Every step done", |step| &step.text).to_owned(),
             note: self.plan_count().into(),
@@ -867,7 +867,7 @@ impl Face {
             ..
         } = &self.performance;
         Row {
-            label: "Turns".to_owned(),
+            label: Some("Turns".to_owned()),
             graphic: Some(Graphic::Turns(turns.clone())),
             value: match usual {
                 Some(usual) => format!("{count}, usually {}", span(*usual)),
@@ -906,7 +906,7 @@ fn pace_row(pace: TurnPace) -> Row {
     let longest = long.or(usual).unwrap_or(active) * 1.15;
     let scale = longest.max(usual.unwrap_or(0.0) * 1.5).max(active).max(1.0);
     Row {
-        label: "Pace".to_owned(),
+        label: Some("Pace".to_owned()),
         graphic: usual.map(|usual| Graphic::Pace {
             at: (active / scale).clamp(0.0, 1.0),
             usual: (usual / scale).clamp(0.0, 1.0),
@@ -1000,8 +1000,8 @@ pub struct Fitted {
 /// A detail row.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Row {
-    /// Empty for the row of a column without labels, or under one that has it.
-    pub label: String,
+    /// `None` in a column without labels, and empty under a row that says it.
+    pub label: Option<String>,
     pub graphic: Option<Graphic>,
     pub value: String,
     pub note: Note,
@@ -1011,7 +1011,7 @@ pub struct Row {
 impl Row {
     fn new(label: &str, value: &str) -> Self {
         Self {
-            label: label.to_owned(),
+            label: Some(label.to_owned()),
             value: value.to_owned(),
             ..Self::default()
         }

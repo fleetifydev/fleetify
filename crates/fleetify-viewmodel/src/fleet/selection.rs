@@ -14,7 +14,7 @@ const NUMBERED: usize = 9;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Selection {
     current: Option<Node>,
-    before: Vec<Option<Node>>,
+    before: Vec<Node>,
     /// Which of those that wait was stepped to last.
     waiting_at: Option<usize>,
 }
@@ -32,27 +32,34 @@ impl Selection {
         }
     }
 
+    /// Selects what was clicked, or nothing. There is no way back from it.
     pub fn select(&mut self, node: Option<Node>) {
-        if self.current == node {
+        self.current = node;
+    }
+
+    /// Selects what a key leads to, which [`back`](Self::back) returns from.
+    pub fn go_to(&mut self, node: Node) {
+        if self.current.as_ref() == Some(&node) {
             return;
         }
-        let before = std::mem::replace(&mut self.current, node);
-        self.before.push(before);
+        if let Some(before) = self.current.replace(node) {
+            self.before.push(before);
+        }
         if self.before.len() > REMEMBERED {
             self.before.remove(0);
         }
     }
 
-    /// Goes back to what was selected before, as far as that is still among
-    /// `known`. False when there is nothing to go back to.
-    pub fn back(&mut self, known: impl Fn(&Node) -> bool) -> bool {
+    /// Goes back to where a key led away from, as far as that is still among
+    /// `known`. `None` when there is nothing to go back to.
+    pub fn back(&mut self, known: impl Fn(&Node) -> bool) -> Option<Node> {
         while let Some(before) = self.before.pop() {
-            if before.as_ref().is_none_or(&known) {
-                self.current = before;
-                return true;
+            if known(&before) {
+                self.current = Some(before.clone());
+                return Some(before);
             }
         }
-        false
+        None
     }
 
     /// Lets go of a node that is gone.
@@ -92,28 +99,19 @@ pub fn numbered(columns: &[TreeColumn]) -> Vec<&str> {
     ids.take(NUMBERED).collect()
 }
 
-/// Where up leads from a node: from a session to the one that started it or to
-/// its project, and from a project to the hub.
-pub fn up_from(
-    node: &Node,
-    columns: &[TreeColumn],
-    merged: &HashSet<String>,
-    parent: Option<&str>,
-) -> Option<Node> {
-    let has = |id: &str| {
-        columns
-            .iter()
-            .any(|c| c.rows.iter().any(|row| row.id == id))
-    };
+/// Where up leads from a node: from a card to the one it hangs from or to its
+/// project, and from a project to the hub.
+pub fn up_from(node: &Node, columns: &[TreeColumn], merged: &HashSet<String>) -> Option<Node> {
     match node {
-        Node::Hub => None,
-        Node::Head(_) | Node::Fold(_) => Some(Node::Hub),
+        Node::Hub | Node::Fold(_) => None,
+        Node::Head(_) => Some(Node::Hub),
         Node::Card(id) => {
-            if let Some(parent) = parent.filter(|parent| has(parent)) {
-                return Some(Node::Card(parent.to_owned()));
+            let row_of = |column: &&TreeColumn| column.rows.iter().any(|row| row.id == *id);
+            let column = columns.iter().find(row_of)?;
+            let row = column.rows.iter().find(|row| row.id == *id)?;
+            if let Some(parent) = &row.parent {
+                return Some(Node::Card(parent.clone()));
             }
-            let of = |column: &&TreeColumn| column.rows.iter().any(|row| row.id == *id);
-            let column = columns.iter().find(of)?;
             if merged.contains(&column.key) {
                 return Some(Node::Hub);
             }
