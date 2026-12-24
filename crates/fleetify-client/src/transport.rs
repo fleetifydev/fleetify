@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -61,11 +62,18 @@ pub struct Request {
     pub path: String,
     /// The query's names and values, not encoded yet.
     pub query: Vec<(&'static str, String)>,
-    /// The JSON body, if any.
-    pub body: Option<Value>,
+    pub body: Option<Body>,
     /// The user is asked something before there is an answer, which can take
     /// them a while.
     pub asks_user: bool,
+}
+
+/// What a request carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    Json(Value),
+    /// A file, as it is.
+    File(Arc<[u8]>),
 }
 
 /// What a route answered.

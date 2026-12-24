@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::transport::{
-    BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
+    Body, BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
 };
 
 /// The header that carries the app's own token.
@@ -105,9 +105,11 @@ impl LoopbackTransport {
             call = call.query(&request.query);
         }
         if let Some(body) = &request.body {
-            call = call
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.to_string());
+            let (kind, body) = match body {
+                Body::Json(body) => ("application/json", body.to_string().into_bytes()),
+                Body::File(file) => ("application/octet-stream", file.to_vec()),
+            };
+            call = call.header(reqwest::header::CONTENT_TYPE, kind).body(body);
         }
         let answer = call.send().await.map_err(connection)?;
         let status = answer.status().as_u16();

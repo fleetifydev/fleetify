@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use gpui::{
-    div, prelude::*, px, Animation, AnimationExt as _, App, BoxShadow, ClickEvent, Div, ElementId,
-    FontWeight, SharedString, Stateful, Window,
+    div, prelude::*, px, Animation, AnimationExt as _, App, Bounds, BoxShadow, ClickEvent, Div,
+    ElementId, FocusHandle, FontWeight, KeyDownEvent, Pixels, SharedString, Stateful, Window,
 };
 
 use crate::assets::Icon;
@@ -229,6 +229,57 @@ pub fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
         .text_size(px(12.5))
         .text_color(palette.dim())
         .child(label(text))
+}
+
+/// Where a menu is that belongs to a button.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// So far from the window's top.
+    Under(Pixels),
+    /// So far from its bottom, as there is no room under the button.
+    Over(Pixels),
+}
+
+/// The place of a menu of this `height` that belongs to `button`.
+pub fn place(button: Bounds<Pixels>, height: f32, window: &Window) -> Place {
+    const APART: Pixels = px(4.0);
+    let whole = window.viewport_size().height;
+    let needs = px(height) + APART;
+    if whole - button.bottom() < needs && button.top() >= needs {
+        Place::Over(whole - button.top() + APART)
+    } else {
+        Place::Under(button.bottom() + APART)
+    }
+}
+
+impl Place {
+    /// Puts `menu` there, moved `up` by this much.
+    pub fn put<E: Styled>(self, menu: E, up: f32) -> E {
+        match self {
+            Self::Under(top) => menu.top(top - px(up)),
+            Self::Over(bottom) => menu.bottom(bottom + px(up)),
+        }
+    }
+}
+
+/// Lets the arrow keys go up and down a menu's rows, round and round. Says
+/// whether `event` was one of them.
+pub fn go_round(
+    rows: &[FocusHandle],
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let count = rows.len();
+    let at = rows.iter().position(|focus| focus.is_focused(window));
+    let to = match (&*event.keystroke.key, at) {
+        ("down", at) => at.map_or(0, |at| (at + 1) % count),
+        ("up", at) => at.map_or(count - 1, |at| (at + count - 1) % count),
+        _ => return false,
+    };
+    cx.stop_propagation();
+    rows[to].focus(window, cx);
+    true
 }
 
 const SETTLES: Duration = Duration::from_millis(140);

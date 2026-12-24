@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
-use fleetify_content::links::LinkTarget;
+use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::routers::list_routers;
 use fleetify_host::agent_setup::AgentSetup;
@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
+use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
@@ -128,6 +129,8 @@ pub struct AppState {
     pub voice: Entity<VoiceModels>,
     /// The user's servers.
     pub remote: Entity<RemoteServers>,
+    /// The MCP servers that every agent gets.
+    pub mcp: Entity<McpStore>,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -177,6 +180,7 @@ impl AppState {
         let signing = who_is_signed_in(&runtime, cx);
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
         let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
+        let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
         Self {
             vm,
             client,
@@ -201,6 +205,7 @@ impl AppState {
             unproven_routers: HashSet::new(),
             voice,
             remote,
+            mcp,
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
@@ -468,6 +473,16 @@ pub fn follow_link(state: &Entity<AppState>, link: &LinkTarget, window: &mut Win
         LinkTarget::File(_) => not_here_yet(state, "The editor", window, cx),
         LinkTarget::Anchor(_) | LinkTarget::Blocked => {}
     }
+}
+
+/// Opens a page on the web, if `url` leads to one. The address is not the
+/// user's own: another scheme could start a program.
+pub fn open_page(url: &str, cx: &App) -> bool {
+    let target = link_target(url);
+    if let LinkTarget::External(url) = &target {
+        cx.open_url(url);
+    }
+    matches!(target, LinkTarget::External(_))
 }
 
 fn who_is_signed_in(runtime: &Handle, cx: &mut Context<AppState>) -> Task<()> {

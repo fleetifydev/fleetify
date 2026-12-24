@@ -34,7 +34,7 @@ const ICONS = [
   "circle-slash", "circle-stop", "clipboard", "clock-3", "cloud", "code-xml", "coffee", "cog", "container",
   "copy", "corner-down-left", "cpu", "database", "download", "ellipsis",
   "ellipsis-vertical", "external-link", "eye", "eye-off", "file", "file-archive",
-  "file-braces", "file-code", "file-code-corner", "file-diff", "file-pen", "file-plus",
+  "file-braces", "file-braces-corner", "file-code", "file-code-corner", "file-diff", "file-pen", "file-plus",
   "file-question-mark", "file-text", "film", "flask-conical", "folder", "folder-git-2",
   "folder-input", "folder-open", "folder-plus", "folder-search", "folder-tree",
   "gauge", "gem", "git-branch", "git-fork", "git-pull-request", "globe",

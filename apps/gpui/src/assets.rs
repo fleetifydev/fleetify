@@ -93,6 +93,7 @@ icons! {
     File = "file",
     FileArchive = "file-archive",
     FileBraces = "file-braces",
+    FileBracesCorner = "file-braces-corner",
     FileCode = "file-code",
     FileCodeCorner = "file-code-corner",
     FileDiff = "file-diff",

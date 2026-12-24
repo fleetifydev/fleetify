@@ -147,8 +147,8 @@ pub fn dot_drawing() -> gpui::Svg {
         .size(px(7.0))
 }
 
-/// `thinking-wave 1.4s ease-in-out infinite`
-fn waving_dot(color: Hsla) -> impl IntoElement {
+/// The same, while something goes on: `thinking-wave 1.4s ease-in-out infinite`.
+pub fn waving_dot(color: Hsla) -> impl IntoElement {
     const EASE_IN_OUT: CubicBezier = CubicBezier {
         x1: 0.42,
         y1: 0.0,

@@ -12,8 +12,10 @@
 //! it must not open the installed app's database. `FLEETIFY_NOAUTH` (debug
 //! builds only) runs it without a sign-in.
 
+mod ask;
 mod assets;
 mod chat;
+mod mcp;
 mod overlays;
 mod remote;
 mod session_actions;

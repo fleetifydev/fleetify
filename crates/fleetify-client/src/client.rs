@@ -10,12 +10,12 @@ use serde_json::{json, Map, Value};
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
     CatalogCheck, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile,
-    FoundOllama, KeyCheck, KeyChecks, ListedModels, Message, NewAccount, NewSession, OllamaModel,
-    OllamaModels, PluginCommand, ProviderScan, RoutingModels, Rules, ScannedAgent, Server,
-    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped, Switched,
-    TestAnswer, TokenCheck,
+    FoundOllama, KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle, McpProbe, McpServer,
+    Message, NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand, ProviderScan,
+    RoutingModels, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
+    ServerTest, Session, SessionChange, Stopped, Switched, TestAnswer, TokenCheck,
 };
-use crate::transport::{Method, Request, Transport, TransportError};
+use crate::transport::{Body, Method, Request, Transport, TransportError};
 
 /// What a path's part keeps as it is: RFC 3986's unreserved characters.
 const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
@@ -28,6 +28,7 @@ const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
 const ELSEWHERE: &str = "/api/cli-sessions/settings";
 const FLEET_SEES: &str = "/api/cli-sessions/fleet-aware";
 const SERVERS: &str = "/api/remote/connections";
+const MCP_SERVERS: &str = "/api/mcp/servers";
 
 /// Why a call didn't give its answer.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +41,9 @@ pub enum ClientError {
     /// The backend refused the call, and said why.
     #[error("the backend answered {status}: {message}")]
     Refused { status: u16, message: String },
+    /// The backend tried, and says why it didn't work out.
+    #[error("{0}")]
+    Failed(String),
     /// The answer isn't what the route promises.
     #[error("the backend's answer can't be read: {0}")]
     Unreadable(#[from] serde_json::Error),
@@ -560,6 +564,137 @@ impl Client {
         self.call(Method::Get, path, vec![], None).await
     }
 
+    /// The MCP servers that every agent gets, with what came of the last look at
+    /// each. Rows that can't be read are left out.
+    pub async fn mcp_servers(&self) -> Result<Vec<McpServer>, ClientError> {
+        let path = MCP_SERVERS.to_owned();
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// Saves a new one. Nobody has looked at it then.
+    pub async fn add_mcp_server(
+        &self,
+        name: &str,
+        config: &Map<String, Value>,
+    ) -> Result<McpServer, ClientError> {
+        let body = json!({ "name": name, "config": config });
+        let path = MCP_SERVERS.to_owned();
+        self.call(Method::Post, path, vec![], Some(body)).await
+    }
+
+    /// Replaces what is saved of one.
+    pub async fn set_mcp_server(
+        &self,
+        name: &str,
+        config: &Map<String, Value>,
+    ) -> Result<McpServer, ClientError> {
+        let body = json!({ "config": config });
+        self.call(Method::Put, mcp_path(name), vec![], Some(body))
+            .await
+    }
+
+    /// Removes one, with its sign-in.
+    pub async fn remove_mcp_server(&self, name: &str) -> Result<(), ClientError> {
+        self.call(Method::Delete, mcp_path(name), vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// Looks whether one answers, and what it can do.
+    pub async fn probe_mcp_server(&self, name: &str) -> Result<McpProbe, ClientError> {
+        let path = format!("{}/probe", mcp_path(name));
+        self.call(Method::Post, path, vec![], None).await
+    }
+
+    /// Looks at all of them. What it finds is in the list then.
+    pub async fn probe_mcp_servers(&self) -> Result<(), ClientError> {
+        let path = "/api/mcp/probe-all".to_owned();
+        self.call(Method::Post, path, vec![], None).await.map(done)
+    }
+
+    /// The file they are saved in.
+    pub async fn mcp_file(&self) -> Result<String, ClientError> {
+        let path = "/api/mcp/config-path".to_owned();
+        self.call_mcp(Method::Get, path, None, "path").await
+    }
+
+    /// Opens that file in what the system opens it with.
+    pub async fn open_mcp_file(&self) -> Result<(), ClientError> {
+        let path = "/api/mcp/open-config".to_owned();
+        self.try_mcp(Method::Post, path, None).await.map(|_| ())
+    }
+
+    /// Begins a sign-in to one. Gives the page where the user goes on with it.
+    pub async fn sign_in_to_mcp_server(&self, name: &str) -> Result<String, ClientError> {
+        let path = format!("{}/auth/start", mcp_path(name));
+        self.call_mcp(Method::Post, path, None, "authorize_url")
+            .await
+    }
+
+    pub async fn sign_out_of_mcp_server(&self, name: &str) -> Result<(), ClientError> {
+        let path = format!("{}/auth/signout", mcp_path(name));
+        self.try_mcp(Method::Post, path, None).await.map(|_| ())
+    }
+
+    /// Reads an MCP bundle, and keeps it for [`install_mcp_bundle`].
+    ///
+    /// [`install_mcp_bundle`]: Self::install_mcp_bundle
+    pub async fn read_mcp_bundle(&self, file: Arc<[u8]>) -> Result<McpBundle, ClientError> {
+        let path = "/api/mcp/mcpb/inspect".to_owned();
+        self.call_mcp(Method::Post, path, Some(Body::File(file)), "bundle")
+            .await
+    }
+
+    /// Installs the bundle `id` with what the user set, by key. Gives the name
+    /// of its server.
+    pub async fn install_mcp_bundle(
+        &self,
+        id: &str,
+        settings: &Map<String, Value>,
+    ) -> Result<String, ClientError> {
+        let path = "/api/mcp/mcpb/install".to_owned();
+        let body = Body::Json(json!({ "id": id, "user_config": settings }));
+        self.call_mcp(Method::Post, path, Some(body), "server")
+            .await
+    }
+
+    /// Calls a route that says in its answer whether it worked out, and gives
+    /// what it has under `name`.
+    async fn call_mcp<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Body>,
+        name: &str,
+    ) -> Result<T, ClientError> {
+        let mut answer = self.try_mcp(method, path, body).await?;
+        let given = answer.remove(name).unwrap_or_default();
+        Ok(serde_json::from_value(given)?)
+    }
+
+    async fn try_mcp(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Body>,
+    ) -> Result<Map<String, Value>, ClientError> {
+        let request = Request {
+            method,
+            path,
+            query: vec![],
+            body,
+            asks_user: false,
+        };
+        let answer: McpAnswer = self.ask(request).await?;
+        if answer.ok == Some(false) {
+            let why = answer.error.filter(|why| !why.is_empty());
+            let why = why.unwrap_or_else(|| "It didn't work.".to_owned());
+            return Err(ClientError::Failed(why));
+        }
+        Ok(answer.rest)
+    }
+
     /// Reads the switch at `path`, or turns it `to` on or off.
     async fn switch(&self, path: &str, to: Option<bool>) -> Result<bool, ClientError> {
         let method = if to.is_some() {
@@ -583,7 +718,7 @@ impl Client {
             method,
             path,
             query,
-            body,
+            body: body.map(Body::Json),
             asks_user: false,
         })
         .await
@@ -599,7 +734,7 @@ impl Client {
             method: Method::Post,
             path,
             query: vec![],
-            body,
+            body: body.map(Body::Json),
             asks_user: true,
         })
         .await
@@ -642,6 +777,11 @@ fn account_path(id: &str, account: &str) -> String {
 fn server_path(id: &str) -> String {
     let id = utf8_percent_encode(id, PATH_PART);
     format!("{SERVERS}/{id}")
+}
+
+fn mcp_path(name: &str) -> String {
+    let name = utf8_percent_encode(name, PATH_PART);
+    format!("{MCP_SERVERS}/{name}")
 }
 
 /// Has a scan look again, where its last answer won't do.

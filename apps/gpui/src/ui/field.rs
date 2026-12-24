@@ -2,7 +2,8 @@
 
 use gpui::{div, prelude::*, px, Context, Entity, Hsla, SharedString, Window};
 use gpui_base::input::{
-    Input, InputEditorStyle, InputState, Textarea, TextareaState, WrappingIndent,
+    IndentInline, Input, InputEditorStyle, InputState, OutdentInline, Textarea, TextareaState,
+    WrappingIndent,
 };
 
 use crate::theme::Palette;
@@ -33,8 +34,19 @@ pub fn area(window: &mut Window, cx: &mut Context<TextareaState>) -> TextareaSta
 }
 
 /// The field of several lines itself. Its lines are as long as what it is in.
+/// Tab leaves it, as it does in a browser.
 pub fn show_area(area: &Entity<TextareaState>) -> impl IntoElement {
-    div().mr(px(-FREE)).child(Textarea::new(area))
+    div()
+        .mr(px(-FREE))
+        .capture_action(|_: &IndentInline, window, cx| {
+            cx.stop_propagation();
+            window.focus_next(cx);
+        })
+        .capture_action(|_: &OutdentInline, window, cx| {
+            cx.stop_propagation();
+            window.focus_prev(cx);
+        })
+        .child(Textarea::new(area))
 }
 
 /// The one-line field itself, in the colours of the theme that is on.

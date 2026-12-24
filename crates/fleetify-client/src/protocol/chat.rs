@@ -332,6 +332,15 @@ fn counted(value: &Value) -> Option<u64> {
     value.as_u64().or(value.as_f64().map(|n| n as u64))
 }
 
+/// Words that somebody else wrote, who may have put a number there.
+pub(super) fn words<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(from)? {
+        Value::String(words) => Some(words),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
 /// The items of a list that can be read.
 pub(crate) fn readable<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
 where

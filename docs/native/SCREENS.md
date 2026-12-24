@@ -222,6 +222,9 @@ than Claude Code.
 | `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models with their downloads, which go on while the page is closed (`models.rs`) |
 | `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
 | `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
+| `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`, `menu.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
+| `apps/gpui/src/mcp.rs` | The MCP servers as the whole app knows them |
+| `crates/fleetify-viewmodel/src/mcp/` | How each MCP server stands, what the form makes of what was typed, and the settings of a bundle |
 | `crates/fleetify-client/src/servers.rs` | The socket that says how each server stands and carries the answers to ssh |
 | `crates/fleetify-viewmodel/src/remote/` | What is known of each server, what is said of it, and what the form makes of what was typed |
 | `crates/fleetify-desktop/src/config/switches.rs`, `sound.rs` | The switches in `fleet.config.json`, and the completion sound |
@@ -238,7 +241,6 @@ and Escape leave them.
 
 ### What they leave out
 
-- **Pages:** Tools & MCPs says that it isn't here yet.
 - **Remote:** the terminal on a server, which comes with the app's own terminals, and
   the hosts that a much older version kept in the web view and today's app still takes
   over.
@@ -246,8 +248,8 @@ and Escape leave them.
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.
 - **Theme:** the chat styles Reading and Focused, which come with the chat's own.
-- **Rules and Voice:** the fields for `FLEET.md` and for the vocabulary can't be made
-  larger by their corner.
+- **Rules, Voice and Tools & MCPs:** the fields for `FLEET.md`, for the vocabulary and
+  for a server's arguments can't be made larger by their corner.
 
 ### What differs on purpose
 
@@ -292,6 +294,28 @@ and Escape leave them.
 - **Voice: the menu of languages** is drawn by the app instead of the browser.
 - **Remote: the menu of hosts** is drawn by the app instead of the browser. It opens
   over the dialog, and Escape closes the one on top.
+- **Tools & MCPs: the questions and what went wrong** are drawn by the app instead of
+  the browser. It also says why the raw JSON doesn't open. Today nothing happens.
+- **Tools & MCPs: "Refresh"** also reads the list again. Today a server that was written
+  into the raw JSON doesn't show until the page is opened again.
+- **Tools & MCPs: a bundle's settings** are looked at before it is installed: one that is
+  required and missing, or a number that is none. Today the backend refuses them, and the
+  bundle has to be picked again.
+- **Tools & MCPs: a server whose name doesn't fit** can still be changed. Today its form
+  refuses to save it.
+- **Tools & MCPs: the form** starts anew each time, and stays open while it saves. Today
+  what was typed into one that was left can still be there.
+- **Tools & MCPs: a list that can't be read** isn't also said to be empty.
+- **Tools & MCPs: a sign-in** shows as "Checking…" from the press on. Today it does once
+  the browser was opened.
+- **Tools & MCPs: the system's dialog for a bundle** shows every file. Today it shows
+  bundles only.
+- **Tools & MCPs: a server that was changed** keeps what the app found out about its
+  sign-in for as long as its address stays, and loses it with the address. Today a new
+  address is signed in to at the old server's page. Arguments that nobody touched stay as
+  they are, also one with a line break in it. Today that one is cut in two.
+- **Tools & MCPs and Remote: a server's menu** opens over its button where the window has
+  no room under it. Today its end is cut off.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.
 
 ### Settings that nothing reads
@@ -312,6 +336,7 @@ there.
   an open provider, Ollama with its models, and the picker. Routers: the list, and the
   form of a service that is connected. Voice: a provider with its key, and the models
   for this computer. Remote: the list, a server that refused, its menu, and the form.
+  Tools & MCPs: the list, a server's menu, and the form of one that runs here.
 - **Dark only:** Plugins, a device's menu, renaming a device, the question before one
   is signed out, the editor of `FLEET.md`, a small window; of Providers a saved key,
   one that is refused, replacing one, the search in a long list of models, Cloudflare's
@@ -321,7 +346,9 @@ there.
   download, one that hangs and is cancelled, and one that fails; of Remote the page
   without a server, one that is connecting, connected and looked at again, ssh's
   questions about a key and a password, a test that works, fails and is cancelled, what
-  the form refuses, and the question before a server is removed.
+  the form refuses, and the question before a server is removed; of Tools & MCPs the
+  page without a server, a refresh that goes on, the form of a server with an address,
+  a bundle's settings, and the questions before a server is deleted or signed out of.
 - **What they do:** the switches save, and the run panel follows them; the theme
   changes at once; `FLEET.md` is written and read; the diagnostics are copied.
   Keys went to a keychain of their own, and Ollama's side was a stand-in. A router was
@@ -329,7 +356,9 @@ there.
   use, given another model and left. For Voice a key was saved, replaced and removed, and the
   engine, the language and the vocabulary were kept. For Remote an `ssh` that answers
   from a script stood in for real servers: some were added, changed, tested, connected,
-  disconnected and removed, and one that sessions use was kept.
+  disconnected and removed, and one that sessions use was kept. For Tools & MCPs servers
+  made for it, here and behind an address, were added, tried, signed in to, signed out of
+  and deleted, a name that is taken was refused, and a bundle was installed.
 - **The keyboard:** Tab, the arrow keys in a menu, renaming, the warning's buttons,
   Escape.
 
@@ -341,3 +370,4 @@ folder and for saving the logs, and opening the log folder. Of Providers: instal
 an agent or Ollama, a sign-in that succeeds in the browser, a key that is accepted,
 and Cloudflare's connection. Of Routers: a real service. Of Voice: a model that is
 downloaded to the end. Of Remote: a real server, and one that is lost and tried again.
+Of Tools & MCPs: a real service, and a client of the user's own.
