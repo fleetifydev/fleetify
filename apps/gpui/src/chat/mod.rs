@@ -4,8 +4,10 @@ mod cards;
 mod code;
 mod composer;
 mod details;
+mod draft_menu;
 mod header;
 mod ink;
+mod landing;
 mod markdown;
 mod memory;
 mod menu;
@@ -19,15 +21,19 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Local};
 use fleetify_host::session_removal::is_terminal_linked;
+use fleetify_viewmodel::chat::ChatTranscriptVm;
+use fleetify_viewmodel::draft::Draft;
 use gpui::{
     canvas, div, prelude::*, px, App, Context, Entity, Focusable as _, Pixels, StyleRefinement,
     Window,
 };
 
 use crate::state::{AppState, PAGE_GAP};
+use crate::theme::palette;
 use crate::ui::strut;
 use composer::Composer;
 use header::{Clear, Header};
+use landing::Landing;
 use transcript::TranscriptView;
 
 pub fn bind_keys(cx: &mut App) {
@@ -42,6 +48,12 @@ pub struct ChatPage {
     transcript: Entity<TranscriptView>,
     header: Entity<Header>,
     composer: Entity<Composer>,
+    /// The draft it is, if its session isn't started yet.
+    draft: Option<usize>,
+    /// What the draft's chat greets with.
+    welcome: String,
+    chat: ChatTranscriptVm,
+    landing: Landing,
     /// Whether the composer is as high as it was when it was last drawn.
     is_measured: bool,
     composer_height: Rc<Cell<Pixels>>,
@@ -52,21 +64,39 @@ impl ChatPage {
     pub fn new(
         state: Entity<AppState>,
         session: &str,
+        before: Option<Entity<Self>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let chat = state.update(cx, |state, cx| state.chat(session, cx));
         let transcript = cx.new(|cx| TranscriptView::new(state.clone(), session, chat.clone(), cx));
+        let draft = state.read(cx).draft_number();
         let header = cx.new(|cx| Header::new(state.clone(), session, cx));
         cx.observe(&transcript, |this, transcript, cx| {
             let has_messages = !transcript.read(cx).transcript().messages.is_empty();
             // The backend keeps the messages of a terminal's session.
             let session = this.state.read(cx).session(&this.session);
-            let can_clear = has_messages && !session.is_some_and(is_terminal_linked);
+            let can_clear =
+                has_messages && !this.is_landing(cx) && !session.is_some_and(is_terminal_linked);
             this.header
                 .update(cx, |header, cx| header.set_can_clear(can_clear, cx));
+            // Its first message docks the composer.
+            if this.landing.is_landed() != this.is_landing(cx) {
+                cx.notify();
+            }
         })
         .detach();
+        if draft.is_some() {
+            cx.observe(&state, |this, state, cx| {
+                let state = state.read(cx);
+                let welcome = state.draft().map(Draft::welcome);
+                if let Some(welcome) = welcome.filter(|welcome| *welcome != this.welcome) {
+                    this.welcome = welcome;
+                    state.greet(&this.chat);
+                }
+            })
+            .detach();
+        }
         let composer = cx.new(|cx| {
             Composer::new(
                 state.clone(),
@@ -83,8 +113,24 @@ impl ChatPage {
         })
         .detach();
         composer.focus_handle(cx).focus(window, cx);
+        // The composer goes on from where the last chat had it.
+        let landing = match before.map(|before| before.read(cx)) {
+            Some(before) => {
+                let is_same_place = draft.is_some() && before.draft.is_some();
+                let text = is_same_place.then(|| before.composer.read(cx).text().to_owned());
+                let landing = before.landing;
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    composer.update(cx, |composer, cx| {
+                        composer.set_text(&text, window, cx);
+                    });
+                }
+                landing
+            }
+            None => Landing::new(draft.is_some()),
+        };
+        let clears = chat.clone();
         cx.subscribe(&header, move |this, _, _: &Clear, cx| {
-            let (chat, runtime) = (chat.clone(), this.state.read(cx).runtime.clone());
+            let (chat, runtime) = (clears.clone(), this.state.read(cx).runtime.clone());
             runtime.spawn(async move {
                 if let Err(error) = chat.clear().await {
                     tracing::warn!(%error, "couldn't clear a chat");
@@ -98,14 +144,29 @@ impl ChatPage {
             transcript,
             header,
             composer,
+            draft,
+            welcome: String::new(),
+            chat,
+            landing,
             is_measured: false,
             composer_height: Rc::default(),
             width: 0.0,
         }
     }
 
-    pub fn session(&self) -> &str {
-        &self.session
+    /// Whether it is the chat of `session`, or of the draft `draft`.
+    pub fn is_of(&self, session: &str, draft: Option<usize>) -> bool {
+        self.session == session && self.draft == draft
+    }
+
+    /// Whether nothing was said yet: the composer is in the middle of the
+    /// page then (`landing-layout.ts`).
+    fn is_landing(&self, cx: &App) -> bool {
+        let transcript = self.transcript.read(cx).transcript();
+        let mut messages = transcript.messages.iter();
+        self.draft.is_some()
+            && !transcript.turn.running
+            && messages.all(|message| message.id.starts_with("welcome-"))
     }
 
     /// Escape was pressed. False when it means nothing to the chat.
@@ -160,7 +221,7 @@ impl ChatPage {
 
 impl Render for ChatPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = {
+        let page = {
             let state = self.state.read(cx);
             let sidebar = if state.sidebar_open {
                 state.sidebar_width
@@ -170,16 +231,26 @@ impl Render for ChatPage {
             f32::from(window.viewport_size().width) - sidebar - PAGE_GAP
         };
         self.transcript
-            .update(cx, |transcript, cx| transcript.set_width(width, cx));
+            .update(cx, |transcript, cx| transcript.set_width(page, cx));
+        let is_landing = self.is_landing(cx);
+        let landing = self.landing.now(is_landing, window, cx);
+        let width = landing.composer_room(page);
         if self.width != width {
             self.width = width;
             self.is_measured = false;
             self.composer
                 .update(cx, |composer, cx| composer.set_width(width, cx));
         }
+        let palette = palette(window, cx);
         let composer = self.composer.read(cx);
         let (mark, wave) = (composer.mark(), composer.wave());
         let whole = StyleRefinement::default().size_full();
+        let transcript = (landing.docked > 0.0 && !is_landing).then(|| {
+            landing::share(landing.transcript())
+                .w_full()
+                .overflow_hidden()
+                .child(self.transcript.clone().cached(whole))
+        });
         div()
             .relative()
             .flex_1()
@@ -187,14 +258,10 @@ impl Render for ChatPage {
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.transcript.clone().cached(whole)),
-            )
+            .children(landing.above(palette, cx).into_iter().flatten())
+            .children(transcript)
             .child(self.composer(window.scale_factor()))
+            .children(landing.below())
             .child(mark)
             .child(wave)
             .child(self.header.clone())

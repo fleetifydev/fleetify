@@ -23,7 +23,7 @@ const TITLE: usize = 50;
 
 impl Composer {
     /// Puts `text` in the field, with the caret at its end.
-    pub(super) fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_text_at(text, text.len(), window, cx);
     }
 
@@ -178,7 +178,17 @@ impl Composer {
         if text.is_empty() && files.is_empty() {
             return false;
         }
-        if let Some(order) = orders::order(text) {
+        let is_draft = self.choices.is_draft();
+        if is_draft && text == "/new" {
+            self.sent_it(keeps, window, cx);
+            self.state.update(cx, |state, cx| state.new_session(cx));
+            return true;
+        }
+        // The others are about a session that is there.
+        let is_known = |order: &Order| {
+            !is_draft || matches!(order, Order::Models | Order::Help | Order::Prompts(_))
+        };
+        if let Some(order) = orders::order(text).filter(is_known) {
             self.carry_out(text, &order, window, cx);
             self.sent_it(keeps, window, cx);
             return true;
@@ -208,17 +218,27 @@ impl Composer {
             effort: is_ultra.then(|| "ultra_code".to_owned()),
             ..SessionChange::default()
         };
-        self.change(change, cx);
-        self.name_after(text, compacts, cx);
-        self.chat.send(Outgoing {
+        let message = Outgoing {
             text: if compacts {
                 format!("[fleet:compaction]{text}")
             } else {
                 text.to_owned()
             },
-            images: files.into_iter().map(|added| added.file.content).collect(),
+            images: files
+                .iter()
+                .map(|added| added.file.content.clone())
+                .collect(),
             ..Outgoing::default()
-        });
+        };
+        if is_draft {
+            if !self.start(message, files, change, window, cx) {
+                return false;
+            }
+        } else {
+            self.change(change, cx);
+            self.name_after(text, compacts, cx);
+            self.chat.send(message);
+        }
         self.sent_it(keeps, window, cx);
         self.transcript
             .update(cx, |transcript, cx| transcript.go_to_end(cx));
@@ -279,7 +299,7 @@ impl Composer {
     }
 
     /// Changes how the session's agent runs. What changes nothing isn't sent.
-    pub(super) fn change(&self, change: SessionChange, cx: &Context<Self>) {
+    pub(super) fn change(&self, change: SessionChange, cx: &mut Context<Self>) {
         let Some(session) = self.choices.session() else {
             return;
         };
@@ -287,6 +307,11 @@ impl Composer {
         change.apply(&mut changed);
         if changed == *session {
             return;
+        }
+        if self.choices.is_draft() {
+            return self
+                .state
+                .update(cx, |state, cx| state.change_draft(&change, cx));
         }
         let done = self.chat.set_up(change);
         self.state.read(cx).runtime.spawn(async move {
@@ -379,6 +404,9 @@ impl Composer {
         if !self.state.read(cx).lineup().features.prompt_enhancer || !self.can_enhance() {
             return;
         }
+        if self.choices.is_draft() {
+            return self.say_enhanced(Enhanced::Says("No active session"), cx);
+        }
         let draft = self.text.trim().to_owned();
         let written = self.chat.enhance(&draft);
         self.enhanced = Enhanced::Underway;
@@ -404,7 +432,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.enhanced = match written {
+        let enhanced = match written {
             Ok(text) => {
                 let text = unquoted(text.trim());
                 let is_same = text.is_empty()
@@ -421,6 +449,12 @@ impl Composer {
             Err(EnhanceError::TimedOut) => Enhanced::Says("Enhance timed out"),
             Err(_) => Enhanced::Says("Enhance unavailable, try again"),
         };
+        self.say_enhanced(enhanced, cx);
+    }
+
+    /// Shows what became of a draft for a while.
+    fn say_enhanced(&mut self, enhanced: Enhanced, cx: &mut Context<Self>) {
+        self.enhanced = enhanced;
         self.forgets_enhanced = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAYS_ENHANCED).await;
             let _ = this.update(cx, |this, cx| {

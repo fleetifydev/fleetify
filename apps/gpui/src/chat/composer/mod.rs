@@ -11,6 +11,8 @@ mod picking;
 mod presence;
 mod run_panel;
 mod sending;
+mod setup;
+mod starting;
 mod tray;
 
 use std::cell::Cell;
@@ -45,6 +47,7 @@ use menus::{Does, Menu};
 use picking::Picking;
 use presence::{Mark, Place};
 use run_panel::RunPanel;
+use setup::Setup;
 
 /// The column the chat and the composer are in.
 const COLUMN: f32 = 780.0;
@@ -142,7 +145,14 @@ pub struct Composer {
 
     dictation: Dictation,
 
+    /// What the session is going to work in, until it is started.
+    setup: Option<Entity<Setup>>,
+    /// The warning that is being written into the chat.
+    _warns: Task<()>,
+
     git: Git,
+    /// The folder git is asked about.
+    git_folder: String,
     _asks_git: Task<()>,
     /// The branch whose name was just copied.
     copied: Option<(String, Task<()>)>,
@@ -233,7 +243,10 @@ impl Composer {
             enhanced: Enhanced::No,
             forgets_enhanced: Task::ready(()),
             dictation: Dictation::new(cx),
+            setup: None,
+            _warns: Task::ready(()),
             git: Git::default(),
+            git_folder: String::new(),
             _asks_git: Task::ready(()),
             copied: None,
             state,
@@ -244,6 +257,11 @@ impl Composer {
         this.speak(cx);
         this.ask_for_plugins(cx);
         this._asks_git = this.ask_git(cx);
+        if this.choices.is_draft() {
+            let setup = cx.new(|cx| Setup::new(this.state.clone(), window, cx));
+            cx.observe(&setup, |_, _, cx| cx.notify()).detach();
+            this.setup = Some(setup);
+        }
         this
     }
 
@@ -268,6 +286,11 @@ impl Composer {
 
     fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.focus(window, cx));
+    }
+
+    /// What is in the field.
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     fn has_text(&self) -> bool {
@@ -342,6 +365,7 @@ impl Composer {
                 has_text: self.has_text(),
                 folder: folder.filter(|folder| !folder.is_empty()),
                 done_in: self.done_in,
+                is_draft: self.choices.is_draft(),
             };
             let names = Names {
                 server: &server,
@@ -363,6 +387,10 @@ impl Composer {
     /// Escape was pressed. False when there is nothing for it to do here.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.dismiss_picking(cx) || self.close_open(cx) {
+            return true;
+        }
+        let setup = self.setup.as_ref();
+        if setup.is_some_and(|setup| setup.update(cx, |setup, cx| setup.close(cx))) {
             return true;
         }
         let runs = self.seen.turn.running;
@@ -512,6 +540,7 @@ impl Render for Composer {
                 div()
                     .relative()
                     .w(px(self.width))
+                    .children(self.setup.clone())
                     .child(unit)
                     .children(over),
             )

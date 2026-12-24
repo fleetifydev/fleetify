@@ -15,6 +15,8 @@
 mod ask;
 mod assets;
 mod chat;
+mod draft;
+mod fleet;
 mod mcp;
 mod overlays;
 mod remote;

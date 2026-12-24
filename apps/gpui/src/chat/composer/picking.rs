@@ -7,7 +7,7 @@ use std::time::Duration;
 use fleetify_client::protocol::FoundFile;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
-use fleetify_viewmodel::agents::commands::{of_session, Command};
+use fleetify_viewmodel::agents::commands::{of_draft, of_session, Command};
 use fleetify_viewmodel::chat::composer::{command_at, mention_at, put};
 use gpui::{
     div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, Context, Div,
@@ -85,7 +85,11 @@ impl Composer {
         let (on, scroll) = before.map(|before| (before.on, before.scroll)).unzip();
         let session = self.choices.session();
         let agent = session.map_or("", |session| &*session.tool);
-        let mut commands = of_session(agent, &self.plugins, &self.seen.commands);
+        let mut commands = if self.choices.is_draft() {
+            of_draft()
+        } else {
+            of_session(agent, &self.plugins, &self.seen.commands)
+        };
         commands.retain(|command| command.name.starts_with(&typed));
         Picking {
             on: on.unwrap_or_default(),
