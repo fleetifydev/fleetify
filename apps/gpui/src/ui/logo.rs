@@ -45,6 +45,8 @@ fn art(tool: &str, size: f32) -> Art {
         "kimi-code" | "kimi-api" => Image("kimi.svg"),
         "openai" => Mask("drawn/openai.svg", 1.0),
         "groq" => Image("drawn/groq.svg"),
+        // As the Voice settings have it, in one colour.
+        "groq-mark" => Mask("drawn/groq-mark.svg", 1.0),
         "deepseek" => Image("deepseek.svg"),
         "grok" | "grok-build" => Themed {
             dark: "grok-dark.png",

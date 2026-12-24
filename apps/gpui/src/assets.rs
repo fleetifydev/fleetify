@@ -241,6 +241,7 @@ logos!(
     "drawn/copilot.svg",
     "drawn/custom.svg",
     "drawn/fleetify.svg",
+    "drawn/groq-mark.svg",
     "drawn/groq.svg",
     "drawn/hermes.svg",
     "drawn/openai.svg",

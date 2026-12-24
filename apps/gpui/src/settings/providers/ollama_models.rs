@@ -122,8 +122,10 @@ impl OllamaModels {
             radius: 7.0,
             size: 11.5,
             arrow: 7.0,
+            mark: 12.0,
             is_mono: true,
             is_flat: false,
+            is_wide: false,
         };
         for model in &models {
             let sizes = model.sizes.iter();

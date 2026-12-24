@@ -416,6 +416,21 @@ pub fn has_byok_key(provider: &str) -> Value {
     json!({ "ok": true, "present": byok_key(provider).map(|k| !k.is_empty()).unwrap_or(false) })
 }
 
+/// Enough of the saved key to know it by, for a window in this process.
+pub fn byok_preview(provider: &str) -> Option<String> {
+    /// Of a shorter one, that would be too much of it.
+    const SHORT: usize = 16;
+    let key: Vec<char> = byok_key(provider)?.chars().collect();
+    match key.len() {
+        0 => None,
+        len if len < SHORT => Some("•".repeat(8)),
+        len => {
+            let (first, last) = (&key[..6], &key[len - 4..]);
+            Some(first.iter().chain(&['•'; 4]).chain(last).collect())
+        }
+    }
+}
+
 // ── local model management ────────────────────────────────────────
 #[cfg(feature = "local-whisper")]
 pub fn list_models() -> Value {

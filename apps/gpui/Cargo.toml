@@ -36,6 +36,12 @@ gpui-base = "=1.1.0"
 # exact size.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[features]
+default = ["local-whisper"]
+# Speech to text on this computer, as in src-tauri. It builds whisper.cpp, which
+# takes CMake, a C++ compiler and libclang.
+local-whisper = ["fleetify-desktop/local-whisper"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # The desktop's settings, in the version GPUI reads them with.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }

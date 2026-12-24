@@ -12,6 +12,7 @@ mod plugins;
 mod providers;
 mod routers;
 mod rules;
+mod voice;
 
 use gpui::{div, prelude::*, px, relative, AnyView, App, Context, Entity, FontWeight, Window};
 
@@ -23,6 +24,8 @@ use self::plugins::Plugins;
 use self::providers::Providers;
 use self::routers::RoutersPage;
 use self::rules::Rules;
+use self::voice::Voice;
+pub use self::voice::VoiceModels;
 use crate::assets::Icon;
 use crate::sidebar::footer::{ask_for_feedback, footer, open_docs, AccountRow};
 use crate::sidebar::{panel, SideRow};
@@ -133,7 +136,8 @@ impl SettingsPage {
             Tab::Diagnostics => cx.new(|_| Diagnostics::new(state)).into(),
             Tab::Providers => cx.new(|cx| Providers::new(state, window, cx)).into(),
             Tab::Routers => cx.new(|cx| RoutersPage::new(state, window, cx)).into(),
-            Tab::Remote | Tab::Voice | Tab::Tools => return None,
+            Tab::Voice => cx.new(|cx| Voice::new(state, window, cx)).into(),
+            Tab::Remote | Tab::Tools => return None,
         };
         Some(section)
     }
