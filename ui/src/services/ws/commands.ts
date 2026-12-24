@@ -40,6 +40,8 @@ export function confirmed(mgr: WSManager, sid: string, commandId: string) {
 
 /** `WSManager.sendNotRun`. */
 export function sendNotRun(mgr: WSManager, sid: string, commandId: string, text: string) {
+  const queued = mgr.queuedSends.get(sid);
+  if (queued) mgr.queuedSends.set(sid, queued.filter((id) => id !== commandId));
   const enhance = mgr.enhancePending.get(sid);
   if (enhance && enhance.commandId === commandId) {
     clearTimeout(enhance.timeoutId);
@@ -79,6 +81,14 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
       // Also for another window's command, which this one doesn't hold.
       mgr.pending.settle(data.command_id);
       mgr.confirmed(sid, data.command_id);
+      // A send of this window that waits for a turn before it to end. Not
+      // for another backend's session: only the app's own runtime is known
+      // to say when the next turn starts.
+      if (data.queued && !isDisplayOnlySession(sid)
+        && (mgr.awaitedSends.get(sid) === data.command_id
+          || mgr.enhancePending.get(sid)?.commandId === data.command_id)) {
+        mgr.queuedSends.set(sid, [...(mgr.queuedSends.get(sid) ?? []), data.command_id]);
+      }
       return true;
     case "command_rejected": {
       const frame = mgr.pending.settle(data.command_id);
@@ -135,6 +145,8 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
       return true;
     }
     case "runtime_state":
+      // Every turn starts so: the first of the sends that waited runs.
+      if (data.state === "preparing") mgr.queuedSends.get(sid)?.shift();
       // The ordinary frames show what the state means for the chat, but
       // a Stop that ended the turn by force sends no `status` frame: a
       // window still showing the turn ends it as the stopping one did.

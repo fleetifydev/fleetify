@@ -96,6 +96,7 @@ export async function abort(mgr: WSManager, sessionId: string) {
   }
   mgr.command({ type: "abort", session_id: sessionId }, CONTROL_TTL_MS);
   mgr.stopCount.set(sessionId, mgr.stopsOf(sessionId) + 1);
+  mgr.queuedSends.delete(sessionId); // a message still waiting is cancelled too
   mgr.endTurnView(sessionId);
 }
 
@@ -119,7 +120,23 @@ export function endTurnView(mgr: WSManager, sessionId: string) {
   if (current && current.contentSoFar.length > 0) {
     store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
   }
-  store.clearStreaming(sessionId);
+  mgr.dropTurnLeftovers(sessionId);
+  mgr.clearTurnView(sessionId);
+}
+
+/** `WSManager.clearTurnView`. */
+export function clearTurnView(mgr: WSManager, sessionId: string) {
+  const store = useChatStore.getState();
+  if (mgr.waitsForTurn(sessionId)) store.continueStreaming(sessionId);
+  else store.clearStreaming(sessionId);
+}
+
+/** `WSManager.waitsForTurn`. */
+export function waitsForTurn(mgr: WSManager, sessionId: string): boolean {
+  // An enhance waits behind a turn too, but has no streaming view.
+  const awaited = mgr.awaitedSends.get(sessionId);
+  const isQueued = awaited !== undefined && !!mgr.queuedSends.get(sessionId)?.includes(awaited);
+  return isQueued && mgr.isStreaming(sessionId);
 }
 
 /** `WSManager.disconnect`. */
@@ -146,6 +163,7 @@ export function disconnect(mgr: WSManager, sessionId: string) {
   mgr.pending.drop(sessionId);
   mgr.awaitedSends.delete(sessionId);
   mgr.unconfirmedSends.delete(sessionId);
+  mgr.queuedSends.delete(sessionId);
   mgr.promptQueue.delete(sessionId);
   for (const [id, entry] of Array.from(mgr.digests)) {
     if (entry.sessionId === sessionId) mgr.digests.delete(id);

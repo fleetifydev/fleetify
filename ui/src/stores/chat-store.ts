@@ -648,11 +648,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.dispatchPreviews,
           [targetId]: {
             ...cur,
-            // Append-style merging for text/thinking; replace for lastTool.
+            // Append-style merging for text/thinking; replace for the rest.
             text: p.text !== undefined ? cur.text + p.text : cur.text,
             thinking: p.thinking !== undefined ? cur.thinking + p.thinking : cur.thinking,
             lastTool: p.lastTool !== undefined ? p.lastTool : cur.lastTool,
             errored: p.errored !== undefined ? p.errored : cur.errored,
+            phase: p.phase ?? cur.phase,
+            autoWoken: p.autoWoken ?? cur.autoWoken,
             updatedAt: now,
           },
         },
