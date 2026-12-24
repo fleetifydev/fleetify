@@ -34,5 +34,15 @@ pub use supervisor::{
     Supervisor, TurnView,
 };
 
+/// `digest` in lowercase hex, as the log and the prompts store it.
+fn hex(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 #[cfg(test)]
 mod tests;

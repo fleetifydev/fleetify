@@ -10,7 +10,7 @@ fleetify-agents.workspace = true
 fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 fleetify-session-runtime.workspace = true
 tokio.workspace = true
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 axum.workspace = true
 # `serve_connections`: axum's own `serve` sets no timer, so it has no header
 # read timeout. Both are already in the tree through axum, with these features.
@@ -25,7 +25,7 @@ sqlx.workspace = true
 # The VFS a provider's SQLite database is read through, which makes and
 # deletes no file beside it (services/cli_sessions/sqlite.rs): the SQLite
 # sqlx links. Already in the tree through sqlx.
-libsqlite3-sys = { version = "0.39", default-features = false }
+libsqlite3-sys = { version = "0.40", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 toml = "1"
 # Writes the Codex helper's `-c` string values as basic strings
@@ -36,13 +36,13 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2.workspace = true
 # HMAC-SHA256: the MCP gateway's per-session tokens and the attached
 # servers' per-session tool tokens.
-hmac = "0.12"
+hmac = "0.13"
 # Wipes the key passphrases kept in memory for Windows connections (no
 # master: every command signs in again) when they drop.
 zeroize = "1"
 # MCP bundles (.mcpb): the same zip build the app shell uses.
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-base64 = "0.22"
+base64 = "0.23"
 uuid = { version = "1", features = ["v4"] }
 async-stream = "0.3"
 async-trait.workspace = true
@@ -58,7 +58,7 @@ regex = "1"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 url = "2"
 rand = "0.10"
-parking_lot = "0.12"
+parking_lot = "0.13"
 # Used by the Gemini bridge to resolve the `gemini` binary explicitly on
 # Windows (where PATH resolution for .cmd wrappers via Command differs).
 which = "8"
@@ -113,7 +113,7 @@ dbus-secret-service = "4"
 # truncates a PATH over 8191 chars, dropping `node`/`git` and killing the agent
 # at startup ("ACP stream closed: 'node' is not recognized").
 [target.'cfg(windows)'.dependencies]
-winreg = "0.55"
+winreg = "0.56"
 # When a process the provider CLIs write down started, so the sessions
 # listing can tell it from one that got its pid since, and which process
 # started it (services/cli_sessions/process.rs), the Unix-domain socket
@@ -147,7 +147,7 @@ rsa = "0.10"
 # already signs and verifies with.
 ring = "0.17.14"
 tokio = { version = "1", features = ["full", "test-util"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tower = { version = "0.5", features = ["util"] }
 # Captures log lines in tests that pin what is never logged.
 tracing-subscriber.workspace = true

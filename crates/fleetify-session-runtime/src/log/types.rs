@@ -170,5 +170,5 @@ pub(super) fn hash_parts(prev: &str, pos: LogPos, kind: &str, payload_text: &str
     let mut hasher = Sha256::new();
     hasher.update(format!("{prev}\n{}\n{}\n{kind}\n", pos.epoch, pos.seq));
     hasher.update(payload_text);
-    format!("{:x}", hasher.finalize())
+    crate::hex(&hasher.finalize())
 }

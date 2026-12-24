@@ -283,7 +283,7 @@ pub fn to_data_uri(content_type: &str, body: &[u8]) -> Option<String> {
 
 fn cache_path(dir: &Path, url: &str) -> PathBuf {
     let digest = Sha256::digest(url.as_bytes());
-    dir.join(format!("{digest:x}.txt"))
+    dir.join(format!("{}.txt", super::inventory::hex(&digest)))
 }
 
 pub fn read_cached(dir: &Path, url: &str, ttl: Duration) -> Option<String> {
