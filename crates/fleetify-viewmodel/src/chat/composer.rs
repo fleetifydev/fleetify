@@ -260,6 +260,8 @@ pub struct Typing<'a> {
     pub folder: Option<&'a str>,
     /// How long the turn took that ended just now, in milliseconds.
     pub done_in: Option<i64>,
+    /// The session isn't started yet, so no turn can be followed up on.
+    pub is_draft: bool,
 }
 
 /// What the agent is at, and what the empty field says.
@@ -274,7 +276,8 @@ pub fn voice(chat: &Transcript, typing: Typing<'_>, names: Names<'_>) -> (Presen
     if chat.turn.running {
         return live(chat, names);
     }
-    let follow_up = follow_up(&chat.messages);
+    let follow_up = (!typing.is_draft).then(|| follow_up(&chat.messages));
+    let follow_up = follow_up.flatten();
     match (typing.done_in, &follow_up) {
         (Some(took), follow_up) if !typing.has_text => {
             let done = format!("Done in {}", steps::duration(took));

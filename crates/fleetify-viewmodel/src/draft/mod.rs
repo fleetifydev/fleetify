@@ -303,6 +303,8 @@ pub const NO_FOLDER: &str = "I can't start without a folder.\n\nPlease **click t
 
 /// What the app says when a session couldn't be started, and `why`.
 pub fn not_started(why: &str) -> String {
+    // Git says it in several paragraphs, which bold letters don't span.
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
         "I couldn't start the session.\n\n**{why}**\n\nCheck the folder path / repo and try \
          again, or pick a different source."
