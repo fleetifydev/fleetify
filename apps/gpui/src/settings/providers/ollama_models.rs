@@ -40,6 +40,8 @@ pub struct OllamaModels {
     offered: Vec<Pullable>,
     sizes: HashMap<String, Entity<Select>>,
     pulls: Pulls,
+    /// How many times each was pulled: only the last one's end counts.
+    asked: HashMap<String, u32>,
     /// Any model the user names.
     named: Entity<InputState>,
     _followed: Task<()>,
@@ -78,6 +80,7 @@ impl OllamaModels {
             offered: Vec::new(),
             sizes: HashMap::new(),
             pulls: Pulls::default(),
+            asked: HashMap::new(),
             named,
         };
         this.offer(listed(), cx);
@@ -144,6 +147,9 @@ impl OllamaModels {
             return;
         }
         cx.notify();
+        let asked = self.asked.entry(target.clone()).or_default();
+        *asked += 1;
+        let nth = *asked;
         let state = self.state.read(cx);
         let (services, base) = (state.services.clone(), self.base_url.clone());
         let of = target.clone();
@@ -154,11 +160,18 @@ impl OllamaModels {
         cx.spawn(async move |this, cx| {
             let answer = pulled.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                if answer["ok"] != true {
+                if this.asked.get(&target) != Some(&nth) {
+                    return;
+                }
+                if answer["ok"] == true {
+                    // What it said last may not have been heard.
+                    this.pulls.end(&target);
+                    cx.emit(ModelsChanged);
+                } else {
                     let why = super::kit::why(&answer, "Failed to start pull");
                     this.pulls.fail(&target, why.as_ref());
-                    cx.notify();
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -171,7 +184,7 @@ impl OllamaModels {
         cx.spawn(async move |this, cx| {
             let _ = stopped.await;
             let _ = this.update(cx, |this, cx| {
-                this.pulls.running.remove(&target);
+                this.pulls.end(&target);
                 cx.notify();
             });
         })

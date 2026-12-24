@@ -1,7 +1,7 @@
 //! The models that can be pulled into Ollama, and how the pulls go
 //! (`settings/models/ollama-model-browser.tsx`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fleetify_client::protocol::OllamaModel;
 use serde_json::Value;
@@ -151,6 +151,8 @@ pub struct Pull {
 pub struct Pulls {
     pub running: BTreeMap<String, Pull>,
     pub errors: BTreeMap<String, String>,
+    /// Those that are over. They may still say how far they were.
+    over: BTreeSet<String>,
 }
 
 impl Pulls {
@@ -161,6 +163,7 @@ impl Pulls {
             return false;
         }
         self.errors.remove(target);
+        self.over.remove(target);
         let pull = Pull {
             percent: 0.0,
             status: "starting".to_owned(),
@@ -169,8 +172,14 @@ impl Pulls {
         true
     }
 
-    pub fn fail(&mut self, target: &str, why: impl Into<String>) {
+    /// Notes that a pull is over: it was cancelled, or has ended.
+    pub fn end(&mut self, target: &str) {
         self.running.remove(target);
+        self.over.insert(target.to_owned());
+    }
+
+    pub fn fail(&mut self, target: &str, why: impl Into<String>) {
+        self.end(target);
         self.errors.insert(target.to_owned(), why.into());
     }
 
@@ -185,9 +194,12 @@ impl Pulls {
         }
         let status = event["status"].as_str().unwrap_or_default();
         if status == "success" {
-            self.running.remove(model);
+            self.end(model);
             self.errors.remove(model);
             return true;
+        }
+        if self.over.contains(model) {
+            return false;
         }
         let part = || {
             let total = event["total"].as_f64().filter(|total| *total > 0.0)?;
