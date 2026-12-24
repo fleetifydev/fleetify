@@ -59,6 +59,7 @@ icons! {
     Bookmark = "bookmark",
     BookmarkCheck = "bookmark-check",
     Bot = "bot",
+    Box = "box",
     Braces = "braces",
     Brain = "brain",
     Bug = "bug",
@@ -115,12 +116,14 @@ icons! {
     GitBranch = "git-branch",
     GitFork = "git-fork",
     GitPullRequest = "git-pull-request",
+    Github = "github",
     Globe = "globe",
     Hammer = "hammer",
     HardDrive = "hard-drive",
     Hash = "hash",
     Help = "circle-question-mark",
     Hexagon = "hexagon",
+    History = "rotate-ccw-clock",
     Inbox = "inbox",
     KeyRound = "key-round",
     Layers = "layers",
@@ -309,6 +312,25 @@ pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
     ])
 }
 
+/// The first of these fonts that is installed, or the app's own.
+fn first_installed(names: impl Iterator<Item = &'static str>, cx: &App) -> SharedString {
+    let installed = cx.text_system().all_font_names();
+    let is_there = |name: &&str| installed.iter().any(|other| other == name);
+    let found = names.into_iter().find(is_there);
+    SharedString::new_static(found.unwrap_or(FAMILY))
+}
+
+/// The font of the system's own windows (`system-ui`).
+pub fn system_ui(cx: &App) -> SharedString {
+    static FOUND: OnceLock<SharedString> = OnceLock::new();
+    /// Windows' own, then what the usual Linux systems come with. GPUI shows
+    /// a variable font in its default weight only, so the newer ones of the
+    /// desktops aren't among them.
+    const SYSTEMS: [&str; 4] = ["Segoe UI", "Noto Sans", "Ubuntu", "DejaVu Sans"];
+    let find = || first_installed(SYSTEMS.into_iter(), cx);
+    FOUND.get_or_init(find).clone()
+}
+
 /// The system's monospace, in the design's order of preference; the app ships
 /// none.
 pub fn mono(cx: &App) -> SharedString {
@@ -322,12 +344,8 @@ pub fn mono(cx: &App) -> SharedString {
         "Ubuntu Mono",
     ];
     let find = || {
-        let installed = cx.text_system().all_font_names();
         let known = typography::family::MONO.iter().chain(&SYSTEMS);
-        let found = known
-            .copied()
-            .find(|name| installed.iter().any(|other| other == name));
-        SharedString::new_static(found.unwrap_or(FAMILY))
+        first_installed(known.copied(), cx)
     };
     FOUND.get_or_init(find).clone()
 }

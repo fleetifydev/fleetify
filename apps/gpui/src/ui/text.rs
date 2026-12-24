@@ -8,7 +8,7 @@ use fleetify_tokens::typography::body;
 use gpui::{
     point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, FontFeatures,
     GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Style,
-    Styled, TextRun, Window,
+    Styled, TextAlign, TextRun, Window,
 };
 
 use crate::assets::FAMILY;
@@ -300,7 +300,8 @@ impl Element for Label {
     }
 }
 
-/// Text over as many lines as its width needs.
+/// Text over as many lines as its width needs, each in the middle if the style
+/// around it says so.
 pub struct Paragraph {
     text: SharedString,
     spacing: f32,
@@ -433,13 +434,24 @@ impl Element for Paragraph {
         let setting = Setting::here(self.spacing, false, window);
         let set = setting.set(&self.text, window);
         let baseline = setting.baseline(&set);
+        let is_centered = window.text_style().text_align == TextAlign::Center;
+        let start_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
         for (nth, line) in wrapped(&self.text, &set, bounds.size.width)
             .into_iter()
             .enumerate()
         {
-            let start = set.glyphs.get(line.start).map_or(px(0.0), |g| g.at.x);
+            let start = start_of(line.start);
             let down = setting.line_height * nth as f32 + baseline;
-            let from = bounds.origin + point(-start, down);
+            let aside = if is_centered {
+                // The space that a line ends with sticks out.
+                let is_space = |nth: usize| self.text[set.glyphs[nth].index..].starts_with(' ');
+                let end = line.clone().rev().find(|nth| !is_space(*nth));
+                let end = end.map_or(start, |nth| start_of(nth + 1));
+                ((bounds.size.width - (end - start)) / 2.0).max(px(0.0))
+            } else {
+                px(0.0)
+            };
+            let from = bounds.origin + point(aside - start, down);
             setting.paint(&set.glyphs[line], from, window);
         }
     }
