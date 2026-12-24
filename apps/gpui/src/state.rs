@@ -19,13 +19,13 @@ use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
-use gpui::{App, Context, Entity, Task, Window};
+use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::overlays::Overlays;
-use crate::settings::Tab;
+use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
 
 /// The sidebar's width, and how far a drag can take it.
@@ -123,6 +123,8 @@ pub struct AppState {
     /// Those that were connected for the first time and haven't accepted a key
     /// yet: they are still to be put to use.
     pub unproven_routers: HashSet<String>,
+    /// The models that write down speech on this computer.
+    pub voice: Entity<VoiceModels>,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -170,6 +172,7 @@ impl AppState {
             }),
         ];
         let signing = who_is_signed_in(&runtime, cx);
+        let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
         Self {
             vm,
             client,
@@ -192,6 +195,7 @@ impl AppState {
             routers: None,
             routers_asked: 0,
             unproven_routers: HashSet::new(),
+            voice,
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),

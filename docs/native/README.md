@@ -509,7 +509,8 @@ FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 
 database. Its settings and its log are in that folder too. Linking on Linux needs
 `libxkbcommon-x11`'s development package (`libxkbcommon-x11-dev` on Debian and
 Ubuntu) besides the ones in
-[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). The gates' clippy leaves the crate
+[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). Of those, CMake and libclang are for
+the on-device speech engine, which `--no-default-features` leaves out. The gates' clippy leaves the crate
 out, so run it by hand, as the crate's own CI job does:
 
 ```bash
