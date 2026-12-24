@@ -217,6 +217,8 @@ impl Render for Select {
 /// The values to pick from.
 struct List {
     of: Entity<Select>,
+    /// Has the keyboard where there is no value to be on.
+    focus: FocusHandle,
     rows: Vec<(SharedString, FocusHandle)>,
     picked: usize,
     has_hint: bool,
@@ -228,14 +230,15 @@ struct List {
 impl EventEmitter<DismissEvent> for List {}
 
 impl Focusable for List {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         // The hint has no row to be on.
         let first = self.rows.get(usize::from(self.has_hint));
         let picked = self.rows.get(self.picked);
         let picked = picked.filter(|_| !self.has_hint || self.picked > 0);
         picked
             .or(first)
-            .map_or_else(|| cx.focus_handle(), |(_, focus)| focus.clone())
+            .map_or(&self.focus, |(_, focus)| focus)
+            .clone()
     }
 }
 
@@ -253,6 +256,7 @@ impl List {
         scroll.scroll_to_item(select.picked);
         Self {
             of: of.clone(),
+            focus: cx.focus_handle(),
             rows: rows.collect(),
             picked: select.picked,
             has_hint: select.has_hint,
@@ -349,6 +353,7 @@ impl Render for List {
         let list = div()
             .id("list")
             .role(Role::ListBox)
+            .track_focus(&self.focus)
             .occlude()
             .absolute()
             .left(field.left())
