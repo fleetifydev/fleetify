@@ -4,9 +4,11 @@
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
+use fleetify_viewmodel::settings::voice::VoicePrefs;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
@@ -59,6 +61,7 @@ pub struct UiState {
     /// When the user's account first showed here, in Unix milliseconds.
     pub member_since: Option<i64>,
     pub providers_tab: ProvidersTab,
+    pub voice: VoicePrefs,
 }
 
 /// [`SortBy`], as the file has it.
@@ -129,6 +132,9 @@ struct Kept {
     state: Mutex<UiState>,
     /// Held while the file is written, so the last write has the last state.
     file: Mutex<PathBuf>,
+    /// Whether a write is still to start. It takes what changes until then, so
+    /// a user who types makes no queue of them.
+    is_due: AtomicBool,
 }
 
 impl UiStateStore {
@@ -152,6 +158,7 @@ impl UiStateStore {
             kept: Arc::new(Kept {
                 state: Mutex::new(state),
                 file: Mutex::new(file),
+                is_due: AtomicBool::new(false),
             }),
             runtime,
         }
@@ -171,9 +178,13 @@ impl UiStateStore {
                 return;
             }
         }
+        if self.kept.is_due.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let kept = self.kept.clone();
         self.runtime.spawn_blocking(move || {
             let file = lock(&kept.file);
+            kept.is_due.store(false, Ordering::Release);
             let state = lock(&kept.state).clone();
             if let Err(error) = write(&file, &state) {
                 tracing::warn!(%error, "couldn't save {FILE}");
