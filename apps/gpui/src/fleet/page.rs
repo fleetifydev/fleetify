@@ -1,0 +1,260 @@
+//! Fleet's page: its header, and the map under it.
+
+use std::time::Duration;
+
+use fleetify_viewmodel::fleet::layout::Size;
+use gpui::{
+    actions, canvas, div, prelude::*, px, App, Context, CursorStyle, DispatchPhase, Entity,
+    FocusHandle, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, ScrollEvent, StyleRefinement, Window,
+};
+
+use super::cards::Cards;
+use super::overlay::Overlay;
+use super::scene::{Scene, Spot};
+use super::wires::Wires;
+use crate::assets::{system_ui, Icon};
+use crate::chat::header::HEIGHT;
+use crate::state::{not_here_yet, AppState};
+use crate::theme::{palette, Palette};
+use crate::ui::button::{fading, Fades};
+use crate::ui::icon::icon;
+use crate::ui::text::label;
+
+actions!(
+    fleet_map,
+    [
+        /// Goes to the next session that waits for the user.
+        NextWaiting,
+        PreviousWaiting
+    ]
+);
+
+/// Where the map's keys work: in the whole window, while it is open.
+pub const CONTEXT: &str = "FleetMap";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NextWaiting, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", PreviousWaiting, Some(CONTEXT)),
+    ]);
+}
+
+pub struct FleetPage {
+    state: Entity<AppState>,
+    scene: Entity<Scene>,
+    wires: Entity<Wires>,
+    cards: Entity<Cards>,
+    overlay: Entity<Overlay>,
+    focus: FocusHandle,
+}
+
+impl FleetPage {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let scene = cx.new(|cx| Scene::new(state.clone(), window, cx));
+        cx.observe(&scene, |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        // Its keys work at once, unless something is open over it.
+        if !state.read(cx).overlays.read(cx).is_busy() {
+            focus.focus(window, cx);
+        }
+        Self {
+            wires: cx.new(|cx| Wires::new(scene.clone(), cx)),
+            cards: cx.new(|cx| Cards::new(scene.clone(), cx)),
+            overlay: cx.new(|cx| Overlay::new(scene.clone(), cx)),
+            state,
+            scene,
+            focus,
+        }
+    }
+
+    /// Escape was pressed. False when the map has nothing to let go of.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.scene.update(cx, |scene, cx| scene.escape(window, cx))
+    }
+
+    /// A key was pressed, and nothing else took it. False when it means
+    /// nothing on the map either.
+    pub fn key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // These press the button that has the keyboard.
+        let presses = matches!(&*event.keystroke.key, "enter" | "space");
+        let is_elsewhere = !self.focus.is_focused(window) && window.focused(cx).is_some();
+        if presses && is_elsewhere && !event.keystroke.modifiers.modified() {
+            return false;
+        }
+        self.scene
+            .update(cx, |scene, cx| scene.key(event, window, cx))
+    }
+
+    pub fn step_waiting(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.scene
+            .update(cx, |scene, cx| scene.step_waiting(forward, window, cx));
+    }
+
+    fn header(
+        &self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fades = Fades {
+            rest: palette.dim(),
+            hovered: palette.high(),
+            background: palette.fg(0.07),
+            duration: Duration::from_millis(120),
+        };
+        let panel = fading("fleet panel", "Show Fleet panel", &fades, window, cx)
+            .size(px(28.0))
+            .rounded(px(7.0))
+            .child(icon(Icon::PanelRight, 16.0).stroke(1.75))
+            .on_click(cx.listener(|this, _, window, cx| {
+                not_here_yet(&this.state, "Fleet's panel", window, cx);
+            }));
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(HEIGHT))
+            .flex()
+            .items_center()
+            .pl(px(16.0))
+            .pr(px(10.0))
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.high())
+                    .child(label("Fleet").spacing(-0.01)),
+            )
+            .child(
+                div()
+                    .ml(px(16.0))
+                    .font_family(system_ui(cx))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.high())
+                    .child(label("Fleet").spacing(-0.01)),
+            )
+            .child(div().flex_1())
+            .child(panel)
+    }
+
+    /// The map, and what the pointer does on it.
+    fn map(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scene = self.scene.read(cx);
+        let cursor = match &scene.hover {
+            _ if scene.is_dragging() => CursorStyle::ClosedHand,
+            Some(Spot::Node(_) | Spot::Station(_)) => CursorStyle::PointingHand,
+            None => CursorStyle::OpenHand,
+        };
+        let whole = || StyleRefinement::default().size_full();
+        let layer = || div().absolute().inset_0();
+        div()
+            .id("fleet-map")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::pressed))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                // While a button is down, the whole window is listened to.
+                if !this.scene.read(cx).is_pressed() {
+                    this.moved(event, window, cx);
+                }
+            }))
+            .on_hover(cx.listener(|this, is_on: &bool, _, cx| {
+                if !*is_on {
+                    this.scene.update(cx, Scene::left);
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                this.scene
+                    .update(cx, |scene, cx| scene.scrolled(event, window, cx));
+            }))
+            .child(self.watch(cx))
+            .child(layer().child(self.wires.clone().cached(whole())))
+            .child(layer().child(self.cards.clone().cached(whole())))
+            .child(layer().child(self.overlay.clone().cached(whole())))
+    }
+
+    fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.scene.update(cx, |scene, cx| {
+            scene.pressed(event.button, event.position, cx)
+        });
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.scene.update(cx, |scene, cx| {
+            scene.moved(event.position, event.pressed_button, window, cx);
+        });
+    }
+
+    /// Tells the map how large it is, and follows a drag out of it.
+    fn watch(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (scene, page) = (self.scene.clone(), cx.entity());
+        canvas(
+            move |bounds, window, cx| {
+                let size = Size {
+                    w: f64::from(f32::from(bounds.size.width)),
+                    h: f64::from(f32::from(bounds.size.height)),
+                };
+                let origin = bounds.origin;
+                // What is drawn can't change in the middle of drawing it.
+                if scene.read(cx).is_in(origin, size) {
+                    return;
+                }
+                window.defer(cx, move |window, cx| {
+                    scene.update(cx, |scene, cx| scene.set_field(origin, size, window, cx));
+                });
+            },
+            move |_, (), window, _| {
+                let is_pressed = |page: &Entity<Self>, cx: &App| {
+                    let page = page.read(cx);
+                    page.scene.read(cx).is_pressed()
+                };
+                let moves = page.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && is_pressed(&moves, cx) {
+                        moves.update(cx, |page, cx| page.moved(event, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && is_pressed(&page, cx) {
+                        let scene = page.read(cx).scene.clone();
+                        scene.update(cx, |scene, cx| scene.released(event, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+impl Render for FleetPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(window, cx);
+        let header = self.header(palette, window, cx);
+        div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .pt(px(HEIGHT))
+            .track_focus(&self.focus)
+            .child(self.map(cx))
+            .child(header)
+    }
+}

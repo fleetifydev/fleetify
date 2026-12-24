@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use fleetify_tokens::typography::body;
 use gpui::{
-    point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, FontFeatures,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Style,
-    Styled, TextAlign, TextRun, Window,
+    point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, Font,
+    FontFeatures, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString,
+    Style, Styled, TextAlign, TextRun, Window,
 };
 
 use crate::assets::FAMILY;
@@ -153,6 +153,27 @@ impl Setting {
         px(((free / 2.0).floor() + set.above) / self.scale)
     }
 
+    /// Paints what fits in `width` of the letters after the first `start`, and
+    /// "…" after them.
+    fn paint_cut(
+        &self,
+        set: &Set,
+        start: usize,
+        width: Pixels,
+        from: Point<Pixels>,
+        window: &mut Window,
+    ) {
+        let dots = self.set(ELLIPSIS, window);
+        let start_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
+        let room = start_of(start) + width - dots.width;
+        // A letter fits when the next one would start within the room.
+        let ends = (start + 1..=set.glyphs.len()).map(start_of);
+        let end = start + ends.take_while(|end| *end <= room).count();
+        let from = from - point(start_of(start), px(0.0));
+        self.paint(&set.glyphs[start..end], from, window);
+        self.paint(&dots.glyphs, from + point(start_of(end), px(0.0)), window);
+    }
+
     fn paint(&self, glyphs: &[Glyph], from: Point<Pixels>, window: &mut Window) {
         for glyph in glyphs {
             let at = from + glyph.at;
@@ -284,19 +305,7 @@ impl Element for Label {
             setting.paint(&set.glyphs, from, window);
             return;
         }
-        let dots = setting.set(ELLIPSIS, window);
-        let room = bounds.size.width - dots.width;
-        // A letter fits when the next one would start within the room.
-        let ends = set
-            .glyphs
-            .iter()
-            .skip(1)
-            .map(|glyph| glyph.at.x)
-            .chain([set.width]);
-        let fit = ends.take_while(|end| *end <= room).count();
-        let end = set.glyphs.get(fit).map_or(set.width, |glyph| glyph.at.x);
-        setting.paint(&set.glyphs[..fit], from, window);
-        setting.paint(&dots.glyphs, from + point(end, px(0.0)), window);
+        setting.paint_cut(&set, 0, bounds.size.width, from, window);
     }
 }
 
@@ -307,6 +316,7 @@ pub struct Paragraph {
     spacing: f32,
     within: Option<Pixels>,
     room: Pixels,
+    most: usize,
 }
 
 pub fn paragraph(text: impl Into<SharedString>) -> Paragraph {
@@ -315,6 +325,7 @@ pub fn paragraph(text: impl Into<SharedString>) -> Paragraph {
         spacing: 0.0,
         within: None,
         room: px(0.0),
+        most: usize::MAX,
     }
 }
 
@@ -338,6 +349,40 @@ impl Paragraph {
         self.room = px(width);
         self
     }
+
+    /// Shows this many lines at most, the last of which then ends in "…". It
+    /// needs its width ([`within`](Self::within)).
+    pub fn most(mut self, lines: usize) -> Self {
+        self.most = lines;
+        self
+    }
+}
+
+/// How high a line is where CSS says `line-height: normal`, in parts of the
+/// font's size.
+pub fn natural_height(font: &Font, window: &Window) -> f32 {
+    let size = px(100.0);
+    let system = window.text_system();
+    let id = system.resolve_font(font);
+    let (above, below) = (system.ascent(id, size), system.descent(id, size));
+    (f32::from(above) + f32::from(below).abs()) / 100.0
+}
+
+/// How wide a line of `text` is, in a font of the size `size`.
+pub fn width_of(text: &str, font: Font, size: f32, window: &Window) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = on_one_line(SharedString::new(text));
+    let line = window
+        .text_system()
+        .shape_line(text, px(size), &[run], None);
+    line.width.into()
 }
 
 /// The glyphs of each line when `set` has `width`: broken after a space, or
@@ -391,7 +436,7 @@ impl Element for Paragraph {
         let set = setting.set(&self.text, window);
         let fits = set.width <= self.room;
         if let Some(width) = self.within.or(fits.then_some(set.width)) {
-            let lines = wrapped(&self.text, &set, width).len();
+            let lines = wrapped(&self.text, &set, width).len().min(self.most);
             let lines = high(setting.line_height * lines as f32, window, cx);
             let mut style = Style::default();
             style.size.width = width.into();
@@ -436,12 +481,16 @@ impl Element for Paragraph {
         let baseline = setting.baseline(&set);
         let is_centered = window.text_style().text_align == TextAlign::Center;
         let start_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
-        for (nth, line) in wrapped(&self.text, &set, bounds.size.width)
-            .into_iter()
-            .enumerate()
-        {
+        let lines = wrapped(&self.text, &set, bounds.size.width);
+        let is_cut = lines.len() > self.most;
+        for (nth, line) in lines.into_iter().take(self.most).enumerate() {
             let start = start_of(line.start);
             let down = setting.line_height * nth as f32 + baseline;
+            if is_cut && nth + 1 == self.most {
+                let from = bounds.origin + point(px(0.0), down);
+                setting.paint_cut(&set, line.start, bounds.size.width, from, window);
+                continue;
+            }
             let aside = if is_centered {
                 // The space that a line ends with sticks out.
                 let is_space = |nth: usize| self.text[set.glyphs[nth].index..].starts_with(' ');

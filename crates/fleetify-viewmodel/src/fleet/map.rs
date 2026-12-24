@@ -21,6 +21,7 @@ use super::layout::{
     columns, flat, place, spill, stack_rows, NodeState, Placed, Placement, Side, Size, Stack,
     StackRow, TreeColumn, TreeSession, CARD_H,
 };
+use super::lines::HUB_MIDDLE;
 use crate::chat::Transcript;
 use crate::clock;
 use crate::collation::Collation;
@@ -40,8 +41,6 @@ const SAFE_TOP: f64 = 16.0;
 const COMPOSER: f64 = 130.0;
 /// Air between what is framed and what covers the bottom.
 const AIR: f64 = 24.0;
-/// Where the middle of the hub's mark is, from its top.
-const HUB_MIDDLE: f64 = 20.0;
 /// As much of a tall card as counts for whether it is in view.
 const CARD_SEEN: f64 = 420.0;
 /// How long the window has been back before the camera hears of it.
@@ -292,6 +291,17 @@ impl FleetMapVm {
         self.stack();
     }
 
+    /// Whether the stack has the row that folds its project's finished
+    /// sessions, or shows them.
+    pub fn folds(&self, column: &TreeColumn) -> bool {
+        column.tail && (column.folded > 0 || self.is_unfolded(&column.project))
+    }
+
+    /// Whether a project's finished sessions show.
+    pub fn is_unfolded(&self, project: &str) -> bool {
+        self.unfolded.contains(project)
+    }
+
     fn stack(&mut self) {
         let mut stacks = columns(&self.sessions, &self.unfolded, &self.collation);
         let Size { w, h } = self.field;
@@ -307,6 +317,18 @@ impl FleetMapVm {
         } else {
             stacks
         };
+    }
+
+    /// The sessions of a project, the folded ones too.
+    pub fn sessions_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a TreeSession> {
+        self.sessions.iter().filter(move |s| s.project == project)
+    }
+
+    /// Every session's project and state.
+    pub fn standings(&self) -> Vec<(&str, NodeState)> {
+        let all = self.sessions.iter();
+        all.map(|session| (&*session.project, session.state))
+            .collect()
     }
 
     /// The most pressing state of a project's sessions.
@@ -335,22 +357,21 @@ impl FleetMapVm {
         let stacks: Vec<Stack> = self
             .columns
             .iter()
-            .map(|column| {
-                let folds = column.folded > 0 || self.unfolded.contains(&column.project);
-                Stack {
-                    key: column.key.clone(),
-                    head: sizes.of(&Node::Head(column.key.clone())),
-                    rows: column
-                        .rows
-                        .iter()
-                        .map(|row| StackRow {
-                            id: row.id.clone(),
-                            depth: row.depth,
-                            size: sizes.of(&Node::Card(row.id.clone())),
-                        })
-                        .collect(),
-                    fold: (column.tail && folds).then(|| sizes.of(&Node::Fold(column.key.clone()))),
-                }
+            .map(|column| Stack {
+                key: column.key.clone(),
+                head: sizes.of(&Node::Head(column.key.clone())),
+                rows: column
+                    .rows
+                    .iter()
+                    .map(|row| StackRow {
+                        id: row.id.clone(),
+                        depth: row.depth,
+                        size: sizes.of(&Node::Card(row.id.clone())),
+                    })
+                    .collect(),
+                fold: self
+                    .folds(column)
+                    .then(|| sizes.of(&Node::Fold(column.key.clone()))),
             })
             .collect();
         let room = (h - COMPOSER).max(200.0);
@@ -429,6 +450,31 @@ impl FleetMapVm {
     /// `(camera.0 + x * camera.2, camera.1 + y * camera.2)` in the view.
     pub fn camera(&self) -> Place {
         self.camera.unwrap_or((0.0, 0.0, 1.0))
+    }
+
+    /// Whether the camera flies somewhere.
+    pub fn is_flying(&self) -> bool {
+        self.flight.is_some()
+    }
+
+    /// Moves the camera with what it holds still in the view, which moved by
+    /// `(dx, dy)` on the map. That isn't the user's doing.
+    pub fn follow(&mut self, dx: f64, dy: f64) {
+        if let Some((x, y, s)) = &mut self.camera {
+            *x -= dx * *s;
+            *y -= dy * *s;
+        }
+    }
+
+    /// The part of the view where a card can be seen: between the toolbars and
+    /// the composer.
+    pub fn open_view(&self) -> Placed {
+        Placed {
+            x: 0.0,
+            y: SAFE_TOP,
+            w: self.field.w,
+            h: self.view_h() - SAFE_TOP,
+        }
     }
 
     /// Who has the camera.
@@ -742,6 +788,13 @@ impl FleetMapVm {
         self.policy.answered_at = None;
     }
 
+    /// Shows the hub and every agent at work.
+    pub fn show_work(&mut self, now: f64) {
+        if let Some(view) = self.live_frame() {
+            self.move_to(view, true, Mover::Auto, now);
+        }
+    }
+
     /// Hands the camera back: it shows what waits, or the work.
     pub fn recenter(&mut self, now: f64) {
         self.picked = None;
@@ -1050,7 +1103,7 @@ fn whole_step(zoom: f64) -> f64 {
     (zoom * 20.0).round() / 20.0
 }
 
-fn placed(placement: &Placement, node: &Node) -> Option<Placed> {
+pub(super) fn placed(placement: &Placement, node: &Node) -> Option<Placed> {
     match node {
         Node::Hub => Some(placement.hub),
         Node::Head(key) => placement.heads.get(key).copied(),

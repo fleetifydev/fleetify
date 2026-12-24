@@ -11,10 +11,10 @@ use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
     CatalogCheck, Cloned, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features,
     FoundFile, FoundOllama, KeptConversation, KeyCheck, KeyChecks, ListedModels, McpAnswer,
-    McpBundle, McpProbe, McpServer, Message, NewAccount, NewSession, OllamaModel, OllamaModels,
-    PluginCommand, ProviderScan, RemoteBranches, RoutingModels, Rules, ScannedAgent, Server,
-    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped, Switched,
-    TestAnswer, TokenCheck,
+    McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel,
+    OllamaModels, PluginCommand, ProviderScan, RemoteBranches, RoutingModels, Rules, ScannedAgent,
+    Server, ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped,
+    Switched, TestAnswer, TokenCheck,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -223,6 +223,14 @@ impl Client {
     pub async fn usage_of(&self, session_id: &str) -> Result<Value, ClientError> {
         let query = vec![("ids", session_id.to_owned())];
         let path = "/api/sessions/stats/bulk".to_owned();
+        self.call(Method::Get, path, query, None).await
+    }
+
+    /// How the sessions performed over `since` (`24h`, `7d`), and how the turns
+    /// that run get on.
+    pub async fn metrics(&self, since: &str) -> Result<Metrics, ClientError> {
+        let query = vec![("since", since.to_owned())];
+        let path = "/api/metrics".to_owned();
         self.call(Method::Get, path, query, None).await
     }
 

@@ -5,7 +5,7 @@ mod code;
 mod composer;
 mod details;
 mod draft_menu;
-mod header;
+pub mod header;
 mod ink;
 mod landing;
 mod markdown;

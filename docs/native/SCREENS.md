@@ -1,8 +1,8 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session and the settings are written for Windows and Linux. Next: Fleet's map
-> and chat, then the rest. The macOS app still has M5's placeholder window.
+> new session, Fleet's map and the settings are written for Windows and Linux. Next:
+> the map's open cards and tools, then Fleet's chat, then the rest. The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -26,7 +26,8 @@ on its own.
 | Chat, with its composer | [written](#chat) | to do |
 | A new session | [written](#a-new-session) | to do |
 | Settings | [written](#settings) | to do |
-| Fleet's map and chat | to do, but for the note of a build without Fleet | to do |
+| Fleet's map | [written](#fleets-map), but for its open cards and its tools | to do |
+| Fleet's chat, also under the map | to do | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
@@ -232,7 +233,7 @@ Claude Code, and dictation with a real microphone or a real service.
 | `apps/gpui/src/chat/landing.rs` | The line over a composer in the middle of the page, and how both move when the first message comes |
 | `apps/gpui/src/chat/composer/setup/` | The row over the composer: the source, the folder, the branch, the worktree and the history, with their menus |
 | `apps/gpui/src/chat/composer/starting.rs` | The first message, and what is said when a folder is missing |
-| `apps/gpui/src/fleet.rs` | What stands in Fleet's place in a build without it |
+| `apps/gpui/src/fleet/unavailable.rs` | What stands in Fleet's place in a build without it |
 
 "New session" in the sidebar and in the list's menu, Ctrl+T and `/new` open it.
 
@@ -282,6 +283,66 @@ As for the chat, with repositories and conversations made for the purpose.
 
 **Not checked:** the list of repositories, and picking a folder in the system's own
 dialog.
+
+## Fleet's map
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/fleet/map.rs`, `layout.rs` | What is on the map and where, and the camera: following, fitting, dragging, zooming |
+| `crates/fleetify-viewmodel/src/fleet/face.rs` | What a card says, by how much room it has |
+| `crates/fleetify-viewmodel/src/fleet/selection.rs`, `nav.rs` | What is selected, and the ways there by key |
+| `crates/fleetify-viewmodel/src/fleet/lines.rs`, `motion.rs`, `edges.rs` | The lines, how everything comes, moves and goes, and what waits out of sight |
+| `apps/gpui/src/fleet/scene.rs` | The map in the window: it follows the chats and the figures, and takes the pointer and the keys |
+| `apps/gpui/src/fleet/wires.rs`, `cards.rs`, `card.rs`, `overlay.rs` | What draws it: the lines and the hub, the cards, a card's face, what lies over the map |
+
+Fleet is not part of this repository's build, which shows the note that stands in
+its place. The map is for a build that has it.
+
+A click selects a card, and Enter or `O` opens its session. The map is dragged,
+scrolled and zoomed. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`, Backspace,
+`+`, `-` and `0` go around on it as they do today.
+
+### What it leaves out
+
+- **Without an agent,** the page names what belongs there. The empty map comes with
+  Fleet's chat.
+- **The composer under the map.** The map keeps the room free that it takes when
+  its height isn't known.
+- **The bar at the top:** the counts, search, filters, the buttons for the camera,
+  the activity and the help, with their keys.
+- **Open cards** with their keys, the menu on a card, and the bar for several cards.
+  They can be picked together already.
+- **Fleet's panel** says that it isn't here yet.
+- **In a project's head:** what its sessions cost.
+- **"All clear · nothing is waiting on you",** and the notice of a plan.
+- **Blur** behind what lies over the map.
+
+### What differs on purpose
+
+- **A flick** goes as far as the pointer was fast. Today it goes by the pointer's
+  last step, however long that took.
+- **The light around the selected hub** follows the letters' line, not each letter.
+- **Texts of several lines** stand up to a pixel off, as GPUI places each line on a
+  whole pixel.
+
+### Checked
+
+Side by side with today's app, on a copy of made-up sessions, in a build with
+Fleet's features on.
+
+- **Both themes:** the whole map, cards from near and far, a card that waits, the
+  selection, the numbers, a chip for what is out of sight.
+- **Dark only:** how the map comes in, agents at work, a project's finished sessions
+  folded and unfolded.
+- **Light only:** a card and a station under the pointer.
+- **Without today's beside it:** dragging, the wheel, a double click, a click on the
+  hub, Escape, opening a session and coming back.
+- **At rest** the map draws nothing. While an agent works, the window's thread takes
+  about a third more than it does for a chat whose agent works (43 % and 32 % of a
+  core, in a debug build that draws without a graphics card).
+
+**Not checked:** a trackpad, what is said after a while out of sight, more than two
+columns of projects, and a session that Fleet started for another one.
 
 ## Settings
 

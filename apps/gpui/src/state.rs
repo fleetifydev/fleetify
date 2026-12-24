@@ -299,6 +299,19 @@ impl AppState {
         .detach();
     }
 
+    /// As [`ask_for_servers`](Self::ask_for_servers), once for each session.
+    pub fn need_servers(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.servers.contains_key(id) {
+            self.servers.insert(id.to_owned(), Arc::default());
+            self.ask_for_servers(id, cx);
+        }
+    }
+
+    /// The servers attached to a session, as far as they were asked for.
+    pub fn attached(&self, id: &str) -> &[Attachment] {
+        self.servers.get(id).map_or(&[], |servers| &**servers)
+    }
+
     /// The name of the server that the session's tools call `slug`.
     pub fn server_name(&self, session_id: &str, slug: &str) -> String {
         let servers = self.servers.get(session_id);
@@ -317,6 +330,17 @@ impl AppState {
                 !is_studio_tool(&session.tool) && !self.list().options.hidden.contains(&session.id)
             })
             .count()
+    }
+
+    /// The sessions on Fleet's map: not Fleet's own, and none that is archived
+    /// or wasn't given a task yet.
+    pub fn agents(&self) -> impl Iterator<Item = &Arc<Session>> {
+        let hidden = &self.list().options.hidden;
+        self.sessions().filter(move |session| {
+            session.archived_at.is_none()
+                && session.title.trim() != "New chat"
+                && !hidden.contains(&session.id)
+        })
     }
 
     /// Whether one of the sessions works.
