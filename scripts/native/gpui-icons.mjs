@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
  * Writes the icons and agent logos the GPUI app ships, from the same places
- * the React UI takes them: `lucide-react` and `ui/src/components/ui/agent-icons`.
+ * the React UI takes them: `lucide-react`, and `agent-icons` and `router-icons`
+ * in `ui/src/components/ui`.
  *
  *     npm ci
  *     node scripts/native/gpui-icons.mjs
  *
  * An icon is written with Lucide's own stroke width of 2; the app sets another
  * one while it loads the file (apps/gpui/src/assets.rs). The logos the React UI
- * draws in its own code (`provider-logo.tsx`) are in `assets/logos/drawn`,
+ * draws in its own code (`provider-logo.tsx`, `logo-mark.tsx`) are in `assets/logos/drawn`,
  * written by hand.
  */
 import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -17,7 +18,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const lucide = join(root, "node_modules/lucide-react");
-const logos = join(root, "ui/src/components/ui/agent-icons");
+/** Where the logos are, by the folder of `assets/logos` they go to. */
+const LOGOS = { "": "agent-icons", routers: "router-icons" };
 const out = join(root, "apps/gpui/assets");
 
 /** The Lucide icons the app draws, by their file names there. */
@@ -70,6 +72,13 @@ for (const name of ICONS) {
 }
 copyFileSync(join(lucide, "LICENSE"), join(out, "icons/LICENSE"));
 
-mkdirSync(join(out, "logos"), { recursive: true });
-for (const name of readdirSync(logos)) copyFileSync(join(logos, name), join(out, "logos", name));
-console.log(`${ICONS.length} icons, ${readdirSync(logos).length} logos`);
+let count = 0;
+for (const [to, from] of Object.entries(LOGOS)) {
+  const logos = join(root, "ui/src/components/ui", from);
+  mkdirSync(join(out, "logos", to), { recursive: true });
+  for (const name of readdirSync(logos)) {
+    copyFileSync(join(logos, name), join(out, "logos", to, name));
+    count += 1;
+  }
+}
+console.log(`${ICONS.length} icons, ${count} logos`);

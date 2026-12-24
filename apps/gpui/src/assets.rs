@@ -240,6 +240,7 @@ logos!(
     "drawn/auto.svg",
     "drawn/copilot.svg",
     "drawn/custom.svg",
+    "drawn/fleetify.svg",
     "drawn/groq.svg",
     "drawn/hermes.svg",
     "drawn/openai.svg",
@@ -262,6 +263,12 @@ logos!(
     "perplexity.svg",
     "pi.svg",
     "qwen-color.svg",
+    "routers/notdiamond.svg",
+    "routers/openrouter.svg",
+    "routers/portkey.png",
+    "routers/requesty.png",
+    "routers/vercel.svg",
+    "routers/weave.png",
 );
 
 /// What GPUI loads by path: the icons, at any stroke width.
