@@ -6,6 +6,7 @@
 > `build/macos-skeleton`, `ci/native`. None is merged. The macOS app has never been
 > on a Mac ([what to do there first](#running-the-macos-app)), nor the GPUI app on
 > Windows; M7's jobs do both once the branches are pushed.
+> The real screens follow in [Phase 2](SCREENS.md).
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -769,9 +770,10 @@ on Windows and everything on a Mac.
   existing keychain items without a prompt ([ADR-0011](adr/0011-identity-and-secrets.md)).
 - Whether file I/O is allowed in `fleetify-viewmodel` (the window size and the
   close policy would need it), or stays in desktop services.
-- Where the UI state the renderer keeps in `localStorage` (about 15 modules:
+- Whether the values the renderer keeps in `localStorage` (about 15 modules:
   routines, Fleet modes, theme and look, sidebar order, voice preferences…)
-  lives natively, and whether existing values migrate.
+  migrate. Where they live natively is settled: in `ui-state.json`, next to the
+  app's settings (`crates/fleetify-host/src/ui_state.rs`), each with its screen.
 - Whether routines keep a scheduler in the UI layer (the renderer runs one
   today) or move to the backend first.
 - Whether the backend's pure helpers that the renderer mirrors in TypeScript
@@ -788,7 +790,7 @@ on Windows and everything on a Mac.
 ## Out of scope
 
 - Real screens, animation and the Fleet scene (they follow the Tauri app's
-  design, [rule 10](#rules-for-this-phase)).
+  design, [rule 10](#rules-for-this-phase), in [Phase 2](SCREENS.md)).
 - Redesigning anything.
 - Moving features beyond M3's reference modules.
 - Deleting, moving or changing the behaviour of `ui/`, `src-tauri/` or `vendor/`:
