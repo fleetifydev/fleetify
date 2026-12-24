@@ -9,7 +9,9 @@ pub mod lines;
 pub mod map;
 pub mod motion;
 pub mod nav;
+pub mod opened;
 pub mod selection;
 pub mod text;
+pub mod work;
 
 pub use map::FleetMapVm;

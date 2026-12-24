@@ -124,24 +124,129 @@ impl Answering {
     }
 
     fn answers(&self) -> impl Iterator<Item = Answer> + '_ {
-        let given = self.picked.iter().zip(&self.own);
-        let asked = self.request.questions.iter().zip(given);
-        asked.map(|(question, (picked, own))| {
-            let own = js::trim(own);
-            let mut selected = picked.clone();
-            if !own.is_empty() {
-                if !question.multi_select {
-                    selected.clear();
-                }
-                selected.push(own.to_owned());
-            }
-            Answer {
-                header: question.header.clone(),
-                question: question.question.clone(),
-                selected,
-            }
-        })
+        answers(&self.request, &self.picked, &self.own)
     }
+}
+
+/// What was picked and written, as the answers to `request`. The user's own
+/// words stand for a single choice, and join several.
+fn answers<'a>(
+    request: &'a QuestionRequest,
+    picked: &'a [Vec<String>],
+    own: &'a [String],
+) -> impl Iterator<Item = Answer> + 'a {
+    let given = picked.iter().zip(own);
+    let asked = request.questions.iter().zip(given);
+    asked.map(|(question, (picked, own))| {
+        let own = js::trim(own);
+        let mut selected = picked.clone();
+        if !own.is_empty() {
+            if !question.multi_select {
+                selected.clear();
+            }
+            selected.push(own.to_owned());
+        }
+        answer(question, selected)
+    })
+}
+
+fn answer(question: &Question, selected: Vec<String>) -> Answer {
+    Answer {
+        header: question.header.clone(),
+        question: question.question.clone(),
+        selected,
+    }
+}
+
+/// An agent's questions on one card, answered in any order and sent together
+/// (`ask-question-card.tsx`).
+#[derive(Debug, Clone)]
+pub struct Form {
+    request: Arc<QuestionRequest>,
+    /// For each question, the options picked.
+    picked: Vec<Vec<String>>,
+    /// For each, the user's own words.
+    own: Vec<String>,
+}
+
+impl Form {
+    pub fn new(request: Arc<QuestionRequest>) -> Self {
+        let questions = &request.questions;
+        let own = questions.iter().map(|q| q.prefill.clone());
+        Self {
+            picked: vec![Vec::new(); questions.len()],
+            own: own.map(Option::unwrap_or_default).collect(),
+            request,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.request.id
+    }
+
+    pub fn questions(&self) -> &[Question] {
+        &self.request.questions
+    }
+
+    pub fn is_picked(&self, question: usize, option: &str) -> bool {
+        let picked = self.picked.get(question);
+        picked.is_some_and(|picked| picked.iter().any(|label| label == option))
+    }
+
+    /// The user's own words for a question.
+    pub fn own(&self, question: usize) -> &str {
+        self.own.get(question).map_or("", String::as_str)
+    }
+
+    /// The user pressed `option`.
+    pub fn pick(&mut self, question: usize, option: &str) {
+        let Some(asked) = self.request.questions.get(question) else {
+            return;
+        };
+        let picked = &mut self.picked[question];
+        if asked.multi_select {
+            match picked.iter().position(|label| label == option) {
+                Some(at) => drop(picked.remove(at)),
+                None => picked.push(option.to_owned()),
+            }
+        } else {
+            *picked = vec![option.to_owned()];
+            self.own[question].clear();
+        }
+    }
+
+    /// The user wrote `words` as their own answer.
+    pub fn write(&mut self, question: usize, words: &str) {
+        let Some(asked) = self.request.questions.get(question) else {
+            return;
+        };
+        if !asked.multi_select && !js::trim(words).is_empty() {
+            self.picked[question].clear();
+        }
+        words.clone_into(&mut self.own[question]);
+    }
+
+    /// The answers, once every question has one.
+    pub fn answers(&self) -> Option<Vec<Answer>> {
+        let answers = answers(&self.request, &self.picked, &self.own);
+        let answers: Vec<_> = answers.collect();
+        let is_complete = answers.iter().all(|answer| !answer.selected.is_empty());
+        is_complete.then_some(answers)
+    }
+}
+
+/// The question of `request` where it asks only one, with one answer: a key
+/// can pick that.
+pub fn one_choice(request: &QuestionRequest) -> Option<&Question> {
+    match request.questions.as_slice() {
+        [question] if !question.multi_select => Some(question),
+        _ => None,
+    }
+}
+
+/// `option` as the answer to `question`.
+pub fn choice(question: &Question, option: &str) -> Answer {
+    answer(question, vec![option.to_owned()])
 }
 
 /// How a permission prompt is put.
