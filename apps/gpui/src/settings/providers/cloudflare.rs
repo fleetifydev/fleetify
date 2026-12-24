@@ -248,7 +248,8 @@ impl CloudflareCard {
         .when(can_connect, |button| {
             button.on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)))
         });
-        let cancel = (tile.connected && self.is_editing).then(|| {
+        let has_saved = tile.has_key && self.error.is_some();
+        let cancel = ((tile.connected && self.is_editing) || has_saved).then(|| {
             outlined("Cancel", palette, true, window, cx)
                 .child(label("Cancel"))
                 .on_click(cx.listener(|this, _, window, cx| this.edit(false, window, cx)))
@@ -336,7 +337,9 @@ impl Render for CloudflareCard {
         };
         let header = header.show(palette, window, cx);
         let body = self.is_open.then(|| {
-            let shown = if tile.has_key && !self.is_editing {
+            // A token that was saved without its account is no connection.
+            let is_done = !self.is_editing && !self.is_busy && self.error.is_none();
+            let shown = if tile.has_key && is_done {
                 self.saved(count, palette, window, cx)
             } else {
                 self.connecting(&tile, palette, window, cx)
