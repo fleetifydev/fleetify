@@ -87,7 +87,7 @@ pub async fn report(fresh_sign_in: bool) -> ReportOutcome {
     if auth::is_no_auth() {
         return ReportOutcome::Ok;
     }
-    let bearer = match auth::access_token_or_reason().await {
+    let bearer = match auth::access_token_or_reason(false).await {
         Ok(b) => b,
         Err(auth::NoBearer::Refused) => return ReportOutcome::SignedOut,
         Err(_) => return ReportOutcome::Failed,

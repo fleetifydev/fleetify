@@ -34,6 +34,8 @@ plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 | `crates/fleetify-session-runtime` | library | the session runtime: one actor per session, the event log, commands; no I/O beyond its SQLite log |
 | `crates/fleetify-agents` | library | the Claude Code and Codex drivers' protocol code, `BridgeEvent`, and the launch/transport and prompt seams their hosts implement; no HTTP server, no app state |
 | `crates/fleetify-desktop` | library | the desktop services that need no UI framework: settings, keychain, sign-in, account devices, feedback, git and GitHub, terminals, voice, the log, providers and routers; `src-tauri` uses them under `shell::`, and the native apps will too ([native/](native/README.md)) |
+| `crates/fleetify-host` | library | starts the core in one process: the backend with its keys and routers, and what runs for the signed-in account; `src-tauri` calls its parts from `setup()`, and a native app boots its `Host`, with no Tauri |
+| `crates/fleetify-client` | library | a typed client of the backend's REST and WebSocket protocol for the native apps, over a `Transport`; the React UI has its own in `ui/src/services` |
 | `crates/memory-mcp` | bin `fleet-memory-mcp` | stdio MCP: `remember` + `recall` |
 | `crates/dispatch-mcp` | bin `fleet-dispatch-mcp` | stdio MCP: `dispatch_to_agent` + `spawn_agent` + `list_agents` + `send_message` |
 | `crates/reveng-mcp` | bin `fleet-reveng-mcp` | stdio MCP: `fetch_url` + `discover_assets` + … |

@@ -615,14 +615,15 @@ pub enum NoBearer {
     Unreachable,
 }
 
-/// An access token, refreshing it when needed, or why there is none. Unlike
-/// [`get_access_token`], a refused refresh and an unreachable server are
-/// told apart: only the first means the sign-in is over.
-pub async fn access_token_or_reason() -> Result<String, NoBearer> {
-    if cached().lock().unwrap().is_none() && keyring_get().is_none() {
+/// An access token, refreshing it when needed, or whatever its age with
+/// `force`; or why there is none. Unlike [`get_access_token`], a refused
+/// refresh and an unreachable server are told apart: only the first means the
+/// sign-in is over.
+pub async fn access_token_or_reason(force: bool) -> Result<String, NoBearer> {
+    if !is_no_auth() && cached().lock().unwrap().is_none() && keyring_get().is_none() {
         return Err(NoBearer::SignedOut);
     }
-    match refresh_if_needed(false).await {
+    match refresh_if_needed(force).await {
         Ok(t) => Ok(t.access_token),
         Err(e) if e.is_refused_grant() => Err(NoBearer::Refused),
         // Unreachable, or rejected for a reason that isn't this sign-in

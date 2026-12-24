@@ -1,6 +1,7 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-23): M1 is done** on `refactor/desktop-crate`, not merged.
+> **Status (2026-12-23): M1 and M2 are done,** on `refactor/desktop-crate` and, on
+> top of it, `refactor/host-client`. Neither is merged.
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -25,6 +26,7 @@ tests.
 - [Rules for this phase](#rules-for-this-phase)
 - [Milestones](#milestones)
 - [M1 progress](#m1-progress)
+- [M2 progress](#m2-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -276,7 +278,7 @@ The app version needs no seam: the crate shares the workspace's version, so
 - `services::session_runtime::tests::the_permission_prompts_of_each_bridge`: a
   stored snapshot lacks a tool description the prompt now carries.
 
-**Left for M2,** since they talk to the running backend: `backend_ready`,
+**Left for [M2](#m2-progress),** since they talk to the running backend: `backend_ready`,
 `providers_setup`, `routing_setup`, `telemetry`, `ipc/remote.rs` and
 `identity_changed` in `ipc/auth.rs`.
 
@@ -295,6 +297,69 @@ through a command or the updater plugin stayed in those files, unchanged.
 `shell/backend_ready.rs` read `src-tauri/src` only. They still pass, but no longer
 cover what moved. The moved code holds none of the strings they ban; covering it
 again needs a test change, which waits for a decision.
+
+## M2 progress
+
+**`crates/fleetify-host`** starts the core. Its modules are the ones M1 left,
+moved out of `src-tauri`, and what `setup()` did inline:
+
+- `backend_ready`, `providers_setup`, `routing_setup`, `telemetry`, and `servers`
+  (from `ipc/remote.rs`).
+- `backend`: the backend's task from `setup()`, with `AppParts`.
+- `account_services`: the device reports and the dashboard sync's connection.
+- `environment`: the loopback hosts in `NO_PROXY`, and `SSL_CERT_*`.
+- `Host`: all of it in one process for an app that draws its own window. It takes
+  the home's lock, makes the runtime, and starts the log, sign-in, the backend
+  and the warm-up in `setup()`'s order. `shutdown` runs `lifecycle::on_exit`'s
+  steps.
+
+The Tauri app calls the same modules on Tauri's own runtime, so there is one
+runtime in either app (risk 10). The files in `src-tauri` keep their names and
+signatures.
+
+**`crates/fleetify-client`** has the wire types of a session's life, the REST
+calls (list, create, messages, stop) over a `Transport`, and two features:
+
+- `live`: following sessions over the shared socket. It reconnects, resumes each
+  session from its last position and writes unconfirmed commands again under the
+  same ID, by the rules of `ui/src/services/ws-resume.ts` and `ws/`.
+- `loopback`: the transport to a backend on this machine. It sends nothing before
+  the app's own backend has bound.
+
+Frames beyond a session's life (prompts, dispatch, usage, compaction and the
+rest) arrive whole as `Event::Other`; M3 types them as its view models need them.
+What the renderer decides about a view stays for M3 too: ending a streaming view
+after 30 s without a socket, following afresh after a refused interrupt, and
+unfollowing idle sessions.
+
+**Checked** on Linux with `examples/headless.rs`, a throwaway program that cuts the
+socket, and a stand-in for the model: sessions listed, a turn streamed and, after
+a cut, resumed with nothing lost or doubled, and a message written twice run once.
+Interrupt, stop and a second host on the same home behave as they should. Not run:
+Windows, macOS, and a real sign-in.
+
+**Still twice,** because tests in `src-tauri` read that code where it is: the
+order of the warm-up in `setup()`, `identity_changed` in `ipc/auth.rs`, and
+`lifecycle::on_exit`. A change to one needs the same change in `host.rs`.
+
+**Tests these moves touched** (risk 8): only the paths of the moved files in
+`the_clients_of_the_apps_own_backend_never_use_a_proxy`. That test and
+`only_lib_rs_reads_the_backend_port_from_the_environment` stay in
+`shell/backend_ready.rs`, since they read `src-tauri`'s sources, and the telemetry
+tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
+
+**For M6 and M5:**
+
+- `main` calls `services::remote::askpass::run_if_requested` first, then
+  `environment::prepare`, then `Host::boot`, as the example does.
+- The host has no Browser panel hooks and no window colour for the sign-in page
+  yet; both need a window.
+- The sign-in screen calls `Host::identity_changed` after a sign-in or sign-out,
+  and unfollows the last user's sessions: that closes their socket, and the next
+  one opens with the new user's token.
+- The home's lock refuses a second app. It doesn't yet hand the second launch's
+  arguments to the first, and the Tauri app doesn't take it
+  ([ADR-0010](adr/0010-packaging-signing-updates.md)).
 
 ## Risks
 
@@ -315,8 +380,9 @@ again needs a test change, which waits for a decision.
    Wayland; the panel may arrive later on Linux ([ADR-0008](adr/0008-webview-strategy.md)).
 5. **macOS needs a Mac.** M5 can't be built or checked on Linux; it needs a
    macOS machine or runner with Xcode, and M7's macOS job.
-6. **Two copies of backend startup** while `src-tauri` keeps its own `setup()`
-   (M2 makes moving it optional); the inventory tracks it.
+6. **Two copies of the steps around the backend's start.** The start itself is
+   shared since M2; the warm-up's order, `identity_changed` and the shutdown are
+   not ([M2 progress](#m2-progress)).
 7. **Wire types twice** (backend and client) until a shared protocol crate
    exists; the phase's test rule doesn't allow new contract tests, so drift is
    caught by the headless example and the parity tests only.
@@ -336,9 +402,9 @@ again needs a test change, which waits for a decision.
    endpoints, and `tauri.conf.json` lists none). M1 recorded the full
    [test baseline](#m1-progress) before it moved anything, so "the existing
    tests pass unchanged" is measured against it.
-10. **One runtime.** Everything in `setup()` spawns on Tauri's runtime today. If
-    the legacy app moves onto `fleetify-host`, the two must share one tokio
-    runtime (M2).
+10. **One runtime.** Settled in M2: `fleetify-host`'s modules spawn on the runtime
+    the app names (`fleetify_desktop::runtime`), Tauri's in the legacy app and
+    the host's own in a native one.
 11. **Parity tests need the TypeScript to run, and the core of the chat has no
     tests today.** M3 needs a way to produce fixtures from the TypeScript
     modules (a script that runs them under Node) that the Rust tests read. The
@@ -373,7 +439,9 @@ again needs a test change, which waits for a decision.
 - What replaces KaTeX ([ADR-0007](adr/0007-content-processing.md)).
 - How the Linux Browser panel embeds ([ADR-0008](adr/0008-webview-strategy.md)).
 - Whether client/backend contract tests may be added later (risk 7).
-- Whether `src-tauri` moves onto `fleetify-host` in M2 or later.
+- When the legacy app takes the home's lock, which it must before a native app
+  ships, and how it hands it over when it restarts itself after an update
+  ([ADR-0010](adr/0010-packaging-signing-updates.md)).
 - Whether the host keeps pushing keys to the backend over loopback HTTP
   (`/api/internal/*`, as the shell does today) or calls it directly.
 - Whether a macOS app signed differently from the Tauri build reads the

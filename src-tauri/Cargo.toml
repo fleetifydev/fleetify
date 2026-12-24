@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 fleetify-core = { workspace = true, features = ["tokio", "tls"] }
 fleetify-backend.workspace = true
 fleetify-desktop.workspace = true
+fleetify-host.workspace = true
 tauri = { version = "2", features = ["macos-private-api", "image-png", "unstable"] }
 tauri-plugin-dialog = "2"
 # Opening Fleetify while it runs focuses the running window instead of

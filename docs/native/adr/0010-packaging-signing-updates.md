@@ -58,9 +58,13 @@ so the skeletons are shaped for it.
   turns in flight as interrupted before it binds the port, so a second app that
   got that far would cut off the first one's turns. The legacy app takes the
   same lock, in release builds, besides its Tauri plugin; the two share a home,
-  and neither's own mechanism sees the other. That is a small addition to
-  `src-tauri`, made in M2 with the host. On macOS the app also relies on LaunchServices' one-instance
-  behaviour, which doesn't stop a second copy started from a terminal.
+  and neither's own mechanism sees the other. M2 made the lock
+  (`fleetify_desktop::single_instance`) and the host takes it. Two parts are
+  open: the hand-off of the arguments, and the legacy app, whose restart after an
+  update starts the new process before the old one has let go of the lock. The
+  legacy app has to take it before a native app ships. On macOS the app also
+  relies on LaunchServices' one-instance behaviour, which doesn't stop a second
+  copy started from a terminal.
 - **Deep links:** none are needed for sign-in. If a later feature needs one
   (for example opening a session from fleetify.dev), it is registered per
   platform (`CFBundleURLTypes`, a registry entry from the installer, a

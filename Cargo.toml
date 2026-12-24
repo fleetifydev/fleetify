@@ -5,9 +5,11 @@ members = [
   "crates/dispatch-mcp",
   "crates/fleet-wipe",
   "crates/fleetify-agents",
+  "crates/fleetify-client",
   "crates/fleetify-core",
   "crates/fleetify-backend",
   "crates/fleetify-desktop",
+  "crates/fleetify-host",
   "crates/fleetify-session-runtime",
   "crates/mcp-stdio",
   "crates/memory-mcp",
@@ -27,9 +29,11 @@ publish = false
 
 [workspace.dependencies]
 fleetify-agents = { path = "crates/fleetify-agents" }
+fleetify-client = { path = "crates/fleetify-client" }
 fleetify-core = { path = "crates/fleetify-core" }
 fleetify-backend = { path = "crates/fleetify-backend" }
 fleetify-desktop = { path = "crates/fleetify-desktop" }
+fleetify-host = { path = "crates/fleetify-host" }
 fleetify-session-runtime = { path = "crates/fleetify-session-runtime" }
 mcp-stdio = { path = "crates/mcp-stdio" }
 tokio = { version = "1", features = ["full"] }

@@ -1895,6 +1895,7 @@ dependencies = [
  "fleetify-backend",
  "fleetify-core",
  "fleetify-desktop",
+ "fleetify-host",
  "notify",
  "notify-debouncer-mini",
  "objc2",
@@ -1982,6 +1983,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetify-client"
+version = "0.4.0"
+dependencies = [
+ "fleetify-core",
+ "futures-util",
+ "percent-encoding",
+ "rand 0.10.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "fleetify-core"
 version = "0.4.0"
 dependencies = [
@@ -2019,6 +2037,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "thiserror 2.0.21",
  "tiny_http",
  "tokio",
  "tracing",
@@ -2029,6 +2048,24 @@ dependencies = [
  "which",
  "whisper-rs",
  "zip",
+]
+
+[[package]]
+name = "fleetify-host"
+version = "0.4.0"
+dependencies = [
+ "dirs",
+ "fleetify-backend",
+ "fleetify-client",
+ "fleetify-core",
+ "fleetify-desktop",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-appender",
 ]
 
 [[package]]

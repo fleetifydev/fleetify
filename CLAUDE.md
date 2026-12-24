@@ -103,6 +103,10 @@ crates/
 ├── fleetify-desktop/      # desktop services with no UI framework: config, keychain,
 │                          # sign-in, account devices, feedback, git + GitHub,
 │                          # terminals, voice, the log, providers + routers
+├── fleetify-host/         # starts the backend and the services around it; used by
+│                          # src-tauri's setup() and, as Host, by the native apps
+├── fleetify-client/       # typed client of the backend's REST + WebSocket protocol
+│                          # for the native apps (features: live, loopback)
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …
