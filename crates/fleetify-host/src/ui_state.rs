@@ -43,6 +43,10 @@ pub struct UiState {
     pub group_by: Grouped,
     pub folded_groups: BTreeSet<String>,
     pub folded_nests: BTreeSet<String>,
+    /// A short ding when an agent finishes.
+    pub completion_sound: bool,
+    /// When the user's account first showed here, in Unix milliseconds.
+    pub member_since: Option<i64>,
 }
 
 /// [`SortBy`], as the file has it.

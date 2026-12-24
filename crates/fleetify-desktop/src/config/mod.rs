@@ -2,8 +2,9 @@
 //! `setConfig`: one JSON file, `fleet.config.json`, in the app's data dir.
 //!
 //! The file itself is `store`, the routing / providers / attribution sections
-//! are `sections`, and the telemetry choices stay here: the tests check that
-//! `cloud_sync_from` is private to this module.
+//! are `sections`, the General page's flat keys are `switches`, and the
+//! telemetry choices stay here: the tests check that `cloud_sync_from` is
+//! private to this module.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -17,9 +18,11 @@ use sha2::{Digest, Sha256};
 
 mod sections;
 mod store;
+mod switches;
 
 pub use sections::*;
 pub use store::*;
+pub use switches::*;
 
 /// The two telemetry switches, at `fleet.config.json::telemetry` (parallel
 /// to `routing` / `providers`).

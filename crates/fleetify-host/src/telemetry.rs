@@ -3,6 +3,8 @@
 //! choice this session, and the end of the startup restore (setup() in
 //! lib.rs), which must not undo that choice.
 
+use std::path::Path;
+
 use fleetify_desktop::config;
 
 /// The two `_enabled` flags are the backend's live gates, not the saved
@@ -18,10 +20,7 @@ use fleetify_desktop::config;
 /// `null` (`DashboardSyncNotice`), and the gate stays closed until then. A
 /// settings folder that can't be found counts as a settings file that
 /// can't be read: off.
-pub fn telemetry_config_now(
-    distinct_id: String,
-    config_dir: Option<&std::path::Path>,
-) -> serde_json::Value {
+pub fn telemetry_config_now(distinct_id: String, config_dir: Option<&Path>) -> serde_json::Value {
     let cloud_choice = config_dir.map_or(Some(false), config::saved_cloud_choice);
     serde_json::json!({
         "distinct_id": distinct_id,
@@ -73,4 +72,31 @@ pub async fn set_cloud_sync_by_user(enabled: bool) {
 
 pub async fn finish_cloud_sync_restore(saved_on: bool) {
     finish_cloud_sync_restore_with(&CLOUD_SYNC_SET_SINCE_LAUNCH, saved_on).await;
+}
+
+/// Turns the dashboard sync on or off for the user, and saves that in
+/// `config_dir`. It holds for this session even when the save fails; `Err`
+/// then says so, for the user.
+pub async fn choose_cloud_sync(config_dir: &Path, on: bool) -> Result<(), String> {
+    let saved = config::persist_cloud_choice(config_dir, on);
+    set_cloud_sync_by_user(on).await;
+    saved.map_err(|error| until_restart(&error, "dashboard sync"))
+}
+
+/// As [`choose_cloud_sync`], for the product analytics.
+pub fn choose_analytics(config_dir: &Path, on: bool) -> Result<(), String> {
+    let saved = config::persist_posthog_choice(config_dir, on);
+    fleetify_backend::services::telemetry::posthog::set_enabled(on);
+    saved.map_err(|error| until_restart(&error, "product analytics"))
+}
+
+fn until_restart(error: &str, what: &str) -> String {
+    tracing::warn!(error, what, "a privacy setting wasn't saved");
+    format!("{error}. The change applies until Fleetify restarts.")
+}
+
+/// What is sent now: the dashboard sync, and the product analytics.
+pub fn is_sending() -> (bool, bool) {
+    use fleetify_backend::services::telemetry::{cloud_enabled, posthog};
+    (cloud_enabled(), posthog::is_enabled())
 }
