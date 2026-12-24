@@ -4,9 +4,12 @@ use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::protocol::{AgentMessage, Message, NewSession, Session, SessionChange, Stopped};
+use crate::protocol::{
+    readable, AgentMessage, Attachment, CatalogCheck, Features, FoundFile, ListedModels, Message,
+    NewSession, PluginCommand, Session, SessionChange, Stopped,
+};
 use crate::transport::{Method, Request, Transport, TransportError};
 
 /// What a path's part keeps as it is: RFC 3986's unreserved characters.
@@ -133,9 +136,8 @@ impl Client {
     /// Rows that can't be read are left out.
     pub async fn agent_history(&self, session_id: &str) -> Result<Vec<AgentMessage>, ClientError> {
         let path = format!("{}/claude-history", session_path(session_id));
-        let rows: Vec<Value> = self.call(Method::Get, path, vec![], None).await?;
-        let read = |row| serde_json::from_value(row).ok();
-        Ok(rows.into_iter().filter_map(read).collect())
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
     }
 
     /// Empties `session_id`'s conversation. Its agent starts a new one with
@@ -143,6 +145,45 @@ impl Client {
     pub async fn clear_messages(&self, session_id: &str) -> Result<(), ClientError> {
         let path = format!("{}/messages", session_path(session_id));
         self.call(Method::Delete, path, vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// Which optional features the backend carries.
+    pub async fn features(&self) -> Result<Features, ClientError> {
+        let path = "/api/features".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// What the account has used.
+    pub async fn usage(&self) -> Result<Value, ClientError> {
+        let path = "/api/sessions/stats/overview".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// What `session_id` has used, under its ID.
+    pub async fn usage_of(&self, session_id: &str) -> Result<Value, ClientError> {
+        let query = vec![("ids", session_id.to_owned())];
+        let path = "/api/sessions/stats/bulk".to_owned();
+        self.call(Method::Get, path, query, None).await
+    }
+
+    /// The servers attached to `session_id`.
+    pub async fn attached_servers(&self, session_id: &str) -> Result<Vec<Attachment>, ClientError> {
+        let path = format!("{}/remote-attachments", session_path(session_id));
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// Keeps a note in the memory of `session_id`'s project.
+    pub async fn remember(
+        &self,
+        session_id: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<(), ClientError> {
+        let path = format!("{}/memory", session_path(session_id));
+        let body = json!({ "title": title, "content": content, "kind": "note" });
+        self.call(Method::Post, path, vec![], Some(body))
             .await
             .map(done)
     }
@@ -159,6 +200,85 @@ impl Client {
         let path = format!("{}/stop", session_path(session_id));
         self.call(Method::Post, path, query.into_iter().collect(), None)
             .await
+    }
+
+    /// The models `agent` lists, in the folder `cwd` when given. `cached`
+    /// takes what it said before and doesn't start it.
+    pub async fn agent_models(
+        &self,
+        agent: &str,
+        cwd: &str,
+        cached: bool,
+    ) -> Result<ListedModels, ClientError> {
+        let agent = utf8_percent_encode(agent, PATH_PART);
+        let path = format!("/api/agents/{agent}/models");
+        let mut query = Vec::new();
+        if !cwd.is_empty() {
+            query.push(("cwd", cwd.to_owned()));
+        }
+        if cached {
+            query.push(("cached", "1".to_owned()));
+        }
+        self.call(Method::Get, path, query, None).await
+    }
+
+    /// The models the provider `id` lists. `cached` as for
+    /// [`agent_models`](Self::agent_models).
+    pub async fn provider_models(
+        &self,
+        id: &str,
+        cached: bool,
+    ) -> Result<ListedModels, ClientError> {
+        let id = utf8_percent_encode(id, PATH_PART);
+        let path = format!("/api/providers/{id}/models");
+        let query = cached.then(|| ("cached", "1".to_owned()));
+        self.call(Method::Get, path, query.into_iter().collect(), None)
+            .await
+    }
+
+    /// Has the backend look whether the shared model catalogue has changed.
+    pub async fn check_catalog(&self) -> Result<CatalogCheck, ClientError> {
+        let path = "/api/providers/catalog/revalidate".to_owned();
+        self.call(Method::Post, path, vec![], None).await
+    }
+
+    /// The files and folders under `root` that fit `query`, at most `limit`.
+    /// `session` names the session whose server `root` is on, for one that
+    /// runs on a server.
+    pub async fn find_files(
+        &self,
+        root: &str,
+        query: &str,
+        limit: u32,
+        session: Option<&str>,
+    ) -> Result<Vec<FoundFile>, ClientError> {
+        let mut asked = vec![
+            ("root", root.to_owned()),
+            ("q", query.to_owned()),
+            ("limit", limit.to_string()),
+        ];
+        asked.extend(session.map(|id| ("session", id.to_owned())));
+        self.call(Method::Get, "/api/fs/search".into(), asked, None)
+            .await
+    }
+
+    /// The slash commands that plugins add to `session_id`, which `tool`
+    /// runs in `folder`.
+    pub async fn plugin_commands(
+        &self,
+        session_id: &str,
+        folder: &str,
+        tool: &str,
+    ) -> Result<Vec<PluginCommand>, ClientError> {
+        let mut query = vec![("session_id", session_id.to_owned())];
+        for (name, value) in [("project_path", folder), ("tool", tool)] {
+            if !value.is_empty() {
+                query.push((name, value.to_owned()));
+            }
+        }
+        let path = "/api/runtime/commands".to_owned();
+        let rows: Value = self.call(Method::Get, path, query, None).await?;
+        Ok(readable(rows)?)
     }
 
     async fn call<T: DeserializeOwned>(

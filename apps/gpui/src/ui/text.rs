@@ -4,13 +4,27 @@
 use std::panic::Location;
 use std::sync::Arc;
 
+use fleetify_tokens::typography::body;
 use gpui::{
-    point, px, size, AlignSelf, App, Bounds, Display, Element, ElementId, FontFeatures,
+    point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, FontFeatures,
     GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Style,
-    TextRun, Window,
+    Styled, TextRun, Window,
 };
 
+use crate::assets::FAMILY;
+use crate::theme::Palette;
+
 const ELLIPSIS: &str = "…";
+
+/// The app's own lettering, for the window and for what GPUI draws apart from
+/// the element that it is in (`deferred`, tooltips): that doesn't inherit it.
+pub fn lettered<E: Styled>(element: E, palette: Palette) -> E {
+    element
+        .font_family(FAMILY)
+        .text_size(px(body::SIZE))
+        .line_height(relative(body::LEADING))
+        .text_color(palette.high())
+}
 
 /// One line of text in the style around it. By default it keeps its width.
 pub struct Label {
@@ -62,17 +76,17 @@ impl Label {
 }
 
 /// The text style where an element is.
-struct Setting {
-    run: TextRun,
-    size: Pixels,
-    line_height: Pixels,
-    spacing: Pixels,
+pub(super) struct Setting {
+    pub run: TextRun,
+    pub size: Pixels,
+    pub line_height: Pixels,
+    pub spacing: Pixels,
     /// The window's device pixels in one of ours.
-    scale: f32,
+    pub scale: f32,
 }
 
 impl Setting {
-    fn here(spacing: f32, tabular: bool, window: &Window) -> Self {
+    pub fn here(spacing: f32, tabular: bool, window: &Window) -> Self {
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
         let mut run = style.to_run(0);
@@ -98,11 +112,11 @@ impl Setting {
         }
     }
 
-    fn color(&self) -> Hsla {
+    pub fn color(&self) -> Hsla {
         self.run.color
     }
 
-    fn set(&self, text: &str, window: &Window) -> Set {
+    pub fn set(&self, text: &str, window: &Window) -> Set {
         let run = TextRun {
             len: text.len(),
             ..self.run.clone()
@@ -134,7 +148,7 @@ impl Setting {
 
     /// Where the baseline is in a line box: whole ascents and descents, and the
     /// smaller half of what the line height adds above the text.
-    fn baseline(&self, set: &Set) -> Pixels {
+    pub fn baseline(&self, set: &Set) -> Pixels {
         let free = f32::from(self.line_height) * self.scale - set.above - set.below;
         px(((free / 2.0).floor() + set.above) / self.scale)
     }
@@ -157,27 +171,27 @@ impl Setting {
 }
 
 /// A line of text with every letter in its place.
-struct Set {
-    glyphs: Vec<Glyph>,
-    width: Pixels,
+pub(super) struct Set {
+    pub glyphs: Vec<Glyph>,
+    pub width: Pixels,
     /// The font's ascent and descent, in whole device pixels.
-    above: f32,
-    below: f32,
+    pub above: f32,
+    pub below: f32,
 }
 
-struct Glyph {
-    font: gpui::FontId,
-    id: gpui::GlyphId,
+pub(super) struct Glyph {
+    pub font: gpui::FontId,
+    pub id: gpui::GlyphId,
     /// From the start of the line's baseline.
-    at: Point<Pixels>,
+    pub at: Point<Pixels>,
     /// Its first byte in the text.
-    index: usize,
-    emoji: bool,
+    pub index: usize,
+    pub emoji: bool,
 }
 
 /// The layout of a box that is as high as it says, with the parts of a pixel
 /// that GPUI would round away ([`super::strut`]).
-fn high(height: Pixels, window: &mut Window, cx: &mut App) -> LayoutId {
+pub(super) fn high(height: Pixels, window: &mut Window, cx: &mut App) -> LayoutId {
     let pixel = 1.0 / window.scale_factor();
     let mut style = Style {
         flex_shrink: 0.0,
@@ -203,7 +217,7 @@ fn wide(width: Pixels, window: &mut Window, cx: &mut App) -> LayoutId {
 }
 
 /// How far a line may be over its box before it is cut: what rounding makes.
-const SLACK: Pixels = px(0.5);
+pub(super) const SLACK: Pixels = px(1.0);
 
 impl Element for Label {
     type RequestLayoutState = ();

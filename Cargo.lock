@@ -2931,8 +2931,11 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
+ "base64 0.22.1",
+ "chrono",
  "fleetify-backend",
  "fleetify-client",
+ "fleetify-content",
  "fleetify-core",
  "fleetify-desktop",
  "fleetify-host",
@@ -2945,6 +2948,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "unicode-linebreak",
+ "url",
 ]
 
 [[package]]
@@ -3018,6 +3023,7 @@ dependencies = [
  "time",
  "tokio",
  "uniffi",
+ "url",
  "uuid",
 ]
 

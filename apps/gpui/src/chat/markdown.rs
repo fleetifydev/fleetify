@@ -1,0 +1,732 @@
+//! Markdown as the chat shows it (`message/markdown-body.tsx`).
+
+use std::rc::Rc;
+
+use fleetify_content::diagram;
+use fleetify_content::links::{ImageSource, LinkTarget};
+use fleetify_content::markdown::{Content, Kind};
+use fleetify_tokens::typography::chat::clean;
+use fleetify_tokens::typography::{size as sizes, tracking, weight};
+use gpui::{
+    div, img, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla,
+    SharedString, Window,
+};
+
+use crate::assets::Icon;
+use crate::chat::code::coloured;
+use crate::chat::ink::{stacked, Flow, Ink};
+use crate::state::follow_link;
+use crate::theme::hsla;
+use crate::ui::button::pressable;
+use crate::ui::icon::icon;
+use crate::ui::rich::{Frame, Look, Wrap};
+use crate::ui::text::label;
+
+/// How far a list's items are in.
+const INDENT: f32 = 20.0;
+
+/// `text` as blocks.
+pub fn markdown(text: &SharedString, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
+    let content = ink.read(text);
+    let writer = Writer {
+        content: &content,
+        ink,
+    };
+    let top: Vec<_> = content.blocks().map(|(at, _)| at).collect();
+    let flows = writer.blocks(&top, ink.width, Around::Page, window, cx);
+    stacked(flows, ink.palette.scale)
+}
+
+/// What a text stands in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Around {
+    Page,
+    Item,
+    Quote,
+}
+
+struct Writer<'a> {
+    content: &'a Content,
+    ink: &'a Ink,
+}
+
+/// The text of a paragraph, with where its links go.
+#[derive(Default)]
+struct Inline {
+    parts: Vec<(SharedString, Look)>,
+    links: Vec<LinkTarget>,
+}
+
+/// A piece of a paragraph: text, or an image between it.
+enum Piece {
+    Text(Inline),
+    Image {
+        source: ImageSource,
+        description: String,
+    },
+}
+
+fn is_inline(kind: &Kind) -> bool {
+    match kind {
+        Kind::Text(_)
+        | Kind::Emphasis
+        | Kind::Strong
+        | Kind::Strikethrough
+        | Kind::Superscript
+        | Kind::Code(_)
+        | Kind::Break
+        | Kind::Link { .. }
+        | Kind::Image { .. } => true,
+        Kind::Math { block, .. } => !block,
+        _ => false,
+    }
+}
+
+impl Writer<'_> {
+    fn blocks(
+        &self,
+        nodes: &[usize],
+        width: f32,
+        around: Around,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Flow> {
+        let mut flows = Vec::new();
+        let mut rest = nodes;
+        while let Some((&first, others)) = rest.split_first() {
+            let inline = rest
+                .iter()
+                .take_while(|at| is_inline(&self.content.nodes[**at].kind))
+                .count();
+            if inline > 0 {
+                // Text that stands in no paragraph has no space around it.
+                let color = match around {
+                    Around::Quote => self.ink.palette.low(),
+                    _ => self.ink.palette.high(),
+                };
+                let body = self.paragraph(&rest[..inline], width, color, window, cx);
+                flows.push(Flow::new(0.0, 0.0, body));
+                rest = &rest[inline..];
+                continue;
+            }
+            flows.extend(self.block(first, width, window, cx));
+            rest = others;
+        }
+        flows
+    }
+
+    fn inside(&self, at: usize) -> Vec<usize> {
+        self.content.children(at).map(|(at, _)| at).collect()
+    }
+
+    fn block(&self, at: usize, width: f32, window: &mut Window, cx: &mut App) -> Option<Flow> {
+        let ink = self.ink;
+        let flow = match &self.content.nodes[at].kind {
+            Kind::Paragraph => {
+                let color = ink.palette.high();
+                let body = self.paragraph(&self.inside(at), width, color, window, cx);
+                Flow::new(0.0, clean::GAP, body)
+            }
+            Kind::Heading { level } => self.heading(at, *level, width),
+            Kind::Quote => {
+                const LINE: f32 = 2.0;
+                const IN: f32 = 16.0;
+                let width = width - LINE - IN;
+                let flows = self.blocks(&self.inside(at), width, Around::Quote, window, cx);
+                let inside = stacked(flows, ink.palette.scale);
+                let body = div()
+                    .w_full()
+                    .pl(px(IN))
+                    .border_l_2()
+                    .border_color(hsla(ink.palette.theme.color.border.strong))
+                    .child(inside.body);
+                Flow::new(inside.top.max(14.0), inside.bottom.max(14.0), body)
+            }
+            Kind::List { start } => self.list(at, *start, width, window, cx),
+            Kind::CodeBlock {
+                language,
+                text,
+                diagram,
+            } => {
+                let text = SharedString::from(text);
+                let body = if *diagram {
+                    self.diagram(&text, window, cx)
+                } else {
+                    code_block(language, text, ink, window, cx)
+                };
+                Flow::new(12.0, 12.0, body)
+            }
+            Kind::Math { tex, .. } => {
+                Flow::new(12.0, 12.0, code_block("tex", tex.into(), ink, window, cx))
+            }
+            Kind::Table => Flow::new(12.0, 12.0, self.table(at, width, window, cx)),
+            Kind::Rule => {
+                let line = div().w_full().h(px(1.0)).bg(ink.card_line());
+                Flow::new(16.0, 16.0, line)
+            }
+            _ => return None,
+        };
+        Some(flow)
+    }
+
+    fn heading(&self, at: usize, level: u8, width: f32) -> Flow {
+        let (size, weight, spacing, top, bottom) = match level {
+            1 => (clean::H1, 700.0, tracking::MINUS_25, 8.0, 12.0),
+            2 => (clean::H2, 650.0, -0.018, 24.0, 10.0),
+            3 => (clean::H3, 600.0, tracking::MINUS_10, 18.0, 8.0),
+            // The React UI gives these no look of their own.
+            _ => (sizes::S13, 400.0, 0.0, 0.0, 0.0),
+        };
+        let look = Look {
+            color: Some(self.ink.palette.high()),
+            weight: Some(FontWeight(weight)),
+            ..Look::default()
+        };
+        let mut inline = Inline::default();
+        for at in self.inside(at) {
+            self.inline(at, &look, &mut inline);
+        }
+        let text = self.text(inline, false).spacing(spacing).within(px(width));
+        let body = div()
+            .text_size(px(size))
+            .line_height(relative(1.5))
+            .child(text);
+        Flow::new(top, bottom, body)
+    }
+
+    fn list(
+        &self,
+        at: usize,
+        start: Option<u32>,
+        width: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Flow {
+        let scale = self.ink.palette.scale;
+        let mut flows = Vec::new();
+        for (nth, item) in (0..).zip(self.inside(at)) {
+            let checked = match self.content.nodes[item].kind {
+                Kind::ListItem { checked } => checked,
+                _ => None,
+            };
+            let mut nodes = self.inside(item);
+            let boxed = checked.map(|on| (on, self.leading_text(&mut nodes)));
+            let room = width - INDENT;
+            let mut inside = Vec::new();
+            if let Some((on, text)) = boxed {
+                inside.push(Flow::new(0.0, 0.0, self.task(on, &text, room, window, cx)));
+            }
+            inside.extend(self.blocks(&nodes, room, Around::Item, window, cx));
+            let inside = stacked(inside, scale);
+            let marker = self.marker(start.map(|start| start + nth));
+            let body = div()
+                .relative()
+                .w_full()
+                .pl(px(INDENT))
+                .child(marker)
+                .child(inside.body);
+            flows.push(Flow::new(inside.top, inside.bottom.max(5.0), body));
+        }
+        let all = stacked(flows, scale);
+        Flow::new(all.top, all.bottom.max(clean::GAP), all.body)
+    }
+
+    /// Takes the text that an item starts with, in a paragraph or not.
+    fn leading_text(&self, nodes: &mut Vec<usize>) -> Vec<usize> {
+        match nodes.first().map(|at| (*at, &self.content.nodes[*at].kind)) {
+            Some((at, Kind::Paragraph)) => {
+                nodes.remove(0);
+                self.inside(at)
+            }
+            _ => {
+                let inline = nodes
+                    .iter()
+                    .take_while(|at| is_inline(&self.content.nodes[**at].kind))
+                    .count();
+                nodes.drain(..inline).collect()
+            }
+        }
+    }
+
+    /// An item's bullet, or its number, left of it.
+    fn marker(&self, number: Option<u32>) -> AnyElement {
+        let dim = self.ink.palette.dim();
+        let place = div()
+            .absolute()
+            .top_0()
+            .text_size(px(clean::SIZE))
+            .line_height(relative(clean::LEADING))
+            .text_color(dim);
+        match number {
+            Some(number) => place
+                .right_full()
+                .mr(px(-INDENT))
+                .flex()
+                .child(label(format!("{number}. ")).tabular())
+                .into_any_element(),
+            None => {
+                // Where and how large Chromium draws a disc beside this text.
+                const ACROSS: f32 = 5.0;
+                const LEFT: f32 = INDENT - 16.0;
+                const TOP: f32 = 11.0;
+                place
+                    .left(px(LEFT))
+                    .mt(px(TOP))
+                    .size(px(ACROSS))
+                    .rounded_full()
+                    .bg(dim)
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// A task with its box, which can't be ticked here.
+    fn task(
+        &self,
+        on: bool,
+        text: &[usize],
+        width: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        const BOX: f32 = 13.0;
+        const BESIDE: f32 = 4.0;
+        // What Chromium draws for a box that can't be ticked, on any page.
+        let fill = if on {
+            rgba(0xc0c0_c0c9)
+        } else {
+            rgba(0xf6f6_f6ab)
+        };
+        let ticked = div()
+            .absolute()
+            .top(px(6.0))
+            .left_0()
+            .size(px(BOX))
+            .rounded(px(2.5))
+            .border_1()
+            .border_color(rgba(0xbcbc_bcb0))
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(1.0))
+                    .bg(fill)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgba(0xfafa_faa2))
+                    .when(on, |ticked| {
+                        ticked.child(icon(Icon::Check, 11.0).stroke(4.0))
+                    }),
+            );
+        let color = self.ink.palette.high();
+        let room = width - BOX - BESIDE;
+        div()
+            .relative()
+            .w_full()
+            .pl(px(BOX + BESIDE))
+            .child(ticked)
+            .child(self.paragraph(text, room, color, window, cx))
+            .into_any_element()
+    }
+
+    /// Text over `width`, with the images between it below each other.
+    fn paragraph(
+        &self,
+        nodes: &[usize],
+        width: f32,
+        color: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let look = Look {
+            color: Some(color),
+            ..Look::default()
+        };
+        let mut pieces = Vec::new();
+        let mut inline = Inline::default();
+        for at in nodes {
+            if let Kind::Image {
+                source,
+                description,
+                ..
+            } = &self.content.nodes[*at].kind
+            {
+                if *source != ImageSource::Description {
+                    pieces.push(Piece::Text(std::mem::take(&mut inline)));
+                    pieces.push(Piece::Image {
+                        source: source.clone(),
+                        description: description.clone(),
+                    });
+                    continue;
+                }
+            }
+            self.inline(*at, &look, &mut inline);
+        }
+        pieces.push(Piece::Text(inline));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .w_full()
+            .text_size(px(clean::SIZE))
+            .line_height(relative(clean::LEADING));
+        for piece in pieces {
+            body = match piece {
+                Piece::Text(inline) if inline.parts.is_empty() => body,
+                Piece::Text(inline) => body.child(self.text(inline, false).within(px(width))),
+                Piece::Image {
+                    source,
+                    description,
+                } => body.children(self.image(&source, description, window, cx)),
+            };
+        }
+        body.into_any_element()
+    }
+
+    fn image(
+        &self,
+        source: &ImageSource,
+        description: String,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<AnyElement> {
+        let ink = self.ink;
+        match source {
+            ImageSource::Load(src) => {
+                let picture = ink.kept.picture(src)?;
+                Some(img(picture).max_w_full().into_any_element())
+            }
+            ImageSource::Ask { url, host } => {
+                let url = url.clone();
+                let text = format!("Load image from {host}");
+                let button = pressable(ink.id("image"), text.clone())
+                    .px(px(9.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(ink.card_line())
+                    .bg(ink.palette.srf())
+                    .text_color(ink.palette.med())
+                    .text_size(px(sizes::S12))
+                    .child(label(text))
+                    .on_click(move |_, _, cx| cx.open_url(&url));
+                let title = (!description.is_empty()).then_some(description);
+                Some(match title {
+                    Some(title) => crate::ui::tooltip::titled(button, title).into_any_element(),
+                    None => button.into_any_element(),
+                })
+            }
+            ImageSource::Description => None,
+        }
+    }
+
+    fn inline(&self, at: usize, look: &Look, into: &mut Inline) {
+        let ink = self.ink;
+        let mut put = |text: &str, look: Look| into.parts.push((text.to_owned().into(), look));
+        let look = match &self.content.nodes[at].kind {
+            Kind::Text(text) => return put(text, look.clone()),
+            Kind::Break => return put("\n", look.clone()),
+            Kind::Code(text) => return put(text, self.code(look)),
+            Kind::Math { tex, .. } => {
+                let look = Look {
+                    family: Some(ink.mono.clone()),
+                    scale: Some(0.86),
+                    ..look.clone()
+                };
+                return put(tex, look);
+            }
+            Kind::Image { description, .. } => return put(description, look.clone()),
+            Kind::Emphasis => Look {
+                italic: true,
+                ..look.clone()
+            },
+            Kind::Strong => Look {
+                weight: Some(FontWeight(f32::from(weight::SEMIBOLD))),
+                color: Some(ink.palette.high()),
+                ..look.clone()
+            },
+            Kind::Strikethrough => Look {
+                struck: true,
+                ..look.clone()
+            },
+            Kind::Superscript => Look {
+                scale: Some(0.75),
+                raised: 0.5,
+                ..look.clone()
+            },
+            Kind::Link { target, .. } => {
+                into.links.push(target.clone());
+                Look {
+                    color: Some(rgb(0x58_a6_ff).into()),
+                    link: Some(into.links.len() - 1),
+                    ..look.clone()
+                }
+            }
+            _ => return,
+        };
+        for (at, _) in self.content.children(at) {
+            self.inline(at, &look, into);
+        }
+    }
+
+    /// Code within a line.
+    fn code(&self, look: &Look) -> Look {
+        let ink = self.ink;
+        Look {
+            family: Some(ink.mono.clone()),
+            scale: Some(0.86),
+            spacing: Some(tracking::MINUS_5),
+            color: Some(ink.palette.high()),
+            framed: Some(Frame {
+                background: ink.palette.srf(),
+                border: Some(ink.line()),
+                radius: 5.0,
+                beside: 6.0,
+                above: 2.0,
+            }),
+            ..look.clone()
+        }
+    }
+
+    fn text(&self, inline: Inline, boxed: bool) -> crate::ui::rich::Rich {
+        let text = self.ink.text(inline.parts, boxed);
+        if inline.links.is_empty() {
+            return text;
+        }
+        let links = Rc::new(inline.links);
+        let state = self.ink.state.clone();
+        text.on_link(move |nth, window, cx| {
+            if let Some(target) = links.get(nth) {
+                follow_link(&state, target, window, cx);
+            }
+        })
+    }
+
+    fn table(&self, at: usize, width: f32, window: &mut Window, _: &mut App) -> AnyElement {
+        const BESIDE: f32 = 14.0;
+        let ink = self.ink;
+        let cell = |at: usize, header: bool| {
+            let look = Look {
+                color: Some(if header {
+                    ink.palette.dim()
+                } else {
+                    ink.palette.high()
+                }),
+                weight: header.then_some(FontWeight(f32::from(weight::SEMIBOLD))),
+                ..Look::default()
+            };
+            let mut inline = Inline::default();
+            for at in self.inside(at) {
+                self.inline(at, &look, &mut inline);
+            }
+            if header {
+                for (text, _) in &mut inline.parts {
+                    *text = text.to_uppercase().into();
+                }
+            }
+            let text = self.text(inline, true);
+            if header {
+                text.spacing(tracking::PLUS_60)
+            } else {
+                text
+            }
+        };
+        let in_style = |header: bool, row: Div| {
+            if header {
+                row.text_size(px(sizes::S10_5)).line_height(relative(1.5))
+            } else {
+                row.text_size(px(sizes::S13)).line_height(relative(1.45))
+            }
+        };
+        let rows: Vec<_> = self
+            .content
+            .children(at)
+            .map(|(row, node)| {
+                let header = matches!(node.kind, Kind::TableRow { header: true });
+                let cells: Vec<_> = self
+                    .content
+                    .children(row)
+                    .map(|(at, _)| cell(at, header))
+                    .collect();
+                (header, cells)
+            })
+            .collect();
+        let columns = rows.iter().map(|(_, cells)| cells.len()).max().unwrap_or(0);
+        let mut wants = vec![(0.0_f32, 0.0_f32); columns];
+        for (header, cells) in &rows {
+            let size = if *header { sizes::S10_5 } else { sizes::S13 };
+            for (nth, text) in cells.iter().enumerate() {
+                let style = gpui::TextStyleRefinement {
+                    font_size: Some(px(size).into()),
+                    ..Default::default()
+                };
+                let (least, most) =
+                    window.with_text_style(Some(style), |window| text.widths(window));
+                let want = &mut wants[nth];
+                want.0 = want.0.max(f32::from(least) + 2.0 * BESIDE);
+                want.1 = want.1.max(f32::from(most) + 2.0 * BESIDE);
+            }
+        }
+        let widths = shared(&wants, width - 2.0);
+        let mut table = div().flex().flex_col().w_full();
+        for (header, cells) in rows {
+            let mut row = in_style(
+                header,
+                div()
+                    .flex()
+                    .w_full()
+                    .border_b_1()
+                    .border_color(ink.card_line()),
+            );
+            for (text, width) in cells.into_iter().zip(&widths) {
+                let cell = div()
+                    .flex_none()
+                    .w(px(*width))
+                    .px(px(BESIDE))
+                    .py(px(if header { 9.0 } else { 10.0 }))
+                    .flex()
+                    .items_center();
+                row = row.child(cell.child(text));
+            }
+            table = table.child(row);
+        }
+        div()
+            .w_full()
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(ink.card_line())
+            .bg(ink.card())
+            .child(table)
+            .into_any_element()
+    }
+
+    fn diagram(&self, text: &SharedString, window: &mut Window, cx: &mut App) -> AnyElement {
+        let ink = self.ink;
+        let mut parts = Vec::new();
+        let look = |color: Hsla| Look {
+            color: Some(color),
+            ..Look::default()
+        };
+        for (nth, line) in text.trim_end_matches('\n').split('\n').enumerate() {
+            if nth > 0 {
+                parts.push(("\n".into(), look(ink.palette.dim())));
+            }
+            for (range, part) in diagram::parts(line) {
+                let color = match part {
+                    diagram::Part::Connector => rgb(0x40_b4_78).into(),
+                    diagram::Part::State => ink.palette.high(),
+                    diagram::Part::Text => ink.palette.dim(),
+                };
+                parts.push((line[range].to_owned().into(), look(color)));
+            }
+        }
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(px(12.0))
+            .pr(px(12.0))
+            .pt(px(7.0))
+            .pb(px(3.0))
+            .text_size(px(sizes::S9_5))
+            .text_color(ink.palette.dim())
+            .child(label("FLOW").spacing(tracking::PLUS_100))
+            .child(ink.copy_button(text.clone(), window, cx));
+        div()
+            .w_full()
+            .rounded(px(10.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(ink.card_line())
+            .bg(ink.card().opacity(0.55))
+            .child(head)
+            .child(
+                wide(ink, ink.text(parts, true).wrap(Wrap::Never))
+                    .px(px(14.0))
+                    .pt(px(6.0))
+                    .pb(px(12.0))
+                    .font_family(ink.mono.clone())
+                    .text_size(px(sizes::S12_5))
+                    .line_height(relative(1.5)),
+            )
+            .into_any_element()
+    }
+}
+
+/// How wide the columns of a table are, that want at least and at most this
+/// much each, over `width`: as a browser shares it out.
+fn shared(wants: &[(f32, f32)], width: f32) -> Vec<f32> {
+    let least: f32 = wants.iter().map(|(least, _)| least).sum();
+    let most: f32 = wants.iter().map(|(_, most)| most).sum();
+    if most <= width && most > 0.0 {
+        return wants.iter().map(|(_, want)| want * width / most).collect();
+    }
+    let part = if most > least {
+        ((width - least) / (most - least)).max(0.0)
+    } else {
+        0.0
+    };
+    wants
+        .iter()
+        .map(|(least, most)| least + (most - least) * part)
+        .collect()
+}
+
+/// A part that scrolls sideways when it is wider than its place.
+pub fn wide(ink: &Ink, content: impl IntoElement) -> gpui::Stateful<Div> {
+    div()
+        .id(ink.id("wide"))
+        .w_full()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .flex()
+        .child(div().flex_none().child(content))
+}
+
+/// A block of code, with its language and a button to copy it.
+pub fn code_block(
+    language: &str,
+    text: SharedString,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let name = if language.is_empty() {
+        "code"
+    } else {
+        language
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(12.0))
+        .pt(px(8.0))
+        .pb(px(2.0))
+        .text_size(px(sizes::S10_5))
+        .text_color(ink.palette.dim())
+        .child(label(name.to_owned()))
+        .child(ink.copy_button(text.clone(), window, cx));
+    let code = ink
+        .text(coloured(&text, language, ink), true)
+        .wrap(Wrap::Never);
+    div()
+        .w_full()
+        .rounded(px(8.0))
+        .overflow_hidden()
+        .border_1()
+        .border_color(ink.card_line())
+        .bg(ink.card())
+        .font_family(ink.mono.clone())
+        .child(head)
+        .child(
+            wide(ink, code)
+                .px(px(12.0))
+                .pt(px(4.0))
+                .pb(px(12.0))
+                .text_size(px(sizes::S12_5))
+                .line_height(relative(1.6)),
+        )
+        .into_any_element()
+}

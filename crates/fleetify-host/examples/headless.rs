@@ -117,7 +117,9 @@ async fn run(host: &Host, args: Args) -> Result<(), Box<dyn Error>> {
         None => None,
     };
 
-    let ViewModels { sessions, chats } = host.view_models("en-US", ListOptions::default());
+    let ViewModels {
+        sessions, chats, ..
+    } = host.view_models("en-US", ListOptions::default());
     let list = loaded(&sessions).await;
     println!("{} sessions", list.len());
     for session in list.iter() {

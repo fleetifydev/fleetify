@@ -339,6 +339,11 @@ pub enum Event {
         #[serde(default)]
         continues: bool,
     },
+    /// How many of the model's tokens the chat takes now, as the agent says.
+    Context {
+        used: u64,
+        window: u64,
+    },
     /// Any other frame, whole, or one of the above in a shape this client
     /// doesn't know.
     #[serde(skip)]

@@ -4,7 +4,7 @@
 use gpui::{div, prelude::*, px, Context, Div, SharedString, Stateful, Window};
 
 use crate::theme::{hsla, palette};
-use crate::ui::text::label;
+use crate::ui::text::{label, lettered};
 
 struct Tooltip(SharedString);
 
@@ -17,7 +17,7 @@ pub fn titled(element: Stateful<Div>, title: impl Into<SharedString>) -> Statefu
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
-        div()
+        lettered(div(), palette)
             .flex()
             .items_center()
             .h(px(24.0))

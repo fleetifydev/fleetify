@@ -21,4 +21,4 @@ pub mod telemetry;
 pub mod ui_state;
 
 pub use host::{BootError, Host, HostOptions};
-pub use models::ViewModels;
+pub use models::{load_agents, ViewModels};

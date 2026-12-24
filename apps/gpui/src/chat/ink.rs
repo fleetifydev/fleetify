@@ -1,0 +1,648 @@
+//! What the parts of a message are drawn with, and the small parts they share.
+
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher as _};
+use std::panic::Location;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use fleetify_content::links::ImagePolicy;
+use fleetify_content::markdown::Content;
+use fleetify_tokens::motion::easing;
+use fleetify_tokens::CubicBezier;
+use gpui::{
+    canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Bounds, ClipboardItem,
+    ContentMask, Div, Element, ElementId, Entity, GlobalElementId, Hsla, Image, ImageFormat,
+    InspectorElementId, LayoutId, MouseButton, Pixels, SharedString, Stateful, Style, Window,
+};
+use gpui_base::motion::transition;
+
+use crate::assets::Icon;
+use crate::chat::cards::CodeField;
+use crate::state::AppState;
+use crate::theme::{curve, hsla, Palette};
+use crate::ui::button::{fading, Fades};
+use crate::ui::icon::icon;
+use crate::ui::motion::over;
+use crate::ui::rich::{rich, Look, Rich};
+use crate::ui::scroll::SmoothScroll;
+use crate::ui::selection::{TextKey, Texts};
+use crate::ui::strut;
+
+/// `cubic-bezier(.32,.72,0,1)`, along which the chat's parts come and go.
+pub const GLIDE: CubicBezier = easing::GLIDE;
+
+/// What is open in a transcript, and its texts, read once.
+#[derive(Default)]
+pub struct Kept {
+    open: RefCell<HashSet<SharedString>>,
+    /// When what came in while the chat shows did.
+    arrived: RefCell<HashMap<SharedString, Instant>>,
+    read: RefCell<HashMap<TextKey, (SharedString, Rc<Content>)>>,
+    pictures: RefCell<HashMap<u64, Pictured>>,
+    /// The fields for the codes of sign-ins, by the address of each.
+    codes: RefCell<HashMap<String, Rc<CodeField>>>,
+    /// What was opened last, to bring it into view.
+    revealed: RefCell<Option<Revealed>>,
+}
+
+/// Something that was just opened.
+#[derive(Clone)]
+pub struct Revealed {
+    what: SharedString,
+    pub since: Instant,
+    /// Where it was drawn last.
+    pub bounds: Option<Bounds<Pixels>>,
+}
+
+impl Kept {
+    /// Opens or closes `what`, and has what opens brought into view.
+    pub fn reveal(&self, what: SharedString) {
+        self.turn(what.clone());
+        let revealed = self.is_open(&what).then(|| Revealed {
+            what,
+            since: Instant::now(),
+            bounds: None,
+        });
+        *self.revealed.borrow_mut() = revealed;
+    }
+
+    /// What is to be brought into view, if it is still.
+    pub fn revealed(&self) -> Option<Revealed> {
+        self.revealed.borrow().clone()
+    }
+
+    pub fn stop_revealing(&self) {
+        *self.revealed.borrow_mut() = None;
+    }
+
+    /// Notes where `what` is, when it is to be brought into view.
+    pub fn watch(self: &Rc<Self>, what: &SharedString) -> Option<impl IntoElement> {
+        let is_it = matches!(&*self.revealed.borrow(), Some(one) if one.what == *what);
+        let kept = self.clone();
+        is_it.then(|| {
+            let note = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+                if let Some(revealed) = &mut *kept.revealed.borrow_mut() {
+                    revealed.bounds = Some(bounds);
+                }
+            };
+            canvas(note, |_, (), _, _| ()).absolute().inset_0()
+        })
+    }
+
+    pub fn is_open(&self, what: &str) -> bool {
+        self.open.borrow().contains(what)
+    }
+
+    pub fn turn(&self, what: SharedString) {
+        let mut open = self.open.borrow_mut();
+        if !open.remove(&what) {
+            open.insert(what);
+        }
+    }
+
+    /// Has something glide in.
+    pub fn arrives(&self, what: impl Into<SharedString>) {
+        let mut arrived = self.arrived.borrow_mut();
+        arrived.entry(what.into()).or_insert_with(Instant::now);
+    }
+
+    /// Has something glide in again when it comes back.
+    pub fn left(&self, what: &str) {
+        self.arrived.borrow_mut().remove(what);
+    }
+
+    /// `text` as a tree. It is read once for as long as it stands at `key`.
+    fn read(&self, key: TextKey, text: &SharedString) -> Rc<Content> {
+        let mut read = self.read.borrow_mut();
+        if let Some((had, content)) = read.get(&key) {
+            if had == text {
+                return content.clone();
+            }
+        }
+        let content = Rc::new(Content::parse(text, ImagePolicy::default()));
+        read.insert(key, (text.clone(), content.clone()));
+        content
+    }
+
+    /// The image in a `data:` URL.
+    pub fn picture(&self, url: &str) -> Option<Arc<Image>> {
+        match self.picture_of(url, || Some(url.into())) {
+            Pictured::As(image) => Some(image),
+            Pictured::Not | Pictured::Unreadable => None,
+        }
+    }
+
+    /// The image that `key` names, in the `data:` URL that `url` makes. That is
+    /// asked once: such a URL is as long as its image.
+    pub fn picture_of<'a>(
+        &self,
+        key: impl Hash,
+        url: impl FnOnce() -> Option<Cow<'a, str>>,
+    ) -> Pictured {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let mut pictures = self.pictures.borrow_mut();
+        let picture = pictures
+            .entry(hasher.finish())
+            .or_insert_with(|| match url() {
+                Some(url) => decoded(&url).map_or(Pictured::Unreadable, Pictured::As),
+                None => Pictured::Not,
+            });
+        picture.clone()
+    }
+
+    /// Frees the images. GPUI keeps what it decoded until it is told.
+    pub fn drop_pictures(&self, cx: &mut App) {
+        for (_, picture) in self.pictures.borrow_mut().drain() {
+            if let Pictured::As(image) = picture {
+                image.remove_asset(cx);
+            }
+        }
+    }
+
+    /// The field for the code of the sign-in at `url`.
+    pub fn code(&self, url: &str, make: impl FnOnce() -> Rc<CodeField>) -> Rc<CodeField> {
+        let had = self.codes.borrow().get(url).cloned();
+        had.unwrap_or_else(|| {
+            let made = make();
+            self.codes.borrow_mut().insert(url.to_owned(), made.clone());
+            made
+        })
+    }
+
+    /// Forgets the read texts: what stands where has changed.
+    pub fn moved(&self) {
+        self.read.borrow_mut().clear();
+    }
+}
+
+/// What became of something that may be an image.
+#[derive(Clone)]
+pub enum Pictured {
+    Not,
+    /// An image that this app can't show.
+    Unreadable,
+    As(Arc<Image>),
+}
+
+/// The image in a `data:` URL. Not an SVG: GPUI would read the files that one
+/// names, and what an agent writes must not make the app open any.
+fn decoded(url: &str) -> Option<Arc<Image>> {
+    let (kind, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    let format = match kind {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+        "image/webp" => ImageFormat::Webp,
+        "image/gif" => ImageFormat::Gif,
+        "image/bmp" => ImageFormat::Bmp,
+        "image/tiff" => ImageFormat::Tiff,
+        _ => return None,
+    };
+    let bytes = BASE64.decode(data).ok()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+/// What the parts of one item of a transcript are drawn with.
+#[derive(Clone)]
+pub struct Ink {
+    pub palette: Palette,
+    pub mono: SharedString,
+    pub texts: Texts,
+    pub kept: Rc<Kept>,
+    pub state: Entity<AppState>,
+    pub session: Arc<str>,
+    pub item: usize,
+    /// When the item arrived, unless it is still being made.
+    since: Option<Instant>,
+    /// How wide what is drawn next may be.
+    pub width: f32,
+    next: Rc<Cell<u64>>,
+    /// How many places a part has that isn't always there.
+    room: u64,
+}
+
+impl Ink {
+    pub fn new(
+        palette: Palette,
+        mono: SharedString,
+        texts: Texts,
+        kept: Rc<Kept>,
+        state: Entity<AppState>,
+        session: Arc<str>,
+        width: f32,
+    ) -> Self {
+        Self {
+            palette,
+            mono,
+            texts,
+            kept,
+            state,
+            session,
+            item: 0,
+            since: None,
+            width,
+            next: Rc::default(),
+            room: 1 << 40,
+        }
+    }
+
+    /// The same for the item in the place `item`, which arrived under the name
+    /// `arrived`.
+    pub fn of_item(&self, item: usize, arrived: Option<&str>) -> Self {
+        let since = arrived.and_then(|name| self.kept.arrived.borrow().get(name).copied());
+        Self {
+            item,
+            since,
+            next: Rc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// The same for a part that is `less` narrower.
+    pub fn narrower(&self, less: f32) -> Self {
+        Self {
+            width: self.width - less,
+            ..self.clone()
+        }
+    }
+
+    /// The place of the next text or part in the item.
+    pub fn key(&self) -> TextKey {
+        let nth = self.next.get();
+        self.next.set(nth + 1);
+        (self.item, nth)
+    }
+
+    /// Makes a part that isn't always there. What comes after it has the same
+    /// place either way, so a selection stays on its text.
+    pub fn at_times<T>(&self, make: impl FnOnce(&Self) -> T) -> T {
+        let first = self.next.get();
+        let made = make(&Self {
+            room: (self.room >> 12).max(1),
+            ..self.clone()
+        });
+        self.next.set(first + self.room);
+        made
+    }
+
+    /// An ID that no other part of the item has.
+    pub fn id(&self, what: &'static str) -> ElementId {
+        (what, self.key().1).into()
+    }
+
+    pub fn read(&self, text: &SharedString) -> Rc<Content> {
+        self.kept.read(self.key(), text)
+    }
+
+    /// Text that can be selected, on the page or, `boxed`, on a surface of its
+    /// own.
+    pub fn text(&self, parts: Vec<(SharedString, Look)>, boxed: bool) -> Rich {
+        let selection = &self.palette.theme.color.selection;
+        let wash = if boxed {
+            selection.soft
+        } else {
+            selection.normal
+        };
+        rich(parts).selectable(&self.texts, self.key(), hsla(wash))
+    }
+
+    /// Text in one colour.
+    pub fn plain(&self, text: impl Into<SharedString>, color: Hsla) -> Rich {
+        let look = Look {
+            color: Some(color),
+            ..Look::default()
+        };
+        self.text(vec![(text.into(), look)], false)
+    }
+
+    /// `--c-brd`
+    pub fn line(&self) -> Hsla {
+        hsla(self.palette.theme.color.border.subtle)
+    }
+
+    /// `--sidebar-border`
+    pub fn card_line(&self) -> Hsla {
+        hsla(self.palette.theme.color.border.sidebar)
+    }
+
+    /// `--sidebar`
+    pub fn card(&self) -> Hsla {
+        hsla(self.palette.theme.color.surface.sidebar)
+    }
+
+    /// `--c-err`
+    pub fn error(&self) -> Hsla {
+        hsla(self.palette.theme.color.error.text)
+    }
+
+    /// How far something that arrived has come: from 0 to 1, over `duration`.
+    pub fn arrival(&self, what: &str, duration: Duration, window: &Window, cx: &App) -> f32 {
+        let since = self.kept.arrived.borrow().get(what).copied();
+        let Some(since) = since.filter(|_| !cx.reduce_motion()) else {
+            return 1.0;
+        };
+        let part = since.elapsed().as_secs_f32() / duration.as_secs_f32();
+        if part >= 1.0 {
+            return 1.0;
+        }
+        window.request_animation_frame();
+        curve(GLIDE)(part)
+    }
+
+    /// The same for a part of the item: it came with it, or just now if the
+    /// item is still being made.
+    pub fn part_arrival(
+        &self,
+        what: &SharedString,
+        duration: Duration,
+        window: &Window,
+        cx: &App,
+    ) -> f32 {
+        let since = self.since.unwrap_or_else(Instant::now);
+        let mut arrived = self.kept.arrived.borrow_mut();
+        arrived.entry(what.clone()).or_insert(since);
+        drop(arrived);
+        self.arrival(what, duration, window, cx)
+    }
+
+    /// Something to press in the transcript: it leaves alone what is selected
+    /// and where the keyboard is.
+    pub fn held(button: Stateful<Div>) -> Stateful<Div> {
+        button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    }
+
+    /// A small button that copies `text` (`CopyIconOnly`).
+    pub fn copy_button(
+        &self,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let look = CopyLook {
+            hovered: self.palette.srf(),
+            rest: self.palette.ghost(),
+            under: self.palette.med(),
+            radius: 4.0,
+            stroke: 2.0,
+            stays: Duration::from_millis(1600),
+        };
+        self.copy_button_as(look, text, window, cx)
+    }
+
+    pub fn copy_button_as(
+        &self,
+        look: CopyLook,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let id = self.id("copy");
+        let text = text.into();
+        let high = self.palette.high();
+        window.with_id(id.clone(), |window| {
+            let copied = window.use_keyed_state("copied", cx, |_, _| false);
+            let is_copied = *copied.read(cx);
+            let fades = Fades {
+                rest: if is_copied { high } else { look.rest },
+                hovered: look.under,
+                background: look.hovered,
+                duration: Duration::from_millis(100),
+            };
+            let title = if is_copied { "Copied" } else { "Copy" };
+            let (shown, stroke) = if is_copied {
+                (Icon::Check, 2.0)
+            } else {
+                (Icon::Copy, look.stroke)
+            };
+            let button = Self::held(fading("button", title, &fades, window, cx))
+                .size(px(22.0))
+                .rounded(px(look.radius))
+                .child(icon(shown, 12.0).stroke(stroke))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                    copied.update(cx, |copied, cx| {
+                        *copied = true;
+                        cx.notify();
+                    });
+                    let copied = copied.downgrade();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(look.stays).await;
+                        let _ = copied.update(cx, |copied, cx| {
+                            *copied = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                });
+            div().id(id).flex_none().child(button).into_any_element()
+        })
+    }
+
+    /// A part with its own scrolling, at most `height` high.
+    pub fn scrolled(
+        &self,
+        height: f32,
+        content: impl IntoElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let id = self.id("scrolled");
+        let scroll = window.use_keyed_state(id.clone(), cx, |_, _| SmoothScroll::default());
+        let scroll = scroll.read(cx).clone();
+        scroll
+            .area(id, window, cx)
+            .max_h(px(height))
+            .child(div().w_full().child(content))
+            .into_any_element()
+    }
+}
+
+/// How a button that copies looks.
+#[derive(Clone, Copy)]
+pub struct CopyLook {
+    /// Behind it, under the pointer.
+    pub hovered: Hsla,
+    pub rest: Hsla,
+    pub under: Hsla,
+    pub radius: f32,
+    pub stroke: f32,
+    /// How long it says that it copied.
+    pub stays: Duration,
+}
+
+/// A block of a text, with the space it wants above and below.
+pub struct Flow {
+    pub top: f32,
+    pub bottom: f32,
+    pub body: AnyElement,
+}
+
+impl Flow {
+    pub fn new(top: f32, bottom: f32, body: impl IntoElement) -> Self {
+        Self {
+            top,
+            bottom,
+            body: body.into_any_element(),
+        }
+    }
+}
+
+/// What two margins that meet come to, as CSS collapses them.
+fn collapsed(one: f32, other: f32) -> f32 {
+    one.max(other).max(0.0) + one.min(other).min(0.0)
+}
+
+/// Blocks below each other. The space above the first and below the last stays
+/// outside, as it does in a box with no edge of its own.
+pub fn stacked(flows: Vec<Flow>, scale: f32) -> Flow {
+    let mut all = div().flex().flex_col().w_full();
+    let mut top = 0.0;
+    let mut last: Option<f32> = None;
+    for flow in flows {
+        match last {
+            None => top = flow.top,
+            Some(bottom) => all = all.children(gap(collapsed(bottom, flow.top), scale)),
+        }
+        all = all.child(flow.body);
+        last = Some(flow.bottom);
+    }
+    Flow::new(top, last.unwrap_or(0.0), all)
+}
+
+/// Blocks with the space above and below them, which is at least `below` at
+/// the end.
+pub fn whole(flows: Vec<Flow>, below: f32, scale: f32) -> AnyElement {
+    let flow = stacked(flows, scale);
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .children(gap(flow.top, scale))
+        .child(flow.body)
+        .children(gap(collapsed(flow.bottom, below), scale))
+        .into_any_element()
+}
+
+fn gap(height: f32, scale: f32) -> Option<impl IntoElement> {
+    (height > 0.0).then(|| strut(height, scale))
+}
+
+/// How a part folds away.
+#[derive(Clone, Copy)]
+pub struct Folding {
+    pub height: Duration,
+    pub along: CubicBezier,
+    /// How long it takes to fade, when it does.
+    pub fade: Option<Duration>,
+}
+
+/// A part that is there while it is open, or still folds away. It is made only
+/// then, over the width that `ink` has.
+pub fn folded(
+    id: impl Into<ElementId>,
+    open: bool,
+    folding: Folding,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+    content: impl FnOnce(&Ink, &mut Window, &mut App) -> AnyElement,
+) -> Option<AnyElement> {
+    window.with_id(id.into(), |window| {
+        let target = if open { 1.0 } else { 0.0 };
+        let along = over(folding.height, folding.along);
+        let height = transition("height", target, along, window, cx);
+        let opacity = match folding.fade {
+            Some(fade) => transition("fade", target, over(fade, easing::EASE), window, cx),
+            None => 1.0,
+        };
+        let is_there = open || height > 0.0;
+        let content = ink.at_times(|ink| is_there.then(|| content(ink, window, cx)))?;
+        if height >= 1.0 && opacity >= 1.0 {
+            return Some(content);
+        }
+        let content = div().w_full().opacity(opacity).child(content);
+        let reveal = Reveal {
+            part: height,
+            width: px(ink.width),
+            content: content.into_any_element(),
+        };
+        Some(reveal.into_any_element())
+    })
+}
+
+/// The upper part of something, as high as it has been opened.
+struct Reveal {
+    part: f32,
+    width: Pixels,
+    content: AnyElement,
+}
+
+impl Element for Reveal {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let room = size(
+            AvailableSpace::Definite(self.width),
+            AvailableSpace::MinContent,
+        );
+        let whole = self.content.layout_as_root(room, window, cx);
+        let mut style = Style {
+            flex_shrink: 0.0,
+            ..Style::default()
+        };
+        style.size.width = self.width.into();
+        style.size.height = (whole.height * self.part).into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.content.prepaint_at(bounds.origin, window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.content.paint(window, cx);
+        });
+    }
+}

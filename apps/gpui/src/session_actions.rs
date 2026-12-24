@@ -13,7 +13,7 @@ use crate::ui::dialog::Question;
 
 impl AppState {
     /// Waits for a command, only to note that it was refused.
-    fn note<T: Send + 'static>(
+    pub fn note<T: Send + 'static>(
         &self,
         what: &'static str,
         outcome: impl Future<Output = Result<T, CommandError>> + Send + 'static,

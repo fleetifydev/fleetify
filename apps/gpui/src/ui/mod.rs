@@ -12,7 +12,10 @@ pub mod logo;
 pub mod mark;
 pub mod menu;
 pub mod motion;
+pub mod rich;
 pub mod scroll;
+pub mod segments;
+pub mod selection;
 pub mod text;
 pub mod tooltip;
 

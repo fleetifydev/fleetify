@@ -1,0 +1,252 @@
+//! The line over a chat: the session's title, to rename in place, and its
+//! menu (`SessionBreadcrumb`, `HeaderSessionTitle`).
+
+use std::time::Duration;
+
+use fleetify_client::protocol::Session;
+use gpui::{
+    div, linear_color_stop, linear_gradient, prelude::*, px, App, Bounds, Context, Entity,
+    EventEmitter, FocusHandle, Focusable as _, FontWeight, MouseButton, Pixels, Subscription,
+    Window,
+};
+use gpui_base::input::{InputEvent, InputState};
+
+use crate::assets::Icon;
+use crate::sidebar::menus::{open_session_menu, FromHeader};
+use crate::state::AppState;
+use crate::theme::{hsla, palette};
+use crate::ui::button::{fading, Fades};
+use crate::ui::field::{field, show};
+use crate::ui::icon::icon;
+use crate::ui::motion::Hover;
+use crate::ui::text::label;
+use crate::ui::tooltip::titled;
+
+pub const HEIGHT: f32 = 44.0;
+
+/// The user wants the chat emptied.
+pub struct Clear;
+
+pub struct Header {
+    state: Entity<AppState>,
+    session: String,
+    can_clear: bool,
+    /// The title while it is being changed.
+    renaming: Option<Renaming>,
+    /// Where the title was drawn, for the menu to open below.
+    at: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+}
+
+struct Renaming {
+    field: Entity<InputState>,
+    before: Option<FocusHandle>,
+    _done: Subscription,
+}
+
+impl EventEmitter<Clear> for Header {}
+
+impl Header {
+    pub fn new(state: Entity<AppState>, session: &str, cx: &mut Context<Self>) -> Self {
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            session: session.to_owned(),
+            can_clear: false,
+            renaming: None,
+            at: std::rc::Rc::default(),
+        }
+    }
+
+    pub fn set_can_clear(&mut self, can_clear: bool, cx: &mut Context<Self>) {
+        if self.can_clear != can_clear {
+            self.can_clear = can_clear;
+            cx.notify();
+        }
+    }
+
+    fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.title(cx) else { return };
+        let before = window.focused(cx);
+        let field = field("", window, cx);
+        field.update(cx, |field, cx| {
+            field.set_value(title, window, cx);
+            field.select_all(window, cx);
+        });
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        let done = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit(window, cx),
+            InputEvent::Change | InputEvent::Focus => {}
+        });
+        self.renaming = Some(Renaming {
+            field,
+            before,
+            _done: done,
+        });
+        cx.notify();
+    }
+
+    fn title(&self, cx: &App) -> Option<String> {
+        let session = self.state.read(cx).session(&self.session)?;
+        Some(shown_title(session).to_owned())
+    }
+
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let name = renaming.field.read(cx).value().trim().to_owned();
+        if !name.is_empty() && Some(&name) != self.title(cx).as_ref() {
+            let state = self.state.read(cx);
+            state.note("rename", state.vm.rename(&self.session, &name));
+        }
+        give_back(&renaming, window, cx);
+        cx.notify();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(renaming) = self.renaming.take() {
+            give_back(&renaming, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.at.get();
+        let at = gpui::point(at.left(), at.bottom() + px(6.0));
+        let (header, clears) = (cx.entity(), cx.entity());
+        let from = FromHeader {
+            rename: Box::new(move |window, cx| {
+                // The menu gives the keyboard back first.
+                let header = header.clone();
+                window.defer(cx, move |window, cx| {
+                    header.update(cx, |header, cx| header.rename(window, cx));
+                });
+            }),
+            clear: self.can_clear.then(|| {
+                let clear = move |cx: &mut App| clears.update(cx, |_, cx| cx.emit(Clear));
+                Box::new(clear) as Box<dyn Fn(&mut App)>
+            }),
+        };
+        open_session_menu(&self.state, &self.session, at, Some(from), window, cx);
+    }
+}
+
+fn give_back(renaming: &Renaming, window: &mut Window, cx: &mut App) {
+    let has_keyboard = renaming.field.read(cx).focus_handle(cx).is_focused(window);
+    if let Some(before) = renaming.before.as_ref().filter(|_| has_keyboard) {
+        before.focus(window, cx);
+    }
+}
+
+fn shown_title(session: &Session) -> &str {
+    if session.title.is_empty() {
+        "Untitled session"
+    } else {
+        &session.title
+    }
+}
+
+impl Render for Header {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(window, cx);
+        let card = hsla(palette.theme.color.surface.card);
+        let across = f32::from(window.viewport_size().width);
+        let hover = Hover::of("title hover", window, cx);
+        let lit = hover.is_on(cx);
+        let washed = palette.fg(if lit { 0.06 } else { 0.0 });
+        let quick = Duration::from_millis(120);
+        let washed = crate::ui::button::faded("title wash", washed, quick, window, cx);
+        let fades = Fades {
+            rest: palette.dim(),
+            hovered: palette.high(),
+            background: gpui::transparent_black(),
+            duration: quick,
+        };
+        let title = self.title(cx).unwrap_or_default();
+        let name = match &self.renaming {
+            Some(renaming) => div()
+                .w(px((across * 0.3).clamp(160.0, 420.0)))
+                .on_action(cx.listener(|this, _: &crate::shell::Cancel, window, cx| {
+                    this.cancel(window, cx);
+                }))
+                .child(show(&renaming.field, palette, cx))
+                .into_any_element(),
+            None => titled(
+                div()
+                    .id("title")
+                    .flex()
+                    .min_w_0()
+                    .max_w(px(across * 0.46))
+                    .child(label(title).spacing(-0.01).cut())
+                    .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))),
+                "Rename session",
+            )
+            .into_any_element(),
+        };
+        let chevron = fading("chevron", "Session menu", &fades, window, cx)
+            .size(px(20.0))
+            .flex_none()
+            .rounded(px(5.0))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(icon(Icon::ChevronDown, 14.0))
+            .on_click(cx.listener(|this, _, window, cx| this.open_menu(window, cx)));
+        let at = self.at.clone();
+        let place = gpui::canvas(move |bounds, _, _| at.set(bounds), |_, (), _, _| ())
+            .absolute()
+            .inset_0();
+        let title = div()
+            .id("chat-title")
+            .relative()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .h(px(28.0))
+            .ml(px(-8.0))
+            .pl(px(8.0))
+            .pr(px(4.0))
+            .gap(px(2.0))
+            .rounded(px(7.0))
+            .bg(washed)
+            .on_hover(hover.listen())
+            .text_size(px(14.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.high())
+            .child(place)
+            .child(name)
+            .child(chevron);
+        // The React UI blurs what is under its header. GPUI can't, so more of
+        // the surface covers it.
+        let cover = card.opacity(0.94);
+        let under = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .child(div().h(px(34.0)).bg(cover))
+            .child(div().h(px(10.0)).bg(linear_gradient(
+                180.0,
+                linear_color_stop(cover, 0.0),
+                linear_color_stop(card.opacity(0.0), 1.0),
+            )));
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(HEIGHT))
+            // What is scrolled under it isn't pressed through it.
+            .occlude()
+            .child(under)
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(16.0))
+                    .pr(px(10.0))
+                    .child(title),
+            )
+    }
+}

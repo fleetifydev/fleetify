@@ -35,6 +35,15 @@ pub struct AttachedServer {
     pub policy: String,
 }
 
+/// A server attached to a session, and the name its tools go by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// The `<slug>` of `server_<slug>__<tool>`.
+    pub slug: String,
+    #[serde(flatten)]
+    pub server: AttachedServer,
+}
+
 /// An agent's questions to the user.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct QuestionPrompt {
@@ -324,7 +333,7 @@ fn counted(value: &Value) -> Option<u64> {
 }
 
 /// The items of a list that can be read.
-pub(super) fn readable<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+pub(crate) fn readable<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,

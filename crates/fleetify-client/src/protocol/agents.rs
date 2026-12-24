@@ -1,0 +1,128 @@
+//! What the composer asks of the agents: their models, their commands and the
+//! files of the folder they work in.
+
+use serde::{Deserialize, Serialize};
+
+use super::chat::readable;
+
+/// How hard a model can be asked to think. The backend has more kinds than
+/// these; the ones with no levels to pick from arrive as [`Effort::Other`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Effort {
+    Levels {
+        levels: Vec<String>,
+    },
+    ThinkingLevel {
+        levels: Vec<String>,
+    },
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl Effort {
+    /// The levels to pick from, lowest first.
+    pub fn levels(&self) -> &[String] {
+        match self {
+            Self::Levels { levels } | Self::ThinkingLevel { levels } => levels,
+            Self::Other => &[],
+        }
+    }
+}
+
+/// A model, as an agent or a provider lists it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ListedModel {
+    pub id: String,
+    pub label: String,
+    /// Its context window, as it is shown: `200K`, `1M`.
+    #[serde(default)]
+    pub ctx: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+    /// Whether the agent uses it when none is picked.
+    #[serde(default)]
+    pub default: Option<bool>,
+    /// `false` once it is retired.
+    #[serde(default)]
+    pub active: Option<bool>,
+    /// The higher, the further up it is listed.
+    #[serde(default)]
+    pub priority: Option<f64>,
+}
+
+/// What an agent or a provider answers when asked for its models.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ListedModels {
+    #[serde(default, deserialize_with = "readable")]
+    pub models: Vec<ListedModel>,
+    /// The one the agent's own settings name.
+    #[serde(default)]
+    pub current: Option<String>,
+}
+
+/// Whether the shared model catalogue was found changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct CatalogCheck {
+    #[serde(default)]
+    pub changed: bool,
+}
+
+/// A file or a folder that a search found.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FoundFile {
+    pub name: String,
+    pub path: String,
+    /// Its path from the folder searched.
+    pub relative: String,
+    /// `file` or `folder`.
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+impl FoundFile {
+    pub fn is_folder(&self) -> bool {
+        self.kind == "folder"
+    }
+
+    /// The folder it is in, from the one searched. Empty right in that one.
+    pub fn folder(&self) -> &str {
+        self.relative.rsplit_once('/').map_or("", |(dir, _)| dir)
+    }
+}
+
+/// A slash command of a plugin. It stands for a text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PluginCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub body: String,
+    /// The names of what is typed after it, in order.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// The optional features of a backend. One it says nothing about counts as
+/// present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Features {
+    /// Whether it picks agent and model for a message itself, if asked.
+    pub auto_routing: bool,
+    /// Whether it can write a draft better.
+    pub prompt_enhancer: bool,
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            auto_routing: true,
+            prompt_enhancer: true,
+        }
+    }
+}

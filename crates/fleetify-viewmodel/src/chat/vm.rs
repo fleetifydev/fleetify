@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use fleetify_client::live::{Events, Live, LiveEvent};
-use fleetify_client::protocol::{now_ms, Answer, Command};
+use fleetify_client::protocol::{now_ms, Answer, Command, Session, SessionChange};
 use fleetify_client::{Client, ClientError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, sleep_until, Instant};
@@ -15,12 +15,15 @@ use tokio::time::{sleep, sleep_until, Instant};
 use super::board::Board;
 use super::context::{Effect, EnhanceError, Known, Rows, PAGE};
 use super::history::Messages;
-use super::message::{Attachment, Message};
+use super::message::{Attachment, Block, Message, Role};
+use super::orders::{self, Context, Order};
 use super::send::Outgoing;
 use super::state::Chat;
 use super::transcript::Transcript;
+use crate::agents::Lineup;
+use crate::clock;
 use crate::observe::{Observable, Pace, Publisher, Subscription};
-use crate::sessions::{SessionListVm, Sessions};
+use crate::sessions::{CommandError, SessionListVm, Sessions};
 use crate::work::{Asks, Calls, Closed, Step};
 
 /// Every chat of the app. Cheap to clone; it ends once every clone and every
@@ -165,6 +168,21 @@ impl ChatTranscriptVm {
         self.act(|chat, cx| chat.send(cx, message));
     }
 
+    /// Changes how the session's agent runs, from its next message on:
+    /// [`SessionListVm::set_up`]. What is sent meanwhile waits for it.
+    pub fn set_up(
+        &self,
+        change: SessionChange,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send + 'static {
+        let id = self.window.session_id.clone();
+        let answer = self.window.asks.ask(move |core, answer| {
+            core.set_up(id, change, |_, _, done| {
+                let _ = answer.send(done);
+            });
+        });
+        async { answer.await.unwrap_or_else(|closed| Err(closed.into())) }
+    }
+
     /// Stops the turn. What it wrote stays, its agent too.
     pub fn stop(&self) {
         self.act(Chat::stop);
@@ -225,6 +243,65 @@ impl ChatTranscriptVm {
     /// Takes the agents that are done off the list.
     pub fn clear_finished_subagents(&self) {
         self.act(|chat, _| chat.clear_finished_subagents());
+    }
+
+    /// Shows a message that no agent gets: one of the app's own commands,
+    /// `role` user, or what the app answers to it. The chat's history doesn't
+    /// keep it.
+    pub fn note(&self, role: Role, block: Block) {
+        let id = self.window.session_id.clone();
+        self.window
+            .asks
+            .tell(move |core| core.note(&id, role, block));
+    }
+
+    /// Answers `order`, one of the app's own commands that the user gave as
+    /// `text`, in the chat. Does nothing for one the chat has no answer to.
+    pub fn answer_order(
+        &self,
+        text: &str,
+        order: &Order,
+        session: &Session,
+        lineup: &Lineup,
+        context: Context,
+    ) {
+        let echo = Block::Text {
+            text: text.to_owned(),
+        };
+        let id = self.window.session_id.clone();
+        if *order == Order::Usage {
+            self.note(Role::User, echo);
+            self.window.asks.tell(move |core| {
+                let client = core.client.clone();
+                let asked = async move { (orders::usage(&client, &id).await, id) };
+                core.calls.start(asked, |core, (card, id)| {
+                    core.note(&id, Role::Assistant, card);
+                });
+            });
+            return;
+        }
+        let Some(reply) = orders::reply(order, session, lineup, context) else {
+            return;
+        };
+        self.note(Role::User, echo);
+        let Some(change) = reply.change else {
+            return self.note(Role::Assistant, reply.card);
+        };
+        self.window.asks.tell(move |core| {
+            core.set_up(id, change, |core, id, done| {
+                let card = match done {
+                    Ok(()) => reply.card,
+                    Err(why) => orders::not_changed(&why.to_string()),
+                };
+                core.note(id, Role::Assistant, card);
+            });
+        });
+    }
+
+    /// Shows that something the user asked for didn't work.
+    pub fn note_error(&self, what: &str) {
+        let what = what.to_owned();
+        self.act(move |chat, cx| chat.add_error(cx, &what));
     }
 
     /// The composer has taken [`Transcript::draft`].
@@ -355,6 +432,33 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Changes how a session's agent runs, then calls `then`. What is sent
+    /// meanwhile waits.
+    fn set_up(
+        &mut self,
+        id: String,
+        change: SessionChange,
+        then: impl FnOnce(&mut Self, &str, Result<(), CommandError>) + Send + 'static,
+    ) {
+        self.board
+            .on(&id, now(), |chat, _| chat.sending.setting_up += 1);
+        let done = self.list.set_up(&id, change);
+        self.calls.start(done, move |core, done| {
+            core.board.on(&id, now(), |chat, _| {
+                let left = &mut chat.sending.setting_up;
+                *left = left.saturating_sub(1);
+            });
+            then(core, &id, done);
+        });
+    }
+
+    fn note(&mut self, id: &str, role: Role, block: Block) {
+        self.board.on(id, now(), |chat, cx| {
+            let id = cx.id();
+            chat.add(id, role, vec![block], clock::text(cx.now));
+        });
     }
 
     fn live_event(&mut self, event: LiveEvent) {

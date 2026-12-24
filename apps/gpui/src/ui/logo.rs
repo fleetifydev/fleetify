@@ -111,15 +111,26 @@ fn drawn(file: &'static str, pixels: u32, cx: &mut App) -> Option<Arc<RenderImag
 
 fn rendered(svg: &[u8], pixels: u32, cx: &App) -> Option<Arc<RenderImage>> {
     let renderer = cx.svg_renderer();
-    let longer_side = |image: &RenderImage| {
+    let longer_side = |scale: f32| {
+        let image = renderer.render_single_frame(svg, scale).ok()?;
         let size = image.size(0);
-        size.width.0.max(size.height.0) as f32
+        Some(size.width.0.max(size.height.0) as f32)
     };
-    // Its size at a scale of 1 says which scale fills the square.
-    let first = renderer.render_single_frame(svg, 1.0).ok()?;
-    let scale = (pixels as f32 + 0.01) / longer_side(&first);
+    // Its size says which scale fills the square. Some files are thousands of
+    // pixels large, so it is asked for at a small scale first.
+    let (scale, side) = [1.0 / 64.0, 1.0 / 8.0]
+        .into_iter()
+        .find_map(|scale| {
+            let side = longer_side(scale)?;
+            (side >= SURE).then_some((scale, side))
+        })
+        .or_else(|| Some((1.0, longer_side(1.0)?)))?;
+    let scale = scale * (pixels as f32 + 0.01) / side;
     renderer.render_single_frame(svg, scale).ok()
 }
+
+/// From how many pixels on the part of one that is cut off doesn't matter.
+const SURE: f32 = 100.0;
 
 /// A PNG made smaller at once, each pixel the mean of what it covers. GPUI
 /// would pick a few of them.

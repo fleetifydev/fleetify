@@ -4,15 +4,21 @@
 //! backend adds are ignored, and a frame of a type not listed here arrives as
 //! [`Event::Other`].
 
+mod agents;
 mod chat;
 mod command;
 mod frames;
 mod session;
 
+pub use agents::{
+    CatalogCheck, Effort, Features, FoundFile, ListedModel, ListedModels, PluginCommand,
+};
+pub(crate) use chat::readable;
 pub use chat::{
-    AgentModel, Artifact, AttachedServer, Compacted, DispatchPhase, DispatchResult, DispatchStream,
-    DispatchStreamKind, ExternalOpen, LoginKind, PermissionPrompt, Question, QuestionOption,
-    QuestionPrompt, RemoteRefusal, SlashCommand, SpawnDraft, SpawnForm, SpawnGap, SpawnStatus,
+    AgentModel, Artifact, AttachedServer, Attachment, Compacted, DispatchPhase, DispatchResult,
+    DispatchStream, DispatchStreamKind, ExternalOpen, LoginKind, PermissionPrompt, Question,
+    QuestionOption, QuestionPrompt, RemoteRefusal, SlashCommand, SpawnDraft, SpawnForm, SpawnGap,
+    SpawnStatus,
 };
 pub use command::{
     Answer, Command, CommandFrame, FleetTurn, RosterSession, Send, SentImage, SessionElsewhere,

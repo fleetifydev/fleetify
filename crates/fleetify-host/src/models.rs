@@ -4,9 +4,13 @@
 use std::future::Future;
 
 use fleetify_client::live;
+use fleetify_desktop::host::DesktopHost;
+use fleetify_desktop::{config, providers};
+use fleetify_viewmodel::agents::{Agent, AgentsVm};
 use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::sessions::list::ListOptions;
 use fleetify_viewmodel::sessions::SessionListVm;
+use serde::Deserialize;
 
 use crate::backend_ready::wait_until_bound;
 use crate::Host;
@@ -17,6 +21,7 @@ use crate::Host;
 pub struct ViewModels {
     pub sessions: SessionListVm,
     pub chats: ChatsVm,
+    pub agents: AgentsVm,
 }
 
 impl Host {
@@ -32,7 +37,17 @@ impl Host {
         self.run_once_bound(listing);
         self.run_once_bound(connection);
         self.run_once_bound(chatting);
-        ViewModels { sessions, chats }
+        let agents = AgentsVm::new(client.clone());
+        let (services, lineup) = (self.services(), agents.clone());
+        self.run_once_bound(async move {
+            load_agents(&*services, &lineup).await;
+            lineup.preload().await;
+        });
+        ViewModels {
+            sessions,
+            chats,
+            agents,
+        }
     }
 
     /// Runs what asks the backend for something once the backend is up: before
@@ -45,4 +60,23 @@ impl Host {
             work.await;
         });
     }
+}
+
+/// Tells `lineup` which agents and providers the user has on, and whether they
+/// allow the modes that never ask. An app calls it again once the user has
+/// changed either.
+pub async fn load_agents(services: &dyn DesktopHost, lineup: &AgentsVm) {
+    let catalog = providers::list_catalog(services).await;
+    let tiles = catalog["tiles"].as_array().map_or(&[][..], Vec::as_slice);
+    let agents = tiles.iter().filter_map(|tile| {
+        Agent::deserialize(tile)
+            .inspect_err(|error| tracing::warn!(%error, "an agent of the catalogue can't be read"))
+            .ok()
+    });
+    let config = services
+        .data_dir()
+        .map(|dir| config::load_config_from(&dir))
+        .unwrap_or_default();
+    let bypass_allowed = config["allowBypassPermissions"] == true;
+    lineup.set(agents.collect(), bypass_allowed);
 }
