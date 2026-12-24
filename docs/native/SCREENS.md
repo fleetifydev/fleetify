@@ -279,6 +279,9 @@ and Escape leave them.
 - **Voice: a key that can't be saved** stays in its field, and the page says why. Today
   nothing happens.
 - **Voice: "Save" can be read** in the light theme. Today it is black on black.
+- **Voice: the engine or the provider that is already picked** can be pressed without
+  losing the picked model, and Auto doesn't keep the name of a model for this computer,
+  which no provider knows.
 - **Voice: the menu of languages** is drawn by the app instead of the browser.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.
 

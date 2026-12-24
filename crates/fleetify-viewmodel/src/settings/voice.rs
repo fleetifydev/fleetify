@@ -127,24 +127,24 @@ impl Default for VoicePrefs {
 }
 
 impl VoicePrefs {
-    /// Picks another engine, and a model it has. `downloaded` is the first one
-    /// on this computer.
-    pub fn switch_to(&mut self, engine: Engine, downloaded: Option<&str>) {
+    /// Picks an engine. The model stays where the engine has it, and is one of
+    /// the engine's own otherwise. `here` are those on this computer.
+    pub fn switch_to(&mut self, engine: Engine, here: &[&str]) {
         /// The best of those that can be downloaded.
         const BEST: &str = "large-v3-turbo";
         self.engine = engine;
+        let is_of_provider = ["gpt-", "whisper-"]
+            .iter()
+            .any(|maker| self.model.starts_with(maker));
         match engine {
-            Engine::Auto => {}
-            Engine::Broker => self.model.clear(),
-            Engine::Byok => {
-                let is_known = ["gpt-", "whisper-"]
-                    .iter()
-                    .any(|maker| self.model.starts_with(maker));
-                if !is_known {
-                    self.pick_provider(Provider::Groq);
-                }
-            }
-            Engine::Local => self.model = downloaded.unwrap_or(BEST).to_owned(),
+            // It asks a provider for the model by its name, and finds one on
+            // this computer itself.
+            Engine::Auto if is_of_provider => {}
+            Engine::Auto | Engine::Broker => self.model.clear(),
+            Engine::Byok if is_of_provider => {}
+            Engine::Byok => self.pick_provider(Provider::Groq),
+            Engine::Local if here.contains(&self.model.as_str()) => {}
+            Engine::Local => self.model = here.first().unwrap_or(&BEST).to_string(),
         }
     }
 
@@ -153,8 +153,12 @@ impl VoicePrefs {
         Provider::of(&self.model)
     }
 
+    /// Picks a provider, and its first model unless one of its own is picked.
     pub fn pick_provider(&mut self, provider: Provider) {
-        self.model = provider.models()[0].0.to_owned();
+        let models = provider.models();
+        if !models.iter().any(|(model, _)| *model == self.model) {
+            self.model = models[0].0.to_owned();
+        }
     }
 
     /// Where what is said goes.
@@ -200,13 +204,13 @@ impl Models {
         Some(Self::Offered(models))
     }
 
-    /// The first one that is on this computer.
-    pub fn downloaded(&self) -> Option<&str> {
+    /// Those that are on this computer.
+    pub fn downloaded(&self) -> Vec<&str> {
         let Self::Offered(models) = self else {
-            return None;
+            return Vec::new();
         };
-        let first = models.iter().find(|model| model.downloaded);
-        first.map(|model| model.id.as_str())
+        let here = models.iter().filter(|model| model.downloaded);
+        here.map(|model| model.id.as_str()).collect()
     }
 
     /// Notes that a model has come.

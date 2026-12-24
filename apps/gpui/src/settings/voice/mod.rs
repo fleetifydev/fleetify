@@ -163,9 +163,10 @@ impl Voice {
             let name = engine.name();
             choice(name, is_picked, SHAPE, edges, content, window, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    let models = this.models.read(cx).models.as_ref();
-                    let downloaded = models.and_then(Models::downloaded).map(str::to_owned);
-                    this.change(cx, |prefs| prefs.switch_to(engine, downloaded.as_deref()));
+                    let models = this.models.read(cx).models.clone();
+                    let here = models.as_ref().map(Models::downloaded);
+                    let here = here.unwrap_or_default();
+                    this.change(cx, |prefs| prefs.switch_to(engine, &here));
                 },
             ))
         });
