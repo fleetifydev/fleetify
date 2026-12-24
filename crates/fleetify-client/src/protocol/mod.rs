@@ -9,6 +9,7 @@ mod chat;
 mod command;
 mod frames;
 mod mcp;
+mod metrics;
 mod providers;
 mod remote;
 mod session;
@@ -33,6 +34,9 @@ pub use frames::{
 };
 pub(crate) use mcp::McpAnswer;
 pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};
+pub use metrics::{
+    LiveTurn, Metrics, Outcomes, Pace, RecentTurn, SessionMetrics, Spread, TokenCount, TurnSummary,
+};
 pub use providers::{
     Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
     OllamaModel, ScannedAgent, TokenCheck,
