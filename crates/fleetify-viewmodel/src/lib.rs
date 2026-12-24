@@ -9,6 +9,7 @@ mod js;
 pub mod mentions;
 pub mod navigation;
 pub mod observe;
+pub mod remote;
 pub mod sessions;
 pub mod settings;
 pub mod steps;
