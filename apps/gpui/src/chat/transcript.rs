@@ -26,6 +26,7 @@ use crate::overlays::Overlays;
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::button::pressable;
+use crate::ui::scroll::{thumb, THUMB};
 use crate::ui::selection::Texts;
 use crate::ui::text::label;
 
@@ -38,7 +39,6 @@ const MORE: usize = 80;
 const ABOVE: f32 = 68.0;
 const BELOW: f32 = 8.0;
 const BESIDE: f32 = 32.0;
-const SCROLLBAR: f32 = 4.0;
 /// How high the fade is that the messages end in.
 const FADE: f32 = 16.0;
 /// Farther than this from the end, new messages don't scroll.
@@ -529,7 +529,7 @@ impl TranscriptView {
     }
 
     fn column(&self) -> f32 {
-        (self.width - SCROLLBAR).min(clean::COLUMN + 2.0 * BESIDE) - 2.0 * BESIDE
+        (self.width - THUMB).min(clean::COLUMN + 2.0 * BESIDE) - 2.0 * BESIDE
     }
 
     fn ink(&self, window: &Window, cx: &App) -> Ink {
@@ -696,30 +696,6 @@ impl TranscriptView {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
-
-    /// The thumb beside the messages, while the pointer is over them.
-    fn scrollbar(&self, palette: Palette) -> Option<impl IntoElement> {
-        let page = self.list.viewport_bounds().size.height;
-        let more = self.list.max_offset_for_scrollbar().y;
-        if more <= px(0.0) || page <= px(0.0) {
-            return None;
-        }
-        let whole = page + more;
-        let height = (page * (page / whole)).max(px(18.0));
-        let top = (page - height) * (self.above() / more).clamp(0.0, 1.0);
-        Some(
-            div()
-                .absolute()
-                .right_0()
-                .top(top)
-                .w(px(SCROLLBAR))
-                .h(height)
-                .rounded(px(10.0))
-                .invisible()
-                .group_hover("transcript", |thumb| thumb.visible())
-                .bg(hsla(palette.theme.color.border.strong)),
-        )
-    }
 }
 
 impl Render for TranscriptView {
@@ -733,7 +709,7 @@ impl Render for TranscriptView {
         let fade = div()
             .absolute()
             .left_0()
-            .right(px(SCROLLBAR))
+            .right(px(THUMB))
             .bottom_0()
             .flex()
             .justify_center()
@@ -747,7 +723,9 @@ impl Render for TranscriptView {
             cx.processor(|this, ix, window, cx| this.row(ix, window, cx)),
         )
         .size_full()
-        .pr(px(SCROLLBAR));
+        .pr(px(THUMB));
+        let page = self.list.viewport_bounds().size.height;
+        let more = self.list.max_offset_for_scrollbar().y;
         div()
             .id("transcript")
             .key_context("Transcript")
@@ -781,7 +759,7 @@ impl Render for TranscriptView {
             )
             .child(messages)
             .child(fade)
-            .children(self.scrollbar(palette))
+            .children(thumb("transcript", page, more, self.above(), palette))
     }
 }
 
