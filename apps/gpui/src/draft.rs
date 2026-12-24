@@ -9,6 +9,7 @@ use fleetify_viewmodel::draft::{self, Defaults, Draft};
 use fleetify_viewmodel::navigation::{Location, Page};
 use gpui::{AsyncApp, Context};
 
+use crate::chat::Unsent;
 use crate::state::AppState;
 
 /// The message that greets.
@@ -21,6 +22,8 @@ pub(crate) struct Composing {
     number: usize,
     /// Its session is being started.
     is_starting: bool,
+    /// The message it couldn't be started with, for its composer.
+    unsent: Option<Unsent>,
 }
 
 /// What to start a session from.
@@ -64,8 +67,24 @@ impl AppState {
             draft,
             number: self.drafts,
             is_starting: false,
+            unsent: None,
         });
         self.heal_draft();
+    }
+
+    /// Opens `draft` again, whose session couldn't be started with `unsent`.
+    pub(crate) fn reopen_draft(&mut self, draft: Draft, unsent: Unsent, cx: &mut Context<Self>) {
+        self.new_session(cx);
+        if let Some(composing) = &mut self.composing {
+            composing.draft = draft;
+            composing.unsent = Some(unsent);
+        }
+        self.heal_draft();
+    }
+
+    /// The message the draft couldn't be started with, for its composer.
+    pub(crate) fn take_unsent(&mut self) -> Option<Unsent> {
+        self.composing.as_mut()?.unsent.take()
     }
 
     /// The sessions of the user's own agents.

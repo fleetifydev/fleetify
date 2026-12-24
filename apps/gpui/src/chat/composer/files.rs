@@ -12,7 +12,7 @@ use gpui::{
     PathPromptOptions, SharedString, Stateful, Window,
 };
 
-use super::{Composer, Queued};
+use super::{Composer, Unsent};
 use crate::assets::Icon;
 use crate::theme::Palette;
 use crate::ui::button::pressable;
@@ -297,7 +297,7 @@ fn image_chip(
 }
 
 fn queued_chip(
-    queued: &Queued,
+    queued: &Unsent,
     width: f32,
     palette: Palette,
     cx: &mut Context<Composer>,

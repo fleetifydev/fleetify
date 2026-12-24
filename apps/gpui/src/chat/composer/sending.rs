@@ -13,7 +13,7 @@ use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
 use gpui::{Context, Focusable as _, Task, Window};
 
 use super::files::Added;
-use super::{Composer, Enhanced, Open, Queued};
+use super::{Composer, Enhanced, Open, Unsent};
 use crate::state::not_here_yet;
 
 /// How long what became of an enhanced draft shows.
@@ -23,7 +23,7 @@ const TITLE: usize = 50;
 
 impl Composer {
     /// Puts `text` in the field, with the caret at its end.
-    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_text_at(text, text.len(), window, cx);
     }
 
@@ -98,19 +98,29 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = if self.text.is_empty() {
-            draft.text.clone()
-        } else {
-            format!("{}\n{}", draft.text, self.text)
-        };
         let images = draft.images.iter().map(|image| {
             Added::new(File {
                 name: image.name.clone().unwrap_or_else(|| "image".to_owned()),
                 content: image.clone(),
             })
         });
-        self.files.splice(0..0, images);
+        let unsent = Unsent {
+            text: draft.text.clone(),
+            files: images.collect(),
+        };
+        self.put_back(unsent, window, cx);
+    }
+
+    /// Puts what didn't go out before what is in the field.
+    pub fn put_back(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+        let Unsent { text, files } = unsent;
+        self.files.splice(0..0, files);
         self.files.truncate(MOST_FILES);
+        let text = match (&*text, &*self.text) {
+            (text, "") => text.to_owned(),
+            ("", typed) => typed.to_owned(),
+            (text, typed) => format!("{text}\n{typed}"),
+        };
         self.set_text(&text, window, cx);
     }
 
@@ -141,14 +151,14 @@ impl Composer {
                 queued.text = joined(&queued.text, &text);
                 queued.files.extend(files);
             }
-            None => self.queued = Some(Queued { text, files }),
+            None => self.queued = Some(Unsent { text, files }),
         }
         self.set_text("", window, cx);
     }
 
     /// Sends the message that waited for the turn to end.
     pub(super) fn send_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Queued { text, files }) = self.queued.take() else {
+        let Some(Unsent { text, files }) = self.queued.take() else {
             return;
         };
         if !self.send(&text, files.clone(), true, window, cx) {

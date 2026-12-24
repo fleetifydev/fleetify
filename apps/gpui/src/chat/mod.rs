@@ -32,6 +32,7 @@ use crate::state::{AppState, PAGE_GAP};
 use crate::theme::palette;
 use crate::ui::strut;
 use composer::Composer;
+pub(crate) use composer::Unsent;
 use header::{Clear, Header};
 use landing::Landing;
 use transcript::TranscriptView;
@@ -117,17 +118,18 @@ impl ChatPage {
         let landing = match before.map(|before| before.read(cx)) {
             Some(before) => {
                 let is_same_place = draft.is_some() && before.draft.is_some();
-                let text = is_same_place.then(|| before.composer.read(cx).text().to_owned());
+                let unsent = is_same_place.then(|| before.composer.read(cx).unsent());
                 let landing = before.landing;
-                if let Some(text) = text.filter(|text| !text.is_empty()) {
-                    composer.update(cx, |composer, cx| {
-                        composer.set_text(&text, window, cx);
-                    });
+                if let Some(unsent) = unsent {
+                    composer.update(cx, |composer, cx| composer.put_back(unsent, window, cx));
                 }
                 landing
             }
             None => Landing::new(draft.is_some()),
         };
+        if let Some(unsent) = state.update(cx, |state, _| state.take_unsent()) {
+            composer.update(cx, |composer, cx| composer.put_back(unsent, window, cx));
+        }
         let clears = chat.clone();
         cx.subscribe(&header, move |this, _, _: &Clear, cx| {
             let (chat, runtime) = (clears.clone(), this.state.read(cx).runtime.clone());

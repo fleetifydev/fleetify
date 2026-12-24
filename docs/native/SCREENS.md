@@ -249,14 +249,16 @@ message. Today it shows there too, and changes the folder of a session.
 
 ### What differs on purpose
 
-- **What was typed comes back** when a session can't be started, and the reason
-  stands over it. Today the message is lost.
+- **What was typed comes back** when a session can't be started, with its files and
+  before what was typed since, and the reason stands over it. A user who went on to
+  something else is told in a dialog, which opens the session again. Today the
+  message is lost.
 - **One message starts one session.** Sending again while it is being started does
   nothing. Today it makes a second one.
 - **A user who went on to something else stays there** when the session has
   started. Today its chat opens over what they look at.
-- **Picking a folder forgets the repository** that was picked before. Today the
-  repository is cloned all the same.
+- **Picking a folder forgets the repository** that was picked before, also one whose
+  address is still being checked. Today the repository is cloned all the same.
 - **The menu under the title says "Show in Files"** or "File Explorer", as "Open in"
   does.
 - **The line over the composer** has the first of these fonts that is installed:
@@ -275,8 +277,8 @@ As for the chat, with repositories and conversations made for the purpose.
 - **Light only:** the menu under the title, and the note of a build without Fleet.
 - **Without today's beside it:** starting a session in a folder with a worktree, from
   a conversation and from a clone, sending without a folder, a repository that isn't
-  there, a clone that fails, searching a repository's branches, and switching a
-  folder's branch, also where git refuses.
+  there, a clone that fails, also after going on to another session, searching a
+  repository's branches, and switching a folder's branch, also where git refuses.
 
 **Not checked:** the list of repositories, and picking a folder in the system's own
 dialog.

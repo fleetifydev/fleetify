@@ -68,8 +68,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("ctrl-i", Enhance, Some("Composer"))]);
 }
 
-/// A message that goes out when the turn that runs ends.
-struct Queued {
+/// A message that didn't go out yet.
+pub struct Unsent {
     text: String,
     files: Vec<Added>,
 }
@@ -111,7 +111,8 @@ pub struct Composer {
     files: Vec<Added>,
     /// The files mentioned with the popup.
     mentioned: Vec<String>,
-    queued: Option<Queued>,
+    /// It goes out when the turn that runs ends.
+    queued: Option<Unsent>,
     dragging: bool,
 
     mark: Entity<Mark>,
@@ -288,9 +289,12 @@ impl Composer {
         self.field.update(cx, |field, cx| field.focus(window, cx));
     }
 
-    /// What is in the field.
-    pub fn text(&self) -> &str {
-        &self.text
+    /// What was written, and the files that were added to it.
+    pub fn unsent(&self) -> Unsent {
+        Unsent {
+            text: self.text.clone(),
+            files: self.files.clone(),
+        }
     }
 
     fn has_text(&self) -> bool {

@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use fleetify_client::protocol::SessionChange;
 use fleetify_viewmodel::chat::{Block, Outgoing, Role};
-use fleetify_viewmodel::draft;
-use gpui::{AsyncApp, Context, Window};
+use fleetify_viewmodel::draft::{self, Draft};
+use gpui::{App, AsyncApp, Context, Entity, Window};
 
 use super::files::Added;
-use super::Composer;
+use super::{Composer, Unsent};
+use crate::state::AppState;
+use crate::ui::dialog::Question;
 
 /// How long a letter of the warning takes.
 const LETTER: Duration = Duration::from_millis(18);
@@ -26,7 +28,7 @@ impl Composer {
     ) -> bool {
         let (is_ready, is_starting) = {
             let state = self.state.read(cx);
-            let is_ready = state.draft().is_some_and(draft::Draft::is_ready);
+            let is_ready = state.draft().is_some_and(Draft::is_ready);
             (is_ready, state.is_starting())
         };
         if is_starting {
@@ -38,26 +40,29 @@ impl Composer {
         }
         self.change(change, cx);
         let (this, window) = (cx.weak_entity(), window.window_handle());
-        let text = message.text.clone();
-        self.state.update(cx, |state, cx| {
+        let unsent = Unsent {
+            text: message.text.clone(),
+            files,
+        };
+        let state = self.state.clone();
+        self.state.update(cx, |own, cx| {
+            let number = own.draft_number();
+            let left = own.draft().cloned();
             let failed = move |why: String, cx: &mut AsyncApp| {
                 let _ = window.update(cx, |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        this.chat.note(
-                            Role::Assistant,
-                            Block::Text {
-                                text: draft::not_started(&why),
-                            },
-                        );
-                        // What was typed since stays.
-                        if this.is_empty() {
-                            this.files = files;
-                            this.set_text(&text, window, cx);
-                        }
-                    })
+                    let is_here = state.read(cx).draft_number() == number;
+                    if let Some(this) = this.upgrade().filter(|_| is_here) {
+                        this.update(cx, |this, cx| {
+                            let text = draft::not_started(&why);
+                            this.chat.note(Role::Assistant, Block::Text { text });
+                            this.put_back(unsent, window, cx);
+                        });
+                    } else if let Some(left) = left {
+                        offer_again(&state, left, unsent, &why, window, cx);
+                    }
                 });
             };
-            state.start_draft(message, failed, cx);
+            own.start_draft(message, failed, cx);
         });
         true
     }
@@ -80,4 +85,28 @@ impl Composer {
         // One that is still being written is written to its end.
         std::mem::replace(&mut self._warns, warns).detach();
     }
+}
+
+/// Says why the session of `left` couldn't be started, to a user who went on to
+/// something else. It opens again with its message if they want that.
+fn offer_again(
+    state: &Entity<AppState>,
+    left: Draft,
+    unsent: Unsent,
+    why: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let question = Question {
+        title: "Couldn't start the session".into(),
+        message: Some(why.to_owned().into()),
+        agree: "Open it again".into(),
+        ..Question::default()
+    };
+    let overlays = state.read(cx).overlays.clone();
+    let state = state.clone();
+    let again = move |_, _: &mut Window, cx: &mut App| {
+        state.update(cx, |state, cx| state.reopen_draft(left, unsent, cx));
+    };
+    overlays.update(cx, |overlays, cx| overlays.ask(question, again, window, cx));
 }
