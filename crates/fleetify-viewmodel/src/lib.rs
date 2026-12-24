@@ -10,6 +10,7 @@ pub mod mentions;
 pub mod navigation;
 pub mod observe;
 pub mod sessions;
+pub mod settings;
 pub mod steps;
 pub mod tool_names;
 mod work;
