@@ -140,6 +140,7 @@ impl Setup {
     fn work_in(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.tab = Source::Local;
         self.open = None;
+        self.drop_check(cx);
         self.set(|draft| draft.pick_folder(folder), cx);
         cx.notify();
     }

@@ -168,6 +168,13 @@ impl Setup {
         cx.notify();
     }
 
+    /// Forgets the address that is being checked: something else was picked.
+    pub(super) fn drop_check(&mut self, cx: &mut Context<Self>) {
+        if self.git.checks.take().is_some() {
+            self.lock_url(false, cx);
+        }
+    }
+
     fn lock_url(&self, locked: bool, cx: &mut Context<Self>) {
         self.git
             .url
@@ -176,6 +183,7 @@ impl Setup {
 
     fn clone_from(&mut self, url: &str, cx: &mut Context<Self>) {
         self.open = None;
+        self.drop_check(cx);
         self.set(|draft| draft.pick_repository(url), cx);
         cx.notify();
     }
