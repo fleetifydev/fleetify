@@ -101,6 +101,18 @@ impl TitleBar {
     }
 }
 
+/// Leaves a page that is over the whole window.
+fn back(
+    state: Entity<AppState>,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let arrow = icon(Icon::ArrowLeft, 12.0);
+    icon_button("back", "Back to workspace", arrow, palette, window, cx)
+        .on_click(move |_, _, cx| state.update(cx, |state, cx| state.close_settings(cx)))
+}
+
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
@@ -153,11 +165,17 @@ impl Render for TitleBar {
         )
         .on_click(|_, window, _| window.remove_window());
 
+        let controls = if self.state.read(cx).settings.is_some() {
+            back(self.state.clone(), palette, window, cx).into_any_element()
+        } else {
+            self.sidebar_controls(palette, window, cx)
+                .into_any_element()
+        };
         let content = nudged()
             .flex()
             .items_center()
             .pl(px(8.0))
-            .child(self.sidebar_controls(palette, window, cx))
+            .child(controls)
             .child(
                 div()
                     .id("drag")

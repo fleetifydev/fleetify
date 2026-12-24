@@ -8,8 +8,9 @@ use gpui::{
     DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels, Window,
 };
 
-use super::{shortcut, Sidebar, QUICK};
+use super::{line, shortcut, QUICK};
 use crate::assets::Icon;
+use crate::settings::Tab;
 use crate::shell::Cancel;
 use crate::state::{not_here_yet, AppState};
 use crate::theme::{cast, mixed, palette, Palette};
@@ -31,16 +32,35 @@ fn row_width(state: &AppState) -> f32 {
     state.sidebar_width - 1.0 - 2.0 * ROW_LEFT
 }
 
-impl Sidebar {
-    pub(super) fn footer(
-        &mut self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+/// What is at a sidebar's bottom, under a line: `rows`, and the account's.
+pub fn footer(rows: Vec<AnyElement>, account: Entity<AccountRow>, palette: Palette) -> Div {
+    let rows = div()
+        .border_t_1()
+        .border_color(line(palette))
+        .pt(px(6.0))
+        .children(rows)
+        .child(account);
+    div()
+        .flex_none()
+        .pt(px(6.0))
+        .px(px(ROW_LEFT))
+        .pb(px(ROW_BOTTOM))
+        .child(rows)
+}
+
+/// The row that says who is signed in, and opens the menu.
+pub struct AccountRow {
+    state: Entity<AppState>,
+    /// The settings show, so their menu doesn't lead there.
+    in_settings: bool,
+    menu: Option<Entity<AccountMenu>>,
+}
+
+impl Render for AccountRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(window, cx);
         let account = self.state.read(cx).account.clone();
-        let is_open = self.account_menu.is_some();
-        let line = palette.fg(palette.pick(0.1, 0.11));
+        let is_open = self.menu.is_some();
         let row = window.with_id("account", |window| {
             let hover = Hover::of("hover", window, cx);
             let on = is_open || hover.is_on(cx);
@@ -71,8 +91,7 @@ impl Sidebar {
             .text_size(px(9.0))
             .text_color(palette.fg(0.82))
             .child(label(account.initials()).spacing(0.03));
-        let row = row
-            .child(avatar)
+        row.child(avatar)
             .child(
                 div()
                     .flex()
@@ -90,37 +109,54 @@ impl Sidebar {
                     .text_color(palette.ghost())
                     .child(icon(Icon::ChevronsUpDown, 13.0)),
             )
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_account_menu(window, cx)));
-        div()
-            .flex_none()
-            .pt(px(6.0))
-            .px(px(ROW_LEFT))
-            .pb(px(ROW_BOTTOM))
-            .child(div().border_t_1().border_color(line).pt(px(6.0)).child(row))
-            .into_any_element()
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(window, cx)))
+    }
+}
+
+impl AccountRow {
+    pub fn new(state: Entity<AppState>, in_settings: bool) -> Self {
+        Self {
+            state,
+            in_settings,
+            menu: None,
+        }
     }
 
-    fn toggle_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = self.account_menu.take() {
+    fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.take() {
             menu.update(cx, |_, cx| cx.emit(DismissEvent));
             cx.notify();
             return;
         }
         let menu = cx.new(|cx| AccountMenu {
             state: self.state.clone(),
+            in_settings: self.in_settings,
             is_themes: false,
             focus: cx.focus_handle(),
         });
         cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.account_menu = None;
+            this.menu = None;
             cx.notify();
         })
         .detach();
         let overlays = self.state.read(cx).overlays.clone();
         overlays.update(cx, |overlays, cx| overlays.open_menu(&menu, window, cx));
-        self.account_menu = Some(menu);
+        self.menu = Some(menu);
         cx.notify();
     }
+}
+
+pub fn open_docs(state: &Entity<AppState>, _: &mut Window, cx: &mut App) {
+    let runtime = &state.read(cx).runtime;
+    runtime.spawn(system::open_external(DOCS.to_owned()));
+}
+
+pub fn ask_for_feedback(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+    not_here_yet(state, "Feedback", window, cx);
+}
+
+fn open_settings(state: &Entity<AppState>, tab: Tab, cx: &mut App) {
+    state.update(cx, |state, cx| state.open_settings(tab, cx));
 }
 
 const THEMES: [(ThemeMode, &str, Icon); 3] = [
@@ -129,8 +165,9 @@ const THEMES: [(ThemeMode, &str, Icon); 3] = [
     (ThemeMode::Dark, "Dark", Icon::Moon),
 ];
 
-pub struct AccountMenu {
+struct AccountMenu {
     state: Entity<AppState>,
+    in_settings: bool,
     /// Appearance's page shows.
     is_themes: bool,
     focus: FocusHandle,
@@ -182,28 +219,23 @@ impl AccountMenu {
                     .text_color(palette.dim())
                     .child(label(email).cut())
             }))
-            .child(self.run(
-                of(Icon::Settings, "Settings").key(shortcut(",")),
-                |state, window, cx| not_here_yet(state, "Settings", window, cx),
-                cx,
-            ))
-            .child(self.run(
-                of(Icon::Help, "Help").leads_out(),
-                |state, _, cx| {
-                    let runtime = &state.read(cx).runtime;
-                    runtime.spawn(system::open_external(DOCS.to_owned()));
-                },
-                cx,
-            ))
-            .child(self.run(
-                of(Icon::MessageCircle, "Send feedback"),
-                |state, window, cx| not_here_yet(state, "Feedback", window, cx),
-                cx,
-            ))
+            .when(!self.in_settings, |menu| {
+                menu.child(self.run(
+                    of(Icon::Settings, "Settings").key(shortcut(",")),
+                    |state, _, cx| open_settings(state, Tab::General, cx),
+                    cx,
+                ))
+                .child(self.run(of(Icon::Help, "Help").leads_out(), open_docs, cx))
+                .child(self.run(
+                    of(Icon::MessageCircle, "Send feedback"),
+                    ask_for_feedback,
+                    cx,
+                ))
+            })
             .child(self.turn(of(theme_icon, "Appearance").key(theme).more(), true, cx))
             .child(self.run(
                 of(Icon::UserRound, "Account"),
-                |state, window, cx| not_here_yet(state, "The account's settings", window, cx),
+                |state, _, cx| open_settings(state, Tab::Account, cx),
                 cx,
             ))
             .child(separator(Kind::Icons, palette))

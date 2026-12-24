@@ -74,7 +74,17 @@ impl Overlays {
         cx: &mut Context<Self>,
     ) {
         let dialog = cx.new(|cx| Dialog::new(question, Box::new(answer), window, cx));
-        let opened = self.opened(&dialog, window, cx);
+        self.open_dialog(&dialog, window, cx);
+    }
+
+    /// Opens a dialog of the caller's own, over the others.
+    pub fn open_dialog<M: ManagedView>(
+        &mut self,
+        dialog: &Entity<M>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = self.opened(dialog, window, cx);
         self.dialogs.push(opened);
     }
 

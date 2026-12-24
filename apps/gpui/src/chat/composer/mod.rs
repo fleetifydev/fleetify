@@ -174,8 +174,14 @@ impl Composer {
             },
         )
         .detach();
-        cx.observe(&state, |this, _, cx| this.look_at_choices(cx))
-            .detach();
+        cx.observe(&state, |this, state, cx| {
+            // The settings take the window's place, and what is open here goes.
+            if state.read(cx).settings.is_some() {
+                this.open = None;
+            }
+            this.look_at_choices(cx);
+        })
+        .detach();
         let place = Place::default();
         let mark = cx.new(|_| Mark::new(place.clone()));
         let mut this = Self {

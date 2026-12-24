@@ -305,6 +305,7 @@ pub struct Paragraph {
     text: SharedString,
     spacing: f32,
     within: Option<Pixels>,
+    room: Pixels,
 }
 
 pub fn paragraph(text: impl Into<SharedString>) -> Paragraph {
@@ -312,6 +313,7 @@ pub fn paragraph(text: impl Into<SharedString>) -> Paragraph {
         text: on_one_line(text.into()),
         spacing: 0.0,
         within: None,
+        room: px(0.0),
     }
 }
 
@@ -326,6 +328,13 @@ impl Paragraph {
     /// pixel that lines of an uneven height add up to.
     pub fn within(mut self, width: Pixels) -> Self {
         self.within = Some(width);
+        self
+    }
+
+    /// Says how wide it can be at least. If all of it fits in there, its height
+    /// is that of a line, with the parts of a pixel it has.
+    pub fn in_room_of(mut self, width: f32) -> Self {
+        self.room = px(width);
         self
     }
 }
@@ -379,7 +388,8 @@ impl Element for Paragraph {
     ) -> (LayoutId, ()) {
         let setting = Setting::here(self.spacing, false, window);
         let set = setting.set(&self.text, window);
-        if let Some(width) = self.within {
+        let fits = set.width <= self.room;
+        if let Some(width) = self.within.or(fits.then_some(set.width)) {
             let lines = wrapped(&self.text, &set, width).len();
             let lines = high(setting.line_height * lines as f32, window, cx);
             let mut style = Style::default();

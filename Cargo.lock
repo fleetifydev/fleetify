@@ -2946,6 +2946,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "serde_json",
+ "sys-locale",
  "tokio",
  "tracing",
  "unicode-linebreak",
