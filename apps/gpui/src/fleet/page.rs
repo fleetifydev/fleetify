@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use super::cards::Cards;
+use super::menu;
 use super::overlay::Overlay;
 use super::scene::{Scene, Spot};
 use super::wires::Wires;
@@ -151,7 +152,7 @@ impl FleetPage {
         let cursor = match &scene.hover {
             _ if scene.is_dragging() => CursorStyle::ClosedHand,
             Some(Spot::Node(_) | Spot::Station(_)) => CursorStyle::PointingHand,
-            None => CursorStyle::OpenHand,
+            Some(Spot::Body(_)) | None => CursorStyle::OpenHand,
         };
         let whole = || StyleRefinement::default().size_full();
         let layer = || div().absolute().inset_0();
@@ -165,6 +166,7 @@ impl FleetPage {
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::pressed))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::asked))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 // While a button is down, the whole window is listened to.
                 if !this.scene.read(cx).is_pressed() {
@@ -186,7 +188,23 @@ impl FleetPage {
             .child(layer().child(self.overlay.clone().cached(whole())))
     }
 
+    /// The right button was pressed: on a card, for what can be done with it.
+    fn asked(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at = event.position;
+        let card = self
+            .scene
+            .update(cx, |scene, cx| scene.card_at(at, window, cx));
+        if let Some(id) = card {
+            self.focus.focus(window, cx);
+            menu::open(&self.scene, id, at, window, cx);
+        }
+    }
+
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Something in an open card took it.
+        if window.default_prevented() {
+            return;
+        }
         self.focus.focus(window, cx);
         self.scene.update(cx, |scene, cx| {
             scene.pressed(event.button, event.position, cx)

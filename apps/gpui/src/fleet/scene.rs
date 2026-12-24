@@ -19,6 +19,7 @@ use fleetify_viewmodel::fleet::lines::{lines, Lines, Lit};
 use fleetify_viewmodel::fleet::map::{Node, Sizes, StackStyle, ZOOM_STEP};
 use fleetify_viewmodel::fleet::motion::{Cursor, Motion, RING};
 use fleetify_viewmodel::fleet::nav::{Step, Walk};
+use fleetify_viewmodel::fleet::opened::Opened;
 use fleetify_viewmodel::fleet::selection::{numbered, up_from, Selection, SideSummary};
 use fleetify_viewmodel::fleet::FleetMapVm;
 use fleetify_viewmodel::observe::Shown;
@@ -27,6 +28,7 @@ use gpui::{
     Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
 };
 
+use super::open::{Told as Tells, Unfold};
 use crate::assets::system_ui;
 use crate::state::AppState;
 use crate::ui::text::width_of;
@@ -74,16 +76,32 @@ const SAID_FOR: Duration = Duration::from_millis(2600);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Spot {
     Node(Node),
+    /// What an open card shows under its face, which only selects it.
+    Body(String),
     /// Where the lines of a side part.
     Station(Side),
 }
 
+impl Spot {
+    /// The node that it is on.
+    fn node(&self) -> Option<Node> {
+        match self {
+            Self::Node(node) => Some(node.clone()),
+            Self::Body(id) => Some(Node::Card(id.clone())),
+            Self::Station(_) => None,
+        }
+    }
+}
+
 /// The chat of a session on the map.
-struct Followed {
+pub(super) struct Followed {
     /// Keeps the transcript following its session.
-    _chat: ChatTranscriptVm,
-    shown: Shown<Transcript>,
+    pub chat: ChatTranscriptVm,
+    pub shown: Shown<Transcript>,
     activity: Activity,
+    /// What its card tells while it is open. A closed one's isn't kept up.
+    pub told: Tells,
+    has_told: bool,
     is_stale: bool,
     opened: Instant,
     _follows: Task<()>,
@@ -158,9 +176,15 @@ pub struct Scene {
     pub rings: HashMap<String, (NodeState, f64)>,
     pub said: Option<SharedString>,
     pub meanwhile: Option<Meanwhile>,
+    pub(super) opened: Opened,
+    pub(super) unfolds: HashMap<String, Unfold>,
+    /// The card that is brought into view once it is known how high it gets.
+    pub(super) brings: Option<String>,
+    /// The answer that was picked by its number, on which card.
+    pub(super) keyed: Option<(String, String)>,
     sessions: Vec<Arc<Session>>,
-    chats: HashMap<String, Followed>,
-    states: HashMap<String, NodeState>,
+    pub(super) chats: HashMap<String, Followed>,
+    pub(super) states: HashMap<String, NodeState>,
     metrics: Metrics,
     metrics_at: i64,
     field: Size,
@@ -170,6 +194,9 @@ pub struct Scene {
     frame_at: Option<f64>,
     is_awake: bool,
     drag: Option<Drag>,
+    /// What the last click was on. A double click is one on what its first click
+    /// was on, which may have moved the map.
+    clicked_on: Option<Spot>,
     /// Where the pointer is while it is on the map.
     pointer: Option<(f64, f64)>,
     /// The clock of the faces, as it was drawn last, in seconds.
@@ -221,6 +248,10 @@ impl Scene {
             rings: HashMap::new(),
             said: None,
             meanwhile: None,
+            opened: Opened::default(),
+            unfolds: HashMap::new(),
+            brings: None,
+            keyed: None,
             sessions: Vec::new(),
             chats: HashMap::new(),
             states: HashMap::new(),
@@ -233,6 +264,7 @@ impl Scene {
             frame_at: None,
             is_awake: false,
             drag: None,
+            clicked_on: None,
             pointer: None,
             drawn_at: 0,
             hidden: None,
@@ -292,6 +324,7 @@ impl Scene {
         let known: HashSet<&str> = sessions.iter().map(|session| &*session.id).collect();
         self.chats.retain(|id, _| known.contains(&**id));
         self.picked.retain(|id| known.contains(&**id));
+        self.opened.keep(|id| known.contains(id));
         self.follow_chats(&sessions, window, cx);
         let of = |session: &Arc<Session>| {
             let chat = self.chats.get(&session.id);
@@ -392,8 +425,10 @@ impl Scene {
             }
         });
         let followed = Followed {
-            _chat: chat,
+            chat,
             activity: Activity::of(&shown.snapshot),
+            told: Tells::default(),
+            has_told: false,
             shown,
             is_stale: false,
             opened: Instant::now(),
@@ -413,6 +448,7 @@ impl Scene {
                 for chat in this.chats.values_mut().filter(|chat| chat.is_stale) {
                     chat.is_stale = false;
                     chat.activity = Activity::of(&chat.shown.snapshot);
+                    chat.has_told = false;
                 }
                 this.sync(window, cx);
             });
@@ -459,6 +495,11 @@ impl Scene {
         self.origin == origin && self.field == size
     }
 
+    /// Where the map's view is in the window, and how large.
+    pub fn view(&self) -> (Point<Pixels>, Size) {
+        (self.origin, self.field)
+    }
+
     /// The map's view is `size` large, from `origin` in the window.
     pub fn set_field(
         &mut self,
@@ -477,10 +518,12 @@ impl Scene {
     }
 
     /// Lays the map out anew if anything on it changed.
-    fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.field.w <= 0.0 {
             return;
         }
+        self.turn_cards(cx.reduce_motion());
+        self.tell();
         let title_of = |id: &str| self.session(id).map(|session| session.title.as_str());
         let merged = merged(self.map.columns(), title_of);
         self.merged = merged;
@@ -495,10 +538,22 @@ impl Scene {
         self.laid_out = Some(basis);
         let motion = &self.motion;
         self.selection.keep(|node| motion.at(node).is_some());
-        self.map.pick(self.selection.session().map(str::to_owned));
+        if self.selection.current().is_none() {
+            self.map.pick(None);
+        }
         self.draw_lines();
         self.light();
         self.wake(window, cx);
+    }
+
+    /// Reads what the open cards tell, where that is out of date.
+    fn tell(&mut self) {
+        for id in self.unfolds.keys() {
+            if let Some(chat) = self.chats.get_mut(id).filter(|chat| !chat.has_told) {
+                chat.told.read(&chat.shown.snapshot);
+                chat.has_told = true;
+            }
+        }
     }
 
     /// What everything on the map measures.
@@ -510,9 +565,9 @@ impl Scene {
             f64::from(width_of(text, font, HEAD_TEXT, window))
         };
         let gap = f64::from(HEAD_GAP);
-        let card = Size {
+        let card = |id: &str| Size {
             w: card_width(self.field.w),
-            h: CARD_H,
+            h: self.card_height(id),
         };
         let mut sizes = HashMap::from([(Node::Hub, HUB)]);
         for column in self.map.columns() {
@@ -533,7 +588,7 @@ impl Scene {
                 sizes.insert(Node::Head(key.clone()), size);
             }
             for row in &column.rows {
-                sizes.insert(Node::Card(row.id.clone()), card);
+                sizes.insert(Node::Card(row.id.clone()), card(&row.id));
             }
             if self.map.folds(column) {
                 let is_unfolded = self.map.is_unfolded(&column.project);
@@ -599,7 +654,11 @@ impl Scene {
         let held = self.selection.current().filter(|_| is_held).cloned();
         let was = held.as_ref().and_then(|node| self.motion.at(node));
 
-        let mut is_busy = self.motion.advance(now, dt);
+        let is_turning = self.is_turning();
+        if is_turning {
+            self.arrange(window, cx);
+        }
+        let mut is_busy = self.motion.advance(now, dt) | is_turning;
         // What is selected stays where it is in the view.
         let is = held.as_ref().and_then(|node| self.motion.at(node));
         if let (Some(was), Some(is)) = (was, is) {
@@ -698,7 +757,7 @@ impl Scene {
     }
 
     /// Says something for a moment.
-    fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub(super) fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.said = Some(what.into());
         self.saying = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAID_FOR).await;
@@ -717,6 +776,21 @@ impl Scene {
         (f64::from(f32::from(at.x)), f64::from(f32::from(at.y)))
     }
 
+    /// The session whose card is `at` a point of the window. It is selected.
+    pub fn card_at(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let node = self.spot_at(self.local(at))?.node()?;
+        let Node::Card(id) = &node else { return None };
+        let id = id.clone();
+        self.choose(Some(node), window, cx);
+        self.wake(window, cx);
+        Some(id)
+    }
+
     fn spot_at(&self, (x, y): (f64, f64)) -> Option<Spot> {
         let (left, top, s) = self.map.camera();
         let (x, y) = ((x - left) / s, (y - top) / s);
@@ -724,8 +798,18 @@ impl Scene {
             let at = self.place(node).filter(|_| self.motion.is_shown(node));
             at.is_some_and(|at| x >= at.x && x < at.x + at.w && y >= at.y && y < at.y + at.h)
         };
+        let spot_on = |node: Node| {
+            if let Node::Card(id) = &node {
+                let face = self.unfold(id).filter(|unfold| unfold.is_open);
+                let at = face.and(self.place(&node));
+                if at.zip(face).is_some_and(|(at, u)| y >= at.y + u.face()) {
+                    return Spot::Body(id.clone());
+                }
+            }
+            Spot::Node(node)
+        };
         let node = self.nodes().find(on_node);
-        node.map(Spot::Node).or_else(|| {
+        node.map(spot_on).or_else(|| {
             let stations = self.lines.stations.iter();
             let mut hit = stations.filter(|(_, at)| (x - at.0).hypot(y - at.1) <= STATION_REACH);
             hit.next().map(|(side, _)| Spot::Station(*side))
@@ -764,10 +848,7 @@ impl Scene {
         if self.hover == spot {
             return;
         }
-        let node = match &spot {
-            Some(Spot::Node(node)) => Some(node.clone()),
-            _ => None,
-        };
+        let node = spot.as_ref().and_then(Spot::node);
         self.map.set_hover(node, self.now());
         self.hover = spot;
         self.light();
@@ -778,6 +859,7 @@ impl Scene {
         let columns = self.map.columns();
         self.lit = match (&self.hover, self.map.placement()) {
             (Some(Spot::Node(node)), _) => Lit::by_node(node, columns),
+            (Some(Spot::Body(id)), _) => Lit::by_node(&Node::Card(id.clone()), columns),
             (Some(Spot::Station(side)), Some(placement)) => {
                 Lit::by_station(*side, columns, placement)
             }
@@ -858,7 +940,9 @@ impl Scene {
         };
         self.map.pointer_released();
         cx.notify();
+        let spot = self.spot_at(self.local(event.position));
         if drag.is_on {
+            self.clicked_on = spot;
             let (vx, vy) = drag.speed(self.now());
             self.map.flick(vx, vy);
             return self.wake(window, cx);
@@ -868,12 +952,14 @@ impl Scene {
             return;
         }
         let keys = event.modifiers;
-        let spot = self.spot_at(self.local(event.position));
         if event.click_count == 2 {
+            let spot = self.clicked_on.take();
             return self.double_clicked(spot, window, cx);
         }
+        self.clicked_on.clone_from(&spot);
         match spot {
-            Some(Spot::Node(node)) => self.clicked(node, keys, window, cx),
+            Some(Spot::Node(node)) => self.clicked(node, true, keys, window, cx),
+            Some(Spot::Body(id)) => self.clicked(Node::Card(id), false, keys, window, cx),
             Some(Spot::Station(side)) => {
                 self.set_hover(None, cx);
                 self.map.fit_side(side, self.now());
@@ -883,15 +969,23 @@ impl Scene {
         }
     }
 
+    /// A node was pressed: on its `face`, or on what an open card shows under
+    /// that.
     fn clicked(
         &mut self,
         node: Node,
+        face: bool,
         keys: Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Node::Card(id) = &node {
             if keys.shift || keys.secondary(cx) {
+                // The first one comes to the one that is selected.
+                let selected = self.selection.session().filter(|of| of != id);
+                if let Some(selected) = selected.filter(|_| self.picked.is_empty()) {
+                    self.picked.insert(selected.to_owned());
+                }
                 if !self.picked.remove(id) {
                     self.picked.insert(id.clone());
                 }
@@ -899,11 +993,15 @@ impl Scene {
             }
         }
         self.picked.clear();
+        // One that waits opens as it is selected, which isn't what the press
+        // is to turn around.
+        let was_open = matches!(&node, Node::Card(id) if self.is_open(id));
         self.choose(Some(node.clone()), window, cx);
         match &node {
             Node::Hub => self.map.center_hub(self.now()),
             Node::Head(key) => self.fit_project(key),
             Node::Fold(key) => self.toggle_finished(key, window, cx),
+            Node::Card(id) if face => self.turn(id, !was_open, window, cx),
             Node::Card(_) => {}
         }
         self.wake(window, cx);
@@ -912,10 +1010,18 @@ impl Scene {
     fn double_clicked(&mut self, spot: Option<Spot>, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
         match spot {
-            Some(Spot::Node(Node::Card(id))) => self.map.focus(&Node::Card(id), 0.0, now),
+            Some(Spot::Node(Node::Card(id))) => {
+                self.toggle(&id, window, cx);
+                if self.brings.is_none() {
+                    let grows = self.grows(&id);
+                    self.map.focus(&Node::Card(id), grows, now);
+                }
+            }
+            Some(Spot::Node(Node::Hub)) => self.toggle_all(window, cx),
+            Some(Spot::Node(Node::Head(key))) => self.toggle_project(&key, window, cx),
             // The second press of a double click presses it again.
             Some(Spot::Node(Node::Fold(key))) => return self.toggle_finished(&key, window, cx),
-            Some(_) => return,
+            Some(Spot::Body(_) | Spot::Station(_)) => return,
             None => self.map.fit(now),
         }
         self.wake(window, cx);
@@ -942,13 +1048,20 @@ impl Scene {
 
     // ── What is selected ──
 
-    fn choose(&mut self, node: Option<Node>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose(
+        &mut self,
+        node: Option<Node>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selection.select(node);
         self.chosen(window, cx);
     }
 
     fn chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.map.pick(self.selection.session().map(str::to_owned));
+        // One that waits opens, and one that was open may close.
+        self.arrange(window, cx);
         cx.notify();
         // The ring glides there, or fades.
         self.wake(window, cx);
@@ -956,7 +1069,13 @@ impl Scene {
 
     /// Selects a node and brings it into view: from up close, or as far as it
     /// takes to see it.
-    fn go_to(&mut self, node: Node, walks: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to(
+        &mut self,
+        node: Node,
+        walks: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selection.go_to(node.clone());
         self.chosen(window, cx);
         let now = self.now();
@@ -972,7 +1091,7 @@ impl Scene {
         self.choose(None, window, cx);
     }
 
-    fn fit_project(&mut self, key: &str) {
+    pub(super) fn fit_project(&mut self, key: &str) {
         let column = self.map.columns().iter().find(|column| column.key == key);
         if let Some(project) = column.map(|column| column.project.clone()) {
             self.map.fit_project(&project, self.now());
@@ -1133,9 +1252,15 @@ impl Scene {
             "n" => self.step_waiting(true, window, cx),
             "N" => self.step_waiting(false, window, cx),
             "h" | "H" => self.go_to(Node::Hub, false, window, cx),
-            "o" => self.open_selected(cx),
+            "o" | "O" => self.open_selected(cx),
+            "c" | "C" => self.toggle_all(window, cx),
+            "a" | "A" => self.permit_selected(true, window, cx),
+            "d" | "D" => self.permit_selected(false, window, cx),
             digit if matches!(digit.as_bytes(), [b'1'..=b'9']) => {
-                self.numbered(usize::from(digit.as_bytes()[0] - b'0'), window, cx);
+                let number = usize::from(digit.as_bytes()[0] - b'0');
+                if !self.pick_answer(number, cx) {
+                    self.numbered(number, window, cx);
+                }
             }
             _ => match &*stroke.key {
                 "up" => self.walk(Step::Up, window, cx),
@@ -1144,6 +1269,7 @@ impl Scene {
                 "right" => self.walk(Step::Right, window, cx),
                 "backspace" => self.back(window, cx),
                 "enter" => self.enter(window, cx),
+                "space" => self.toggle_selected(window, cx),
                 _ => return false,
             },
         }
@@ -1155,7 +1281,20 @@ impl Scene {
         true
     }
 
+    /// Opens or closes what is selected.
+    fn toggle_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selection.current().cloned() {
+            Some(Node::Head(key)) => self.toggle_project(&key, window, cx),
+            Some(Node::Fold(key)) => self.toggle_finished(&key, window, cx),
+            Some(Node::Card(id)) => self.toggle(&id, window, cx),
+            Some(Node::Hub) | None => {}
+        }
+    }
+
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_picked(window, cx) {
+            return;
+        }
         match self.selection.current().cloned() {
             None => self.step_waiting(true, window, cx),
             Some(Node::Head(key)) => self.fit_project(&key),
@@ -1220,6 +1359,6 @@ pub fn fold_text(is_unfolded: bool, folded: usize) -> String {
 }
 
 /// Now, in Unix milliseconds.
-fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
