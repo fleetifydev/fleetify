@@ -111,6 +111,8 @@ crates/
 ├── fleetify-viewmodel/    # what the native apps show, with no UI framework: session
 │                          # list, chats, Fleet map; held to the React UI's answers by
 │                          # scripts/native/parity-fixtures.mjs
+├── fleetify-tokens/       # the design's colours, type, sizes and motion for the native
+│                          # apps: change tokens/*.json, then `cargo run -p fleetify-tokens`
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …

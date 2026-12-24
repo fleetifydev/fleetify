@@ -88,6 +88,7 @@ npm run check:sidecars                                  # the build script and t
 npm run build:sidecars                                  # stage the MCP sidecars, which clippy and the Rust tests need
 cargo fmt --all -- --check                              # Rust formatting
 cargo clippy --workspace --all-targets -- -D warnings   # compiles everything; any warning fails
+cargo run -p fleetify-tokens -- --check                 # what the design tokens generate is up to date
 cargo test --workspace --no-fail-fast                   # Rust tests (advisory)
 npm run lint                                            # ESLint
 npx tsc -b ui/tsconfig.build.json --noEmit                 # TypeScript type check

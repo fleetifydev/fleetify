@@ -97,6 +97,10 @@ jobs:
       # twice. -D warnings makes any lint a failure; the workspace is clean.
       - name: Clippy (compile + lint)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # HARD GATE: the Rust and Swift written from the design tokens are the
+      # ones their sources give (docs/native/adr/0009-design-and-motion-tokens.md).
+      - name: Design tokens are current
+        run: cargo run -p fleetify-tokens -- --check
       # Test stays ADVISORY (continue-on-error) and runs on the Windows runner.
       # Bounded so a test that hangs (binds a port / spawns a process and waits)
       # can't wedge the job — continue-on-error keeps a timeout non-blocking.

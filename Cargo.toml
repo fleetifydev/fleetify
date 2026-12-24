@@ -12,6 +12,7 @@ members = [
   "crates/fleetify-desktop",
   "crates/fleetify-host",
   "crates/fleetify-session-runtime",
+  "crates/fleetify-tokens",
   "crates/fleetify-viewmodel",
   "crates/mcp-stdio",
   "crates/memory-mcp",

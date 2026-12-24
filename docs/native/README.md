@@ -1,8 +1,8 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-23): M1, M2 and M3 are done,** each on top of the one before:
-> `refactor/desktop-crate`, `refactor/host-client`, `refactor/viewmodel-content`.
-> None is merged.
+> **Status (2026-12-24): M1 to M4 are done,** each on top of the one before:
+> `refactor/desktop-crate`, `refactor/host-client`, `refactor/viewmodel-content`,
+> `build/design-tokens`. None is merged.
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -29,6 +29,7 @@ tests.
 - [M1 progress](#m1-progress)
 - [M2 progress](#m2-progress)
 - [M3 progress](#m3-progress)
+- [M4 progress](#m4-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -447,6 +448,27 @@ it, a window closed and opened again during a turn, two chats at once, a chat
 emptied, and the map over the same sessions. Not run: Windows, macOS, a prompt
 from a real agent.
 
+## M4 progress
+
+**`crates/fleetify-tokens`** holds the design's values for both native apps:
+`tokens/*.json` are the sources, and `cargo run -p fleetify-tokens` writes
+`src/generated.rs` and `apps/macos/Fleetify/Generated/DesignTokens.swift` from
+them. What went in, and what didn't, is in
+[ADR-0009](adr/0009-design-and-motion-tokens.md#amendment-2026-12-24-what-m4-settled).
+
+- **CI** runs the generator with `--check`, which fails when a committed output
+  isn't what the sources give.
+- **`scripts/native/token-parity.mjs`** compares the tokens with
+  `ui/src/globals.css` in both themes, and names a variable the React UI uses
+  that no token has. No CI job runs it yet (risk 11).
+
+**Checked:** the colours, shadows and chat sizes are the ones Chromium computes
+from today's stylesheet. The scales, the curves and the durations were read from
+the source.
+
+**Not checked:** the Swift file has never been compiled. SwiftUI needs a Mac, so
+M5 is the first to build it.
+
 ## Risks
 
 1. **CI scope.** New crates are workspace members, and today's CI runs
@@ -494,8 +516,9 @@ from a real agent.
 11. **The React UI moves on after its logic was ported.** M3's fixtures hold what
     its modules answered when they were recorded ([Parity](#parity)). A change
     to one of them on `main` reaches the native apps only when somebody records
-    again and ports it: `parity-fixtures.mjs --check` tells, but no CI job runs
-    it yet (M7).
+    again and ports it: `parity-fixtures.mjs --check` tells, and
+    `token-parity.mjs` does for the design's values, but no CI job runs them yet
+    (M7).
 12. **Protocol rough edges.** The client will meet them first: `send.images` is
     dropped by the backend, two WebSocket commands have no caller and one does
     nothing, markers travel inside `send.message`, most non-session routes return untyped JSON, and
@@ -537,8 +560,6 @@ from a real agent.
   (URL policy, directive neutralising, terminal-session rules, branch names)
   move into a shared crate the view models can link, instead of being ported.
 - The parity standard for highlighting (tokens and colours rather than HTML).
-- A fork of a fork never shows in the session list, in the React UI and so in the
-  native one: whether both should show it.
 - Whether the native apps need the Fleet "looks", the demo fleet and Studio
   (flagged off today).
 - From when the Tauri app gets fixes only, and what a native app must cover on a
