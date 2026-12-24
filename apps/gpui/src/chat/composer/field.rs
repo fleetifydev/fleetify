@@ -87,13 +87,15 @@ impl Composer {
         !self.is_locked() && self.field.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// The field, which gives `room` to what is after it.
     pub(super) fn field(
         &self,
+        room: f32,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let width = self.width - REST;
+        let width = self.width - REST - room;
         let text_width = width - 2.0 * BESIDE;
         let font = window.text_style().font();
         let height = match lines(&self.text, px(text_width), font, window) {

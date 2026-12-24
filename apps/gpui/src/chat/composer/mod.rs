@@ -3,6 +3,7 @@
 
 mod asks;
 mod choices;
+mod dictation;
 mod field;
 mod files;
 mod menus;
@@ -38,8 +39,9 @@ use crate::ui::text::label;
 
 use asks::{Asking, Own};
 use choices::Choices;
+use dictation::{Dictation, Wave};
 use files::Added;
-use menus::Menu;
+use menus::{Does, Menu};
 use picking::Picking;
 use presence::{Mark, Place};
 use run_panel::RunPanel;
@@ -138,6 +140,8 @@ pub struct Composer {
     enhanced: Enhanced,
     forgets_enhanced: Task<()>,
 
+    dictation: Dictation,
+
     git: Git,
     _asks_git: Task<()>,
     /// The branch whose name was just copied.
@@ -180,6 +184,17 @@ impl Composer {
                 this.open = None;
             }
             this.look_at_choices(cx);
+            this.look_at_voice(false, cx);
+        })
+        .detach();
+        let models = state.read(cx).voice.clone();
+        cx.observe(&models, |this, _, cx| this.look_at_voice(false, cx))
+            .detach();
+        // One may have been put there while the user was elsewhere.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.look_at_voice(true, cx);
+            }
         })
         .detach();
         let place = Place::default();
@@ -217,12 +232,14 @@ impl Composer {
             plugins: Arc::default(),
             enhanced: Enhanced::No,
             forgets_enhanced: Task::ready(()),
+            dictation: Dictation::new(cx),
             git: Git::default(),
             _asks_git: Task::ready(()),
             copied: None,
             state,
         };
         this.look_at_choices(cx);
+        this.look_at_voice(false, cx);
         this.look_at_chat(window, cx);
         this.speak(cx);
         this.ask_for_plugins(cx);
@@ -233,6 +250,11 @@ impl Composer {
     /// What moves all the time, to lay over this.
     pub fn mark(&self) -> Entity<Mark> {
         self.mark.clone()
+    }
+
+    /// What moves while it listens, to lay over this.
+    pub fn wave(&self) -> Entity<Wave> {
+        self.dictation.wave()
     }
 
     /// Takes the width of the page it is in.
@@ -414,9 +436,12 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let field = self.field(palette, window, cx);
+        let does = self.does();
+        let arrow = self.arrow_width(does == Does::Listen, window, cx);
+        let field = self.field(arrow, palette, window, cx);
         let tools = self.tools(palette, window, cx);
-        let primary = self.primary(palette, window, cx);
+        let primary = self.primary(does, palette, window, cx);
+        let primary = self.with_microphones(primary, arrow, palette, window, cx);
         let presence = presence::button(&self.place, self.says.0, palette, window, cx);
         div()
             .flex()
