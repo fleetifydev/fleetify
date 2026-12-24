@@ -310,6 +310,12 @@ and Escape leave them.
   the browser was opened.
 - **Tools & MCPs: the system's dialog for a bundle** shows every file. Today it shows
   bundles only.
+- **Tools & MCPs: a server that was changed** keeps what the app found out about its
+  sign-in for as long as its address stays, and loses it with the address. Today a new
+  address is signed in to at the old server's page. Arguments that nobody touched stay as
+  they are, also one with a line break in it. Today that one is cut in two.
+- **Tools & MCPs and Remote: a server's menu** opens over its button where the window has
+  no room under it. Today its end is cut off.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.
 
 ### Settings that nothing reads
