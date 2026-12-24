@@ -10,6 +10,7 @@ mod general;
 mod parts;
 mod plugins;
 mod providers;
+mod remote;
 mod routers;
 mod rules;
 mod voice;
@@ -22,6 +23,7 @@ use self::diagnostics::Diagnostics;
 use self::general::General;
 use self::plugins::Plugins;
 use self::providers::Providers;
+use self::remote::Remote;
 use self::routers::RoutersPage;
 use self::rules::Rules;
 use self::voice::Voice;
@@ -137,7 +139,8 @@ impl SettingsPage {
             Tab::Providers => cx.new(|cx| Providers::new(state, window, cx)).into(),
             Tab::Routers => cx.new(|cx| RoutersPage::new(state, window, cx)).into(),
             Tab::Voice => cx.new(|cx| Voice::new(state, window, cx)).into(),
-            Tab::Remote | Tab::Tools => return None,
+            Tab::Remote => cx.new(|cx| Remote::new(state, cx)).into(),
+            Tab::Tools => return None,
         };
         Some(section)
     }

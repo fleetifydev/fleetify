@@ -44,7 +44,7 @@ const ICONS = [
   "message-square", "message-square-text", "messages-square", "mic", "minus",
   "monitor", "moon", "network", "notebook-pen", "octagon-x", "package",
   "package-open", "palette", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
-  "pin-off", "play", "plug", "plus", "power", "radio", "repeat", "replace",
+  "pin-off", "play", "plug", "plus", "power", "radio", "refresh-cw", "repeat", "replace",
   "rotate-cw", "route",
   "scissors", "scroll-text", "search", "search-code", "server", "settings",
   "settings-2", "share-2", "shield", "shield-check", "shield-exclamation-point",
