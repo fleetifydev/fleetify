@@ -218,7 +218,7 @@ impl Rules {
         draft.update(cx, |draft, _| {
             draft.set_editor_style(InputEditorStyle {
                 foreground: palette.high(),
-                muted_foreground: palette.ghost(),
+                muted_foreground: palette.dim(),
                 caret: palette.high(),
                 selection: palette.fg(0.2),
                 ..InputEditorStyle::default()
