@@ -204,6 +204,16 @@ impl Chat {
         }));
     }
 
+    /// Has the message `id` say `text`, a new one if there is none.
+    pub fn put(&mut self, id: String, role: Role, text: String, timestamp: String) {
+        let content = vec![Block::Text { text }];
+        let messages = self.messages_mut();
+        match messages.iter_mut().find(|message| message.id == id) {
+            Some(message) => Arc::make_mut(message).content = content,
+            None => self.add(id, role, content, timestamp),
+        }
+    }
+
     /// Adds a message of the app's.
     pub fn add_card(&mut self, id: String, block: Block, now: i64) {
         self.add(id, Role::System, vec![block], clock::text(now));

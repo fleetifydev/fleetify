@@ -1,0 +1,352 @@
+//! A session that isn't started yet (`openComposer`, `commitComposer` in
+//! `stores/app-store.ts`): what it is going to be, until its first message
+//! makes it one of the backend's.
+
+pub mod branches;
+pub mod history;
+pub mod repository;
+
+use std::sync::Arc;
+
+use fleetify_client::protocol::{NewSession, Session, SessionChange};
+
+use crate::agents::models::{self, Use, ASKED, AUTO};
+use crate::agents::{Agent, Lineup};
+use crate::clock;
+use crate::sessions::list::folder_name;
+
+/// What the draft goes by where a session has its ID.
+pub const ID: &str = "__composer__";
+/// The title of a chat nobody named.
+const UNNAMED: &str = "New chat";
+const USUAL_EFFORT: &str = "high";
+
+/// What a new session starts with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Defaults {
+    /// The folder to work in.
+    pub folder: Option<String>,
+    /// The agent and model that every new session is to have.
+    pub model: Option<(String, String)>,
+    /// How much effort it is to take, along with `model`.
+    pub effort: Option<String>,
+    /// The agent and model for whoever hasn't used one yet.
+    pub first_model: Option<(String, String)>,
+}
+
+/// A repository to clone once the session starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    pub url: String,
+    /// The branch to work on, or to start from. Its usual one without it.
+    pub branch: Option<String>,
+}
+
+/// A repository to clone now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clone {
+    pub url: String,
+    /// The branch to check out in the clone.
+    pub branch: Option<String>,
+}
+
+/// Where a session can work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// In a folder of this computer's.
+    Local,
+    /// In a clone of a repository.
+    Git,
+    /// On a server.
+    Remote,
+    /// In a container.
+    Container,
+}
+
+/// A session that isn't started yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draft {
+    /// How it shows until it is one.
+    session: Arc<Session>,
+    repository: Option<Repository>,
+    /// Whether the user chose its agent or its model.
+    is_chosen: bool,
+}
+
+impl Draft {
+    /// What `defaults` say, and where they leave it open, the agent and model
+    /// that the last used of `sessions` has.
+    pub fn new<'a>(defaults: Defaults, sessions: impl Iterator<Item = &'a Session>) -> Self {
+        let auto = || (AUTO.to_owned(), AUTO.to_owned());
+        let is_set = defaults.model.is_some();
+        let (tool, model) = defaults.model.or(defaults.first_model).unwrap_or_else(auto);
+        let model = if model.is_empty() {
+            AUTO.to_owned()
+        } else {
+            model
+        };
+        let mut session = Session {
+            id: ID.to_owned(),
+            title: UNNAMED.to_owned(),
+            project_path: defaults.folder.unwrap_or_default(),
+            status: "idle".to_owned(),
+            exec_mode: "host".to_owned(),
+            permission_mode: "default".to_owned(),
+            use_worktree: true,
+            tool,
+            model_name: Some(model),
+            effort: Some(USUAL_EFFORT.to_owned()),
+            ..Session::default()
+        };
+        if is_set {
+            session.effort = defaults.effort.or(session.effort);
+        } else if let Some(last) = last_used(sessions) {
+            session.tool.clone_from(&last.tool);
+            session.model_name.clone_from(&last.model_name);
+            let effort = last.effort.clone().filter(|effort| !effort.is_empty());
+            session.effort = effort.or(session.effort);
+        }
+        Self {
+            session: Arc::new(session),
+            repository: None,
+            is_chosen: false,
+        }
+    }
+
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    fn session_mut(&mut self) -> &mut Session {
+        Arc::make_mut(&mut self.session)
+    }
+
+    /// The repository to clone when it starts.
+    pub fn repository(&self) -> Option<&Repository> {
+        self.repository.as_ref()
+    }
+
+    /// The folder it is to work in.
+    pub fn folder(&self) -> Option<&str> {
+        Some(&*self.session.project_path).filter(|folder| !folder.is_empty())
+    }
+
+    /// Whether it knows where to work, so that it can start.
+    pub fn is_ready(&self) -> bool {
+        self.folder().is_some() || self.repository.is_some()
+    }
+
+    /// Where it is to work, once that is picked.
+    pub fn source(&self) -> Option<Source> {
+        let folder = self.folder();
+        if self.repository.is_some() || folder.is_some_and(repository::is_clone) {
+            Some(Source::Git)
+        } else {
+            folder.map(|_| Source::Local)
+        }
+    }
+
+    /// What it is to work in, as the chip over the composer says it.
+    pub fn place(&self) -> Option<String> {
+        if let Some(Repository { url, .. }) = &self.repository {
+            let name = repository::owner_and_name(url);
+            return Some(name.unwrap_or_else(|| "Repository".to_owned()));
+        }
+        let folder = self.folder()?;
+        let is_clone = repository::is_clone(folder);
+        let cloned = is_clone.then(|| repository::owner_and_name(folder));
+        let name = cloned.flatten();
+        Some(name.unwrap_or_else(|| folder_name(folder).to_owned()))
+    }
+
+    /// Has it use an agent that can be used and a model of that agent's, now
+    /// that `lineup` says which there are. What the user chose stays. Whether
+    /// that changed anything.
+    pub fn heal(&mut self, lineup: &Lineup) -> bool {
+        if self.is_chosen || self.session.tool == AUTO {
+            return false;
+        }
+        let connected = || lineup.agents.iter().filter(|agent| agent.connected);
+        let is = |agent: &&Agent| agent.spec.id == self.session.tool;
+        let agent = connected()
+            .find(is)
+            .or_else(|| connected().find(|agent| agent.is_default))
+            .or_else(|| connected().next());
+        // Nothing to go by yet, or nothing set up at all.
+        let Some(agent) = agent else { return false };
+        let tool = agent.spec.id.clone();
+
+        let mut model = self.session.model_name.clone();
+        let is_asked = ASKED.contains(&&*tool);
+        // What an agent has that wasn't asked yet is only a guess.
+        let is_known = lineup.found.get(&tool).is_some_and(|had| !had.is_empty());
+        if is_known || !is_asked {
+            let groups = lineup.groups(&tool, &[]);
+            let listed = groups.iter().find(|group| group.id == tool);
+            if let Some(listed) = listed {
+                if let Use::Instead(other) = models::usable(&listed.models, model.as_deref()) {
+                    model = Some(other.to_owned());
+                }
+            }
+        }
+        if tool == self.session.tool && model == self.session.model_name {
+            return false;
+        }
+        let session = self.session_mut();
+        session.tool = tool;
+        session.model_name = model;
+        true
+    }
+
+    /// Takes what the user chose for it.
+    pub fn change(&mut self, change: &SessionChange) {
+        self.is_chosen |= change.tool.is_some() || change.model_name.is_some();
+        change.apply(self.session_mut());
+    }
+
+    /// Has it work in `folder`.
+    pub fn pick_folder(&mut self, folder: &str) {
+        self.repository = None;
+        self.session_mut().project_path = folder.to_owned();
+    }
+
+    /// Has it work in a clone of the repository at `url`.
+    pub fn pick_repository(&mut self, url: &str) {
+        let url = url.to_owned();
+        self.repository = Some(Repository { url, branch: None });
+        self.session_mut().project_path.clear();
+    }
+
+    /// Has it work on `branch` of the repository to clone.
+    pub fn pick_branch(&mut self, branch: &str) {
+        if let Some(repository) = &mut self.repository {
+            repository.branch = Some(branch.to_owned());
+        }
+    }
+
+    /// Whether it gets a worktree of its own.
+    pub fn use_worktree(&mut self, yes: bool) {
+        self.session_mut().use_worktree = yes;
+    }
+
+    /// Has it go on with a conversation that the agent kept.
+    pub fn resume(&mut self, conversation: &str) {
+        self.session_mut().claude_session_id = Some(conversation.to_owned());
+    }
+
+    /// What is to be cloned before it can start.
+    pub fn to_clone(&self) -> Option<Clone> {
+        let repository = self.repository.as_ref()?;
+        // A worktree checks the branch out itself.
+        let branch = repository.branch.clone();
+        Some(Clone {
+            url: repository.url.clone(),
+            branch: branch.filter(|_| !self.session.use_worktree),
+        })
+    }
+
+    /// What it is created with, to work in `folder`. It is called like the
+    /// folder, unless the user named it.
+    pub fn body(&self, folder: &str) -> NewSession {
+        let session = &self.session;
+        let branch = self.repository.as_ref().and_then(|own| own.branch.clone());
+        let title = match &*session.title {
+            "" | UNNAMED => match folder_name(folder) {
+                "" => "Session",
+                name => name,
+            },
+            title => title,
+        };
+        NewSession {
+            title: title.to_owned(),
+            project_path: folder.to_owned(),
+            tool: session.tool.clone(),
+            model_name: session.model_name.clone(),
+            use_worktree: session.use_worktree,
+            base_branch: branch.filter(|_| session.use_worktree),
+            permission_mode: Some(session.permission_mode.clone()),
+            effort: session.effort.clone(),
+            claude_session_id: session.claude_session_id.clone(),
+        }
+    }
+
+    /// What it can only be told once it is there.
+    pub fn after(&self) -> Option<SessionChange> {
+        let sandbox = self.session.sandbox.clone()?;
+        Some(SessionChange {
+            sandbox: Some(Some(sandbox)),
+            ..SessionChange::default()
+        })
+    }
+
+    /// What the app says in its chat before anything is sent.
+    pub fn welcome(&self) -> String {
+        match self.folder() {
+            None => "Pick a folder above and I'll take a look at the project before you send \
+                     your first task."
+                .to_owned(),
+            Some(folder) => {
+                let name = match folder_name(folder) {
+                    "" => "the project",
+                    name => name,
+                };
+                format!("I'll take a look at {name} before you send your first task.")
+            }
+        }
+    }
+}
+
+/// What the app says to a message sent before there is a folder.
+pub const NO_FOLDER: &str = "I can't start without a folder.\n\nPlease **click the folder chip \
+     above** and pick the project I should work in. Once it's set, send your task again and I'll \
+     get to it.";
+
+/// What the app says when a session couldn't be started, and `why`.
+pub fn not_started(why: &str) -> String {
+    format!(
+        "I couldn't start the session.\n\n**{why}**\n\nCheck the folder path / repo and try \
+         again, or pick a different source."
+    )
+}
+
+/// When `session` was last looked at.
+fn touched(session: &Session) -> i64 {
+    let at = session.last_accessed.as_deref();
+    clock::parse(at.unwrap_or(&session.created_at)).unwrap_or(-1)
+}
+
+/// The session used last, of those that say which model they use.
+fn last_used<'a>(sessions: impl Iterator<Item = &'a Session>) -> Option<&'a Session> {
+    let has_model = |session: &&Session| {
+        let model = session.model_name.as_deref();
+        session.archived_at.is_none() && model.is_some_and(|model| !model.is_empty())
+    };
+    latest(sessions.filter(has_model))
+}
+
+/// The folder the user worked in last, of `sessions`.
+pub fn last_folder<'a>(sessions: impl Iterator<Item = &'a Session>) -> Option<&'a str> {
+    let is_here = |session: &&Session| {
+        let folder = &session.project_path;
+        !folder.is_empty() && is_on_this_machine(folder)
+    };
+    latest(sessions.filter(is_here)).map(|session| &*session.project_path)
+}
+
+/// The one touched last, and of several the first.
+fn latest<'a>(sessions: impl Iterator<Item = &'a Session>) -> Option<&'a Session> {
+    let mut best: Option<(i64, &Session)> = None;
+    for session in sessions {
+        let at = touched(session);
+        if best.is_none_or(|(had, _)| at > had) {
+            best = Some((at, session));
+        }
+    }
+    best.map(|(_, session)| session)
+}
+
+/// Whether `folder` is one of this machine's, and not the marker of one in a
+/// container or on a server.
+pub fn is_on_this_machine(folder: &str) -> bool {
+    !folder.starts_with("docker://") && !folder.starts_with("ssh://")
+}

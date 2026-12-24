@@ -3,6 +3,7 @@
 
 use fleetify_client::protocol::Session;
 
+use crate::draft;
 use crate::sessions::list::folder_name;
 
 /// How many letters of a name a branch takes over.
@@ -47,7 +48,9 @@ pub struct Git {
 /// Where `session` works, by what `git` says about its folder. `None` when
 /// there is nothing to say.
 pub fn place(session: &Session, git: &Git) -> Option<Place> {
-    let planned = (!session.is_linked()).then(|| planned_branch(session));
+    // A session that isn't started has no name for its branch yet.
+    let has_plan = !session.is_linked() && session.id != draft::ID;
+    let planned = has_plan.then(|| planned_branch(session));
     let Some(branch) = &git.branch else {
         return planned.map(|planned| Place::Own {
             branch: Branch::new(&planned, true),
