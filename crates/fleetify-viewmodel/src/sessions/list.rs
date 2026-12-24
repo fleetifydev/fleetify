@@ -32,6 +32,7 @@ pub struct ChatGlance {
 
 /// A sub-agent of a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Subagent {
     pub id: String,
     /// What it was asked.
@@ -40,6 +41,7 @@ pub struct Subagent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SubagentState {
     Running,
     Done,
@@ -93,6 +95,11 @@ pub struct ListOptions {
 /// rows of a folded [`Group`](Self::Group) up to the next one, and the nested
 /// rows after a [`Session`](Self::Session) whose nest is folded.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "SessionListEntry")
+)]
 pub enum Entry {
     /// The heading over the pinned sessions.
     Pinned {
@@ -114,6 +121,11 @@ pub enum Entry {
 
 /// The heading of a group.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "SessionGroup")
+)]
 pub struct Group {
     pub name: String,
     pub count: usize,
@@ -124,6 +136,11 @@ pub struct Group {
 
 /// A session's row.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "SessionRow")
+)]
 pub struct Row {
     pub id: String,
     pub title: String,
@@ -148,6 +165,11 @@ pub struct Row {
 
 /// What a session's row says it is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "SessionRowState")
+)]
 pub enum RowState {
     /// It is the user's turn.
     Waiting,

@@ -64,6 +64,46 @@ UniFFI.
   executable, as it does today. They are signed with the app (nested code,
   hardened runtime; [ADR-0010](0010-packaging-signing-updates.md)).
 
+### Amendment 2026-12-24: what M5 settled
+
+- **Swift asks for updates instead of being called back.** A view model's
+  subscription is an object with `next()`, an async function, and `close()`. With
+  a callback interface and an `AsyncStream`, Swift would hold a queue of its own
+  behind the core's: one without a bound breaks
+  [ADR-0004](0004-state-and-threads.md)'s backpressure, and one with a bound
+  drops updates that the core believes delivered. Asked for one at a time, they
+  wait in the core's queue, which gives a window that falls behind a fresh whole.
+- **Cancellation is `close()`.** UniFFI doesn't tell Rust that a Swift task was
+  cancelled, and the future it awaits would wait on. A task that follows a view
+  model closes its subscription in `withTaskCancellationHandler`.
+- **No UniFFI runtime.** The futures Swift awaits only wait on channels, so any
+  thread can poll them; what needs tokio runs on the host's runtime. UniFFI's
+  `tokio` feature stays off.
+- **Re-exporting:** each crate with exports calls `uniffi::setup_scaffolding!()`,
+  which also makes a macro `uniffi_reexport_scaffolding!`. The entry crate calls
+  `fleetify_ffi::export_to_swift!()`, which calls that macro of every crate
+  below it: a crate that gets exports is added there, and nowhere else.
+- **`usize` crosses as `Int`.** UniFFI has no such type, so
+  `fleetify-viewmodel` declares it as a custom one, and
+  `crates/fleetify-bindgen/swift.toml` gives it Swift's name.
+- **Names are given in Rust** (`uniffi(name = "SessionRow")` on `Row`) where the
+  Rust name is clear only in its module. The generator's own `rename` setting
+  misses names inside lists, and writes Swift that doesn't compile.
+- **The generator is a crate,** `crates/fleetify-bindgen`, so its UniFFI is the
+  one `Cargo.lock` names and the app's library is built without it. It brings one
+  triaged advisory, `basic-toml` (`deny.toml`).
+- **Another build chooses its entry crate by name,** not by a library's path:
+  `macos-core.mjs --entry <crate> --manifest-path <Cargo.toml>` writes the same
+  Swift package from it, and neither the project nor the Swift sources know.
+- **The script** also writes the version and the oldest macOS for Xcode
+  (`App.xcconfig`), so `Cargo.toml` and the script stay the only places that have
+  them. A debug build is for the Mac it runs on; a release has both kinds.
+- **Licence of the generated Swift:** the files carry no notice, and UniFFI's
+  sources say nothing about them. They hold parts of its templates, so we treat
+  them as MPL-2.0. The app may contain them; whoever gets the app must be able to
+  get those files' source, which UniFFI publishes, and a release's third-party
+  notices have to name UniFFI.
+
 ## Consequences
 
 - One Rust API, Swift bindings regenerated on every build; a Rust change that

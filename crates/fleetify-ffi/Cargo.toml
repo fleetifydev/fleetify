@@ -1,0 +1,21 @@
+[package]
+name = "fleetify-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The core as the SwiftUI app sees it, through UniFFI
+# (docs/native/adr/0005-swift-bridge.md). The library Swift links is made from
+# apps/macos/core, which picks the parts this one boots with.
+[dependencies]
+fleetify-backend.workspace = true
+fleetify-core.workspace = true
+fleetify-desktop.workspace = true
+fleetify-host.workspace = true
+fleetify-viewmodel = { workspace = true, features = ["uniffi"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing.workspace = true
+uniffi.workspace = true

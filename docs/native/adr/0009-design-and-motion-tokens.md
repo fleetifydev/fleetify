@@ -3,7 +3,8 @@
 - **Status:** Proposed
 - **Date:** 2026-12-07, amended 2026-12-23 (the same design) and 2026-12-24
   ([what M4 settled](#amendment-2026-12-24-what-m4-settled),
-  [how GPUI draws the effects](#amendment-2026-12-24-how-gpui-draws-the-effects))
+  [how GPUI draws the effects](#amendment-2026-12-24-how-gpui-draws-the-effects),
+  [how SwiftUI draws them](#amendment-2026-12-24-how-swiftui-draws-the-effects))
 - **Related:** [0002](0002-crate-boundaries.md), [0006](0006-gpui-source.md), [0007](0007-content-processing.md)
 
 ## Context
@@ -91,7 +92,8 @@ and error states and its motion.
   width. M6 finds out how to draw each of these before any real screen is built,
   for example by placing glyphs one by one, or with pre-rendered images for
   gradients that don't change. If one can't be matched, stop and ask.
-- The SwiftUI app checks the same list in M5.
+- The SwiftUI app draws the same list in M5
+  ([below](#amendment-2026-12-24-how-swiftui-draws-the-effects)).
 
 ### Amendment 2026-12-24: what M4 settled
 
@@ -165,6 +167,28 @@ channel, of 255. Plain text is 4.7 off: the edges of its letters
   400.
 - **Not compared yet:** scale 2, the light theme, Windows, and the drawing on a
   real GPU, which the pictures above don't show (Xvfb, Mesa's llvmpipe).
+
+### Amendment 2026-12-24: how SwiftUI draws the effects
+
+M5 wrote the same page in SwiftUI, in `apps/macos/Effects/EffectsApp.swift`. It was
+written without a Mac, so **nothing in this table has been seen or compared yet**:
+it says what to compare
+([how](../README.md#the-effects-in-swiftui)).
+
+| Effect | How |
+|---|---|
+| Letter-spacing | `tracking`, in points: CSS's em times the font's size |
+| Drop shadow under a see-through fill | SwiftUI's own with half of CSS's blur, and the box cut out of it (`blendMode(.destinationOut)`) |
+| Inset shadow | `ShadowStyle.inner`, with half of CSS's blur |
+| Radial gradient | `EllipticalGradient` |
+| Conic gradient (the turning rings) | `AngularGradient`, turned by -90°: CSS starts at the top |
+| Mask that fades an edge, mask that moves over text | `mask` with a `LinearGradient`, its ends placed as CSS places them for an angle |
+| Blur filter on text | `blur`, with CSS's radius |
+| Backdrop blur | What is behind the panel, drawn a second time with `blur` and `saturation`: SwiftUI's materials have a fixed look |
+
+The halves are an assumption: that SwiftUI's shadow radius is the Gaussian's
+deviation, as GPUI's is. If one of these can't be matched, stop and ask, as for
+GPUI.
 
 ## Consequences
 

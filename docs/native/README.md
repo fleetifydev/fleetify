@@ -1,9 +1,10 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-24): M1 to M4 are done, and M6 on Linux,** each on top of the
-> one before: `refactor/desktop-crate`, `refactor/host-client`,
-> `refactor/viewmodel-content`, `build/design-tokens`, `build/gpui-skeleton`. None
-> is merged. M6 still has to run on Windows; M5 is next.
+> **Status (2026-12-24): M1 to M4 are done, M6 on Linux, and M5 is written,** each
+> on top of the one before: `refactor/desktop-crate`, `refactor/host-client`,
+> `refactor/viewmodel-content`, `build/design-tokens`, `build/gpui-skeleton`,
+> `build/macos-skeleton`. None is merged. M5 has never been on a Mac
+> ([what to do there first](#running-the-macos-app)), nor M6 on Windows; M7 is next.
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -32,6 +33,7 @@ tests.
 - [M3 progress](#m3-progress)
 - [M4 progress](#m4-progress)
 - [M6 progress](#m6-progress)
+- [M5 progress](#m5-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -51,7 +53,7 @@ file, never silently.
 | [0002](adr/0002-crate-boundaries.md) | Four layers, seven new crates, enforced dependency rules |
 | [0003](adr/0003-process-model.md) | One process; the core on its own tokio runtime; the backend stays on loopback; UIs talk to it through `fleetify-client` |
 | [0004](adr/0004-state-and-threads.md) | View models own state; snapshots plus fine-grained changes, coalesced per frame (≤ 16 ms) |
-| [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, callback interfaces, async); a script builds a universal XCFramework and a Swift package |
+| [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, async, updates asked for one at a time); a script builds a universal XCFramework and a Swift package |
 | [0006](adr/0006-gpui-source.md) | Zed's own `gpui` 0.3 from crates.io with gpui-base 1.x, pinned exactly |
 | [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (syntect), diffs (similar) and terminal grids (alacritty_terminal) in the core |
 | [0008](adr/0008-webview-strategy.md) | WKWebView on macOS, wry in GPUI elsewhere; web content never gets app capabilities or tokens |
@@ -115,9 +117,10 @@ crates/
   fleetify-viewmodel/        (new) UI state and logic: sessions, chat, the Fleet map, metrics
   fleetify-tokens/           (new) design and motion tokens: one source, Rust and Swift output
   fleetify-ffi/              (new) the Swift bridge (UniFFI)
+  fleetify-bindgen/          (new) writes the bridge's Swift side; only runs while the app is built
 apps/
   gpui/                      (new) crate fleetify-gpui: the Windows and Linux app
-  macos/                     (new) the SwiftUI app: XcodeGen project.yml + the generated Swift package
+  macos/                     (new) the SwiftUI app: XcodeGen project.yml; core/ is the crate it links
 src-tauri/  ui/  vendor/     (legacy) untouched
 ```
 
@@ -238,7 +241,7 @@ change that touches the legacy app; its branch also carries these documents (M0)
 | M4 | `build/design-tokens` · `build:` | Token sources, Rust and Swift generators, a CI check that the outputs are current | `crates/fleetify-tokens/**`, the generated Swift file under `apps/macos/`, CI | The check fails on a stale output and passes on a fresh one |
 | M6 | `build/gpui-skeleton` · `build:` | `apps/gpui` shows the same placeholder on Windows and Linux; builds on macOS for development only | `apps/gpui/**`, root `Cargo.toml`, `deny.toml` (advisory triage entries) | The app boots the core and lists live sessions on Windows and Linux; the CPU measurements of [ADR-0006](adr/0006-gpui-source.md) are recorded; how GPUI draws each effect [ADR-0009](adr/0009-design-and-motion-tokens.md#the-same-design) lists is settled |
 | M5 | `build/macos-skeleton` · `build:` | UniFFI bindings, the Swift package, `apps/macos` with XcodeGen; a placeholder window with live session titles from `SessionListVm`; sidecars inside the `.app` | `crates/fleetify-ffi/**`, the entry crate, `scripts/native/**`, `apps/macos/**` | The app boots the core and lists live sessions; the sidecars are in the bundle |
-| M7 | `ci/native` · `ci:` | fmt, clippy and check for the new crates on three OSes; `xcodebuild` on a macOS runner; the GPUI build on Windows and Linux; `cargo deny` for the new dependencies | `.github/workflows/**` | New jobs run; the existing Tauri jobs are unchanged and green |
+| M7 | `ci/native` · `ci:` | fmt, clippy and check for the new crates on three OSes; the GPUI build on Windows and Linux (the macOS app's job came with M5); `cargo deny` for the new dependencies | `.github/workflows/**` | New jobs run; the existing Tauri jobs are unchanged and green |
 
 Each milestone ends with a report: what changed, the PR link, open questions and
 the next step.
@@ -358,7 +361,7 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - `main` calls `services::remote::askpass::run_if_requested` first, then
   `environment::prepare`, then `Host::boot`, as the example does.
 - The host has no Browser panel hooks and no window colour for the sign-in page
-  yet; both need a window.
+  yet; both come with the first real screens.
 - The sign-in screen calls `Host::identity_changed` after a sign-in or sign-out,
   and unfollows the last user's sessions: that closes their socket, and the next
   one opens with the new user's token.
@@ -468,12 +471,10 @@ them. What went in, and what didn't, is in
 from today's stylesheet. The scales, the curves and the durations were read from
 the source.
 
-**Not checked:** the Swift file has never been compiled. SwiftUI needs a Mac, so
-M5 is the first to build it.
+**Not checked:** the Swift file against Apple's SwiftUI, which needs a Mac. M5
+compiled it against stand-ins ([M5 progress](#m5-progress)).
 
 ## M6 progress
-
-M5, the macOS skeleton, hasn't started. It comes after this one and needs a Mac.
 
 **`apps/gpui`** (crate `fleetify-gpui`) is the Windows and Linux app: one window
 that boots the core and lists the live sessions, with the design's colours and
@@ -520,6 +521,134 @@ are in [ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24).
 "on Windows and Linux" is half met until M7's Windows job builds it and somebody
 runs it there.
 
+## M5 progress
+
+**`apps/macos`** is the SwiftUI app: one window that boots the core and lists the
+live sessions, with the design's colours and sizes, as the GPUI skeleton does.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi` | What Swift sees of the core: start and end it, wait for the backend, follow the session list |
+| `apps/macos/core` (`fleetify-macos`) | The library Swift links: `fleetify-ffi` with `BasicIntelligence` and no session backends |
+| `crates/fleetify-bindgen` | UniFFI's generator, which writes the Swift side from that library |
+| `scripts/native/macos-core.mjs` | Builds both and the MCP servers into `apps/macos/build`, as a Swift package |
+| `scripts/native/macos-app.mjs` | That, then XcodeGen, `xcodebuild`, and the app in a development slot |
+| `apps/macos/project.yml` | The Xcode project's source |
+| `apps/macos/Fleetify` | The app |
+| `apps/macos/Effects` | The design's effects in SwiftUI, to compare ([below](#the-effects-in-swiftui)) |
+
+What was decided on the way is in
+[ADR-0005](adr/0005-swift-bridge.md#amendment-2026-12-24-what-m5-settled).
+
+### Running the macOS app
+
+It needs a Mac with **Xcode 26 or newer**, **XcodeGen** (`brew install xcodegen`),
+**Node** 22 to 24, and **Rust** through [rustup](https://rustup.rs), which
+installs the release that `rust-toolchain.toml` names by itself. In the
+repository's root:
+
+```bash
+npm run dev:macos
+```
+
+The first run compiles the core and the four MCP servers, which takes minutes;
+later ones only what changed. No `npm install` is needed for it. The app runs
+without a sign-in, in a folder (`~/.fleetify-native-<slot>`) and on a port
+(`8865 + slot`) of its own, so an installed Fleetify isn't touched. Quit it with
+⌘Q: ended with Ctrl-C, it counts as crashed.
+
+**In Xcode:** open `apps/macos/Fleetify.xcodeproj`, which that command has
+written, and run the `Fleetify` scheme. Started like that, the app uses slot 0.
+
+- **After a change to Swift,** build in Xcode as usual.
+- **After a change to Rust,** run `node scripts/native/macos-core.mjs`, then build
+  in Xcode. Xcode doesn't build Rust.
+- **After adding or removing a Swift file,** or a change to `project.yml`, run
+  `npm run dev:macos`, or `xcodegen` in `apps/macos`. The project file isn't
+  committed: settings changed in Xcode are lost, and belong in `project.yml`.
+
+`npm run build:macos` only builds. With `-- --release` it builds for Apple silicon
+and Intel, which needs both Rust targets
+(`rustup target add aarch64-apple-darwin x86_64-apple-darwin`). That app is signed
+for this Mac only, and it refuses to start without `FLEETIFY_HOME`, so that it
+can't open the installed app's database.
+
+### What to look at first on a Mac
+
+Nothing below has run on one. In this order, since each needs the one before:
+
+1. `npm run dev:macos` builds. If Xcode refuses something in `apps/macos/Fleetify`,
+   it was only checked against stand-ins for SwiftUI.
+2. The window opens and says "No sessions yet". A session made in this home
+   appears by itself. Another terminal makes one, here in slot 0:
+
+   ```bash
+   curl -s http://127.0.0.1:8865/api/sessions -H 'Content-Type: application/json' \
+       -d '{"title":"Hello","project_path":"/tmp","tool":"claude-code","use_worktree":false}'
+   ```
+
+3. `ls apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS`
+   lists the four `fleet-*-mcp` programs next to `Fleetify`.
+4. ⌘Q and the red button both end the app within a moment, and the next start
+   doesn't log "previous session ended without a clean shutdown".
+5. Light and dark follow the system's setting.
+6. The effects, next.
+
+### The effects in SwiftUI
+
+The `Effects` scheme draws the page that `apps/gpui/examples/effects.html` draws in
+a browser. It takes a folder with Geist's fonts as its argument (the scheme's
+*Arguments*), under the names `EffectsApp.swift` gives; fontTools' instancer makes
+them from the variable font in `node_modules/@fontsource-variable/geist`. Without
+one, text is in the system's font. Compare the two on the same screen, and write
+what differs into
+[ADR-0009](adr/0009-design-and-motion-tokens.md#amendment-2026-12-24-how-swiftui-draws-the-effects),
+as M6 did for GPUI. SwiftUI has all of them but two, which `EffectsApp.swift` draws
+itself:
+
+- **A shadow under a see-through fill** shows through it, where CSS leaves it out.
+- **Backdrop blur** with a radius of its own: SwiftUI's materials have a fixed
+  look. The panel draws what is behind it a second time, blurred.
+
+To find out there: whether SwiftUI's blur radius is CSS's, whether `tracking` gives
+text the same width as `letter-spacing`, and whether macOS reads Geist's variable
+font, so that one file serves every weight.
+
+### Adding to the bridge
+
+A new screen needs its view model in Swift. For each one:
+
+1. Give its values UniFFI's derives behind the `uniffi` feature, as
+   `crates/fleetify-viewmodel/src/sessions/list.rs` has them. Name a type for
+   Swift (`uniffi(name = "…")`) when its Rust name says too little there.
+2. Export the view model from `fleetify-ffi`, as `sessions.rs` does:
+   `updates.rs` is what every subscription is made of. A crate that exports
+   something for the first time is added to `export_to_swift!`.
+3. Write its `@Observable` model in Swift, as `SessionListModel.swift` is.
+
+**Checked,** on Linux:
+
+- The Rust side for `aarch64-apple-darwin`, with an empty C compiler: it compiles,
+  and says which of Apple's frameworks the app links.
+- The generated Swift under Swift 6.4, in Swift 6 mode: it compiles, and it is the
+  same from the Mac library as from the Linux one.
+- `SessionListModel.swift` over the real core, in a program without a window: the
+  list is there within half a second of the start, a new session and a new title
+  show up by themselves, a cancelled task ends its subscription, the core ends at
+  once, and a second app on the same home is refused.
+- The rest of the app's Swift, and `Effects`, against stand-ins for SwiftUI written
+  for this: that finds a wrong type, not a wrong idea of what Apple's does.
+- `project.yml` with XcodeGen 2.49.1, and the scripts with stand-ins for Apple's
+  tools.
+
+**Not checked,** for lack of a Mac: `xcodebuild`, the signature, every window, the
+effects, and the Intel build.
+
+**Fixed on the way:** the view models asked for the session list before the backend
+was up, were refused, and waited five seconds to ask again. Both apps showed an
+empty window for that long. They ask once it is up now
+(`crates/fleetify-host/src/models.rs`).
+
 ## Risks
 
 1. **CI scope.** Settled in M6: `apps/gpui` is a workspace member outside
@@ -537,8 +666,10 @@ runs it there.
    a pull request until the list may change.
 4. **Linux Browser panel.** wry can't embed a web view in a GPUI window on
    Wayland; the panel may arrive later on Linux ([ADR-0008](adr/0008-webview-strategy.md)).
-5. **macOS needs a Mac.** M5 can't be built or checked on Linux; it needs a
-   macOS machine or runner with Xcode, and M7's macOS job.
+5. **macOS needs a Mac.** M5 was written on Linux. Its Rust, its generated Swift
+   and its logic were checked there, its windows and its Xcode build weren't
+   ([M5 progress](#m5-progress)). `.github/workflows/macos-app.yml` builds and
+   starts it on GitHub's macOS machine once the branch is pushed.
 6. **Two copies of the steps around the backend's start.** The start itself is
    shared since M2; the warm-up's order, `identity_changed` and the shutdown are
    not ([M2 progress](#m2-progress)).

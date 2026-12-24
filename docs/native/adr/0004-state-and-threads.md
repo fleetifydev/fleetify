@@ -64,6 +64,11 @@ Option 3. Every view model follows one pattern:
   Commands are UniFFI async functions (`async throws` in Swift)
   ([ADR-0005](0005-swift-bridge.md)).
 
+  Amended 2026-12-24: Swift asks for each update with `await next()`, without a
+  callback or an `AsyncStream`
+  ([ADR-0005](0005-swift-bridge.md#amendment-2026-12-24-what-m5-settled)). The
+  rules below hold as they are, with `close()` for `onTermination`.
+
 ### Rules
 
 - The UI thread never blocks on the core, and never mutates view model state:
