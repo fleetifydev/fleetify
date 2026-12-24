@@ -206,6 +206,10 @@ impl Tools {
                 });
                 return;
             }
+            // What was found out about its sign-in is saved with it.
+            let _ = this.update(cx, |this, cx| {
+                this.store.update(cx, McpStore::read_quietly);
+            });
             for _ in 0..MOST_LOOKS {
                 cx.background_executor().timer(LOOKS).await;
                 let Ok(looked) = this.update(cx, |this, cx| {

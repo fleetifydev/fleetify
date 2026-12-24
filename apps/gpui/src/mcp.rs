@@ -22,6 +22,8 @@ pub struct McpStore {
     client: Client,
     order: Collation,
     known: McpServers,
+    /// How often this app has changed the list.
+    changes: usize,
     /// What went wrong the last time they were read or looked at.
     error: Option<SharedString>,
     reading: Option<Task<()>>,
@@ -35,6 +37,7 @@ impl McpStore {
             client,
             order: Collation::new("en-US"),
             known: McpServers::default(),
+            changes: 0,
             error: None,
             reading: None,
             refreshing: None,
@@ -60,13 +63,21 @@ impl McpStore {
     /// Reads the list again.
     pub fn read(&mut self, cx: &mut Context<Self>) {
         self.error = None;
+        self.read_quietly(cx);
+    }
+
+    /// The same, and what went wrong before still shows.
+    pub fn read_quietly(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
+        let changes = self.changes;
         let asked = self.ask(async move { client.mcp_servers().await });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |this, cx| {
                 this.reading = None;
                 match answer {
+                    // The list may be from before the change.
+                    Ok(_) if this.changes != changes => return this.read_quietly(cx),
                     Ok(all) => this.known.list(all, &this.order),
                     Err(why) => this.error = Some(why.into()),
                 }
@@ -140,6 +151,7 @@ impl McpStore {
         cx.spawn(async move |this, cx| {
             let saved = asked.await?;
             let _ = this.update(cx, |this, cx| {
+                this.changes += 1;
                 this.known.keep(saved, &this.order);
                 cx.notify();
             });
@@ -154,6 +166,7 @@ impl McpStore {
         cx.spawn(async move |this, cx| {
             asked.await?;
             let _ = this.update(cx, |this, cx| {
+                this.changes += 1;
                 this.known.remove(&removed);
                 cx.notify();
             });
