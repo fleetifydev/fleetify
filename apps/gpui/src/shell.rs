@@ -1,0 +1,378 @@
+//! The window's layout (`layout/app-shell.tsx`): the title bar over the
+//! sidebar and the page, and what opens over them.
+
+use fleetify_host::backend_ready::BackendStart;
+use fleetify_host::ui_state::FleetView;
+use fleetify_tokens::typography;
+use fleetify_viewmodel::navigation::Page;
+use fleetify_viewmodel::sessions::list::Entry;
+use gpui::{
+    actions, div, prelude::*, px, relative, App, Context, CursorStyle, Decorations, DragMoveEvent,
+    Empty, Entity, FocusHandle, KeyBinding, MouseButton, MouseDownEvent, Pixels, ResizeEdge,
+    StyleRefinement, Window,
+};
+
+use crate::assets::FAMILY;
+use crate::overlays::Overlays;
+use crate::sidebar::Sidebar;
+use crate::state::{not_here_yet, AppState, SIDEBAR_WIDTHS};
+use crate::theme::{hsla, mixed, palette, Palette};
+use crate::title_bar::{self, TitleBar};
+use crate::ui::glow::Glow;
+use crate::ui::mark::{FleetPlace, FleetUnderway};
+use crate::ui::nudged;
+use crate::ui::text::{label, paragraph};
+
+actions!(
+    fleetify,
+    [
+        ToggleSidebar,
+        /// Closes what is open, or goes back to Fleet.
+        Cancel,
+        ArchiveSession,
+        NewSession,
+        OpenPalette,
+        OpenSettings
+    ]
+);
+
+/// Opens the session with this place in the list, from 1.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = fleetify, no_json)]
+struct OpenNth(u8);
+
+/// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
+        KeyBinding::new("ctrl-w", ArchiveSession, None),
+        KeyBinding::new("ctrl-k", OpenPalette, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-t", NewSession, None),
+        KeyBinding::new("escape", Cancel, Some("Shell")),
+    ]);
+    const NTHS: [&str; 9] = [
+        "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+    ];
+    let nths = (1..).zip(NTHS);
+    cx.bind_keys(nths.map(|(nth, keys)| KeyBinding::new(keys, OpenNth(nth), None)));
+}
+
+/// The sidebar's edge, while it is dragged.
+struct SidebarEdge;
+
+pub struct Shell {
+    state: Entity<AppState>,
+    title_bar: Entity<TitleBar>,
+    sidebar: Entity<Sidebar>,
+    fleet_underway: Entity<FleetUnderway>,
+    overlays: Entity<Overlays>,
+    glow: Glow,
+    focus: FocusHandle,
+    /// Where the pointer last was while it drags the sidebar's edge.
+    edge_at: Pixels,
+}
+
+impl Shell {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |_, window, _| window.refresh())
+            .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        // The shortcuts reach the window's views only along the focused one.
+        cx.on_focus_lost(window, |this, window, cx| {
+            let open = this.overlays.read(cx).focus().cloned();
+            open.unwrap_or_else(|| this.focus.clone()).focus(window, cx);
+        })
+        .detach();
+        let fleet_place = FleetPlace::default();
+        Self {
+            title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
+            fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
+            sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
+            overlays: state.read(cx).overlays.clone(),
+            glow: Glow::default(),
+            focus,
+            edge_at: px(0.0),
+            state,
+        }
+    }
+
+    /// Whether a menu or a dialog is open. The shortcuts wait then.
+    fn is_busy(&self, cx: &App) -> bool {
+        self.overlays.read(cx).is_busy()
+    }
+
+    fn open_nth(&mut self, nth: u8, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let id = state
+                .list()
+                .entries
+                .iter()
+                .find_map(|entry| match &**entry {
+                    Entry::Session(row) if row.shortcut == Some(nth) => Some(row.id.clone()),
+                    _ => None,
+                });
+            if let Some(id) = id {
+                state.open_session(&id, cx);
+            }
+        });
+    }
+
+    /// The sidebar, and the strip on its edge to make it wider by.
+    fn sidebar(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let line = palette.fg(palette.pick(0.1, 0.11));
+        let whole = StyleRefinement::default().size_full();
+        let is_working = self.state.read(cx).is_fleet_working();
+        div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .border_r_1()
+            .border_color(line)
+            .bg(mixed(
+                palette.theme.color.surface.card,
+                palette.theme.color.surface.sidebar,
+                palette.pick(0.52, 0.62),
+            ))
+            .child(self.sidebar.clone().cached(whole))
+            .children(is_working.then(|| self.fleet_underway.clone()))
+            .child(
+                div()
+                    .id("sidebar-edge")
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(4.0))
+                    .cursor(CursorStyle::ResizeColumn)
+                    .hover(|style| style.bg(line))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            this.edge_at = event.position.x;
+                        }),
+                    )
+                    .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty)),
+            )
+    }
+
+    /// What the page area says until its screens are written.
+    fn page(&self, palette: Palette, cx: &App) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let (title, message) = match (&state.start, state.open(), state.page()) {
+            (BackendStart::Failed(why), _, _) => (
+                "Fleetify's core didn't start".to_owned(),
+                format!("{why:?}"),
+            ),
+            (BackendStart::Pending, _, _) => ("Starting…".to_owned(), String::new()),
+            (_, Some(session), _) => (session.title.clone(), "Its chat isn't here yet.".to_owned()),
+            (_, None, page) => {
+                let name = match page {
+                    Some(Page::Routines) => "Routines",
+                    Some(Page::Plugins) => "Plugins",
+                    _ if state.fleet_view() == FleetView::Map => "Fleet's map",
+                    _ => "Fleet's chat",
+                };
+                (name.to_owned(), "This page isn't here yet.".to_owned())
+            }
+        };
+        div()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .max_w_full()
+                    .flex()
+                    .text_color(palette.med())
+                    .child(label(title).cut()),
+            )
+            .child(
+                div()
+                    .max_w(px(420.0))
+                    .text_color(palette.dim())
+                    .child(paragraph(message)),
+            )
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(window, cx);
+        let (width, is_open) = {
+            let state = self.state.read(cx);
+            (state.sidebar_width, state.sidebar_open)
+        };
+        let glow = self
+            .glow
+            .layer(window.viewport_size(), window.scale_factor(), palette);
+        let title_bar = div().flex_none().w_full().h(px(title_bar::HEIGHT)).child(
+            self.title_bar
+                .clone()
+                .cached(StyleRefinement::default().size_full()),
+        );
+        let below = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .children(is_open.then(|| self.sidebar(width, palette, cx)))
+            .child(self.page(palette, cx));
+        div()
+            .id("shell")
+            .key_context("Shell")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(hsla(palette.theme.color.surface.card))
+            .font_family(FAMILY)
+            .text_size(px(typography::body::SIZE))
+            .line_height(relative(typography::body::LEADING))
+            .text_color(palette.high())
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                if !this.is_busy(cx) {
+                    this.state.update(cx, |state, cx| state.toggle_sidebar(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                if this.is_busy(cx) {
+                    this.overlays
+                        .update(cx, |overlays, cx| overlays.close_top(cx));
+                    return;
+                }
+                this.state.update(cx, |state, cx| {
+                    if state.open().is_some() {
+                        state.show(Page::Fleet, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ArchiveSession, _, cx| {
+                if this.is_busy(cx) {
+                    return;
+                }
+                this.state.update(cx, |state, cx| {
+                    if let Some(id) = state.open().map(|session| session.id.clone()) {
+                        state.archive(&id, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+                if !this.is_busy(cx) {
+                    not_here_yet(&this.state, "The composer", window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                if !this.is_busy(cx) {
+                    not_here_yet(&this.state, "The command palette", window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if !this.is_busy(cx) {
+                    not_here_yet(&this.state, "Settings", window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, OpenNth(nth), _, cx| {
+                if !this.is_busy(cx) {
+                    this.open_nth(*nth, cx);
+                }
+            }))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<SidebarEdge>, _, cx| {
+                    let (least, most) = SIDEBAR_WIDTHS;
+                    let now = event.event.position.x;
+                    let wider = f32::from(now - std::mem::replace(&mut this.edge_at, now));
+                    this.state.update(cx, |state, cx| {
+                        state.sidebar_width = (state.sidebar_width + wider).clamp(least, most);
+                        cx.notify();
+                    });
+                }),
+            )
+            .child(glow)
+            .child(nudged().flex().flex_col().child(title_bar).child(below))
+            .child(self.overlays.clone())
+            .children(edges(window))
+    }
+}
+
+/// How far into the window its edges can be dragged by.
+const GRIP: f32 = 5.0;
+const CORNER: f32 = 10.0;
+
+/// The window's edges, to resize it by, where the system draws no frame.
+fn edges(window: &Window) -> Vec<impl IntoElement> {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return Vec::new();
+    };
+    if window.is_maximized() || window.is_fullscreen() || !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let grip = |edge: ResizeEdge| {
+        let place = div().absolute();
+        let (along, corner) = (px(GRIP), px(CORNER));
+        let (place, cursor) = match edge {
+            ResizeEdge::Top => (
+                place.top_0().left(corner).right(corner).h(along),
+                CursorStyle::ResizeUpDown,
+            ),
+            ResizeEdge::Bottom => (
+                place.bottom_0().left(corner).right(corner).h(along),
+                CursorStyle::ResizeUpDown,
+            ),
+            ResizeEdge::Left => (
+                place.left_0().top(corner).bottom(corner).w(along),
+                CursorStyle::ResizeLeftRight,
+            ),
+            ResizeEdge::Right => (
+                place.right_0().top(corner).bottom(corner).w(along),
+                CursorStyle::ResizeLeftRight,
+            ),
+            ResizeEdge::TopLeft => (
+                place.top_0().left_0().size(along),
+                CursorStyle::ResizeUpLeftDownRight,
+            ),
+            ResizeEdge::BottomRight => (
+                place.bottom_0().right_0().size(along),
+                CursorStyle::ResizeUpLeftDownRight,
+            ),
+            ResizeEdge::TopRight => (
+                place.top_0().right_0().size(along),
+                CursorStyle::ResizeUpRightDownLeft,
+            ),
+            ResizeEdge::BottomLeft => (
+                place.bottom_0().left_0().size(along),
+                CursorStyle::ResizeUpRightDownLeft,
+            ),
+        };
+        place
+            .occlude()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(edge);
+            })
+    };
+    let free = [
+        (ResizeEdge::Top, !tiling.top),
+        (ResizeEdge::Bottom, !tiling.bottom),
+        (ResizeEdge::Left, !tiling.left),
+        (ResizeEdge::Right, !tiling.right),
+        (ResizeEdge::TopLeft, !tiling.top && !tiling.left),
+        (ResizeEdge::TopRight, !tiling.top && !tiling.right),
+        (ResizeEdge::BottomLeft, !tiling.bottom && !tiling.left),
+        (ResizeEdge::BottomRight, !tiling.bottom && !tiling.right),
+    ];
+    free.into_iter()
+        .filter(|(_, free)| *free)
+        .map(|(edge, _)| grip(edge))
+        .collect()
+}
