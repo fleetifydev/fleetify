@@ -13,6 +13,7 @@ mod providers;
 mod remote;
 mod routers;
 mod rules;
+mod tools;
 mod voice;
 
 use gpui::{div, prelude::*, px, relative, AnyView, App, Context, Entity, FontWeight, Window};
@@ -26,6 +27,7 @@ use self::providers::Providers;
 use self::remote::Remote;
 use self::routers::RoutersPage;
 use self::rules::Rules;
+use self::tools::Tools;
 use self::voice::Voice;
 pub use self::voice::VoiceModels;
 use crate::assets::Icon;
@@ -35,7 +37,7 @@ use crate::state::AppState;
 use crate::theme::{palette, Palette};
 use crate::ui::icon::icon;
 use crate::ui::scroll::SmoothScroll;
-use crate::ui::text::{label, paragraph};
+use crate::ui::text::label;
 use crate::ui::{in_turn, nudged};
 
 /// A page of the settings.
@@ -90,7 +92,7 @@ impl Tab {
 pub struct SettingsPage {
     state: Entity<AppState>,
     shows: Tab,
-    /// What is under the page's name. Nothing for a page that isn't written.
+    /// What is under the page's name.
     section: Option<AnyView>,
     names: SmoothScroll,
     scroll: SmoothScroll,
@@ -109,7 +111,7 @@ impl SettingsPage {
             names: SmoothScroll::default(),
             scroll: SmoothScroll::default(),
         };
-        page.section = page.section(window, cx);
+        page.section = Some(page.section(window, cx));
         page
     }
 
@@ -119,14 +121,14 @@ impl SettingsPage {
         if let Some(tab) = tab.filter(|tab| *tab != self.shows) {
             self.shows = tab;
             self.scroll = SmoothScroll::default();
-            self.section = self.section(window, cx);
+            self.section = Some(self.section(window, cx));
         }
         cx.notify();
     }
 
-    fn section(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
+    fn section(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
         let state = self.state.clone();
-        let section = match self.shows {
+        match self.shows {
             Tab::Account => cx.new(|cx| AccountPage::new(state, window, cx)).into(),
             Tab::General => {
                 let scroll = self.scroll.clone();
@@ -140,9 +142,8 @@ impl SettingsPage {
             Tab::Routers => cx.new(|cx| RoutersPage::new(state, window, cx)).into(),
             Tab::Voice => cx.new(|cx| Voice::new(state, window, cx)).into(),
             Tab::Remote => cx.new(|cx| Remote::new(state, cx)).into(),
-            Tab::Tools => return None,
-        };
-        Some(section)
+            Tab::Tools => cx.new(|cx| Tools::new(state, cx)).into(),
+        }
     }
 
     fn sidebar(
@@ -225,16 +226,7 @@ impl SettingsPage {
             .px(px(40.0))
             .pb(px(56.0))
             .child(title)
-            .map(|page| match &self.section {
-                Some(section) => page.child(section.clone()),
-                None => page.child(
-                    div()
-                        .text_size(px(12.5))
-                        .line_height(relative(1.6))
-                        .text_color(palette.low())
-                        .child(paragraph("This page isn't here yet.")),
-                ),
-            });
+            .children(self.section.clone());
         let area = self.scroll.area(name, window, cx).child(content);
         self.scroll
             .with_thumb("settings", area, palette)

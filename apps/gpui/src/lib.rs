@@ -15,6 +15,7 @@
 mod ask;
 mod assets;
 mod chat;
+mod mcp;
 mod overlays;
 mod remote;
 mod session_actions;

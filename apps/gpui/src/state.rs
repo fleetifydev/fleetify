@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
+use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
@@ -128,6 +129,8 @@ pub struct AppState {
     pub voice: Entity<VoiceModels>,
     /// The user's servers.
     pub remote: Entity<RemoteServers>,
+    /// The MCP servers that every agent gets.
+    pub mcp: Entity<McpStore>,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -177,6 +180,7 @@ impl AppState {
         let signing = who_is_signed_in(&runtime, cx);
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
         let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
+        let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
         Self {
             vm,
             client,
@@ -201,6 +205,7 @@ impl AppState {
             unproven_routers: HashSet::new(),
             voice,
             remote,
+            mcp,
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
