@@ -7,12 +7,12 @@ use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
     actions, div, prelude::*, px, App, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
-    Entity, FocusHandle, KeyBinding, MouseButton, MouseDownEvent, Pixels, ResizeEdge,
-    StyleRefinement, Window,
+    Entity, FocusHandle, KeyBinding, KeyContext, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    ResizeEdge, StyleRefinement, Window,
 };
 
 use crate::chat::{self, ChatPage};
-use crate::fleet::unavailable;
+use crate::fleet::{self, unavailable, FleetPage, NextWaiting, PreviousWaiting};
 use crate::overlays::Overlays;
 use crate::remote::Prompts;
 use crate::settings::{SettingsPage, Tab};
@@ -46,6 +46,7 @@ struct OpenNth(u8);
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
     chat::bind_keys(cx);
+    fleet::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
         KeyBinding::new("ctrl-w", ArchiveSession, None),
@@ -73,6 +74,8 @@ pub struct Shell {
     _prompts: Entity<Prompts>,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
+    /// Fleet's map, while it is open.
+    fleet: Option<Entity<FleetPage>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
     glow: Glow,
@@ -106,6 +109,7 @@ impl Shell {
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
             overlays,
             chat: None,
+            fleet: None,
             settings: None,
             glow: Glow::default(),
             focus,
@@ -183,6 +187,44 @@ impl Shell {
                 open.map(|(id, _)| cx.new(|cx| ChatPage::new(state, &id, before, window, cx)));
         }
         self.chat.clone()
+    }
+
+    /// Fleet's map, if that is what is open and there are agents to show.
+    fn fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FleetPage>> {
+        let is_shown = {
+            let state = self.state.read(cx);
+            !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending)
+                && matches!(state.page(), None | Some(Page::Fleet))
+                && state.lineup().features.fleet
+                && state.fleet_view() == FleetView::Map
+                && state.agents().next().is_some()
+        };
+        if !is_shown {
+            self.fleet = None;
+        } else if self.fleet.is_none() {
+            let state = self.state.clone();
+            self.fleet = Some(cx.new(|cx| FleetPage::new(state, window, cx)));
+        }
+        self.fleet.clone()
+    }
+
+    /// Fleet's map, when a key that was pressed is for it: nothing is open over
+    /// it and nobody types.
+    fn keyed_fleet(&self, window: &Window, cx: &App) -> Option<Entity<FleetPage>> {
+        let is_typing = || {
+            let around = window.context_stack();
+            around.iter().any(|context| context.contains("Input"))
+        };
+        let fleet = self.fleet.as_ref().filter(|_| !self.is_busy(cx))?;
+        (!is_typing()).then(|| fleet.clone())
+    }
+
+    /// Goes on to the next session that waits for the user on Fleet's map.
+    fn step_waiting(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.keyed_fleet(window, cx) {
+            Some(fleet) => fleet.update(cx, |fleet, cx| fleet.step_waiting(forward, window, cx)),
+            None => cx.propagate(),
+        }
     }
 
     /// The settings, if they are open. The rest of the window waits meanwhile.
@@ -294,14 +336,23 @@ impl Render for Shell {
                     return below.child(settings);
                 }
                 let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
-                match self.chat(window, cx) {
-                    Some(chat) => below.child(chat),
+                if let Some(chat) = self.chat(window, cx) {
+                    self.fleet = None;
+                    return below.child(chat);
+                }
+                match self.fleet(window, cx) {
+                    Some(fleet) => below.child(fleet),
                     None => below.child(self.page(palette, window, cx)),
                 }
             });
+        let mut context = KeyContext::default();
+        context.add("Shell");
+        if self.fleet.is_some() {
+            context.add(fleet::CONTEXT);
+        }
         div()
             .id("shell")
-            .key_context("Shell")
+            .key_context(context)
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -313,7 +364,7 @@ impl Render for Shell {
                     this.state.update(cx, |state, cx| state.toggle_sidebar(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
                 if this.overlays.read(cx).is_busy() {
                     this.overlays
                         .update(cx, |overlays, cx| overlays.close_top(cx));
@@ -330,11 +381,28 @@ impl Render for Shell {
                 {
                     return;
                 }
+                if let Some(fleet) = this.fleet.clone() {
+                    fleet.update(cx, |fleet, cx| fleet.escape(window, cx));
+                    return;
+                }
                 this.state.update(cx, |state, cx| {
                     if state.open().is_some() {
                         state.show(Page::Fleet, cx);
                     }
                 });
+            }))
+            .on_action(cx.listener(|this, _: &NextWaiting, window, cx| {
+                this.step_waiting(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousWaiting, window, cx| {
+                this.step_waiting(false, window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if let Some(fleet) = this.keyed_fleet(window, cx) {
+                    if fleet.update(cx, |fleet, cx| fleet.key(event, window, cx)) {
+                        cx.stop_propagation();
+                    }
+                }
             }))
             .on_action(cx.listener(|this, _: &ArchiveSession, _, cx| {
                 if this.is_busy(cx) {
