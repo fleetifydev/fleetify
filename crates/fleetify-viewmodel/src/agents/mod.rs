@@ -20,6 +20,12 @@ pub struct Agent {
     /// Whether the user has it on.
     #[serde(default)]
     pub connected: bool,
+    /// Whether a key of the user's is saved for it.
+    #[serde(default)]
+    pub has_key: bool,
+    /// The models the user picks from. None for all of them.
+    #[serde(default)]
+    pub enabled_models: Vec<String>,
     #[serde(default)]
     pub is_default: bool,
     #[serde(default)]
@@ -34,6 +40,24 @@ pub struct Spec {
     /// The models the catalogue itself knows.
     #[serde(default)]
     pub default_models: Vec<KnownModel>,
+    #[serde(default)]
+    pub default_base_url: Option<String>,
+    #[serde(default)]
+    pub auth: Auth,
+    /// How to install it, and to sign in, in a terminal.
+    #[serde(default)]
+    pub install_hint: Option<String>,
+    #[serde(default)]
+    pub login_hint: Option<String>,
+}
+
+/// What a provider wants with its calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Auth {
+    pub kind: String,
+    /// The variable its key is taken from when none is saved.
+    pub env_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -53,6 +77,11 @@ pub struct KnownModel {
     pub label: String,
     #[serde(default)]
     pub context_window: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// What it is listed under.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
