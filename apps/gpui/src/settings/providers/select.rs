@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, prelude::*, px, App, Bounds, Context, DismissEvent, Div, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, SharedString, Window,
+    EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, ScrollHandle, SharedString,
+    Window,
 };
 
 use crate::assets::{mono, Icon};
@@ -28,9 +29,13 @@ pub struct Shape {
     pub size: f32,
     /// How far the arrow is from the end.
     pub arrow: f32,
+    /// How large that is.
+    pub mark: f32,
     pub is_mono: bool,
     /// On the card's colour, not on a surface of its own.
     pub is_flat: bool,
+    /// As wide as what it is in, not as the longest value.
+    pub is_wide: bool,
 }
 
 pub struct Select {
@@ -60,6 +65,13 @@ impl Select {
             at: Rc::default(),
             list: None,
         }
+    }
+
+    /// Starts with `value`, where it is one of them.
+    pub fn picked(mut self, value: &str) -> Self {
+        let at = self.options.iter().position(|(one, _)| one == value);
+        self.picked = at.unwrap_or_default();
+        self
     }
 
     /// What is picked: the first until the user picks another.
@@ -115,7 +127,12 @@ impl Render for Select {
         let shown = self.options.get(self.picked).or(self.options.first());
         let shown = shown.map(|(_, shown)| shown.clone()).unwrap_or_default();
         // As wide as the longest of them.
-        let widest = self.options.iter().map(|(_, shown)| {
+        let sizes = if shape.is_wide {
+            &[]
+        } else {
+            self.options.as_slice()
+        };
+        let widest = sizes.iter().map(|(_, shown)| {
             div()
                 .flex()
                 .h(px(0.0))
@@ -137,6 +154,7 @@ impl Render for Select {
         .role(Role::ComboBox)
         .aria_expanded(self.list.is_some())
         .flex_none()
+        .when(shape.is_wide, |field| field.w_full())
         .py(px(shape.y))
         .pl(px(shape.before))
         .pr(px(shape.after))
@@ -164,7 +182,7 @@ impl Render for Select {
                 .flex()
                 .items_center()
                 .text_color(palette.dim())
-                .child(icon(Icon::ChevronDown, 12.0)),
+                .child(icon(Icon::ChevronDown, shape.mark)),
         )
         .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)))
     }
@@ -177,6 +195,7 @@ struct List {
     picked: usize,
     shape: Shape,
     at: Rc<Cell<Bounds<Pixels>>>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<DismissEvent> for List {}
@@ -197,12 +216,16 @@ impl List {
     ) -> Self {
         let rows = select.options.iter();
         let rows = rows.map(|(_, shown)| (shown.clone(), cx.focus_handle().tab_stop(true)));
+        // The one that is picked may be far down.
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(select.picked);
         Self {
             of: of.clone(),
             rows: rows.collect(),
             picked: select.picked,
             shape: select.shape,
             at,
+            scroll,
         }
     }
 
@@ -222,6 +245,7 @@ impl List {
         cx.stop_propagation();
         if let Some((_, focus)) = self.rows.get(to) {
             focus.focus(window, cx);
+            self.scroll.scroll_to_item(to);
         }
         cx.notify();
     }
@@ -265,13 +289,17 @@ impl List {
 
 impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        const MOST: f32 = 260.0;
+        /// What stays free between it and the window's edge.
+        const EDGE: f32 = 8.0;
+        let most = px(if self.shape.is_wide { 360.0 } else { 260.0 });
         let palette = palette(window, cx);
         let field = self.at.get();
         let rows: Vec<_> = (0..self.rows.len())
             .map(|nth| self.row(nth, palette, window, cx).into_any_element())
             .collect();
-        let is_low = field.bottom() + px(MOST) > window.viewport_size().height;
+        let under = window.viewport_size().height - field.bottom();
+        let is_low = under < most && field.top() > under;
+        let room = if is_low { field.top() } else { under };
         let place = self.at.clone();
         let list = div()
             .id("list")
@@ -280,8 +308,9 @@ impl Render for List {
             .absolute()
             .left(field.left())
             .min_w(field.size.width)
-            .max_h(px(MOST))
+            .max_h(most.min(room - px(EDGE)))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .p(px(3.0))

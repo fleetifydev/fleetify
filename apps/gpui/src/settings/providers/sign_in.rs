@@ -420,8 +420,10 @@ impl KeyForm {
             radius: 6.0,
             size: 12.0,
             arrow: 8.0,
+            mark: 12.0,
             is_mono: false,
             is_flat: true,
+            is_wide: false,
         };
         let options = offered(providers);
         let picker = state.clone();
