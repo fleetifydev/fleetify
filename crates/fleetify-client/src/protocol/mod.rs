@@ -34,7 +34,7 @@ pub use providers::{
     OllamaModel, ScannedAgent, TokenCheck,
 };
 pub(crate) use providers::{
-    AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, ProviderScan,
+    AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, ProviderScan, RoutingModels,
 };
 pub use session::{
     is_display_only, AgentMessage, Message, NewSession, Session, SessionChange, StatusChange,

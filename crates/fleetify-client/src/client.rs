@@ -11,8 +11,8 @@ use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
     CatalogCheck, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile, FoundOllama,
     KeyCheck, KeyChecks, ListedModels, Message, NewAccount, NewSession, OllamaModel, OllamaModels,
-    PluginCommand, ProviderScan, Rules, ScannedAgent, Session, SessionChange, Stopped, Switched,
-    TokenCheck,
+    PluginCommand, ProviderScan, RoutingModels, Rules, ScannedAgent, Session, SessionChange,
+    Stopped, Switched, TokenCheck,
 };
 use crate::transport::{Method, Request, Transport, TransportError};
 
@@ -460,6 +460,21 @@ impl Client {
         let path = "/api/providers/cloudflare/verify".to_owned();
         let body = json!({ "token": token, "account_id": account });
         self.call(Method::Post, path, vec![], Some(body)).await
+    }
+
+    /// The model that each router decides with, where the user set one.
+    pub async fn routing_models(&self) -> Result<HashMap<String, String>, ClientError> {
+        let path = "/api/routing/models".to_owned();
+        let set: RoutingModels = self.call(Method::Get, path, vec![], None).await?;
+        Ok(set.models)
+    }
+
+    /// Sets the model that `router` decides with. An empty one is its usual.
+    pub async fn set_routing_model(&self, router: &str, model: &str) -> Result<(), ClientError> {
+        let path = "/api/routing/models".to_owned();
+        let body = json!({ "router": router, "model": model });
+        let _: Value = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(())
     }
 
     /// Reads the switch at `path`, or turns it `to` on or off.

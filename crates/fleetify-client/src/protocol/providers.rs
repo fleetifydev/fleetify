@@ -33,6 +33,12 @@ pub(crate) struct KeyChecks {
     pub providers: HashMap<String, KeyCheck>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct RoutingModels {
+    #[serde(default)]
+    pub models: HashMap<String, String>,
+}
+
 /// What the backend found of an agent on this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ScannedAgent {
