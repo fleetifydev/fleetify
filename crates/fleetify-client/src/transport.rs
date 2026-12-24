@@ -48,6 +48,7 @@ pub trait ByteStream: Send {
 pub enum Method {
     Get,
     Post,
+    Put,
     Patch,
     Delete,
 }

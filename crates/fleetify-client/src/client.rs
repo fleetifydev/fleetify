@@ -7,8 +7,9 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{json, Value};
 
 use crate::protocol::{
-    readable, AgentMessage, Attachment, CatalogCheck, Features, FoundFile, ListedModels, Message,
-    NewSession, PluginCommand, Session, SessionChange, Stopped,
+    readable, AgentMessage, Attachment, CatalogCheck, ElsewhereSwitch, ElsewhereSwitches, Features,
+    FoundFile, ListedModels, Message, NewSession, PluginCommand, Rules, Session, SessionChange,
+    Stopped, Switched,
 };
 use crate::transport::{Method, Request, Transport, TransportError};
 
@@ -18,6 +19,10 @@ const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
+
+/// The switches for the sessions that are open in other apps.
+const ELSEWHERE: &str = "/api/cli-sessions/settings";
+const FLEET_SEES: &str = "/api/cli-sessions/fleet-aware";
 
 /// Why a call didn't give its answer.
 #[derive(Debug, thiserror::Error)]
@@ -279,6 +284,73 @@ impl Client {
         let path = "/api/runtime/commands".to_owned();
         let rows: Value = self.call(Method::Get, path, query, None).await?;
         Ok(readable(rows)?)
+    }
+
+    /// Whether the sessions that are open in other apps show in Fleet.
+    pub async fn shows_elsewhere(&self) -> Result<bool, ClientError> {
+        self.switch(ELSEWHERE, None).await
+    }
+
+    /// Shows them, or no longer. Answers what holds now, as the switches below.
+    pub async fn show_elsewhere(&self, on: bool) -> Result<bool, ClientError> {
+        self.switch(ELSEWHERE, Some(on)).await
+    }
+
+    /// Whether Fleet may read what the sessions in other apps are at.
+    pub async fn fleet_sees_elsewhere(&self) -> Result<bool, ClientError> {
+        self.switch(FLEET_SEES, None).await
+    }
+
+    pub async fn let_fleet_see_elsewhere(&self, on: bool) -> Result<bool, ClientError> {
+        self.switch(FLEET_SEES, Some(on)).await
+    }
+
+    /// The agents whose sessions in other apps the backend finds, in the order
+    /// the settings list them.
+    pub async fn elsewhere_switches(&self) -> Result<Vec<ElsewhereSwitch>, ClientError> {
+        let path = "/api/cli-sessions/providers".to_owned();
+        let switches: ElsewhereSwitches = self.call(Method::Get, path, vec![], None).await?;
+        Ok(switches.providers)
+    }
+
+    /// Shows the sessions of the agent `id` that are open in other apps, or no
+    /// longer.
+    pub async fn show_elsewhere_of(
+        &self,
+        id: &str,
+        on: bool,
+    ) -> Result<ElsewhereSwitch, ClientError> {
+        let id = utf8_percent_encode(id, PATH_PART);
+        let path = format!("/api/cli-sessions/providers/{id}");
+        let body = json!({ "enabled": on });
+        self.call(Method::Put, path, vec![], Some(body)).await
+    }
+
+    /// Fleet's rules, the text of `FLEET.md`. Empty when there are none.
+    pub async fn fleet_rules(&self) -> Result<String, ClientError> {
+        let path = "/api/fleet/rules".to_owned();
+        let rules: Rules = self.call(Method::Get, path, vec![], None).await?;
+        Ok(rules.content)
+    }
+
+    /// Saves them, and answers what was saved.
+    pub async fn set_fleet_rules(&self, content: &str) -> Result<String, ClientError> {
+        let path = "/api/fleet/rules".to_owned();
+        let body = json!({ "content": content });
+        let rules: Rules = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(rules.content)
+    }
+
+    /// Reads the switch at `path`, or turns it `to` on or off.
+    async fn switch(&self, path: &str, to: Option<bool>) -> Result<bool, ClientError> {
+        let method = if to.is_some() {
+            Method::Put
+        } else {
+            Method::Get
+        };
+        let body = to.map(|on| json!({ "enabled": on }));
+        let switched: Switched = self.call(method, path.to_owned(), vec![], body).await?;
+        Ok(switched.enabled)
     }
 
     async fn call<T: DeserializeOwned>(
