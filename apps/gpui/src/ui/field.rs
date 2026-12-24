@@ -1,11 +1,16 @@
-//! A one-line text field with none of a look of its own.
+//! Text fields with none of a look of their own.
 
 use gpui::{div, prelude::*, px, Context, Entity, SharedString, Window};
-use gpui_base::input::{Input, InputEditorStyle, InputState};
+use gpui_base::input::{
+    Input, InputEditorStyle, InputState, Textarea, TextareaState, WrappingIndent,
+};
 
 use crate::theme::Palette;
 
-/// The state of a field that shows `hint` while it is empty.
+/// What GPUI leaves free after the lines of an [`area`].
+pub const FREE: f32 = 10.0;
+
+/// The state of a one-line field that shows `hint` while it is empty.
 pub fn field<V: 'static>(
     hint: impl Into<SharedString>,
     window: &mut Window,
@@ -19,7 +24,20 @@ pub fn field<V: 'static>(
     })
 }
 
-/// The field itself, in the colours of the theme that is on.
+/// The state of a field of several lines. A line that is too long goes on at
+/// the field's edge, however far in it starts.
+pub fn area(window: &mut Window, cx: &mut Context<TextareaState>) -> TextareaState {
+    let mut area = TextareaState::new(window, cx).context_menu(false);
+    area.set_wrapping_indent(WrappingIndent::None, window, cx);
+    area
+}
+
+/// The field of several lines itself. Its lines are as long as what it is in.
+pub fn show_area(area: &Entity<TextareaState>) -> impl IntoElement {
+    div().mr(px(-FREE)).child(Textarea::new(area))
+}
+
+/// The one-line field itself, in the colours of the theme that is on.
 pub fn show<V: 'static>(
     field: &Entity<InputState>,
     palette: Palette,

@@ -16,6 +16,7 @@ use gpui_base::input::{
 
 use super::{tall, Composer, Enhance};
 use crate::theme::{curve, Palette};
+use crate::ui::field::{area, FREE};
 use crate::ui::text::label;
 
 /// The text's size and the height of its lines. GPUI's text area has whole
@@ -30,8 +31,6 @@ const LOWEST: f32 = 31.7;
 const HIGHEST: f32 = 200.0;
 /// How many lines are whole in that.
 const MOST_LINES: usize = 8;
-/// What GPUI's text area leaves free after its lines.
-const MARGIN: f32 = 10.0;
 /// What the row holds besides the field.
 const REST: f32 = 152.0;
 /// How long the empty field's words take to come in.
@@ -39,10 +38,9 @@ const COMES: Duration = Duration::from_millis(420);
 
 pub(super) fn new(window: &mut Window, cx: &mut Context<Composer>) -> Entity<TextareaState> {
     cx.new(|cx| {
-        TextareaState::new(window, cx)
+        area(window, cx)
             .auto_grow(1, MOST_LINES)
             .submit_on_enter(true)
-            .context_menu(false)
     })
 }
 
@@ -119,7 +117,7 @@ impl Composer {
             .top(px(PAD - 1.0))
             .bottom(px(PAD + 1.0))
             .left(px(BESIDE))
-            .w(px(text_width + MARGIN))
+            .w(px(text_width + FREE))
             .text_size(px(SIZE))
             .line_height(px(LINE))
             .text_color(palette.high())
