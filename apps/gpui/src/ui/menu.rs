@@ -5,7 +5,7 @@ use std::time::Duration;
 use fleetify_tokens::motion::easing;
 use gpui::{
     div, prelude::*, px, Animation, AnimationExt as _, App, BoxShadow, ClickEvent, Div, ElementId,
-    FontWeight, SharedString, Stateful, Window,
+    FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, Window,
 };
 
 use crate::assets::Icon;
@@ -229,6 +229,26 @@ pub fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
         .text_size(px(12.5))
         .text_color(palette.dim())
         .child(label(text))
+}
+
+/// Lets the arrow keys go up and down a menu's rows, round and round. Says
+/// whether `event` was one of them.
+pub fn go_round(
+    rows: &[FocusHandle],
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let count = rows.len();
+    let at = rows.iter().position(|focus| focus.is_focused(window));
+    let to = match (&*event.keystroke.key, at) {
+        ("down", at) => at.map_or(0, |at| (at + 1) % count),
+        ("up", at) => at.map_or(count - 1, |at| (at + count - 1) % count),
+        _ => return false,
+    };
+    cx.stop_propagation();
+    rows[to].focus(window, cx);
+    true
 }
 
 const SETTLES: Duration = Duration::from_millis(140);

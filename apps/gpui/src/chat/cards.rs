@@ -6,7 +6,6 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use fleetify_client::protocol::Artifact;
-use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::{size as sizes, weight};
 use fleetify_viewmodel::chat::{Block, CliLogin, Page, PageKind};
@@ -21,7 +20,7 @@ use crate::assets::Icon;
 use crate::chat::ink::{stacked, whole, Flow, Ink, GLIDE};
 use crate::chat::markdown::markdown;
 use crate::chat::notices::notice;
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
@@ -185,17 +184,11 @@ fn page_row(page: &Page, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyEle
                     .text_color(palette.dim())
                     .child(icon(Icon::Link, 12.0)),
             )
-            .on_click(move |_, _, cx| open_page(&url, cx))
+            .on_click(move |_, _, cx| {
+                open_page(&url, cx);
+            })
             .into_any_element()
     })
-}
-
-/// Opens a page on the web. The address is not the user's own: another scheme
-/// could start a program.
-fn open_page(url: &str, cx: &mut App) {
-    if let LinkTarget::External(url) = link_target(url) {
-        cx.open_url(&url);
-    }
 }
 
 fn host_of(url: &str) -> String {
@@ -587,7 +580,9 @@ fn sign_in(asked: &SignIn, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow
             action("open", open)
                 .child(label(open))
                 .child(icon(Icon::ExternalLink, 11.0))
-                .on_click(move |_, _, cx| open_page(&to_open, cx)),
+                .on_click(move |_, _, cx| {
+                    open_page(&to_open, cx);
+                }),
         )
         .child(
             action("copy link", "Copy link")

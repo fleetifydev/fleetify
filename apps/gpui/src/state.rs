@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
-use fleetify_content::links::LinkTarget;
+use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::routers::list_routers;
 use fleetify_host::agent_setup::AgentSetup;
@@ -468,6 +468,16 @@ pub fn follow_link(state: &Entity<AppState>, link: &LinkTarget, window: &mut Win
         LinkTarget::File(_) => not_here_yet(state, "The editor", window, cx),
         LinkTarget::Anchor(_) | LinkTarget::Blocked => {}
     }
+}
+
+/// Opens a page on the web, if `url` leads to one. The address is not the
+/// user's own: another scheme could start a program.
+pub fn open_page(url: &str, cx: &App) -> bool {
+    let target = link_target(url);
+    if let LinkTarget::External(url) = &target {
+        cx.open_url(url);
+    }
+    matches!(target, LinkTarget::External(_))
 }
 
 fn who_is_signed_in(runtime: &Handle, cx: &mut Context<AppState>) -> Task<()> {

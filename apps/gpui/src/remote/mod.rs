@@ -11,9 +11,10 @@ use fleetify_viewmodel::remote::{changes, refusal, Servers};
 use gpui::{AsyncApp, Context, SharedString, Task, WeakEntity};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::JoinHandle;
 
 pub use self::prompt::Prompts;
+use crate::ask::{answered, ask};
 
 /// What is done with the connection to a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +132,7 @@ impl RemoteServers {
             self.runtime
                 .spawn(async move { client.test_server(&setup).await }),
         );
-        async move { answered((&mut test.0).await) }
+        async move { answered((&mut test.0).await, refusal) }
     }
 
     /// Saves a new server, or what is new about the server `id`. `tested` is
@@ -215,15 +216,7 @@ impl RemoteServers {
         &self,
         call: impl Future<Output = Result<T, ClientError>> + Send + 'static,
     ) -> impl Future<Output = Result<T, String>> {
-        let call = self.runtime.spawn(call);
-        async move { answered(call.await) }
-    }
-}
-
-fn answered<T>(answer: Result<Result<T, ClientError>, JoinError>) -> Result<T, String> {
-    match answer {
-        Ok(answer) => answer.map_err(|error| refusal(&error)),
-        Err(error) => Err(error.to_string()),
+        ask(&self.runtime, refusal, call)
     }
 }
 
