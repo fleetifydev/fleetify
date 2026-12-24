@@ -134,7 +134,8 @@ screen reader.
 A chat is read, followed while the agent works, answered (permissions and
 questions) and stopped. A message can queue behind a turn. The composer has slash
 commands, `@` files, pasted and dropped files and images, the model, effort and
-permission line with its panel, and earlier messages with the arrow keys.
+permission line with its panel, earlier messages with the arrow keys, and dictation
+with a menu of microphones.
 
 ### What it leaves out
 
@@ -150,7 +151,7 @@ These say that they aren't here yet where the user can reach them.
   styles than the default.
 - **Commands:** `/help`, the saved prompts, and the cards that list skills,
   hooks, commands and MCP servers, a diff or memory files.
-- **In the composer:** dictation, sandbox, tools and servers, the limits a server
+- **In the composer:** sandbox, tools and servers, the limits a server
   sets on modes, the model that routing picked, the account's limits, the card of
   the presence mark and its MCP issues (the amber dot), and the dashed line that
   runs around the field while a draft is written better. This build has nothing
@@ -189,6 +190,14 @@ These say that they aren't here yet where the user can reach them.
 - **`/effort` names the levels.** Today it prints `[object Object]`.
 - **The levels of effort** are those of the session's own agent, where another one
   has a model of the same ID. Today the run panel shows the first agent's.
+- **Dictation ends with its chat:** the microphone closes when another chat opens.
+  Today it stays open, and no other dictation starts until the app does.
+- **The menu of microphones scrolls** when it is higher than the window, as a sound
+  system can list dozens. Today it goes out of the window.
+- **Why a dictation failed** stays in the window. Today the end of the line is cut
+  off where the composer is near the window's edge.
+- **The arrow of the microphone** also shows while the keyboard is on it or on the
+  button, and both have a ring then. Today Tab stops at an arrow that nobody sees.
 
 ### Checked
 
@@ -200,14 +209,19 @@ and calls tools on command.
   `/context` and `/plan`.
 - **Dark only:** opened tool rows, the question panel, a queued message, the file
   list, tooltips, an answer as it streams, earlier messages, a pasted image.
+- **Dictation,** in both themes, with silence for a microphone and a stand-in for the
+  service that writes it down: the button at rest and with its arrow, the menu,
+  listening, writing down, the words where the caret is, and a used-up quota. Dark
+  only: a microphone that doesn't open, and the engine on this computer without a
+  model.
 - **The keyboard:** sending, a new line, the queue, stopping, allowing, the
   permission mode, earlier messages.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.
 
-**Not checked:** what the sidebar's list names, dropping files, and agents other
-than Claude Code.
+**Not checked:** what the sidebar's list names, dropping files, agents other than
+Claude Code, and dictation with a real microphone or a real service.
 
 ## Settings
 
@@ -323,8 +337,6 @@ and Escape leave them.
 Today's app saves these and never looks at them, and so does this one, so that both
 show the same: "Launch on system startup", "Restore last session", the notification
 switches and "Completion sound".
-
-What the Voice page saves is for dictation, which the composer here doesn't have yet.
 
 ### Checked
 
