@@ -16,7 +16,7 @@ use crate::shell::Cancel;
 use crate::theme::{cast, hsla, palette};
 use crate::ui::button::{faded, is_ringed, pressable};
 use crate::ui::icon::icon;
-use crate::ui::menu::go_round;
+use crate::ui::menu::{go_round, place};
 use crate::ui::motion::Hover;
 use crate::ui::text::label;
 
@@ -82,6 +82,7 @@ impl Focusable for ServerMenu {
 impl Render for ServerMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const RADIUS: f32 = 8.0;
+        const HEIGHT: f32 = 138.0;
         let palette = palette(window, cx);
         let at = self.at.get();
         let items = self.items.each_ref().map(|(pick, focus)| {
@@ -132,13 +133,12 @@ impl Render for ServerMenu {
             let color = gpui::black().opacity(alpha);
             cast(color, [0.0, down], blur, 0.0)
         };
-        let place = self.at.clone();
-        div()
+        let button = self.at.clone();
+        let menu = div()
             .id("actions")
             .role(Role::Menu)
             .occlude()
             .absolute()
-            .top(at.bottom() + px(4.0))
             .right(relative(1.0 - at.right() / window.viewport_size().width))
             .min_w(px(168.0))
             .p(px(4.0))
@@ -150,11 +150,12 @@ impl Render for ServerMenu {
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down_out(cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
                 // Its button closes it itself.
-                if !place.get().contains(&event.position) {
+                if !button.get().contains(&event.position) {
                     cx.emit(DismissEvent);
                 }
             }))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
-            .children(items)
+            .children(items);
+        place(at, HEIGHT, window).put(menu, 0.0)
     }
 }

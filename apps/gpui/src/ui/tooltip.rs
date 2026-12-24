@@ -1,33 +1,88 @@
 //! What a button says of itself when the pointer rests on it. The React UI
 //! leaves it to the browser (`title`), which draws the system's.
 
-use gpui::{div, prelude::*, px, Context, Div, SharedString, Stateful, Window};
+use gpui::{
+    div, font, prelude::*, px, relative, Context, Div, Pixels, SharedString, Stateful, TextRun,
+    Window,
+};
 
+use crate::assets::FAMILY;
 use crate::theme::{hsla, palette};
-use crate::ui::text::{label, lettered};
+use crate::ui::text::{lettered, paragraph};
 
-struct Tooltip(SharedString);
+/// How many lines one shows of the start and of the end of a long text, such as
+/// what a program printed before it ended, and how many letters of a line.
+const FIRST_LINES: usize = 5;
+const LAST_LINES: usize = 10;
+const MOST_LETTERS: usize = 240;
+const SIZE: f32 = 11.5;
+const WIDEST: f32 = 460.0;
+
+/// The lines of what it says.
+struct Tooltip(Vec<SharedString>);
 
 /// Gives an element a tooltip.
 pub fn titled(element: Stateful<Div>, title: impl Into<SharedString>) -> Stateful<Div> {
     let title = title.into();
-    element.tooltip(move |_, cx| cx.new(|_| Tooltip(title.clone())).into())
+    element.tooltip(move |_, cx| cx.new(|_| Tooltip(lines(&title))).into())
+}
+
+/// Leaves out what is in the middle of a text that is too long: what went wrong
+/// stands at its start, and what led to it at its end.
+fn lines(text: &str) -> Vec<SharedString> {
+    let mut lines: Vec<_> = text.trim_end().lines().map(shortened).collect();
+    // One in the middle isn't worth a line that says it is missing.
+    if lines.len() > FIRST_LINES + LAST_LINES + 1 {
+        let last = lines.len() - LAST_LINES;
+        lines.splice(FIRST_LINES..last, ["…".into()]);
+    }
+    lines
+}
+
+fn shortened(line: &str) -> SharedString {
+    let line = line.replace('\t', "    ");
+    match line.char_indices().nth(MOST_LETTERS) {
+        Some((end, _)) => format!("{}…", &line[..end]).into(),
+        None => line.into(),
+    }
+}
+
+/// How wide the text of a tooltip is, which GPUI lets be as wide as it wants.
+fn width(lines: &[SharedString], window: &Window) -> Pixels {
+    let widths = lines.iter().map(|line| {
+        let run = TextRun {
+            len: line.len(),
+            font: font(FAMILY),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = window.text_system();
+        text.shape_line(line.clone(), px(SIZE), &[run], None).width
+    });
+    widths.fold(px(0.0), Pixels::max).min(px(WIDEST))
 }
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
+        let width = width(&self.0, window);
+        let lines = self.0.iter().cloned();
         lettered(div(), palette)
             .flex()
-            .items_center()
-            .h(px(24.0))
+            .flex_col()
+            .justify_center()
+            .min_h(px(24.0))
+            .py(px(3.0))
             .px(px(8.0))
             .rounded(px(6.0))
             .bg(hsla(palette.theme.color.surface.popover))
             .border_1()
             .border_color(palette.fg(0.12))
-            .text_size(px(11.5))
+            .text_size(px(SIZE))
+            .line_height(relative(1.4))
             .text_color(palette.med())
-            .child(label(self.0.clone()))
+            .children(lines.map(|line| paragraph(line).within(width)))
     }
 }

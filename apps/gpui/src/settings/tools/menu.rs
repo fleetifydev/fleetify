@@ -18,7 +18,7 @@ use crate::shell::Cancel;
 use crate::theme::{cast, curve, hsla, palette};
 use crate::ui::button::{is_ringed, own_ring, pressable};
 use crate::ui::icon::icon;
-use crate::ui::menu::go_round;
+use crate::ui::menu::{go_round, place};
 use crate::ui::text::label;
 
 const COMES: Duration = Duration::from_millis(120);
@@ -92,6 +92,9 @@ impl Focusable for ServerMenu {
 impl Render for ServerMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const RADIUS: f32 = 5.0;
+        /// How high an item is, and what is around them all.
+        const ITEM: f32 = 30.0;
+        const AROUND: f32 = 10.0;
         let palette = palette(window, cx);
         let at = self.at.get();
         let items = self.items.iter().map(|(pick, focus)| {
@@ -136,8 +139,9 @@ impl Render for ServerMenu {
             let color = gpui::black().opacity(alpha);
             cast(color, [0.0, down], blur, 0.0)
         };
-        let place = self.at.clone();
-        let top = at.bottom() + px(4.0);
+        let button = self.at.clone();
+        let height = ITEM * self.items.len() as f32 + AROUND;
+        let place = place(at, height, window);
         let comes = Animation::new(COMES).with_easing(curve(easing::STANDARD));
         div()
             .id("actions")
@@ -156,14 +160,14 @@ impl Render for ServerMenu {
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down_out(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
                 // Its button closes it itself.
-                if !place.get().contains(&event.position) {
+                if !button.get().contains(&event.position) {
                     cx.emit(DismissEvent);
                 }
             }))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
             .children(items)
             .with_animation("in", comes, move |menu, time| {
-                menu.opacity(time).top(top - px(4.0 * (1.0 - time)))
+                place.put(menu.opacity(time), 4.0 * (1.0 - time))
             })
     }
 }
