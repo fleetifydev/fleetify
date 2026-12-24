@@ -1,8 +1,9 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-24): M1 to M4 are done,** each on top of the one before:
-> `refactor/desktop-crate`, `refactor/host-client`, `refactor/viewmodel-content`,
-> `build/design-tokens`. None is merged.
+> **Status (2026-12-24): M1 to M4 are done, and M6 on Linux,** each on top of the
+> one before: `refactor/desktop-crate`, `refactor/host-client`,
+> `refactor/viewmodel-content`, `build/design-tokens`, `build/gpui-skeleton`. None
+> is merged. M6 still has to run on Windows; M5 is next.
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -30,6 +31,7 @@ tests.
 - [M2 progress](#m2-progress)
 - [M3 progress](#m3-progress)
 - [M4 progress](#m4-progress)
+- [M6 progress](#m6-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -50,7 +52,7 @@ file, never silently.
 | [0003](adr/0003-process-model.md) | One process; the core on its own tokio runtime; the backend stays on loopback; UIs talk to it through `fleetify-client` |
 | [0004](adr/0004-state-and-threads.md) | View models own state; snapshots plus fine-grained changes, coalesced per frame (≤ 16 ms) |
 | [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, callback interfaces, async); a script builds a universal XCFramework and a Swift package |
-| [0006](adr/0006-gpui-source.md) | Zed's own `gpui` 0.3 from crates.io with gpui-component 1.x, pinned exactly |
+| [0006](adr/0006-gpui-source.md) | Zed's own `gpui` 0.3 from crates.io with gpui-base 1.x, pinned exactly |
 | [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (syntect), diffs (similar) and terminal grids (alacritty_terminal) in the core |
 | [0008](adr/0008-webview-strategy.md) | WKWebView on macOS, wry in GPUI elsewhere; web content never gets app capabilities or tokens |
 | [0009](adr/0009-design-and-motion-tokens.md) | Tokens in JSON, generated to Rust and Swift, checked in CI |
@@ -141,7 +143,7 @@ the plan and the inventory were taken from (`9790702`).
 - **Order:** the GPUI skeleton (M6) comes before the macOS one (M5). The numbers
   stay, so references from other documents still hold.
 - **GPUI's source:** Zed published its own `gpui` 0.3.0 on crates.io on
-  2026-12-09, and gpui-component 1.x builds on it
+  2026-12-09, and gpui-component 1.x and its unstyled base build on it
   ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-23)).
 - **Entry points take `AppParts`,** not only an intelligence: `main` gained
   session backends (`crates/fleetify-backend/src/session_backends.rs`), and
@@ -469,21 +471,70 @@ the source.
 **Not checked:** the Swift file has never been compiled. SwiftUI needs a Mac, so
 M5 is the first to build it.
 
+## M6 progress
+
+M5, the macOS skeleton, hasn't started. It comes after this one and needs a Mac.
+
+**`apps/gpui`** (crate `fleetify-gpui`) is the Windows and Linux app: one window
+that boots the core and lists the live sessions, with the design's colours and
+sizes. `fleetify_gpui::run(AppParts)` is its entry point; its binary passes
+`BasicIntelligence` and no session backends.
+
+- **The core runs beside GPUI,** on its own runtime. A foreground task awaits
+  the view model's updates and redraws; the core shuts down after GPUI's `run`
+  has returned, because GPUI gives its own quit handlers 200 ms.
+- **CI's scope is unchanged.** The crate is a workspace member but no default
+  one, and CI's clippy and test steps leave it out by name until M7 gives it a
+  job.
+- **Dependencies.** `gpui-base` instead of gpui-component, which is the same
+  library with a look of its own on top; one triaged advisory, `ttf-parser`
+  ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
+- **The effects** GPUI has none of are each drawn once in
+  `apps/gpui/examples/effects.rs`, and compared with Chromium's drawing of the
+  same page ([ADR-0009](adr/0009-design-and-motion-tokens.md#amendment-2026-12-24-how-gpui-draws-the-effects)).
+
+### Running the GPUI app
+
+```bash
+FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 \
+    cargo run -p fleetify-gpui
+```
+
+`FLEETIFY_HOME` has to be set: the app must not open the installed one's
+database. Its settings and its log are in that folder too. Linking on Linux needs
+`libxkbcommon-x11`'s development package (`libxkbcommon-x11-dev` on Debian and
+Ubuntu) besides the ones in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). CI's Rust checks leave the crate
+out, so run them on it by hand:
+
+```bash
+cargo clippy -p fleetify-gpui --all-targets --no-deps -- -D warnings
+```
+
+**Checked** on Linux (x86_64, GNOME on Wayland, and X servers without a screen):
+the window opens and lists the sessions, a session made while it is open appears
+by itself, and closing the window ends the core within 0.1 s. The CPU figures
+are in [ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24).
+
+**Not checked:** Windows, where the app has never been compiled. The milestone's
+"on Windows and Linux" is half met until M7's Windows job builds it and somebody
+runs it there.
+
 ## Risks
 
-1. **CI scope.** New crates are workspace members, and today's CI runs
-   `cargo clippy --workspace` and `cargo test --workspace`. GPUI adds a long
-   compile (a cold debug build took about 7 minutes on a laptop) and
-   platform-specific crates. M6 decides how `apps/gpui` joins (for example
-   outside `default-members`, or with its own job) so the existing jobs keep
-   their scope and stay green.
-2. **Advisories.** The GPUI tree passes `deny.toml`'s licence, source and ban
-   checks, but two crates in it are marked unmaintained (`paste`,
-   `ttf-parser`); M6 adds triaged ignores or waits for
-   upstream fixes ([ADR-0006](adr/0006-gpui-source.md)).
+1. **CI scope.** Settled in M6: `apps/gpui` is a workspace member outside
+   `default-members`, and the existing jobs leave it out
+   ([M6 progress](#m6-progress)). Until M7 gives it a job, nothing in CI compiles
+   it, and a change to a crate it uses can break it unseen.
+2. **Advisories.** Settled in M6: one crate of the GPUI tree, `ttf-parser`, is
+   marked unmaintained and has a triaged ignore
+   ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
 3. **GPUI churn.** `gpui` is pre-1.0, its releases may break APIs, and it
    promises no minimum Rust version, while our toolchain is pinned; exact pins,
    reviewed bumps and a documented fallback ([ADR-0006](adr/0006-gpui-source.md)).
+   Dependabot can still propose one of the three pins alone: they aren't on its
+   ignore list, which `scripts/ci/check-github-config.test.mjs` fixes. Close such
+   a pull request until the list may change.
 4. **Linux Browser panel.** wry can't embed a web view in a GPUI window on
    Wayland; the panel may arrive later on Linux ([ADR-0008](adr/0008-webview-strategy.md)).
 5. **macOS needs a Mac.** M5 can't be built or checked on Linux; it needs a

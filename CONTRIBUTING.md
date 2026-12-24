@@ -87,9 +87,9 @@ CI runs these checks on every pull request ([`.github/workflows/ci.yml`](.github
 npm run check:sidecars                                  # the build script and tauri.conf.json list the same sidecars
 npm run build:sidecars                                  # stage the MCP sidecars, which clippy and the Rust tests need
 cargo fmt --all -- --check                              # Rust formatting
-cargo clippy --workspace --all-targets -- -D warnings   # compiles everything; any warning fails
+cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings # compiles everything; any warning fails
 cargo run -p fleetify-tokens -- --check                 # what the design tokens generate is up to date
-cargo test --workspace --no-fail-fast                   # Rust tests (advisory)
+cargo test --workspace --exclude fleetify-gpui --no-fail-fast   # Rust tests (advisory)
 npm run lint                                            # ESLint
 npx tsc -b ui/tsconfig.build.json --noEmit                 # TypeScript type check
 npm test                                                # renderer tests, Vitest (advisory)
@@ -101,6 +101,7 @@ actionlint                                              # the GitHub Actions wor
 The two steps marked advisory don't block a merge, and every other step does. Treat a red test as red all the same: check whether it also fails on `main`, and don't leave a new failure behind. CI also runs `cargo audit` and `npm audit --omit=dev`, both advisory.
 
 - CI runs the Rust checks on Windows, and clippy on Linux and macOS as well, so code behind one OS's `cfg`, such as `cfg(windows)`, gets compiled and linted even when your machine skips it.
+- The Rust checks leave out `fleetify-gpui`, the native Windows and Linux app in the making, which takes minutes to compile. When you change `apps/gpui`, run them on it as well: [docs/native/README.md](docs/native/README.md#running-the-gpui-app) says how.
 - Start child processes with `fleetify_core::process::command` or `tokio_command`, not `Command::new`: on Windows, they keep each one from opening a console window over the app. [`clippy.toml`](clippy.toml) disallows `Command::new`, so clippy fails on it.
 - The script tests read YAML with Python 3 and PyYAML: `sudo apt install python3-yaml` on Debian and Ubuntu, `pip install pyyaml` elsewhere. Without PyYAML, those checks skip on your machine; CI checks for it first (the `import yaml` step), so they can't skip there.
 - [actionlint](https://github.com/rhysd/actionlint) checks the workflows, and their shell scripts too when [ShellCheck](https://www.shellcheck.net) is installed. CI runs actionlint 1.7.12 with ShellCheck, so install both to see what CI sees.
