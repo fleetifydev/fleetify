@@ -8,6 +8,7 @@ mod agents;
 mod chat;
 mod command;
 mod frames;
+mod mcp;
 mod providers;
 mod remote;
 mod session;
@@ -30,6 +31,8 @@ pub use command::{
 pub use frames::{
     now_ms, Attach, Event, Frame, LogPos, RejectReason, RuntimeState, StreamFrame, TextDelta, Turn,
 };
+pub(crate) use mcp::McpAnswer;
+pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};
 pub use providers::{
     Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
     OllamaModel, ScannedAgent, TokenCheck,

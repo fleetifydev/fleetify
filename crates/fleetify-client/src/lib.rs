@@ -26,5 +26,5 @@ mod transport;
 
 pub use client::{Client, ClientError};
 pub use transport::{
-    BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
+    Body, BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
 };
