@@ -1,8 +1,8 @@
 # Native apps: Phase 2 (screens)
 
-> **Status (2026-12-24):** the window's layout and the sidebar are written for
-> Windows and Linux (`build/gpui-layout`). Next: the chat, then settings, then
-> the other pages. The macOS app still has M5's placeholder window.
+> **Status (2026-12-24):** the window's layout, the sidebar and the chat are
+> written for Windows and Linux. Next: settings, then the other pages. The macOS
+> app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -23,7 +23,7 @@ on its own.
 | Screen | GPUI | SwiftUI |
 |---|---|---|
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | to do |
-| Chat, with its composer | to do | to do |
+| Chat, with its composer | [written](#chat) | to do |
 | Settings | to do | to do |
 | Fleet's map and chat | to do | to do |
 | Routines, Plugins, Library | to do | to do |
@@ -118,3 +118,94 @@ took 40 %. A turning or fading SVG needs none of that: GPUI moves those itself
 
 **Not checked:** Windows, Wayland, a real GPU, other scales than 1, sign-in, and a
 screen reader.
+
+## Chat
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/chat/mod.rs`, `header.rs`, `menu.rs` | The page of an open session: its head, the transcript, the composer over its end |
+| `apps/gpui/src/chat/transcript.rs`, `message.rs` | The list of messages: which show, how it scrolls and follows, and one message |
+| `apps/gpui/src/chat/markdown.rs`, `code.rs`, `ui/rich.rs`, `ui/selection.rs` | Text: markdown, code, tables, and selecting over all of them |
+| `apps/gpui/src/chat/steps.rs`, `details.rs` | What an agent did, in rows that open |
+| `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
+| `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
+| `crates/fleetify-viewmodel/src/chat/`, `agents/`, `steps/`, `mentions.rs` | What all of that says, and what a send, an answer or a command does |
+| `crates/fleetify-content/` | Markdown as a tree |
+
+A chat is read, followed while the agent works, answered (permissions and
+questions) and stopped. A message can queue behind a turn. The composer has slash
+commands, `@` files, pasted and dropped files and images, the model, effort and
+permission line with its panel, and earlier messages with the arrow keys.
+
+### What it leaves out
+
+These say that they aren't here yet where the user can reach them.
+
+- **Beside the chat:** the right panel (files, changes, browser, terminal, an
+  agent's run), the details panel, split panes, the transcript's outline.
+- **In the head:** the share menu, the run indicator.
+- **In the sidebar:** the agents that a chat's own agent started, listed below
+  its session. A click opens their run in the right panel.
+- **In the transcript:** Fleet's own chat and its cards, the full cards for a
+  sign-in and a refusing server, images from a host, math, and other views and
+  styles than the default.
+- **Commands:** `/help`, the saved prompts, and the cards that list skills,
+  hooks, commands and MCP servers, a diff or memory files.
+- **In the composer:** dictation, sandbox, tools and servers, the limits a server
+  sets on modes, the model that routing picked, the account's limits, the card of
+  the presence mark and its MCP issues (the amber dot), and the dashed line that
+  runs around the field while a draft is written better. This build has nothing
+  that writes it better.
+- **Under the composer:** the branch menus, the counts of changes, and everything
+  about pull requests. The branches' names are there.
+- **A new session:** the composer that starts one, `/new`, and the introduction
+  that an empty session writes itself.
+- **A session run elsewhere** has no line that says so over the composer.
+- **SVG images** in an answer or a message don't show, and a file's chip has its
+  icon. GPUI reads the files that an SVG names, and an agent's text must not make
+  the app open any.
+- **A footnote's number** doesn't scroll to its note.
+- **Code has no colours yet.** ADR-0007 settles how; the crates come with a change
+  of their own.
+- **How full the context is** isn't kept over a restart. It shows again with the
+  next turn.
+- **Motion:** the light that runs over a line's words while an agent is at it, and
+  how a row for an agent comes in.
+
+### What differs on purpose
+
+- **The composer's lines are 22 px high** instead of 21.7, and its text has no
+  letter-spacing: GPUI's text area takes neither.
+- **Menus and the run panel** fade and shift as they open, without growing.
+- **The head** covers the text behind it with a gradient instead of a blur.
+- **Slanted text is upright:** the app's Geist has no italics, and GPUI on Linux
+  doesn't slant letters itself.
+- **A tooltip has one line.**
+- **A tool row's background shows whole.** Today it is cut at the message's edges:
+  `content-visibility` keeps a message from painting outside its box.
+- **The send key stays dark under the pointer** in the light theme. Today its fill
+  goes away and leaves a white arrow on light grey.
+- **Escape closes the composer's menu** and nothing else. Today it also leaves the
+  chat for Fleet.
+- **`/effort` names the levels.** Today it prints `[object Object]`.
+- **The levels of effort** are those of the session's own agent, where another one
+  has a model of the same ID. Today the run panel shows the first agent's.
+
+### Checked
+
+As for the sidebar, with a stand-in for the agent's CLI that asks, fails, streams
+and calls tools on command.
+
+- **Both themes:** the page at rest, cards and tool rows, the command list, the
+  run panel, the plus menu, the permission panel, the answers to `/usage`,
+  `/context` and `/plan`.
+- **Dark only:** opened tool rows, the question panel, a queued message, the file
+  list, tooltips, an answer as it streams, earlier messages, a pasted image.
+- **The keyboard:** sending, a new line, the queue, stopping, allowing, the
+  permission mode, earlier messages.
+
+What is left is at most two pixels up or down in a long message, where the parts of
+a pixel that Chromium keeps for each box add up otherwise.
+
+**Not checked:** what the sidebar's list names, dropping files, and agents other
+than Claude Code.
