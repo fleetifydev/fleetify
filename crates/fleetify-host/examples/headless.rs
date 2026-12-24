@@ -1,12 +1,12 @@
-//! Boots the whole core without a window, lists the sessions and prints one's
-//! live events.
+//! Boots the whole core without a window, lists the sessions and shows one's
+//! chat as an app would: through the view models, by what changes.
 //!
 //! ```sh
 //! FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 \
 //!     cargo run -p fleetify-host --example headless -- --create ollama --send "Hello"
 //! ```
 //!
-//! It follows the session `--session` names, or a new one that `--create`
+//! It shows the session `--session` names, or a new one that `--create`
 //! makes for an agent in the current folder (with `--model`, if given), or
 //! else the first of the list. With `--send` it sends that message and ends
 //! after the turn, otherwise it goes on until Ctrl-C.
@@ -20,12 +20,15 @@ use std::error::Error;
 use std::sync::Arc;
 
 use fleetify_backend::intelligence::BasicIntelligence;
-use fleetify_client::live::{self, LiveEvent};
-use fleetify_client::protocol::{Event, NewSession, Session};
+use fleetify_client::protocol::{NewSession, Session};
 use fleetify_desktop::events::EventSink;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{wait_until_bound, BackendStart};
-use fleetify_host::{environment, Host, HostOptions};
+use fleetify_host::{environment, Host, HostOptions, ViewModels};
+use fleetify_viewmodel::chat::{Outgoing, Transcript};
+use fleetify_viewmodel::observe::{Shown, Update};
+use fleetify_viewmodel::sessions::list::ListOptions;
+use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
 
 #[derive(Default)]
@@ -100,7 +103,6 @@ async fn run(host: &Host, args: Args) -> Result<(), Box<dyn Error>> {
         }
         .into());
     }
-    let client = host.client();
     let created = match args.create {
         Some(tool) => {
             let session = NewSession {
@@ -110,58 +112,81 @@ async fn run(host: &Host, args: Args) -> Result<(), Box<dyn Error>> {
                 model_name: args.model,
                 use_worktree: false,
             };
-            Some(client.create_session(&session).await?.id)
+            Some(host.client().create_session(&session).await?.id)
         }
         None => None,
     };
 
-    let sessions = client.sessions(false).await?;
-    println!("{} sessions", sessions.len());
-    for Session {
-        id,
-        status,
-        tool,
-        title,
-        ..
-    } in &sessions
-    {
-        println!("  {id}  {status:<8} {tool:<12} {title}");
-    }
-    let first = sessions.first().map(|session| session.id.clone());
-    let Some(id) = created.or(args.session).or(first) else {
-        println!("nothing to follow: make a session with --create <agent>");
-        return Ok(());
-    };
-    for message in client.messages(&id, 50, None).await? {
+    let ViewModels { sessions, chats } = host.view_models("en-US", ListOptions::default());
+    let list = loaded(&sessions).await;
+    println!("{} sessions", list.len());
+    for session in list.iter() {
         println!(
-            "{} {}: {}",
-            message.timestamp, message.role, message.content
+            "  {}  {:<8} {:<12} {}",
+            session.id, session.status, session.tool, session.title
         );
     }
+    let first = list.first().map(|session| session.id.clone());
+    let Some(id) = created.or(args.session).or(first) else {
+        println!("nothing to show: make a session with --create <agent>");
+        return Ok(());
+    };
 
-    println!("following {id}");
-    let (live, mut events, connection) = live::connect(client.transport());
-    tokio::spawn(connection);
-    live.follow(&id);
-    let sent = args.send.map(|message| live.send(&id, message));
-    while let Some(event) = events.recv().await {
-        let frame = match event {
-            LiveEvent::Frame(frame) => frame,
-            other => {
-                println!("[socket] {other:?}");
-                continue;
+    println!("showing {id}");
+    let chat = chats.open(&id);
+    let mut changes = chat.transcript().subscribe();
+    let sends = args.send.is_some();
+    if let Some(text) = args.send {
+        chat.send(Outgoing {
+            text,
+            ..Outgoing::default()
+        });
+    }
+    // Kept by the changes alone, as an app does.
+    let mut shown = Shown::<Transcript>::default();
+    let mut ran = false;
+    while let Some(update) = changes.next().await {
+        match &update {
+            Update::Reset { rev, .. } => println!("{rev:>5} all of it"),
+            Update::Changes { rev, changes } => {
+                for change in changes {
+                    println!("{rev:>5} {change:?}");
+                }
             }
-        };
-        let seq = frame.seq.map_or("-".to_owned(), |seq| seq.to_string());
-        println!("{seq:>5} {:?}", frame.event);
-        let over = match &frame.event {
-            Event::Status { status, continues } => status == "done" && !continues,
-            Event::CommandRejected { command_id, .. } => sent.as_ref() == Some(command_id),
-            _ => false,
-        };
-        if over && sent.is_some() {
+        }
+        if shown.update(update).is_err() {
+            return Err("an update was missed".into());
+        }
+        let running = shown.snapshot.turn.running;
+        ran |= running;
+        if sends && ran && !running {
             break;
         }
     }
+    if shown.snapshot != chat.transcript().snapshot() {
+        return Err("the changes don't add up to the chat".into());
+    }
+    for message in shown.snapshot.messages.iter() {
+        println!(
+            "{} {:?}: {}",
+            message.timestamp,
+            message.role,
+            serde_json::to_string(&message.content)?
+        );
+    }
+    let glance = shown.snapshot.glance();
+    println!("in the list: {:?}, {:?}", glance.first_ask, glance.detail);
     Ok(())
+}
+
+/// Every session there is, once the backend said.
+async fn loaded(list: &SessionListVm) -> Arc<Vec<Arc<Session>>> {
+    let mut changes = list.list().subscribe();
+    while let Some(update) = changes.next().await {
+        drop(update);
+        if list.list().snapshot().loaded {
+            break;
+        }
+    }
+    list.sessions().snapshot().0
 }

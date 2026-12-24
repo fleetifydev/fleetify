@@ -6,11 +6,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// How long a message is good for. One the backend gets later is refused
-/// rather than run.
-pub const SEND_TTL_MS: u64 = 600_000;
-/// How long an interrupt is good for.
-pub const INTERRUPT_TTL_MS: u64 = 30_000;
+use super::chat::{
+    count, maybe_count, readable, AgentModel, Compacted, DispatchPhase, DispatchResult,
+    DispatchStream, ExternalOpen, LoginKind, PermissionPrompt, QuestionPrompt, RemoteRefusal,
+    SlashCommand, SpawnForm,
+};
 
 /// The time as the wire has it: Unix milliseconds.
 pub fn now_ms() -> u64 {
@@ -40,30 +40,6 @@ pub enum StreamFrame {
     Unsubscribe {
         session_ids: Vec<String>,
     },
-}
-
-/// What a session is told to do.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Command {
-    /// A message from the user. It waits while a turn runs.
-    Send { message: String },
-    /// End the turn, keeping the session's agent.
-    #[serde(rename = "abort")]
-    Interrupt,
-}
-
-/// A command as it is written. The backend carries out each `command_id`
-/// once, and none after `expires_at`, so one whose fate is unknown can be
-/// written again.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CommandFrame {
-    #[serde(flatten)]
-    pub command: Command,
-    pub session_id: String,
-    pub command_id: String,
-    /// Unix milliseconds.
-    pub expires_at: u64,
 }
 
 /// A frame from the backend.
@@ -104,7 +80,9 @@ pub enum Event {
         reason: RejectReason,
     },
     /// A stop cancelled a send that was waiting.
-    SendCancelled { command_id: String },
+    SendCancelled {
+        command_id: String,
+    },
     /// A prompt was answered, or closed without an answer.
     PromptResolved {
         id: Option<String>,
@@ -139,26 +117,219 @@ pub enum Event {
         model: String,
         tools_count: u64,
     },
-    /// Text of the answer, to add to what came before.
-    MessageDelta { delta: TextDelta },
+    /// Text of the answer, to add to what came before. As in each frame that
+    /// has one, `parent_task_id` is the subagent's that it comes from.
+    MessageDelta {
+        delta: TextDelta,
+        parent_task_id: Option<String>,
+    },
     /// Text of the agent's thinking, to add to what came before.
-    Thinking { text: String },
+    Thinking {
+        text: String,
+        parent_task_id: Option<String>,
+    },
     ToolStart {
         tool_id: String,
         name: String,
+        /// `read`, `edit`, `execute`, … where the agent says it.
+        tool_kind: Option<String>,
         #[serde(default)]
         input: Value,
+        parent_task_id: Option<String>,
     },
     ToolUpdate {
         tool_id: String,
         #[serde(default)]
         input: Value,
+        parent_task_id: Option<String>,
     },
     ToolEnd {
         tool_id: String,
+        #[serde(default)]
         output: String,
         #[serde(default)]
         is_error: bool,
+        parent_task_id: Option<String>,
+    },
+    SubagentStart {
+        task_id: String,
+        /// The tool call that started it.
+        tool_use_id: Option<String>,
+        description: Option<String>,
+        /// What kind of agent it is.
+        task_type: Option<String>,
+        /// What kind of task: `local_bash` for a command left running.
+        kind: Option<String>,
+    },
+    SubagentProgress {
+        task_id: String,
+        #[serde(default, deserialize_with = "count")]
+        total_tokens: u64,
+        #[serde(default, deserialize_with = "count")]
+        tool_uses: u64,
+        #[serde(default, deserialize_with = "count")]
+        duration_ms: u64,
+        last_tool_name: Option<String>,
+    },
+    SubagentEnd {
+        task_id: String,
+        /// `completed`, `failed` or `stopped`.
+        status: Option<String>,
+        summary: Option<String>,
+        #[serde(default, deserialize_with = "maybe_count")]
+        total_tokens: Option<u64>,
+        #[serde(default, deserialize_with = "maybe_count")]
+        tool_uses: Option<u64>,
+        #[serde(default, deserialize_with = "maybe_count")]
+        duration_ms: Option<u64>,
+    },
+    /// A page the answer rests on.
+    Citation {
+        url: String,
+        title: Option<String>,
+        snippet: Option<String>,
+    },
+    /// A page the agent's search found.
+    SearchResult {
+        url: String,
+        title: String,
+        snippet: Option<String>,
+        date: Option<String>,
+    },
+    /// The models the agent has now.
+    AvailableModelsUpdate {
+        #[serde(default, deserialize_with = "readable")]
+        models: Vec<AgentModel>,
+        #[serde(default)]
+        current_model: String,
+    },
+    /// The slash commands the agent has now.
+    SlashCommandsUpdate {
+        #[serde(default, deserialize_with = "readable")]
+        commands: Vec<SlashCommand>,
+    },
+    /// The container a session runs in is being made ready.
+    ContainerSetup {
+        step: Option<String>,
+        detail: Option<String>,
+        /// How much of the step is done, when it is known.
+        pct: Option<f64>,
+    },
+    /// It is ready, or failed.
+    ContainerSetupDone {
+        error: Option<String>,
+    },
+    /// The conversation is being made shorter.
+    CompactionStatus {
+        provider: Option<String>,
+        command: Option<String>,
+    },
+    CompactionProgress {
+        #[serde(default)]
+        pct: f64,
+        #[serde(default)]
+        phase: String,
+    },
+    CompactionDone(Box<Compacted>),
+    /// The agent waits for the user to sign in on the page at `url`.
+    AuthRequired {
+        provider: String,
+        url: String,
+        #[serde(default)]
+        opened_in_browser: bool,
+    },
+    /// The agent isn't signed in, so its turn didn't run.
+    LoginRequired {
+        provider: String,
+        /// What the agent said.
+        detail: Option<String>,
+        /// The account to sign in. `None` for the system's own.
+        account_id: Option<String>,
+        login_kind: Option<LoginKind>,
+    },
+    RemoteRefusal(RemoteRefusal),
+    ExternalOpen(ExternalOpen),
+    /// The stored messages changed outside a turn: a terminal wrote to them.
+    TranscriptImported,
+    /// A CLI agent asks whether a tool may run.
+    ToolPermissionRequest(PermissionPrompt),
+    /// One of Fleetify's own agents does.
+    PermissionRequest(PermissionPrompt),
+    AskUserQuestion(QuestionPrompt),
+    /// Work was given to another session.
+    DispatchAck {
+        target_id: String,
+        #[serde(default)]
+        task: String,
+        /// Whether the chat shows it as a tool call already.
+        #[serde(default)]
+        tool_card: bool,
+    },
+    DispatchProgress {
+        target_id: String,
+        phase: Option<DispatchPhase>,
+        /// Whether the session had to be started for it.
+        #[serde(default)]
+        auto_woken: bool,
+    },
+    DispatchStream(DispatchStream),
+    DispatchResult(DispatchResult),
+    /// Another session gave this one work.
+    DispatchIncoming {
+        text: String,
+        timestamp: Option<String>,
+    },
+    /// The agent of a session given work asks whether a tool may run.
+    DispatchPermissionRequest {
+        request_id: String,
+        agent_id: String,
+        #[serde(default)]
+        agent_name: String,
+        #[serde(default)]
+        tool_name: String,
+        #[serde(default)]
+        command: String,
+    },
+    DispatchPermissionResolved {
+        request_id: String,
+        #[serde(default)]
+        approved: bool,
+    },
+    /// Fleet wants to make a session.
+    SpawnForm(Box<SpawnForm>),
+    /// Fleet got the histories it asked for.
+    AgentContextInjected {
+        #[serde(default)]
+        session_ids: Vec<String>,
+        #[serde(default)]
+        continues: bool,
+    },
+    /// The session got the results of the work it gave out.
+    AgentResultsInjected {
+        #[serde(default, deserialize_with = "count")]
+        count: u64,
+        /// What the user had asked for.
+        request: Option<String>,
+    },
+    /// The session got a message from another agent.
+    AgentMessageInjected {
+        #[serde(default)]
+        message_id: String,
+        text: String,
+    },
+    /// The agent of a session given work has something to say.
+    AgentReport {
+        agent_id: String,
+        #[serde(default)]
+        agent_name: String,
+        #[serde(default)]
+        message: String,
+        /// `info`, `warn` or `error`.
+        level: Option<String>,
+    },
+    /// The draft sent to be written better.
+    EnhanceDone {
+        text: Option<String>,
     },
     Cost {
         #[serde(default)]
@@ -171,7 +342,10 @@ pub enum Event {
     /// Any other frame, whole, or one of the above in a shape this client
     /// doesn't know.
     #[serde(skip)]
-    Other { kind: String, fields: Value },
+    Other {
+        kind: String,
+        fields: Value,
+    },
 }
 
 /// Where a subscription starts.

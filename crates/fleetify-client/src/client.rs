@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
 
-use crate::protocol::{Message, NewSession, Session, Stopped};
+use crate::protocol::{AgentMessage, Message, NewSession, Session, SessionChange, Stopped};
 use crate::transport::{Method, Request, Transport, TransportError};
 
 /// What a path's part keeps as it is: RFC 3986's unreserved characters.
@@ -62,6 +62,48 @@ impl Client {
             .await
     }
 
+    /// Changes `session_id`, and gives it as it is now.
+    pub async fn update_session(
+        &self,
+        session_id: &str,
+        change: &SessionChange,
+    ) -> Result<Session, ClientError> {
+        let body = serde_json::to_value(change)?;
+        let path = session_path(session_id);
+        self.call(Method::Patch, path, vec![], Some(body)).await
+    }
+
+    /// Makes a session with a copy of `session_id`'s messages.
+    pub async fn fork_session(&self, session_id: &str) -> Result<Session, ClientError> {
+        self.act_on(session_id, "fork").await
+    }
+
+    /// Ends `session_id`'s turn and its agent's process, for a new one with
+    /// the next message.
+    pub async fn restart_session(&self, session_id: &str) -> Result<(), ClientError> {
+        self.act_on(session_id, "restart").await.map(done)
+    }
+
+    /// As [`restart_session`](Self::restart_session), and its agent starts a
+    /// new conversation. The messages stay.
+    pub async fn reset_session(&self, session_id: &str) -> Result<(), ClientError> {
+        self.act_on(session_id, "reset").await.map(done)
+    }
+
+    /// Stops `session_id` and takes it off the list. It is kept.
+    pub async fn archive_session(&self, session_id: &str) -> Result<(), ClientError> {
+        self.act_on(session_id, "archive").await.map(done)
+    }
+
+    async fn act_on<T: DeserializeOwned>(
+        &self,
+        session_id: &str,
+        what: &str,
+    ) -> Result<T, ClientError> {
+        let path = format!("{}/{what}", session_path(session_id));
+        self.call(Method::Post, path, vec![], None).await
+    }
+
     /// The newest messages of `session_id`, oldest first: at most `limit`
     /// (the backend gives 1 to 200), written before `before` when given, a
     /// message's [`timestamp`](Message::timestamp).
@@ -73,8 +115,27 @@ impl Client {
     ) -> Result<Vec<Message>, ClientError> {
         let mut query = vec![("limit", limit.to_string())];
         query.extend(before.map(|at| ("before", at.to_owned())));
-        let path = session_path(session_id, "messages");
+        let path = format!("{}/messages", session_path(session_id));
         self.call(Method::Get, path, query, None).await
+    }
+
+    /// What `session_id`'s agent itself kept of its conversation, oldest
+    /// first, for a session the backend stored no messages of.
+    /// Rows that can't be read are left out.
+    pub async fn agent_history(&self, session_id: &str) -> Result<Vec<AgentMessage>, ClientError> {
+        let path = format!("{}/claude-history", session_path(session_id));
+        let rows: Vec<Value> = self.call(Method::Get, path, vec![], None).await?;
+        let read = |row| serde_json::from_value(row).ok();
+        Ok(rows.into_iter().filter_map(read).collect())
+    }
+
+    /// Empties `session_id`'s conversation. Its agent starts a new one with
+    /// the next message.
+    pub async fn clear_messages(&self, session_id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/messages", session_path(session_id));
+        self.call(Method::Delete, path, vec![], None)
+            .await
+            .map(done)
     }
 
     /// Stops `session_id`: ends its turn and its agent's process.
@@ -86,7 +147,7 @@ impl Client {
         command_id: Option<&str>,
     ) -> Result<Stopped, ClientError> {
         let query = command_id.map(|id| ("command_id", id.to_owned()));
-        let path = session_path(session_id, "stop");
+        let path = format!("{}/stop", session_path(session_id));
         self.call(Method::Post, path, query.into_iter().collect(), None)
             .await
     }
@@ -121,7 +182,10 @@ impl Client {
     }
 }
 
-fn session_path(session_id: &str, what: &str) -> String {
+fn session_path(session_id: &str) -> String {
     let id = utf8_percent_encode(session_id, PATH_PART);
-    format!("/api/sessions/{id}/{what}")
+    format!("/api/sessions/{id}")
 }
+
+/// Takes an answer that says no more than that it was done.
+fn done(_: IgnoredAny) {}

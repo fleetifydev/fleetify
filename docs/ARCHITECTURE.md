@@ -36,6 +36,8 @@ plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 | `crates/fleetify-desktop` | library | the desktop services that need no UI framework: settings, keychain, sign-in, account devices, feedback, git and GitHub, terminals, voice, the log, providers and routers; `src-tauri` uses them under `shell::`, and the native apps will too ([native/](native/README.md)) |
 | `crates/fleetify-host` | library | starts the core in one process: the backend with its keys and routers, and what runs for the signed-in account; `src-tauri` calls its parts from `setup()`, and a native app boots its `Host`, with no Tauri |
 | `crates/fleetify-client` | library | a typed client of the backend's REST and WebSocket protocol for the native apps, over a `Transport`; the React UI has its own in `ui/src/services` |
+| `crates/fleetify-content` | library | markdown and the chat's text rules, as a tree the native apps draw |
+| `crates/fleetify-viewmodel` | library | what the native apps show and how it changes: the session list, the chats, the Fleet map; no UI framework, no I/O of its own |
 | `crates/memory-mcp` | bin `fleet-memory-mcp` | stdio MCP: `remember` + `recall` |
 | `crates/dispatch-mcp` | bin `fleet-dispatch-mcp` | stdio MCP: `dispatch_to_agent` + `spawn_agent` + `list_agents` + `send_message` |
 | `crates/reveng-mcp` | bin `fleet-reveng-mcp` | stdio MCP: `fetch_url` + `discover_assets` + … |

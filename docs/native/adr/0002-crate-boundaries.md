@@ -44,9 +44,10 @@ the workspace; two apps sit on top.
 - UniFFI attributes in those four crates sit behind an optional `uniffi`
   feature. The default build has no `uniffi` dependency; only `fleetify-ffi`
   turns the feature on.
-- `fleetify-viewmodel` depends only on `fleetify-client`, `fleetify-content` and
-  `fleetify-tokens`. Network and file access go through the client and desktop
-  crates, never from a view model directly.
+- Of our crates, `fleetify-viewmodel` depends only on `fleetify-client`,
+  `fleetify-content` and `fleetify-tokens`, as far as it needs them. Network and
+  file access go through the client and desktop crates, never from a view model
+  directly.
 - `fleetify-desktop` depends on `fleetify-core` and `fleetify-backend`: the shell
   code it takes over already calls backend services (the telemetry gates, CLI
   sessions, worktrees, the provider catalog and CLI sign-in, `open_external`,
@@ -76,8 +77,9 @@ the workspace; two apps sit on top.
 - **Wire types live in `fleetify-client`.** Its `protocol` module holds the
   serde types for REST bodies and WebSocket frames and has no I/O; the
   transports sit behind features (`loopback`: reqwest and tokio-tungstenite).
-  `fleetify-viewmodel` depends on the client with default features off (types
-  and the `Transport` trait only); `fleetify-host` turns `loopback` on. The
+  `fleetify-viewmodel` depends on the client with default features off and `live`
+  on (types, the `Transport` trait, and following sessions over whatever
+  transport it is given); `fleetify-host` turns `loopback` on. The
   backend keeps its own types in Phase 1: the HTTP and WebSocket API's meaning
   doesn't change, and only additions are allowed.
 - **A route beats a command.** Where a Tauri command duplicates a backend
