@@ -290,16 +290,22 @@ dialog.
 |---|---|
 | `crates/fleetify-viewmodel/src/fleet/map.rs`, `layout.rs` | What is on the map and where, and the camera: following, fitting, dragging, zooming |
 | `crates/fleetify-viewmodel/src/fleet/face.rs` | What a card says, by how much room it has |
+| `crates/fleetify-viewmodel/src/fleet/work.rs`, `opened.rs` | What an open card shows of its session, and which cards are open |
 | `crates/fleetify-viewmodel/src/fleet/selection.rs`, `nav.rs` | What is selected, and the ways there by key |
 | `crates/fleetify-viewmodel/src/fleet/lines.rs`, `motion.rs`, `edges.rs` | The lines, how everything comes, moves and goes, and what waits out of sight |
 | `apps/gpui/src/fleet/scene.rs` | The map in the window: it follows the chats and the figures, and takes the pointer and the keys |
+| `apps/gpui/src/fleet/open.rs` | Opening and closing cards, and what is done in them: answering, sending, going on to the next |
+| `apps/gpui/src/fleet/body.rs`, `questions.rs`, `menu.rs` | What an open card shows, the questions of an agent, and the menu on a card |
 | `apps/gpui/src/fleet/wires.rs`, `cards.rs`, `card.rs`, `overlay.rs` | What draws it: the lines and the hub, the cards, a card's face, what lies over the map |
 
 Fleet is not part of this repository's build, which shows the note that stands in
 its place. The map is for a build that has it.
 
-A click selects a card, and Enter or `O` opens its session. The map is dragged,
-scrolled and zoomed. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`, Backspace,
+A click selects a card and opens it, and a click on its face closes it. One that waits
+for the user opens as it is selected. Space opens and closes it too, `C` all of them, a
+double click all of a project. Enter goes to its session, and so does `O`. `A` and `D`
+answer a permission, the digits and Enter a question. A right click opens the card's
+menu. The map is dragged, scrolled and zoomed. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`, Backspace,
 `+`, `-` and `0` go around on it as they do today.
 
 ### What it leaves out
@@ -310,17 +316,28 @@ scrolled and zoomed. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`, Backs
   its height isn't known.
 - **The bar at the top:** the counts, search, filters, the buttons for the camera,
   the activity and the help, with their keys.
-- **Open cards** with their keys, the menu on a card, and the bar for several cards.
-  They can be picked together already.
+- **The bar** for the selected card and for several cards. They can be picked together
+  already.
+- **In an open card:** `R` and the menu's "Reply", which go to Fleet's composer. "Stop
+  and redirect" stops the agent, and doesn't go there either.
 - **Fleet's panel** says that it isn't here yet.
 - **In a project's head:** what its sessions cost.
-- **"All clear · nothing is waiting on you",** and the notice of a plan.
+- **The notice of a plan.**
 - **Blur** behind what lies over the map.
 
 ### What differs on purpose
 
 - **A flick** goes as far as the pointer was fast. Today it goes by the pointer's
   last step, however long that took.
+- **A double click** is one on what its first click was on. Today the first click can
+  move a project's name away, and the second then falls beside it.
+- **A long command or output in an open card** scrolls with the wheel. Today the map
+  takes the wheel, and its end can't be reached.
+- **An answer that is being written** is plain text in an open card, and formatted once
+  it is there.
+- **An answer picked with a digit** shows as picked in the card. Today it does in the bar.
+- **A card's menu** fades in without growing, and buttons don't shrink while they are
+  pressed: GPUI doesn't scale elements.
 - **The light around the selected hub** follows the letters' line, not each letter.
 - **Texts of several lines** stand up to a pixel off, as GPUI places each line on a
   whole pixel.
@@ -331,18 +348,23 @@ Side by side with today's app, on a copy of made-up sessions, in a build with
 Fleet's features on.
 
 - **Both themes:** the whole map, cards from near and far, a card that waits, the
-  selection, the numbers, a chip for what is out of sight.
+  selection, the numbers, a chip for what is out of sight, and an open card.
+- **One theme only:** in the light one, open cards that want a permission, ask questions
+  or failed; in the dark one, an open card with a plan and with a change that is shown.
 - **Dark only:** how the map comes in, agents at work, a project's finished sessions
   folded and unfolded.
 - **Light only:** a card and a station under the pointer.
 - **Without today's beside it:** dragging, the wheel, a double click, a click on the
-  hub, Escape, opening a session and coming back.
+  hub, Escape, opening a session and coming back; in open cards allowing and answering by
+  key, picking and typing an answer, an answer as it is written, "Continue", and from the
+  menu "Pin" and copying the path.
 - **At rest** the map draws nothing. While an agent works, the window's thread takes
   about a third more than it does for a chat whose agent works (43 % and 32 % of a
   core, in a debug build that draws without a graphics card).
 
 **Not checked:** a trackpad, what is said after a while out of sight, more than two
-columns of projects, and a session that Fleet started for another one.
+columns of projects, a session that Fleet started for another one, and an open card with
+sub-agents.
 
 ## Settings
 
