@@ -144,8 +144,12 @@ impl RemoteServers {
         tested: Option<(ServerSetup, ServerTest)>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
-        let known = id.and_then(|id| self.known.get(id));
-        let change = known.map(|server| (server.id.clone(), changes(&setup, &server.setup)));
+        let change = match id.map(|id| self.known.get(id)) {
+            Some(Some(server)) => Some((server.id.clone(), changes(&setup, &server.setup))),
+            // Removed, or another account's.
+            Some(None) => return Task::ready(Err("This server is no longer saved.".to_owned())),
+            None => None,
+        };
         if matches!(&change, Some((_, change)) if change.is_empty()) {
             return Task::ready(Ok(()));
         }
