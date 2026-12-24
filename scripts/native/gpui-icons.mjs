@@ -22,11 +22,33 @@ const out = join(root, "apps/gpui/assets");
 
 /** The Lucide icons the app draws, by their file names there. */
 const ICONS = [
-  "arrow-up-right", "check", "chevron-down", "chevron-left", "chevron-right",
-  "chevrons-up-down", "circle-question-mark", "ellipsis", "library", "log-out",
-  "message-circle", "message-square", "minus", "monitor", "moon", "network",
-  "panel-left", "pin", "pin-off", "plus", "repeat", "search", "settings",
-  "sliders-horizontal", "square", "store", "sun", "user-round", "workflow", "x",
+  "activity", "apple", "arrow-down-wide-narrow", "arrow-left", "arrow-right-left",
+  "arrow-up",
+  "arrow-up-right", "at-sign", "beer", "book-open", "bookmark",
+  "bookmark-check", "bot", "braces", "brain", "bug", "chart-column",
+  "chart-no-axes-column",
+  "check", "chevron-down", "chevron-left", "chevron-right", "chevrons-up-down",
+  "circle-check", "circle-exclamation-point", "circle-question-mark",
+  "circle-slash", "circle-stop", "clipboard", "clock-3", "cloud", "code-xml", "coffee", "cog", "container",
+  "copy", "corner-down-left", "cpu", "database", "download", "ellipsis",
+  "ellipsis-vertical", "external-link", "eye", "file", "file-archive",
+  "file-braces", "file-code-corner", "file-diff", "file-pen", "file-plus",
+  "file-question-mark", "file-text", "film", "flask-conical", "folder", "folder-git-2",
+  "folder-input", "folder-open", "folder-plus", "folder-search", "folder-tree",
+  "gauge", "gem", "git-branch", "git-fork", "git-pull-request", "globe",
+  "hammer", "hard-drive", "hash", "hexagon", "image", "inbox", "key-round",
+  "layers", "library", "link", "list", "list-checks", "list-plus",
+  "loader-circle", "locate", "lock", "log-out", "message-circle",
+  "message-square", "message-square-text", "messages-square", "mic", "minus",
+  "monitor", "moon", "network", "notebook-pen", "octagon-x", "package",
+  "package-open", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
+  "pin-off", "play", "plug", "plus", "power", "radio", "repeat", "replace",
+  "scissors", "scroll-text", "search", "search-code", "server", "settings",
+  "settings-2", "share-2", "shield", "shield-check", "shield-exclamation-point",
+  "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "square",
+  "square-terminal", "store", "sun", "text-search", "timer", "trash",
+  "triangle-exclamation-point", "undo-2", "user-round", "variable", "volume-2",
+  "wand-sparkles", "workflow", "wrench", "x", "zap",
 ];
 
 const attributes = (values) =>

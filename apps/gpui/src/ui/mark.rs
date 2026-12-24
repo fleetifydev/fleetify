@@ -11,6 +11,7 @@ use gpui::{
     TextStyleRefinement, TimedTransformation, Transformation, TransformationMatrix, Window,
 };
 
+use crate::assets::Icon;
 use crate::theme::curve;
 use crate::ui::icon::paint_svg;
 
@@ -47,6 +48,19 @@ pub fn spinner(across: f32, stroke: f32, color: Hsla) -> impl IntoElement {
                     Transformation::default(),
                 )),
         )
+}
+
+/// Lucide's turning arc, `across` px wide (`Loader2` with `animate-spin`).
+pub fn loader(across: f32, color: Hsla) -> impl IntoElement {
+    svg()
+        .path(Icon::LoaderCircle.path(2.0))
+        .flex_none()
+        .size(px(across))
+        .text_color(color)
+        .with_timed_transformation(TimedTransformation::rotation(
+            Duration::from_secs(1),
+            Transformation::default(),
+        ))
 }
 
 /// How far right each of Fleet's lines goes, and how high it is, on a grid of 24.

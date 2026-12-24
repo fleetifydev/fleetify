@@ -176,3 +176,26 @@ pub fn focus_ring(shown: bool, radius: f32, palette: Palette) -> Option<impl Int
         )
     })
 }
+
+/// Something to press with corners of `radius`, that gets a soft ring from
+/// the keyboard: `0 0 0 2px` around it. It is in an element of its own ID.
+pub fn soft_ring(
+    button: Stateful<Div>,
+    radius: f32,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let focus = own_focus("focus", window, cx);
+    let ring = is_ringed(&focus, window, cx).then(|| {
+        deferred(
+            div()
+                .absolute()
+                .inset(px(-2.0))
+                .rounded(px(radius + 2.0))
+                .border_2()
+                .border_color(palette.fg(0.16)),
+        )
+    });
+    button.track_focus(&focus).relative().children(ring)
+}

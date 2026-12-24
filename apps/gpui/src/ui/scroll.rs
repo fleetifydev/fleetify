@@ -49,6 +49,10 @@ impl SmoothScroll {
                 let way = scroll.way.get();
                 let from = way.map_or(now, |way| way.to);
                 let to = (from + wheel).clamp(-scroll.handle.max_offset().y, px(0.0));
+                // What is around the area scrolls on from its edge.
+                if to == now && way.is_none() {
+                    return;
+                }
                 let since = way.map_or_else(Instant::now, |way| way.since);
                 scroll.way.set(Some(Way { to, since }));
                 cx.stop_propagation();
