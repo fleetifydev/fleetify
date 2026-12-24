@@ -139,7 +139,8 @@ pub fn tag(text: &str) -> Div {
         .child(label(text.to_uppercase()).spacing(0.06))
 }
 
-fn dot_drawing() -> gpui::Svg {
+/// The dot of a [`pill`].
+pub fn dot_drawing() -> gpui::Svg {
     svg()
         .data(br##"<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7" viewBox="0 0 7 7"><circle cx="3.5" cy="3.5" r="3.5" fill="#000"/></svg>"##)
         .flex_none()

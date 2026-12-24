@@ -23,6 +23,9 @@ const API_TOKEN_HEADER: &str = "X-Fleetify-Token";
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// How long a request may take. A stop waits for the agent to exit.
 const REQUEST_WAIT: Duration = Duration::from_secs(120);
+/// How long one may take that asks the user something. The backend gives up
+/// on them long before.
+const USER_WAIT: Duration = Duration::from_secs(60 * 60);
 /// How long an event stream may be silent. The backend writes a comment every
 /// 30 seconds.
 const STREAM_SILENCE: Duration = Duration::from_secs(90);
@@ -95,6 +98,9 @@ impl LoopbackTransport {
             .request(method, url)
             .header(API_TOKEN_HEADER, &self.api_token)
             .bearer_auth(token);
+        if request.asks_user {
+            call = call.timeout(USER_WAIT);
+        }
         if !request.query.is_empty() {
             call = call.query(&request.query);
         }
@@ -126,11 +132,11 @@ impl LoopbackTransport {
         }
     }
 
-    async fn upgrade(&self) -> Result<Box<dyn Socket>, TransportError> {
+    async fn upgrade(&self, path: String) -> Result<Box<dyn Socket>, TransportError> {
         let (port, token) = self.access().await?;
-        // The route reads the access token from the query only.
+        // The routes read the access token from the query only.
         let token = utf8_percent_encode(&token, NON_ALPHANUMERIC);
-        let mut request = format!("ws://127.0.0.1:{port}/ws/sessions?token={token}")
+        let mut request = format!("ws://127.0.0.1:{port}{path}?token={token}")
             .into_client_request()
             .map_err(connection)?;
         let api_token = HeaderValue::from_str(&self.api_token).map_err(connection)?;
@@ -160,8 +166,8 @@ impl Transport for LoopbackTransport {
         Box::pin(self.exchange(request))
     }
 
-    fn open_socket(&self) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>> {
-        Box::pin(self.upgrade())
+    fn open_socket(&self, path: &str) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>> {
+        Box::pin(self.upgrade(path.to_owned()))
     }
 
     fn open_events(

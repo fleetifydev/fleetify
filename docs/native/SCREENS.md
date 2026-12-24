@@ -220,6 +220,10 @@ than Claude Code.
 | `apps/gpui/src/settings/providers/` | Providers: what new sessions start with and its picker (`default_model.rs`, `picker.rs`), the agents (`agents.rs`, `agent_card.rs`, `sign_in.rs`), the providers with a key (`models.rs`, `provider_card.rs`, `cloudflare.rs`, `checklist.rs`), Ollama (`ollama.rs`, `ollama_models.rs`), and the accounts of both (`accounts.rs`) |
 | `apps/gpui/src/settings/routers/` | Routers: smart routing (`mod.rs`), what routes and what carries the calls (`role.rs`), and the services with their forms (`service.rs`) |
 | `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models with their downloads, which go on while the page is closed (`models.rs`) |
+| `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
+| `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
+| `crates/fleetify-client/src/servers.rs` | The socket that says how each server stands and carries the answers to ssh |
+| `crates/fleetify-viewmodel/src/remote/` | What is known of each server, what is said of it, and what the form makes of what was typed |
 | `crates/fleetify-desktop/src/config/switches.rs`, `sound.rs` | The switches in `fleet.config.json`, and the completion sound |
 | `crates/fleetify-host/src/agent_setup.rs`, `provider_health.rs` | The scan of the agents and their sign-ins, which go on while the page is closed, and whether each key and Ollama answer |
 | `crates/fleetify-viewmodel/src/settings/providers.rs`, `sign_in.rs`, `ollama.rs` | What a card says of its agent or provider, how a sign-in goes on, and the models that can be pulled |
@@ -234,7 +238,10 @@ and Escape leave them.
 
 ### What they leave out
 
-- **Pages:** Remote, and Tools & MCPs say that they aren't here yet.
+- **Pages:** Tools & MCPs says that it isn't here yet.
+- **Remote:** the terminal on a server, which comes with the app's own terminals, and
+  the hosts that a much older version kept in the web view and today's app still takes
+  over.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.
@@ -283,6 +290,8 @@ and Escape leave them.
   losing the picked model, and Auto doesn't keep the name of a model for this computer,
   which no provider knows.
 - **Voice: the menu of languages** is drawn by the app instead of the browser.
+- **Remote: the menu of hosts** is drawn by the app instead of the browser. It opens
+  over the dialog, and Escape closes the one on top.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.
 
 ### Settings that nothing reads
@@ -302,20 +311,25 @@ there.
   the warning before Bypass permissions, and Providers: its two lists, an open agent,
   an open provider, Ollama with its models, and the picker. Routers: the list, and the
   form of a service that is connected. Voice: a provider with its key, and the models
-  for this computer.
+  for this computer. Remote: the list, a server that refused, its menu, and the form.
 - **Dark only:** Plugins, a device's menu, renaming a device, the question before one
   is signed out, the editor of `FLEET.md`, a small window; of Providers a saved key,
   one that is refused, replacing one, the search in a long list of models, Cloudflare's
   form, an Ollama that is missing or wants a key, a pull and one that fails, an
   account that is added, fails to sign in and is deleted, and an agent turned off; of
   Routers the forms before a service is connected, and a missing key; of Voice a
-  download, one that hangs and is cancelled, and one that fails.
+  download, one that hangs and is cancelled, and one that fails; of Remote the page
+  without a server, one that is connecting, connected and looked at again, ssh's
+  questions about a key and a password, a test that works, fails and is cancelled, what
+  the form refuses, and the question before a server is removed.
 - **What they do:** the switches save, and the run panel follows them; the theme
   changes at once; `FLEET.md` is written and read; the diagnostics are copied.
   Keys went to a keychain of their own, and Ollama's side was a stand-in. A router was
   connected to a stand-in that refuses its key and then accepts another one, put to
   use, given another model and left. For Voice a key was saved, replaced and removed, and the
-  engine, the language and the vocabulary were kept.
+  engine, the language and the vocabulary were kept. For Remote an `ssh` that answers
+  from a script stood in for real servers: some were added, changed, tested, connected,
+  disconnected and removed, and one that sessions use was kept.
 - **The keyboard:** Tab, the arrow keys in a menu, renaming, the warning's buttons,
   Escape.
 
@@ -326,4 +340,4 @@ instead of 19.4.
 folder and for saving the logs, and opening the log folder. Of Providers: installing
 an agent or Ollama, a sign-in that succeeds in the browser, a key that is accepted,
 and Cloudflare's connection. Of Routers: a real service. Of Voice: a model that is
-downloaded to the end.
+downloaded to the end. Of Remote: a real server, and one that is lost and tried again.

@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
-    CatalogCheck, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile, FoundOllama,
-    KeyCheck, KeyChecks, ListedModels, Message, NewAccount, NewSession, OllamaModel, OllamaModels,
-    PluginCommand, ProviderScan, RoutingModels, Rules, ScannedAgent, Session, SessionChange,
-    Stopped, Switched, TokenCheck,
+    CatalogCheck, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile,
+    FoundOllama, KeyCheck, KeyChecks, ListedModels, Message, NewAccount, NewSession, OllamaModel,
+    OllamaModels, PluginCommand, ProviderScan, RoutingModels, Rules, ScannedAgent, Server,
+    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped, Switched,
+    TestAnswer, TokenCheck,
 };
 use crate::transport::{Method, Request, Transport, TransportError};
 
@@ -26,6 +27,7 @@ const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
 /// The switches for the sessions that are open in other apps.
 const ELSEWHERE: &str = "/api/cli-sessions/settings";
 const FLEET_SEES: &str = "/api/cli-sessions/fleet-aware";
+const SERVERS: &str = "/api/remote/connections";
 
 /// Why a call didn't give its answer.
 #[derive(Debug, thiserror::Error)]
@@ -477,6 +479,87 @@ impl Client {
         Ok(())
     }
 
+    /// The user's servers, by name.
+    pub async fn servers(&self) -> Result<Vec<Server>, ClientError> {
+        self.call(Method::Get, SERVERS.to_owned(), vec![], None)
+            .await
+    }
+
+    /// Saves a server. That doesn't connect to it.
+    pub async fn add_server(&self, setup: &ServerSetup) -> Result<Server, ClientError> {
+        let body = serde_json::to_value(setup)?;
+        self.call(Method::Post, SERVERS.to_owned(), vec![], Some(body))
+            .await
+    }
+
+    /// Changes the fields of a server that are in `change`, whose names are
+    /// those of [`ServerSetup`].
+    pub async fn change_server(
+        &self,
+        id: &str,
+        change: Map<String, Value>,
+    ) -> Result<Server, ClientError> {
+        let body = Some(change.into());
+        self.call(Method::Patch, server_path(id), vec![], body)
+            .await
+    }
+
+    /// Forgets a server. One that sessions use stays.
+    pub async fn remove_server(&self, id: &str) -> Result<ServerRemoved, ClientError> {
+        let removed = self.call(Method::Delete, server_path(id), vec![], None);
+        match removed.await.map(done) {
+            Err(ClientError::Refused {
+                status: 409,
+                message,
+            }) => match serde_json::from_str::<ServerInUse>(&message) {
+                Ok(refusal) if refusal.error == "in_use" => {
+                    Ok(ServerRemoved::InUse(refusal.sessions))
+                }
+                _ => Err(ClientError::Refused {
+                    status: 409,
+                    message,
+                }),
+            },
+            removed => removed.map(|()| ServerRemoved::Gone),
+        }
+    }
+
+    /// Tries out a server that may not be saved. The backend stops when the
+    /// future is dropped.
+    pub async fn test_server(&self, setup: &ServerSetup) -> Result<ServerTest, ClientError> {
+        let body = serde_json::to_value(setup)?;
+        let answer: TestAnswer = self
+            .call_asking(format!("{SERVERS}/test"), Some(body))
+            .await?;
+        Ok(answer.into())
+    }
+
+    /// Connects to a server and stays connected. How that went is in its state
+    /// ([`servers`](crate::servers)).
+    pub async fn connect_server(&self, id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/connect", server_path(id));
+        self.call_asking(path, None).await.map(done)
+    }
+
+    /// Leaves a server, or stops connecting to it.
+    pub async fn disconnect_server(&self, id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/disconnect", server_path(id));
+        self.call(Method::Post, path, vec![], None).await.map(done)
+    }
+
+    /// Looks again what there is on a server, and connects to it first if need
+    /// be. What it finds comes as an event too.
+    pub async fn probe_server(&self, id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/probe", server_path(id));
+        self.call_asking(path, None).await.map(done)
+    }
+
+    /// The hosts of the user's `~/.ssh/config` that aren't saved yet.
+    pub async fn ssh_config_hosts(&self) -> Result<Vec<ConfigHost>, ClientError> {
+        let path = "/api/remote/ssh-config-hosts".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
     /// Reads the switch at `path`, or turns it `to` on or off.
     async fn switch(&self, path: &str, to: Option<bool>) -> Result<bool, ClientError> {
         let method = if to.is_some() {
@@ -496,12 +579,33 @@ impl Client {
         query: Vec<(&'static str, String)>,
         body: Option<Value>,
     ) -> Result<T, ClientError> {
-        let request = Request {
+        self.ask(Request {
             method,
             path,
             query,
             body,
-        };
+            asks_user: false,
+        })
+        .await
+    }
+
+    /// Posts to a route that may ask the user something before it answers.
+    async fn call_asking<T: DeserializeOwned>(
+        &self,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<T, ClientError> {
+        self.ask(Request {
+            method: Method::Post,
+            path,
+            query: vec![],
+            body,
+            asks_user: true,
+        })
+        .await
+    }
+
+    async fn ask<T: DeserializeOwned>(&self, request: Request) -> Result<T, ClientError> {
         let mut response = self.transport.request(request.clone()).await?;
         // The token expired, or was signed out elsewhere: a refused call did
         // nothing, so it can be made again.
@@ -509,6 +613,7 @@ impl Client {
             response = self.transport.request(request).await?;
         }
         match response.status {
+            204 => Ok(serde_json::from_slice(b"null")?),
             200..=299 => Ok(serde_json::from_slice(&response.body)?),
             401 => Err(ClientError::Unauthorized),
             status => Err(ClientError::Refused {
@@ -532,6 +637,11 @@ fn accounts_path(id: &str) -> String {
 fn account_path(id: &str, account: &str) -> String {
     let account = utf8_percent_encode(account, PATH_PART);
     format!("{}/{account}", accounts_path(id))
+}
+
+fn server_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("{SERVERS}/{id}")
 }
 
 /// Has a scan look again, where its last answer won't do.

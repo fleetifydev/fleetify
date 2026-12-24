@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::chat::{self, ChatPage};
 use crate::overlays::Overlays;
+use crate::remote::Prompts;
 use crate::settings::{SettingsPage, Tab};
 use crate::sidebar::{self, Sidebar};
 use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
@@ -68,6 +69,7 @@ pub struct Shell {
     sidebar: Entity<Sidebar>,
     fleet_underway: Entity<FleetUnderway>,
     overlays: Entity<Overlays>,
+    _prompts: Entity<Prompts>,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
     /// The settings, while they are over the rest.
@@ -92,11 +94,16 @@ impl Shell {
         })
         .detach();
         let fleet_place = FleetPlace::default();
+        let (overlays, remote) = {
+            let state = state.read(cx);
+            (state.overlays.clone(), state.remote.clone())
+        };
         Self {
+            _prompts: cx.new(|cx| Prompts::new(remote, overlays.clone(), window, cx)),
             title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
-            overlays: state.read(cx).overlays.clone(),
+            overlays,
             chat: None,
             settings: None,
             glow: Glow::default(),

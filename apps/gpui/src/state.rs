@@ -25,6 +25,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::overlays::Overlays;
+use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
 
@@ -125,6 +126,8 @@ pub struct AppState {
     pub unproven_routers: HashSet<String>,
     /// The models that write down speech on this computer.
     pub voice: Entity<VoiceModels>,
+    /// The user's servers.
+    pub remote: Entity<RemoteServers>,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -173,6 +176,7 @@ impl AppState {
         ];
         let signing = who_is_signed_in(&runtime, cx);
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
+        let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
         Self {
             vm,
             client,
@@ -196,6 +200,7 @@ impl AppState {
             routers_asked: 0,
             unproven_routers: HashSet::new(),
             voice,
+            remote,
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
@@ -471,6 +476,8 @@ fn who_is_signed_in(runtime: &Handle, cx: &mut Context<AppState>) -> Task<()> {
         let Ok(check) = asked.await else { return };
         let _ = this.update(cx, |this, cx| {
             this.account = Account::from_user(&check.state["user"]);
+            let id = this.account.id.clone();
+            this.remote.update(cx, |remote, cx| remote.follow(id, cx));
             cx.notify();
         });
     })

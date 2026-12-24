@@ -15,6 +15,7 @@
 mod assets;
 mod chat;
 mod overlays;
+mod remote;
 mod session_actions;
 mod settings;
 mod shell;

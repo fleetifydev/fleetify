@@ -9,6 +9,7 @@ mod chat;
 mod command;
 mod frames;
 mod providers;
+mod remote;
 mod session;
 mod settings;
 
@@ -36,6 +37,12 @@ pub use providers::{
 pub(crate) use providers::{
     AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, ProviderScan, RoutingModels,
 };
+pub use remote::{
+    ConfigHost, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server, ServerEvent, ServerFailure,
+    ServerMode, ServerPolicy, ServerRemoved, ServerSetup, ServerState, ServerTest, SessionRef,
+    SshPrompt, SshPromptKind, StateOf, WindowsProbe,
+};
+pub(crate) use remote::{ServerInUse, TestAnswer};
 pub use session::{
     is_display_only, AgentMessage, Message, NewSession, Session, SessionChange, StatusChange,
     Stopped,

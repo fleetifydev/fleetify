@@ -160,6 +160,7 @@ icons! {
     Plus = "plus",
     Power = "power",
     Radio = "radio",
+    RefreshCw = "refresh-cw",
     Repeat = "repeat",
     Replace = "replace",
     RotateCw = "rotate-cw",
