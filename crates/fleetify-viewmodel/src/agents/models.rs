@@ -44,6 +44,49 @@ impl Group {
             _ => &self.id,
         }
     }
+
+    /// The providers behind an agent that reaches several, each by its ID and
+    /// its name: Hermes' models are called `provider:model`. None for an agent
+    /// with one.
+    pub fn sources(&self) -> Vec<(&str, String)> {
+        let mut sources: Vec<(&str, String)> = Vec::new();
+        if self.id == "hermes-agent" {
+            for model in &self.models {
+                let source = source_of(&model.id).unwrap_or_default();
+                if !source.is_empty() && sources.iter().all(|(known, _)| *known != source) {
+                    sources.push((source, source_name(source)));
+                }
+            }
+        }
+        if sources.len() < 2 {
+            sources.clear();
+        }
+        sources
+    }
+}
+
+/// The provider in the ID of one of Hermes' models.
+pub fn source_of(model: &str) -> Option<&str> {
+    model.split_once(':').map(|(source, _)| source)
+}
+
+fn source_name(source: &str) -> String {
+    let name = match source {
+        "copilot" => "Copilot",
+        "anthropic" => "Anthropic",
+        "openrouter" => "OpenRouter",
+        "nous" | "nous-api" => "Nous",
+        "openai-codex" => "Codex",
+        "gemini-cli" => "Gemini",
+        "zai" => "Z.AI",
+        "kimi-coding" => "Kimi",
+        "minimax" => "MiniMax",
+        "nvidia" => "NVIDIA",
+        "ollama" | "ollama-cloud" => "Ollama",
+        "lmstudio" => "LM Studio",
+        other => return js::capitalised(other),
+    };
+    name.to_owned()
 }
 
 /// What each agent and provider said its models are, by its ID.
