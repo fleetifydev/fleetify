@@ -108,9 +108,12 @@ impl ProviderHealth {
     pub fn install_ollama(&self) {
         let (client, health) = (self.client.clone(), self.health.clone());
         show(&health, OllamaHealth::Installing(Installing::Installer));
+        // In a task of its own: an installer that is stopped halfway leaves
+        // half an Ollama behind.
+        let installer = self.runtime.spawn(installers::install_ollama());
         let work = self.runtime.spawn(async move {
             // Else it opened the page to download it from.
-            let in_browser = installers::install_ollama().await["ok"] != true;
+            let in_browser = installer.await.unwrap_or_default()["ok"] != true;
             show(
                 &health,
                 OllamaHealth::Installing(Installing::Daemon { in_browser }),
