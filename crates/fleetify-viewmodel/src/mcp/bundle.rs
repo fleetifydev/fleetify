@@ -21,6 +21,8 @@ pub struct Setting {
     pub about: Option<String>,
     pub kind: SettingKind,
     pub is_required: bool,
+    /// The bundle has a value of its own for it.
+    pub has_default: bool,
     pub is_secret: bool,
     /// What its field shows while it is empty.
     pub hint: String,
@@ -45,6 +47,7 @@ pub fn settings(bundle: &McpBundle) -> Vec<Setting> {
                     _ => SettingKind::Text,
                 },
                 is_required: setting["required"] == true,
+                has_default: !setting["default"].is_null(),
                 is_secret: setting["sensitive"] == true,
                 hint: match kind {
                     "directory" => "A folder path".to_owned(),
@@ -62,11 +65,16 @@ impl Setting {
     ///
     /// # Errors
     ///
-    /// What to say of a number that is none.
+    /// What to say of a number that is none, and of what is missing: the
+    /// backend forgets a bundle that it can't install.
     pub fn value(&self, typed: &str) -> Result<Option<Value>, String> {
         let number = trim(typed);
         if typed.is_empty() || self.kind == SettingKind::Number && number.is_empty() {
-            return Ok(None);
+            return if self.needs_an_answer() {
+                Err(format!("{} is required", self.title))
+            } else {
+                Ok(None)
+            };
         }
         if self.kind != SettingKind::Number {
             return Ok(Some(typed.into()));
@@ -75,6 +83,17 @@ impl Setting {
         let read = whole.or_else(|| Number::from_f64(number.parse().ok()?));
         read.map(|number| Some(number.into()))
             .ok_or_else(|| format!("{} has to be a number", self.title))
+    }
+
+    /// Whether a yes or no is on. Nothing keeps to its default.
+    pub fn turned(&self, is_on: Option<bool>) -> Option<Value> {
+        let shown = self.needs_an_answer().then_some(self.is_on);
+        is_on.or(shown).map(Value::from)
+    }
+
+    /// Whether the bundle can't do without what the user sets.
+    fn needs_an_answer(&self) -> bool {
+        self.is_required && !self.has_default
     }
 }
 
