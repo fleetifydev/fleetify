@@ -2,7 +2,7 @@
 //! views, the pages, the agents and the account.
 
 mod card;
-mod footer;
+pub mod footer;
 mod list;
 pub mod menus;
 
@@ -15,8 +15,8 @@ use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::{motion::easing, CubicBezier};
 use fleetify_viewmodel::navigation::Page;
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, Bounds, Context, Entity, FontWeight, Pixels,
-    SharedString, Task, Window,
+    div, prelude::*, px, relative, AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Hsla,
+    Pixels, SharedString, Stateful, Task, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 use gpui_base::motion::transition;
@@ -35,7 +35,7 @@ use crate::ui::text::label;
 use crate::ui::tooltip::titled;
 use crate::ui::{in_turn, nudged, strut};
 
-use self::footer::AccountMenu;
+use self::footer::AccountRow;
 
 /// `transition: … .12s`
 const QUICK: Duration = Duration::from_millis(120);
@@ -47,7 +47,7 @@ pub struct Sidebar {
     fleet_place: FleetPlace,
     search: Entity<InputState>,
     searching: bool,
-    account_menu: Option<Entity<AccountMenu>>,
+    account: Entity<AccountRow>,
     /// The session whose row the pointer is on.
     hovered: Option<String>,
     /// The session that is dragged.
@@ -69,6 +69,9 @@ impl Sidebar {
     ) -> Self {
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.follow_search(window, cx);
+            if this.state.read(cx).settings.is_some() {
+                this.leave_row(cx);
+            }
             this.drop_stale_card(cx);
             cx.notify();
         })
@@ -82,12 +85,12 @@ impl Sidebar {
         })
         .detach();
         Self {
+            account: cx.new(|_| AccountRow::new(state.clone(), false)),
             state,
             scroll: SmoothScroll::default(),
             fleet_place,
             search,
             searching: false,
-            account_menu: None,
             hovered: None,
             dragged: None,
             rows: Rc::default(),
@@ -305,13 +308,13 @@ impl Sidebar {
         };
         let go = |to: Page| {
             let state = self.state.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
                 state.update(cx, |state, cx| state.show(to, cx));
             }
         };
         let later = |what: &'static str| {
             let state = self.state.clone();
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 not_here_yet(&state, what, window, cx);
             }
         };
@@ -394,8 +397,30 @@ fn arrow(
     })
 }
 
+/// What a sidebar is on (`.shell-sidebar`): the app's own, and that of a page
+/// that takes its place.
+pub fn panel(width: f32, palette: Palette) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h_full()
+        .border_r_1()
+        .border_color(line(palette))
+        .bg(mixed(
+            palette.theme.color.surface.card,
+            palette.theme.color.surface.sidebar,
+            palette.pick(0.52, 0.62),
+        ))
+}
+
+/// The lines on it.
+pub fn line(palette: Palette) -> Hsla {
+    palette.fg(palette.pick(0.1, 0.11))
+}
+
 /// A row of the sidebar's top part (`layout/sidebar-shell.tsx`).
-struct SideRow {
+pub struct SideRow {
     name: &'static str,
     icon: AnyElement,
     is_active: bool,
@@ -404,7 +429,7 @@ struct SideRow {
 }
 
 impl SideRow {
-    fn new(name: &'static str, icon: AnyElement) -> Self {
+    pub fn new(name: &'static str, icon: AnyElement) -> Self {
         Self {
             name,
             icon,
@@ -414,7 +439,7 @@ impl SideRow {
         }
     }
 
-    fn active(mut self, active: bool) -> Self {
+    pub fn active(mut self, active: bool) -> Self {
         self.is_active = active;
         self
     }
@@ -429,12 +454,7 @@ impl SideRow {
         self
     }
 
-    fn show(
-        self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Sidebar>,
-    ) -> gpui::Stateful<gpui::Div> {
+    pub fn show(self, palette: Palette, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         let active = self.is_active;
         ringed(pressable(self.name, self.name), self.name, 8.0, window, cx)
             .w_full()
@@ -501,7 +521,14 @@ impl Render for Sidebar {
             .then(|| self.search_field(palette, cx).into_any_element());
         let pages = self.pages(palette, window, cx);
         let agents = self.agents(palette, window, cx);
-        let footer = self.footer(palette, window, cx);
+        let footer = footer::footer(Vec::new(), self.account.clone(), palette);
+        let list = self.scroll.area("sidebar", window, cx).child(
+            div()
+                .pt(px(4.0))
+                .px(px(6.0))
+                .children(pages)
+                .child(in_turn(1).child(agents)),
+        );
         let content = nudged()
             .flex()
             .flex_col()
@@ -509,17 +536,10 @@ impl Render for Sidebar {
             .children(search)
             .child(
                 self.scroll
-                    .area("sidebar", window, cx)
+                    .with_thumb("sidebar", list, palette)
                     .flex_1()
                     .min_h_0()
-                    .w_full()
-                    .child(
-                        div()
-                            .pt(px(4.0))
-                            .px(px(6.0))
-                            .children(pages)
-                            .child(in_turn(1).child(agents)),
-                    ),
+                    .w_full(),
             )
             .child(in_turn(2).flex_none().child(footer));
         div().size_full().overflow_hidden().child(content)
@@ -527,7 +547,7 @@ impl Render for Sidebar {
 }
 
 /// A CSS `transition: opacity .15s ease` between shown and not.
-fn revealed(on: bool, window: &mut Window, cx: &mut gpui::App) -> f32 {
+fn revealed(on: bool, window: &mut Window, cx: &mut App) -> f32 {
     let fading = over(Duration::from_millis(150), easing::EASE);
     transition("revealed", if on { 1.0 } else { 0.0 }, fading, window, cx)
 }

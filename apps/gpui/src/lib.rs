@@ -16,6 +16,7 @@ mod assets;
 mod chat;
 mod overlays;
 mod session_actions;
+mod settings;
 mod shell;
 mod sidebar;
 mod state;
@@ -79,6 +80,7 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
         chats: models.chats,
         agents: models.agents,
         client: host.client().clone(),
+        services: host.services(),
         started: host.started(),
         runtime: host.handle().clone(),
         remembered,

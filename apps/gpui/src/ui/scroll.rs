@@ -5,8 +5,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    div, point, prelude::*, px, App, Div, ElementId, Pixels, ScrollHandle, Stateful, Window,
+    div, point, prelude::*, px, App, Bounds, Div, ElementId, Pixels, ScrollHandle, Stateful, Window,
 };
+
+use crate::theme::{hsla, Palette};
 
 /// How fast the rest of the way is made (`lerp: 0.09` at 60 frames a second).
 const RATE: f32 = 0.09 * 60.0;
@@ -14,6 +16,8 @@ const RATE: f32 = 0.09 * 60.0;
 const WHEEL: f32 = 0.9;
 /// What a line of the wheel scrolls: a browser's 100 px for a notch of three.
 const LINE: f32 = 100.0 / 3.0;
+/// How wide the thumb beside what scrolls is.
+pub const THUMB: f32 = 4.0;
 /// Closer than this is there.
 const THERE: Pixels = px(0.5);
 
@@ -60,6 +64,30 @@ impl SmoothScroll {
             })
     }
 
+    /// The `area` with its thumb, which lies over the content and takes no room
+    /// beside it. `name` is what no other area has.
+    pub fn with_thumb(&self, name: &'static str, area: Stateful<Div>, palette: Palette) -> Div {
+        let page = self.handle.bounds().size.height;
+        let more = self.handle.max_offset().y;
+        let above = -self.handle.offset().y;
+        div()
+            .relative()
+            .group(name)
+            .child(area.size_full())
+            .children(thumb(name, page, more, above, palette))
+    }
+
+    /// Goes to where the middle of `part`, which is drawn there now, is in the
+    /// middle of the area. The caller has its view drawn.
+    pub fn centre(&self, part: Bounds<Pixels>) {
+        let middle = self.handle.bounds().center().y;
+        let to = self.handle.offset().y + middle - part.center().y;
+        self.way.set(Some(Way {
+            to: to.clamp(-self.handle.max_offset().y, px(0.0)),
+            since: Instant::now(),
+        }));
+    }
+
     fn go_on(&self, window: &mut Window, cx: &App) {
         let Some(way) = self.way.get() else { return };
         let at = self.handle.offset();
@@ -78,4 +106,33 @@ impl SmoothScroll {
         self.way.set(Some(Way { to, since: now }));
         window.request_animation_frame();
     }
+}
+
+/// The thumb beside a `page` that has `more` to show, of which some is `above`
+/// it. It shows while the pointer is over the `group`.
+pub fn thumb(
+    group: &'static str,
+    page: Pixels,
+    more: Pixels,
+    above: Pixels,
+    palette: Palette,
+) -> Option<Div> {
+    if more <= px(0.0) || page <= px(0.0) {
+        return None;
+    }
+    let whole = page + more;
+    let height = (page * (page / whole)).max(px(18.0));
+    let top = (page - height) * (above / more).clamp(0.0, 1.0);
+    Some(
+        div()
+            .absolute()
+            .right_0()
+            .top(top)
+            .w(px(THUMB))
+            .h(height)
+            .rounded(px(10.0))
+            .invisible()
+            .group_hover(group, |thumb| thumb.visible())
+            .bg(hsla(palette.theme.color.border.strong)),
+    )
 }

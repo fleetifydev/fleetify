@@ -7,6 +7,7 @@ use std::sync::Arc;
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_content::links::LinkTarget;
+use fleetify_desktop::host::DesktopHost;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
@@ -21,6 +22,7 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 use crate::overlays::Overlays;
+use crate::settings::Tab;
 use crate::theme::Picked;
 
 /// The sidebar's width, and how far a drag can take it.
@@ -35,6 +37,8 @@ pub struct Core {
     pub chats: ChatsVm,
     pub agents: AgentsVm,
     pub client: Client,
+    /// What the desktop services ask of the app, and where its settings are.
+    pub services: Arc<dyn DesktopHost>,
     pub started: watch::Receiver<BackendStart>,
     /// The core's threads, for what waits on the network, git or a file.
     pub runtime: Handle,
@@ -44,7 +48,9 @@ pub struct Core {
 /// Who is signed in, as the account row says it.
 #[derive(Debug, Clone, Default)]
 pub struct Account {
-    name: Option<String>,
+    pub id: Option<String>,
+    /// What the account itself has.
+    pub own_name: Option<String>,
     pub email: Option<String>,
 }
 
@@ -52,13 +58,14 @@ impl Account {
     fn from_user(user: &Value) -> Self {
         let text = |key: &str| user[key].as_str().map(str::to_owned);
         Self {
-            name: text("name"),
+            id: text("sub").or_else(|| text("id")),
+            own_name: text("name"),
             email: text("email"),
         }
     }
 
     pub fn name(&self) -> &str {
-        match (&self.name, &self.email) {
+        match (&self.own_name, &self.email) {
             (Some(name), _) => name,
             (None, Some(email)) => email.split('@').next().unwrap_or(email),
             (None, None) => "User",
@@ -85,6 +92,7 @@ impl Account {
 pub struct AppState {
     pub vm: SessionListVm,
     pub client: Client,
+    pub services: Arc<dyn DesktopHost>,
     chats: ChatsVm,
     pub agents: AgentsVm,
     pub runtime: Handle,
@@ -95,6 +103,10 @@ pub struct AppState {
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub search_open: bool,
+    /// The settings are over the window, at this page of theirs.
+    pub settings: Option<Tab>,
+    /// They are to point the user at the switch for the modes that never ask.
+    pub points_at_bypass: bool,
     pub account: Account,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
@@ -115,6 +127,7 @@ impl AppState {
             chats,
             agents,
             client,
+            services,
             mut started,
             runtime,
             remembered,
@@ -143,6 +156,7 @@ impl AppState {
         Self {
             vm,
             client,
+            services,
             chats,
             agents,
             runtime,
@@ -153,6 +167,8 @@ impl AppState {
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
             search_open: false,
+            settings: None,
+            points_at_bypass: false,
             account: Account::default(),
             list: Shown::default(),
             sessions: Shown::default(),
@@ -328,6 +344,24 @@ impl AppState {
         cx.notify();
     }
 
+    /// Opens the settings, or another page of theirs.
+    pub fn open_settings(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.settings = Some(tab);
+        cx.notify();
+    }
+
+    /// Shows the switch that allows the modes that never ask.
+    pub fn point_at_bypass(&mut self, cx: &mut Context<Self>) {
+        self.points_at_bypass = true;
+        self.open_settings(Tab::General, cx);
+    }
+
+    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.points_at_bypass = false;
+        cx.notify();
+    }
+
     pub fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
         self.remembered.update(|state| state.theme = mode);
         cx.set_global(Picked(mode));
@@ -340,11 +374,14 @@ impl AppState {
             .spawn(fleetify_desktop::auth::sign_out_and_forget());
         cx.spawn(async move |this, cx| {
             let _ = done.await;
-            let _ = this.update(cx, |this, cx| {
-                this.signing = who_is_signed_in(&this.runtime.clone(), cx);
-            });
+            let _ = this.update(cx, Self::ask_who_is_signed_in);
         })
         .detach();
+    }
+
+    /// Asks again who is signed in, after something may have changed it.
+    pub fn ask_who_is_signed_in(&mut self, cx: &mut Context<Self>) {
+        self.signing = who_is_signed_in(&self.runtime.clone(), cx);
     }
 
     fn remember_list(&self) {

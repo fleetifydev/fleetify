@@ -9,6 +9,7 @@ mod chat;
 mod command;
 mod frames;
 mod session;
+mod settings;
 
 pub use agents::{
     CatalogCheck, Effort, Features, FoundFile, ListedModel, ListedModels, PluginCommand,
@@ -31,3 +32,5 @@ pub use session::{
     is_display_only, AgentMessage, Message, NewSession, Session, SessionChange, StatusChange,
     Stopped,
 };
+pub use settings::ElsewhereSwitch;
+pub(crate) use settings::{ElsewhereSwitches, Rules, Switched};

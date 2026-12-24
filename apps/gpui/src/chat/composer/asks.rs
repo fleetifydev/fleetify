@@ -13,13 +13,14 @@ use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, Div, Entity, FocusHandle,
     Focusable as _, FontWeight, Keystroke, MouseButton, SharedString, Window,
 };
-use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState, Textarea, TextareaState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState, TextareaState};
 use gpui_base::motion::{transition, MotionReveal};
 
 use super::{same_arc, Composer};
 use crate::assets::{mono, Icon};
 use crate::theme::{hsla, Palette};
 use crate::ui::button::{faded, pressable};
+use crate::ui::field::{area, show_area};
 use crate::ui::icon::icon;
 use crate::ui::motion::{over, Hover};
 use crate::ui::text::{label, paragraph};
@@ -55,10 +56,7 @@ impl Own {
         let text = text.to_owned();
         if prefill.contains('\n') {
             let field = cx.new(|cx| {
-                let mut field = TextareaState::new(window, cx)
-                    .auto_grow(LINES, LINES)
-                    .context_menu(false)
-                    .placeholder(hint);
+                let mut field = area(window, cx).auto_grow(LINES, LINES).placeholder(hint);
                 field.set_value(text, window, cx);
                 field
             });
@@ -132,7 +130,7 @@ impl Own {
             }
             Self::Lines(field) => {
                 field.update(cx, |field, _| field.set_editor_style(style));
-                Textarea::new(field).into_any_element()
+                show_area(field).into_any_element()
             }
         }
     }

@@ -32,7 +32,7 @@ const ICONS = [
   "circle-slash", "circle-stop", "clipboard", "clock-3", "cloud", "code-xml", "coffee", "cog", "container",
   "copy", "corner-down-left", "cpu", "database", "download", "ellipsis",
   "ellipsis-vertical", "external-link", "eye", "file", "file-archive",
-  "file-braces", "file-code-corner", "file-diff", "file-pen", "file-plus",
+  "file-braces", "file-code", "file-code-corner", "file-diff", "file-pen", "file-plus",
   "file-question-mark", "file-text", "film", "flask-conical", "folder", "folder-git-2",
   "folder-input", "folder-open", "folder-plus", "folder-search", "folder-tree",
   "gauge", "gem", "git-branch", "git-fork", "git-pull-request", "globe",
@@ -41,14 +41,15 @@ const ICONS = [
   "loader-circle", "locate", "lock", "log-out", "message-circle",
   "message-square", "message-square-text", "messages-square", "mic", "minus",
   "monitor", "moon", "network", "notebook-pen", "octagon-x", "package",
-  "package-open", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
+  "package-open", "palette", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
   "pin-off", "play", "plug", "plus", "power", "radio", "repeat", "replace",
+  "route",
   "scissors", "scroll-text", "search", "search-code", "server", "settings",
   "settings-2", "share-2", "shield", "shield-check", "shield-exclamation-point",
   "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "square",
   "square-terminal", "store", "sun", "text-search", "timer", "trash",
-  "triangle-exclamation-point", "undo-2", "user-round", "variable", "volume-2",
-  "wand-sparkles", "workflow", "wrench", "x", "zap",
+  "triangle-exclamation-point", "undo-2", "user", "user-round", "variable", "volume-2",
+  "wand-sparkles", "webhook", "workflow", "wrench", "x", "zap",
 ];
 
 const attributes = (values) =>

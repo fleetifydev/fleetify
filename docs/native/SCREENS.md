@@ -1,8 +1,8 @@
 # Native apps: Phase 2 (screens)
 
-> **Status (2026-12-24):** the window's layout, the sidebar and the chat are
-> written for Windows and Linux. Next: settings, then the other pages. The macOS
-> app still has M5's placeholder window.
+> **Status (2026-12-24):** the window's layout, the sidebar, the chat and six of
+> the eleven settings pages are written for Windows and Linux. Next: the other
+> settings pages, then the rest. The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -24,7 +24,7 @@ on its own.
 |---|---|---|
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | to do |
 | Chat, with its composer | [written](#chat) | to do |
-| Settings | to do | to do |
+| Settings | [six of eleven pages](#settings) | to do |
 | Fleet's map and chat | to do | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
@@ -50,8 +50,7 @@ and to pin, change its width, and pick the theme.
 ### What it leaves out
 
 - **Pages.** The page area names what belongs there. "New session", Search
-  (Ctrl+K), Library, Settings, feedback and the account's settings say that they
-  aren't here yet.
+  (Ctrl+K), Library and feedback say that they aren't here yet.
 - **In the sidebar:** the usage line and bars with their cost, the read-only
   sections (sessions of other backends, "On other devices"), Export, and the
   models' display names: the card shows the model's ID.
@@ -209,3 +208,69 @@ a pixel that Chromium keeps for each box add up otherwise.
 
 **Not checked:** what the sidebar's list names, dropping files, and agents other
 than Claude Code.
+
+## Settings
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/settings/mod.rs`, `parts.rs` | The page with its own sidebar, and the cards, rows, switches and buttons that the pages are made of |
+| `apps/gpui/src/settings/general.rs`, `bypass.rs` | General, and the warning before Bypass permissions is allowed |
+| `apps/gpui/src/settings/account.rs`, `devices.rs` | Account, with the computers and phones that are signed in |
+| `apps/gpui/src/settings/appearance.rs`, `rules.rs`, `plugins.rs`, `diagnostics.rs` | Theme, Rules, Plugins, Diagnostics |
+| `crates/fleetify-desktop/src/config/switches.rs`, `sound.rs` | The switches in `fleet.config.json`, and the completion sound |
+| `crates/fleetify-host/src/telemetry.rs` | Turning dashboard sync and product analytics on and off |
+| `crates/fleetify-viewmodel/src/settings/devices.rs` | The devices, and what can be done with each |
+
+The settings open from the account menu, with Ctrl+, and from a locked permission
+mode in the run panel, which points at the switch that unlocks it. The back button
+and Escape leave them.
+
+### What they leave out
+
+- **Pages:** Providers, Remote, Voice, Routers, and Tools & MCPs say that they
+  aren't here yet.
+- **General:** the Window section. What it sets needs an icon in the notification
+  area, which the app doesn't have yet. On Linux today's app hides the section too.
+- **Updates** are off in this build: "Check now" is disabled and says so.
+- **Theme:** the chat styles Reading and Focused, which come with the chat's own.
+- **Rules:** the field for `FLEET.md` can't be made larger by its corner.
+
+### What differs on purpose
+
+- **The keyboard's ring** shows on every button and switch. Today some have
+  `outline: none` and show nothing.
+- **The scroll bar** lies over the page. It takes no room from it.
+- **"Copy diagnostic info"** has the system, its architecture and the language.
+  Today it has the web view's user agent and platform.
+- **The dots of "Online" and "Offline"** are drawn. Today they are characters, and
+  their size depends on which font has them. Arrows and "⋯" come from Geist
+  itself, so they look a little different.
+- **A `FLEET.md` that can't be read** is said to be so, with a Retry. Today it
+  counts as empty, and saving replaces it.
+- **The dialog that saves the logs** has no title of its own: GPUI's takes none.
+
+### Settings that nothing reads
+
+Today's app saves these and never looks at them, and so does this one, so that both
+show the same: "Launch on system startup", "Restore last session", the notification
+switches and "Completion sound".
+
+### Checked
+
+As for the sidebar. The devices came from a sample list, because nobody is signed in
+there.
+
+- **Both themes:** General, Account with its devices, Theme, Rules, Diagnostics, and
+  the warning before Bypass permissions.
+- **Dark only:** Plugins, a device's menu, renaming a device, the question before one
+  is signed out, the editor of `FLEET.md`, a small window.
+- **What they do:** the switches save, and the run panel follows them; the theme
+  changes at once; `FLEET.md` is written and read; the diagnostics are copied.
+- **The keyboard:** Tab, the arrow keys in a menu, renaming, the warning's buttons,
+  Escape.
+
+What is left is at most two pixels, and a line of the `FLEET.md` editor is 19 px high
+instead of 19.4.
+
+**Not checked:** a real account's devices, the sound, the system's dialogs for a
+folder and for saving the logs, and opening the log folder.

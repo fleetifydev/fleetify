@@ -16,7 +16,6 @@ use gpui_base::motion::{transition, MotionReveal, Transition};
 
 use super::{Composer, Open};
 use crate::assets::Icon;
-use crate::state::not_here_yet;
 use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, pressable};
 use crate::ui::icon::icon;
@@ -393,9 +392,9 @@ impl Composer {
             palette,
             window,
             cx,
-            move |id, is_locked, window, cx| {
+            move |id, is_locked, _, cx| {
                 if is_locked {
-                    return not_here_yet(&state, "The settings", window, cx);
+                    return state.update(cx, |state, cx| state.point_at_bypass(cx));
                 }
                 let _ = this.update(cx, |this, cx| this.set_mode(id, cx));
             },

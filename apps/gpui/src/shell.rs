@@ -13,9 +13,10 @@ use gpui::{
 
 use crate::chat::{self, ChatPage};
 use crate::overlays::Overlays;
-use crate::sidebar::Sidebar;
+use crate::settings::{SettingsPage, Tab};
+use crate::sidebar::{self, Sidebar};
 use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
-use crate::theme::{hsla, mixed, palette, Palette};
+use crate::theme::{hsla, palette, Palette};
 use crate::title_bar::{self, TitleBar};
 use crate::ui::glow::Glow;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
@@ -69,6 +70,8 @@ pub struct Shell {
     overlays: Entity<Overlays>,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
+    /// The settings, while they are over the rest.
+    settings: Option<Entity<SettingsPage>>,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags the sidebar's edge.
@@ -95,6 +98,7 @@ impl Shell {
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
             overlays: state.read(cx).overlays.clone(),
             chat: None,
+            settings: None,
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -102,9 +106,10 @@ impl Shell {
         }
     }
 
-    /// Whether a menu or a dialog is open. The shortcuts wait then.
+    /// Whether a menu, a dialog or the settings are open. The shortcuts wait
+    /// then.
     fn is_busy(&self, cx: &App) -> bool {
-        self.overlays.read(cx).is_busy()
+        self.overlays.read(cx).is_busy() || self.state.read(cx).settings.is_some()
     }
 
     fn open_nth(&mut self, nth: u8, cx: &mut Context<Self>) {
@@ -125,21 +130,10 @@ impl Shell {
 
     /// The sidebar, and the strip on its edge to make it wider by.
     fn sidebar(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let line = palette.fg(palette.pick(0.1, 0.11));
+        let line = sidebar::line(palette);
         let whole = StyleRefinement::default().size_full();
         let is_working = self.state.read(cx).is_fleet_working();
-        div()
-            .relative()
-            .flex_none()
-            .w(px(width))
-            .h_full()
-            .border_r_1()
-            .border_color(line)
-            .bg(mixed(
-                palette.theme.color.surface.card,
-                palette.theme.color.surface.sidebar,
-                palette.pick(0.52, 0.62),
-            ))
+        sidebar::panel(width, palette)
             .child(self.sidebar.clone().cached(whole))
             .children(is_working.then(|| self.fleet_underway.clone()))
             .child(
@@ -176,6 +170,22 @@ impl Shell {
             self.chat = open.map(|id| cx.new(|cx| ChatPage::new(state, &id, window, cx)));
         }
         self.chat.clone()
+    }
+
+    /// The settings, if they are open. The rest of the window waits meanwhile.
+    fn settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SettingsPage>> {
+        let shown = self.state.read(cx).settings;
+        if shown.is_none() {
+            self.settings = None;
+        } else if self.settings.is_none() {
+            let state = self.state.clone();
+            self.settings = Some(cx.new(|cx| SettingsPage::new(state, window, cx)));
+        }
+        self.settings.clone()
     }
 
     /// What the page area says until its screens are written.
@@ -229,9 +239,11 @@ impl Render for Shell {
             let state = self.state.read(cx);
             (state.sidebar_width, state.sidebar_open)
         };
-        let glow = self
-            .glow
-            .layer(window.viewport_size(), window.scale_factor(), palette);
+        let settings = self.settings(window, cx);
+        let glow = settings.is_none().then(|| {
+            let size = window.viewport_size();
+            self.glow.layer(size, window.scale_factor(), palette)
+        });
         let title_bar = div().flex_none().w_full().h(px(title_bar::HEIGHT)).child(
             self.title_bar
                 .clone()
@@ -244,10 +256,15 @@ impl Render for Shell {
             .min_h_0()
             .w_full()
             .pr(px(PAGE_GAP))
-            .children(is_open.then(|| self.sidebar(width, palette, cx)))
-            .map(|below| match self.chat(window, cx) {
-                Some(chat) => below.child(chat),
-                None => below.child(self.page(palette, cx)),
+            .map(|below| {
+                if let Some(settings) = settings {
+                    return below.child(settings);
+                }
+                let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
+                match self.chat(window, cx) {
+                    Some(chat) => below.child(chat),
+                    None => below.child(self.page(palette, cx)),
+                }
             });
         div()
             .id("shell")
@@ -264,9 +281,13 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
-                if this.is_busy(cx) {
+                if this.overlays.read(cx).is_busy() {
                     this.overlays
                         .update(cx, |overlays, cx| overlays.close_top(cx));
+                    return;
+                }
+                if this.settings.is_some() {
+                    this.state.update(cx, |state, cx| state.close_settings(cx));
                     return;
                 }
                 if this
@@ -302,9 +323,10 @@ impl Render for Shell {
                     not_here_yet(&this.state, "The command palette", window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 if !this.is_busy(cx) {
-                    not_here_yet(&this.state, "Settings", window, cx);
+                    this.state
+                        .update(cx, |state, cx| state.open_settings(Tab::General, cx));
                 }
             }))
             .on_action(cx.listener(|this, OpenNth(nth), _, cx| {
@@ -323,7 +345,7 @@ impl Render for Shell {
                     });
                 }),
             )
-            .child(glow)
+            .children(glow)
             .child(nudged().flex().flex_col().child(title_bar).child(below))
             .child(self.overlays.clone())
             .children(edges(window))
