@@ -85,8 +85,8 @@ impl ProviderHealth {
         self.health.send_modify(|health| {
             for (id, has_key) in &providers {
                 let known = health.keys.entry(id.clone()).or_default();
-                if *has_key != (*known != KeyHealth::NoKey) {
-                    *known = KeyHealth::from_check(None, *has_key);
+                if *has_key && *known == KeyHealth::NoKey {
+                    *known = KeyHealth::Testing;
                 }
             }
             if !matches!(health.ollama, OllamaHealth::Installing(_)) {
@@ -156,10 +156,16 @@ async fn check_keys(
     // It found no key where one was saved since then.
     let mut checks = client.check_keys().await.unwrap_or_default();
     checks.retain(|_, check| *check != KeyCheck::NoKey);
+    // One without a key of its own may have been tried with its main
+    // account's. Else its key is gone since, and the answer with it.
+    for (id, has_key) in &providers {
+        if !has_key && checks.contains_key(id) && !has_main_account(client, id).await {
+            checks.remove(id);
+        }
+    }
     health.send_modify(|health| {
         for (id, has_key) in &providers {
-            let check = checks.get(id).filter(|_| *has_key);
-            let answer = KeyHealth::from_check(check, *has_key);
+            let answer = KeyHealth::from_check(checks.get(id), *has_key);
             health.keys.insert(id.clone(), answer);
         }
     });
@@ -189,6 +195,18 @@ async fn check_keys(
             });
         }
     }
+}
+
+/// Whether the provider `id` runs on the key of an account that was added.
+async fn has_main_account(client: &Client, id: &str) -> bool {
+    let accounts = client.accounts(id).await.unwrap_or_default();
+    let mut accounts = accounts.into_iter();
+    let Some(main) = accounts.find(|account| account.is_default && !account.system) else {
+        return false;
+    };
+    // The backend doesn't say whether an account has a key.
+    let key = providers::get_account_key_preview(id.to_owned(), main.id).await;
+    key["preview"].is_string()
 }
 
 async fn look_for_ollama(client: &Client, health: &watch::Sender<Health>) {
