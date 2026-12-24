@@ -1,10 +1,11 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-24): M1 to M4 are done, M6 on Linux, and M5 is written,** each
-> on top of the one before: `refactor/desktop-crate`, `refactor/host-client`,
+> **Status (2026-12-24): all eight milestones are written,** each on top of the one
+> before: `refactor/desktop-crate`, `refactor/host-client`,
 > `refactor/viewmodel-content`, `build/design-tokens`, `build/gpui-skeleton`,
-> `build/macos-skeleton`. None is merged. M5 has never been on a Mac
-> ([what to do there first](#running-the-macos-app)), nor M6 on Windows; M7 is next.
+> `build/macos-skeleton`, `ci/native`. None is merged. The macOS app has never been
+> on a Mac ([what to do there first](#running-the-macos-app)), nor the GPUI app on
+> Windows; M7's jobs do both once the branches are pushed.
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -34,6 +35,7 @@ tests.
 - [M4 progress](#m4-progress)
 - [M6 progress](#m6-progress)
 - [M5 progress](#m5-progress)
+- [M7 progress](#m7-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -465,7 +467,7 @@ them. What went in, and what didn't, is in
   isn't what the sources give.
 - **`scripts/native/token-parity.mjs`** compares the tokens with
   `ui/src/globals.css` in both themes, and names a variable the React UI uses
-  that no token has. No CI job runs it yet (risk 11).
+  that no token has. CI runs it since [M7](#m7-progress).
 
 **Checked:** the colours, shadows and chat sizes are the ones Chromium computes
 from today's stylesheet. The scales, the curves and the durations were read from
@@ -485,8 +487,8 @@ sizes. `fleetify_gpui::run(AppParts)` is its entry point; its binary passes
   the view model's updates and redraws; the core shuts down after GPUI's `run`
   has returned, because GPUI gives its own quit handlers 200 ms.
 - **CI's scope is unchanged.** The crate is a workspace member but no default
-  one, and CI's clippy and test steps leave it out by name until M7 gives it a
-  job.
+  one, and CI's clippy and test steps leave it out by name. It has a job of its
+  own since [M7](#m7-progress).
 - **Dependencies.** `gpui-base` instead of gpui-component, which is the same
   library with a look of its own on top; one triaged advisory, `ttf-parser`
   ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
@@ -505,8 +507,8 @@ FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 
 database. Its settings and its log are in that folder too. Linking on Linux needs
 `libxkbcommon-x11`'s development package (`libxkbcommon-x11-dev` on Debian and
 Ubuntu) besides the ones in
-[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). CI's Rust checks leave the crate
-out, so run them on it by hand:
+[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). The gates' clippy leaves the crate
+out, so run it by hand, as the crate's own CI job does:
 
 ```bash
 cargo clippy -p fleetify-gpui --all-targets --no-deps -- -D warnings
@@ -517,9 +519,9 @@ the window opens and lists the sessions, a session made while it is open appears
 by itself, and closing the window ends the core within 0.1 s. The CPU figures
 are in [ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24).
 
-**Not checked:** Windows, where the app has never been compiled. The milestone's
-"on Windows and Linux" is half met until M7's Windows job builds it and somebody
-runs it there.
+**Not checked:** Windows, where the app has never run. Its Rust passes clippy for
+Windows ([M7 progress](#m7-progress)). The milestone's "on Windows and Linux" is
+half met until M7's Windows job has built and started it.
 
 ## M5 progress
 
@@ -649,12 +651,47 @@ was up, were refused, and waited five seconds to ask again. Both apps showed an
 empty window for that long. They ask once it is up now
 (`crates/fleetify-host/src/models.rs`).
 
+## M7 progress
+
+What the existing jobs already do for the native apps is unchanged: `ci.yml` checks
+the format of every crate, the GPUI app's too, and runs clippy on all the others on
+Windows, Linux and macOS; `deny.yml` covers every dependency in `Cargo.lock`. New,
+none of them a required check:
+
+| Workflow | What | When it is red |
+|---|---|---|
+| `gpui-app.yml` | Clippy and a build of the GPUI app on Linux and Windows. It starts the app on both, waits for its backend and its window, and on Windows closes that and expects a clean end | The change broke the app |
+| `native-parity.yml` | The tokens against `ui/src/globals.css`, and the recorded answers against the React UI's modules (`parity-fixtures.mjs --check`) | The React UI moved on: record again, and port what the Rust tests then show |
+| `macos-app.yml` | The macOS app, since [M5](#m5-progress) | The change broke the app |
+
+- **The Linux job runs in an Ubuntu 22.04 container,** which settles the oldest
+  glibc the app needs
+  ([ADR-0013](adr/0013-minimum-os.md#amendment-2026-12-24-the-linux-floor)).
+- **Clippy takes the GPUI app alone** (`--no-deps`), since GPUI changes how
+  serde_json is compiled for the crates below it
+  ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
+- **Parity doesn't block a merge.** Whoever changes the React UI needn't know the
+  native apps; the red check is for whoever ports the change.
+
+**Checked,** on Linux:
+
+- The Linux job's own steps in that container, one after another: clippy, the build,
+  and the start, where the app opened its window on Mesa's software drawing. The
+  program asks for glibc 2.35 at most.
+- Clippy for `x86_64-pc-windows-msvc` on the GPUI app and on the crates below it, and
+  for `aarch64-apple-darwin` on the latter, with empty C compilers: what CI will
+  lint there is clean, but nothing was linked.
+- Both parity scripts, and every workflow with actionlint.
+
+**Not checked:** the jobs on GitHub, where none has run yet, and so the app's start
+on Windows and everything on a Mac.
+
 ## Risks
 
-1. **CI scope.** Settled in M6: `apps/gpui` is a workspace member outside
-   `default-members`, and the existing jobs leave it out
-   ([M6 progress](#m6-progress)). Until M7 gives it a job, nothing in CI compiles
-   it, and a change to a crate it uses can break it unseen.
+1. **CI scope.** Settled in M6 and M7: `apps/gpui` is a workspace member outside
+   `default-members`, the existing jobs leave it out, and it has a job of its own
+   ([M7 progress](#m7-progress)). That one isn't required, so a pull request can
+   still be merged with the app broken.
 2. **Advisories.** Settled in M6: one crate of the GPUI tree, `ttf-parser`, is
    marked unmaintained and has a triaged ignore
    ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
@@ -698,9 +735,8 @@ empty window for that long. They ask once it is up now
 11. **The React UI moves on after its logic was ported.** M3's fixtures hold what
     its modules answered when they were recorded ([Parity](#parity)). A change
     to one of them on `main` reaches the native apps only when somebody records
-    again and ports it: `parity-fixtures.mjs --check` tells, and
-    `token-parity.mjs` does for the design's values, but no CI job runs them yet
-    (M7).
+    again and ports it. Since M7, `native-parity.yml` turns red on such a change,
+    and on a changed design value.
 12. **Protocol rough edges.** The client will meet them first: `send.images` is
     dropped by the backend, two WebSocket commands have no caller and one does
     nothing, markers travel inside `send.message`, most non-session routes return untyped JSON, and

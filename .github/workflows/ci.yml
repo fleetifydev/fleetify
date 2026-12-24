@@ -95,8 +95,8 @@ jobs:
       # both the "everything compiles" gate and the lint gate — running a
       # separate `cargo check` first just paid the (heavy, whisper.cpp) compile
       # twice. -D warnings makes any lint a failure; the workspace is clean.
-      # All but the GPUI app (apps/gpui): it adds minutes of compiling, and gets
-      # a job of its own (docs/native/README.md, M7).
+      # All but the GPUI app (apps/gpui): it adds minutes of compiling, and has a
+      # workflow of its own (gpui-app.yml).
       - name: Clippy (compile + lint)
         run: cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings
       # HARD GATE: the Rust and Swift written from the design tokens are the
