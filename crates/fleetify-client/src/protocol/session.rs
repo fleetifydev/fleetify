@@ -88,6 +88,15 @@ pub struct Session {
     pub last_message_at: Option<String>,
 }
 
+impl Session {
+    /// Whether it goes with one of an agent's own command line: found there,
+    /// or seen open there at least once.
+    pub fn is_linked(&self) -> bool {
+        matches!(self.origin.as_deref(), Some("cli" | "claude-bg"))
+            || self.external_seen_at.is_some()
+    }
+}
+
 /// One message of a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -144,6 +153,37 @@ pub struct SessionChange {
     /// Its place in the list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_idx: Option<i64>,
+    /// The agent that runs it from its next message on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// `Some(None)` leaves it to the agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<Option<String>>,
+}
+
+impl SessionChange {
+    /// Makes the change to `session`.
+    pub fn apply(&self, session: &mut Session) {
+        fn put<T: Clone>(to: &mut T, from: &Option<T>) {
+            if let Some(from) = from {
+                to.clone_from(from);
+            }
+        }
+        put(&mut session.title, &self.title);
+        put(&mut session.pinned, &self.pinned);
+        put(&mut session.order_idx, &self.order_idx);
+        put(&mut session.tool, &self.tool);
+        put(&mut session.permission_mode, &self.permission_mode);
+        put(&mut session.sandbox, &self.sandbox);
+        put(&mut session.model_name, &self.model_name.clone().map(Some));
+        put(&mut session.effort, &self.effort.clone().map(Some));
+    }
 }
 
 /// A session's new status, as the status stream says it.
