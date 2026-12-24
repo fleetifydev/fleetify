@@ -21,8 +21,8 @@ use tokio::sync::watch;
 
 use super::checklist::Ticks;
 use super::kit::{
-    card, clear, ghost, grid, primary, prose, secret, tick_row, title, typed, words, wrong, Boxed,
-    Header, AMBER, GREEN,
+    card, change, clear, ghost, grid, primary, prose, secret, tick_row, title, typed, why, words,
+    wrong, Boxed, Header, AMBER, GREEN, NOT_SAVED,
 };
 use super::models::KeyChanged;
 use super::ollama_models::{ModelsChanged, OllamaModels};
@@ -63,6 +63,8 @@ pub struct OllamaCard {
     key: Entity<InputState>,
     preview: Option<SharedString>,
     is_saving: bool,
+    /// Why the key couldn't be saved.
+    key_error: Option<SharedString>,
     ticks: Entity<Ticks>,
     browser: Option<Entity<OllamaModels>>,
     _followed: Task<()>,
@@ -101,6 +103,7 @@ impl OllamaCard {
             key,
             preview: None,
             is_saving: false,
+            key_error: None,
             ticks,
             browser: None,
         };
@@ -221,20 +224,22 @@ impl OllamaCard {
         }
         self.is_saving = true;
         cx.notify();
-        let state = self.state.read(cx);
-        let services = state.services.clone();
-        let saved = state
-            .runtime
-            .spawn(async move { providers::set_key(&*services, OLLAMA.to_owned(), key).await });
+        // It turns the provider on too.
+        let saved = change(&self.state, cx, |host| async move {
+            providers::set_key(&*host, OLLAMA.to_owned(), key).await
+        });
         cx.spawn_in(window, async move |this, cx| {
             let answer = saved.await.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_saving = false;
+                this.key_error = None;
                 if answer["ok"] == true {
                     clear(&this.key, window, cx);
                     this.look_at_key(cx);
                     // What the key opens shows at once.
                     this.probe(cx);
+                } else {
+                    this.key_error = Some(why(&answer, NOT_SAVED));
                 }
                 cx.notify();
             });
@@ -371,6 +376,11 @@ impl OllamaCard {
                     .child(after),
             )
             .child(div().flex().gap(px(6.0)).child(field.flex_1()).child(save))
+            .children(
+                self.key_error
+                    .clone()
+                    .map(|error| wrong(error, 11.0).mt(px(6.0))),
+            )
             .child(
                 div()
                     .mt(px(6.0))

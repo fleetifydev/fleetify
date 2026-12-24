@@ -74,6 +74,9 @@ where
     })
 }
 
+/// What is said of a key that couldn't be saved, where nothing says why.
+pub const NOT_SAVED: &str = "Key save failed.";
+
 /// Why something didn't work, or `otherwise` where it doesn't say.
 pub fn why(answer: &Value, otherwise: &str) -> SharedString {
     let why = answer["error"].as_str().filter(|why| !why.is_empty());

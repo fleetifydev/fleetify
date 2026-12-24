@@ -256,6 +256,10 @@ and Escape leave them.
 - **Providers: "✕ Disconnect"** is on one line. Today the cross is above the word.
 - **Providers: an Ollama that wants a key** is asked again as soon as one is saved.
   Today the hint sends you to a "Detect again" that isn't there.
+- **Providers: a key that can't be saved,** or an account that can't be added, stays
+  in its field, and the app says why. Today both are gone without a word.
+- **Providers: a download of a model that was cancelled** is gone at once. Today its
+  bar can come back and stay.
 - **Providers: the check boxes, the menus of sizes and the questions** are drawn by
   the app instead of the browser or the system, and a pull's percentage is rounded.
 - **The dialog that saves the logs** has no title of its own: GPUI's takes none.

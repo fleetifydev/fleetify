@@ -17,7 +17,7 @@ use super::accounts::{Accounts, AccountsChanged, Login};
 use super::checklist::Checklist;
 use super::kit::{
     card, change, clear, default_row, disconnect, eye, ghost, pill, primary, redrawn_by, secret,
-    title, typed, words, Boxed, Header, HeaderSwitch,
+    title, typed, why, words, wrong, Boxed, Header, HeaderSwitch, NOT_SAVED,
 };
 use super::models::KeyChanged;
 use crate::assets::mono;
@@ -45,6 +45,8 @@ pub struct ProviderCard {
     tried: Option<Standing>,
     is_trying: bool,
     is_saving: bool,
+    /// Why the key that is typed in couldn't be saved.
+    error: Option<SharedString>,
     health: watch::Receiver<Health>,
     checklist: Entity<Checklist>,
     accounts: Option<Entity<Accounts>>,
@@ -79,6 +81,7 @@ impl ProviderCard {
             tried: None,
             is_trying: false,
             is_saving: false,
+            error: None,
             health,
             checklist,
             accounts: None,
@@ -137,20 +140,33 @@ impl ProviderCard {
             providers::set_key(&*host, id, key).await
         });
         cx.spawn_in(window, async move |this, cx| {
-            let _ = saved.await;
+            let answer = saved.await.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_saving = false;
-                this.is_editing = false;
-                this.preview = Preview::Unknown;
-                clear(&this.key, window, cx);
-                cx.emit(KeyChanged);
-                cx.notify();
+                if answer["ok"] == true {
+                    this.preview = Preview::Unknown;
+                    this.leave(window, cx);
+                    cx.emit(KeyChanged);
+                } else {
+                    // What was typed stays, to try it again.
+                    this.error = Some(why(&answer, NOT_SAVED));
+                    cx.notify();
+                }
             });
         })
         .detach();
     }
 
-    fn disconnect(&self, cx: &mut Context<Self>) {
+    /// Goes back to the saved key.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_editing = false;
+        self.error = None;
+        clear(&self.key, window, cx);
+        cx.notify();
+    }
+
+    fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
         let id = self.id.clone();
         let gone = change(&self.state, cx, |host| async move {
             providers::delete_key(&*host, id).await
@@ -313,14 +329,11 @@ impl ProviderCard {
         .when(can_save, |button| {
             button.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
         });
-        let cancel = self.is_editing.then(|| {
+        let can_leave = self.is_editing || (tile.has_key && self.error.is_some());
+        let cancel = can_leave.then(|| {
             ghost("Cancel", palette, true, window, cx)
                 .child(label("Cancel"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.is_editing = false;
-                    clear(&this.key, window, cx);
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
         });
         let gone = (tile.connected && !self.is_editing).then(|| {
             let gone = disconnect(window, cx);
@@ -341,6 +354,11 @@ impl ProviderCard {
                     .children(cancel),
             )
             .children(tried)
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| wrong(error, 11.5).mt(px(8.0))),
+            )
             .children(gone)
     }
 
@@ -351,7 +369,8 @@ impl ProviderCard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let key = if tile.has_key && !self.is_editing {
+        // The key can be there though saving it failed later on.
+        let key = if tile.has_key && !self.is_editing && self.error.is_none() {
             self.saved_key(tile, palette, window, cx)
         } else {
             self.new_key(tile, palette, window, cx)

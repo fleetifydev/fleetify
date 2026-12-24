@@ -16,7 +16,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use tokio::sync::watch;
 
-use super::kit::{clear, prose, secret, tag, typed, words, Boxed, GREEN};
+use super::kit::{clear, prose, secret, tag, typed, why, words, Boxed, GREEN, NOT_SAVED};
 use super::sign_in::{KeyForm, KeyTaken, SignInPanel};
 use crate::assets::Icon;
 use crate::settings::parts::{button, filled, line, strong_line, Tone, Tones, RED};
@@ -264,10 +264,15 @@ impl Accounts {
             let added = added.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_adding = false;
-                clear(&this.label, window, cx);
                 match added {
-                    Ok(Ok(account)) => this.start(&account, window, cx),
-                    Ok(Err(error)) => tracing::warn!(%error, "the account couldn't be added"),
+                    Ok(Ok(account)) => {
+                        clear(&this.label, window, cx);
+                        this.start(&account, window, cx);
+                    }
+                    Ok(Err(error)) => {
+                        let title = "Couldn't add the account".to_owned();
+                        this.tell(title, error.to_string(), window, cx);
+                    }
                     Err(_) => {}
                 }
                 cx.notify();
@@ -333,6 +338,20 @@ impl Accounts {
         let overlays = self.state.read(cx).overlays.clone();
         overlays.update(cx, |overlays, cx| {
             overlays.ask(question, answer, window, cx);
+        });
+    }
+
+    /// Says that something went wrong.
+    fn tell(
+        &self,
+        title: String,
+        message: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let overlays = self.state.read(cx).overlays.clone();
+        overlays.update(cx, |overlays, cx| {
+            overlays.tell(title, message, window, cx);
         });
     }
 
@@ -418,10 +437,7 @@ impl Accounts {
                 }
                 Err(error) => {
                     let title = format!("Couldn't delete \"{}\"", account.label);
-                    let overlays = this.state.read(cx).overlays.clone();
-                    overlays.update(cx, |overlays, cx| {
-                        overlays.tell(title, error.to_string(), window, cx);
-                    });
+                    this.tell(title, error.to_string(), window, cx);
                     this.changed(window, cx);
                 }
             }
@@ -440,9 +456,17 @@ impl Accounts {
         let services = self.state.read(cx).services.clone();
         let (of, id) = (self.id.clone(), account.clone());
         let work = async move { providers::set_account_key(&*services, of, id, key).await };
-        let then = move |this: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| {
-            clear(&field, window, cx);
-            this.changed(window, cx);
+        let then = move |this: &mut Self,
+                         answer: serde_json::Value,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            if answer["ok"] == true {
+                clear(&field, window, cx);
+                this.changed(window, cx);
+            } else {
+                let title = "Couldn't save the key".to_owned();
+                this.tell(title, why(&answer, NOT_SAVED), window, cx);
+            }
         };
         self.run(&account, work, then, window, cx);
     }
