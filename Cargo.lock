@@ -2930,7 +2930,9 @@ name = "fleetify-gpui"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.13.13",
  "fleetify-backend",
+ "fleetify-client",
  "fleetify-core",
  "fleetify-desktop",
  "fleetify-host",
@@ -2956,6 +2958,7 @@ dependencies = [
  "fleetify-desktop",
  "fleetify-viewmodel",
  "reqwest 0.12.28",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

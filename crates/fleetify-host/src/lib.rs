@@ -16,7 +16,9 @@ pub mod paths;
 pub mod providers_setup;
 pub mod routing_setup;
 pub mod servers;
+pub mod session_removal;
 pub mod telemetry;
+pub mod ui_state;
 
 pub use host::{BootError, Host, HostOptions};
 pub use models::ViewModels;

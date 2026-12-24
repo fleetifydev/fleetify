@@ -310,13 +310,41 @@ impl SessionListVm {
         self.command(move |core, answer| core.drop_on(dragged, &target, answer))
     }
 
+    /// Gives a session another title.
+    pub fn rename(&self, session_id: &str, title: &str) -> impl Future<Output = Outcome> + Send {
+        let (id, title) = (session_id.to_owned(), title.to_owned());
+        self.command(move |core, answer| core.rename(id, title, answer))
+    }
+
     /// Takes a session off the list. The backend keeps it.
     pub fn archive(&self, session_id: &str) -> impl Future<Output = Outcome> + Send {
+        self.take_off(session_id, |client, id| async move {
+            client.archive_session(&id).await
+        })
+    }
+
+    /// Removes a session for good, with its messages and the worktree the app
+    /// made for it. The app asks the user first, and keeps what is uncommitted
+    /// there.
+    pub fn delete(&self, session_id: &str) -> impl Future<Output = Outcome> + Send {
+        self.take_off(session_id, |client, id| async move {
+            client.delete_session(&id).await
+        })
+    }
+
+    fn take_off<F>(
+        &self,
+        session_id: &str,
+        call: impl FnOnce(Client, String) -> F + Send + 'static,
+    ) -> impl Future<Output = Outcome> + Send
+    where
+        F: Future<Output = Result<(), ClientError>> + Send + 'static,
+    {
         let id = session_id.to_owned();
         self.command(move |core, answer| {
             core.remove(&id);
-            let client = core.client.clone();
-            let call = async move { (client.archive_session(&id).await, id) };
+            let call = call(core.client.clone(), id.clone());
+            let call = async move { (call.await, id) };
             core.calls.start(call, |core, (done, id)| {
                 if done.is_err() {
                     // Still there: the next answer lists it again.
@@ -569,6 +597,23 @@ impl Core {
         self.calls.start(call, move |core, (done, id)| {
             if done.is_ok() {
                 core.change(&id, |session| session.pinned = pinned);
+            }
+            let _ = answer.send(done.map(|_| ()).map_err(Into::into));
+        });
+    }
+
+    fn rename(&mut self, id: String, title: String, answer: oneshot::Sender<Outcome>) {
+        let client = self.client.clone();
+        let call = async move {
+            let change = SessionChange {
+                title: Some(title.clone()),
+                ..SessionChange::default()
+            };
+            (client.update_session(&id, &change).await, id, title)
+        };
+        self.calls.start(call, |core, (done, id, title)| {
+            if done.is_ok() {
+                core.change(&id, |session| session.title = title);
             }
             let _ = answer.send(done.map(|_| ()).map_err(Into::into));
         });

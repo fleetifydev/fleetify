@@ -1,7 +1,7 @@
 //! Fleetify's app for Windows and Linux, on GPUI (docs/native/README.md).
 //!
-//! For now a skeleton: it boots the core in this process and shows the live
-//! session list in a window that has none of the app's design yet.
+//! It boots the core in this process. Its window has the title bar and the
+//! sidebar of today's app; the pages beside them aren't written yet.
 //!
 //! ```sh
 //! FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 \
@@ -12,21 +12,36 @@
 //! it must not open the installed app's database. `FLEETIFY_NOAUTH` (debug
 //! builds only) runs it without a sign-in.
 
-mod sessions;
+mod assets;
+mod overlays;
+mod session_actions;
+mod shell;
+mod sidebar;
+mod state;
+mod text_edges;
 mod theme;
+mod title_bar;
+mod ui;
 
 use std::sync::Arc;
 
 use anyhow::{ensure, Context as _};
 use fleetify_desktop::events::EventSink;
 use fleetify_host::backend::AppParts;
+use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::{environment, Host, HostOptions};
-use fleetify_viewmodel::sessions::list::ListOptions;
-use gpui::{px, size, App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions};
+use gpui::{
+    px, size, App, AppContext as _, Application, Bounds, WindowBounds, WindowDecorations,
+    WindowOptions,
+};
 use gpui_base::Root;
 use serde_json::Value;
 
-use crate::sessions::SessionTitles;
+use crate::assets::Assets;
+use crate::overlays::Overlays;
+use crate::shell::Shell;
+use crate::state::{AppState, Core};
+use crate::theme::Picked;
 
 /// The size of the app's main window (`MAIN_SIZE` in `ui/src/App.tsx`).
 const MAIN_SIZE: (f32, f32) = (1500.0, 960.0);
@@ -48,26 +63,47 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
     let mut options = HostOptions::new(parts, Arc::new(LoggedEvents));
     // The settings and the log too: by default they are the installed app's.
     let home = fleetify_core::fleetify_home();
-    options.data_dir = Some(home.join("app-data"));
+    let data_dir = home.join("app-data");
+    options.data_dir = Some(data_dir.clone());
     options.log_dir = Some(home.join("logs"));
     // First, since it panics without the display that the environment names.
-    let app = application()?;
+    let app = application()?.with_assets(Assets);
     let host = Host::boot(options).context("couldn't start Fleetify's core")?;
 
-    let sessions = host.view_models("en-US", ListOptions::default()).sessions;
-    let started = host.started();
+    let remembered = UiStateStore::open(&data_dir, host.handle().clone());
+    let options = remembered.get().list_options();
+    let core = Core {
+        sessions: host.view_models("en-US", options).sessions,
+        started: host.started(),
+        runtime: host.handle().clone(),
+        remembered,
+    };
     app.run(move |cx: &mut App| {
         gpui_base::init(cx);
+        if let Err(error) = assets::load_fonts(cx) {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "couldn't load the app's fonts"
+            );
+        }
+        text_edges::follow_desktop(cx);
+        cx.set_global(Picked(core.remembered.get().theme));
+        shell::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(MAIN_SIZE.0), px(MAIN_SIZE.1)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // The app draws its own.
+            titlebar: None,
+            window_decorations: Some(WindowDecorations::Client),
             app_id: Some("com.fleetify.app".to_owned()),
             ..WindowOptions::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
             window.set_window_title("Fleetify");
-            let titles = cx.new(|cx| SessionTitles::new(sessions, started, window, cx));
-            cx.new(|cx| Root::new(titles, window, cx))
+            let overlays = cx.new(|_| Overlays::default());
+            let state = cx.new(|cx| AppState::new(core, overlays, cx));
+            let shell = cx.new(|cx| Shell::new(state, window, cx));
+            cx.new(|cx| Root::new(shell, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opened.await {

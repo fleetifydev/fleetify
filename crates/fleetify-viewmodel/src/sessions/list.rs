@@ -14,6 +14,12 @@ use crate::{clock, js};
 /// The tool of a session that makes pictures and videos.
 const STUDIO_TOOLS: [&str; 1] = ["higgsfield"];
 
+/// Whether sessions of this tool make pictures and videos, rather than being
+/// an agent's.
+pub fn is_studio_tool(tool: &str) -> bool {
+    STUDIO_TOOLS.contains(&tool)
+}
+
 /// What the list needs to know of a session's chat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChatGlance {
@@ -250,7 +256,7 @@ impl Listing<'_> {
         let mut listed: Vec<&Session> = sessions
             .iter()
             .filter(|session| !self.options.hidden.contains(&session.id))
-            .filter(|session| STUDIO_TOOLS.contains(&session.tool.as_str()) == studio)
+            .filter(|session| is_studio_tool(&session.tool) == studio)
             .filter(|session| search.is_empty() || session.title.to_lowercase().contains(&search))
             .collect();
         listed.sort_by(|a, b| {

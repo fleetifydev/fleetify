@@ -5,6 +5,7 @@ mod clock;
 mod collation;
 pub mod fleet;
 mod js;
+pub mod navigation;
 pub mod observe;
 pub mod sessions;
 pub mod tool_names;

@@ -42,7 +42,7 @@ plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 | `crates/fleetify-ffi` | library | the core as Swift sees it, through UniFFI: start and end it, follow a view model ([native/adr/0005](native/adr/0005-swift-bridge.md)) |
 | `crates/fleetify-bindgen` | bin | writes the Swift side of `fleetify-ffi`, while the macOS app is built |
 | `apps/macos` (`core/` is the crate `fleetify-macos`) | app | the native macOS app in the making, in SwiftUI: a window that lists the live sessions; `core/` is the library it links ([native/README.md](native/README.md#m5-progress)) |
-| `apps/gpui` (`fleetify-gpui`) | app + library | the native Windows and Linux app in the making, on GPUI: a window that boots `fleetify-host` and lists the live sessions ([native/README.md](native/README.md#m6-progress)) |
+| `apps/gpui` (`fleetify-gpui`) | app + library | the native Windows and Linux app in the making, on GPUI: boots `fleetify-host` and shows the window layout and the sidebar; the pages follow ([native/SCREENS.md](native/SCREENS.md)) |
 | `crates/memory-mcp` | bin `fleet-memory-mcp` | stdio MCP: `remember` + `recall` |
 | `crates/dispatch-mcp` | bin `fleet-dispatch-mcp` | stdio MCP: `dispatch_to_agent` + `spawn_agent` + `list_agents` + `send_message` |
 | `crates/reveng-mcp` | bin `fleet-reveng-mcp` | stdio MCP: `fetch_url` + `discover_assets` + … |

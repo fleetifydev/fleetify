@@ -95,6 +95,15 @@ impl Client {
         self.act_on(session_id, "archive").await.map(done)
     }
 
+    /// Removes `session_id` for good: its messages, and the worktree the app
+    /// made for it, with what is uncommitted there.
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), ClientError> {
+        let path = session_path(session_id);
+        self.call(Method::Delete, path, vec![], None)
+            .await
+            .map(done)
+    }
+
     async fn act_on<T: DeserializeOwned>(
         &self,
         session_id: &str,

@@ -1,0 +1,191 @@
+//! How the user left the window: the theme, the view of Fleet, how the session
+//! list is set up. The React UI keeps the same in the web view's storage.
+
+use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
+use serde::{Deserialize, Serialize};
+use tokio::runtime::Handle;
+
+const FILE: &str = "ui-state.json";
+
+/// Which theme the user picked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    /// As the system looks.
+    System,
+    Light,
+    #[default]
+    Dark,
+}
+
+/// The two ways to look at Fleet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FleetView {
+    #[default]
+    Map,
+    Chat,
+}
+
+/// What is remembered from one launch to the next. A value the file leaves out
+/// is the default, so a new one needs no migration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiState {
+    pub theme: ThemeMode,
+    pub fleet_view: FleetView,
+    pub sort_by: Sorted,
+    pub group_by: Grouped,
+    pub folded_groups: BTreeSet<String>,
+    pub folded_nests: BTreeSet<String>,
+}
+
+/// [`SortBy`], as the file has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sorted {
+    #[default]
+    Recent,
+    Status,
+    Name,
+}
+
+/// [`GroupBy`], as the file has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Grouped {
+    #[default]
+    Project,
+    Status,
+    None,
+}
+
+impl UiState {
+    /// The session list as the user left it.
+    pub fn list_options(&self) -> ListOptions {
+        ListOptions {
+            sort_by: match self.sort_by {
+                Sorted::Recent => SortBy::Recent,
+                Sorted::Status => SortBy::Status,
+                Sorted::Name => SortBy::Name,
+            },
+            group_by: match self.group_by {
+                Grouped::Project => GroupBy::Project,
+                Grouped::Status => GroupBy::Status,
+                Grouped::None => GroupBy::None,
+            },
+            folded_groups: self.folded_groups.iter().cloned().collect(),
+            folded_nests: self.folded_nests.iter().cloned().collect(),
+            ..ListOptions::default()
+        }
+    }
+
+    /// Takes over how the session list is set up now.
+    pub fn set_list_options(&mut self, options: &ListOptions) {
+        self.sort_by = match options.sort_by {
+            SortBy::Recent => Sorted::Recent,
+            SortBy::Status => Sorted::Status,
+            SortBy::Name => Sorted::Name,
+        };
+        self.group_by = match options.group_by {
+            GroupBy::Project => Grouped::Project,
+            GroupBy::Status => Grouped::Status,
+            GroupBy::None => Grouped::None,
+        };
+        self.folded_groups = options.folded_groups.iter().cloned().collect();
+        self.folded_nests = options.folded_nests.iter().cloned().collect();
+    }
+}
+
+/// The remembered state and the file it is in. Cheap to clone.
+#[derive(Clone)]
+pub struct UiStateStore {
+    kept: Arc<Kept>,
+    runtime: Handle,
+}
+
+struct Kept {
+    state: Mutex<UiState>,
+    /// Held while the file is written, so the last write has the last state.
+    file: Mutex<PathBuf>,
+}
+
+impl UiStateStore {
+    /// Reads the state kept in `dir`. A file that is missing or can't be read
+    /// gives the defaults. Writes run on `runtime`.
+    pub fn open(dir: &Path, runtime: Handle) -> Self {
+        let file = dir.join(FILE);
+        let state = match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::warn!(%error, "couldn't understand {FILE}; using defaults");
+                UiState::default()
+            }),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(%error, "couldn't read {FILE}; using defaults");
+                }
+                UiState::default()
+            }
+        };
+        Self {
+            kept: Arc::new(Kept {
+                state: Mutex::new(state),
+                file: Mutex::new(file),
+            }),
+            runtime,
+        }
+    }
+
+    pub fn get(&self) -> UiState {
+        lock(&self.kept.state).clone()
+    }
+
+    /// Changes the state, and writes it if that made a difference.
+    pub fn update(&self, change: impl FnOnce(&mut UiState)) {
+        {
+            let mut state = lock(&self.kept.state);
+            let before = state.clone();
+            change(&mut state);
+            if *state == before {
+                return;
+            }
+        }
+        let kept = self.kept.clone();
+        self.runtime.spawn_blocking(move || {
+            let file = lock(&kept.file);
+            let state = lock(&kept.state).clone();
+            if let Err(error) = write(&file, &state) {
+                tracing::warn!(%error, "couldn't save {FILE}");
+            }
+        });
+    }
+}
+
+/// What a panic left behind is still a whole value: nothing here changes in
+/// steps.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Fills a file next to `file`, then puts it in its place, so a crash leaves
+/// one of the two whole.
+fn write(file: &Path, state: &UiState) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let next = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written = std::fs::File::create(&next).and_then(|mut out| {
+        out.write_all(&serde_json::to_vec_pretty(state)?)?;
+        out.sync_all()
+    });
+    let saved = written.and_then(|()| std::fs::rename(&next, file));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+    saved
+}
