@@ -1,4 +1,5 @@
-//! The agents' logos (`ui/provider-logo.tsx`).
+//! The logos of the agents and the routers (`ui/provider-logo.tsx`,
+//! `settings/routers/router-logo.tsx`).
 
 use std::collections::HashMap;
 use std::panic::Location;
@@ -79,6 +80,13 @@ fn art(tool: &str, size: f32) -> Art {
         "pi-agent" => Image("pi.svg"),
         "openclaw" => Image("openclaw-color.svg"),
         "aider" => Image("drawn/aider.svg"),
+        "router/builtin" => Mask("drawn/fleetify.svg", 1.0),
+        "router/notdiamond" => Mask("routers/notdiamond.svg", 1.0),
+        "router/openrouter" => Mask("routers/openrouter.svg", 1.0),
+        "router/vercel" => Mask("routers/vercel.svg", 1.0),
+        "router/requesty" => Image("routers/requesty.png"),
+        "router/portkey" => Image("routers/portkey.png"),
+        "router/weave" => Image("routers/weave.png"),
         _ => Image("drawn/custom.svg"),
     }
 }
@@ -159,6 +167,7 @@ fn shrunk(png: &[u8], pixels: u32) -> Option<Arc<RenderImage>> {
 pub struct Logo {
     tool: SharedString,
     size: f32,
+    radius: f32,
 }
 
 /// The logo of the agent named `tool` (`claude-code`), `size` px across.
@@ -166,6 +175,15 @@ pub fn logo(tool: impl Into<SharedString>, size: f32) -> Logo {
     Logo {
         tool: tool.into(),
         size,
+        radius: 0.0,
+    }
+}
+
+impl Logo {
+    /// Cuts the corners of one in its own colours.
+    pub fn rounded(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
     }
 }
 
@@ -240,7 +258,8 @@ impl Element for Logo {
             px(pixels.height.0 as f32 / scale),
         );
         let place = Bounds::centered_at(bounds.center(), own);
-        if let Err(error) = window.paint_image(place, place, Corners::default(), image, 0, false) {
+        let corners = Corners::all(px(self.radius));
+        if let Err(error) = window.paint_image(place, place, corners, image, 0, false) {
             tracing::debug!(%error, "couldn't draw a logo");
         }
     }
