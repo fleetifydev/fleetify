@@ -295,6 +295,7 @@ impl Voice {
             let models = self.models.read(cx);
             (models.progress(&model.id), models.error(&model.id))
         };
+        let has_failed = error.is_some();
         let status = |text, color| {
             words(text, 11.0, color)
                 .font_family(mono(cx))
@@ -340,11 +341,25 @@ impl Voice {
             vec![size().into_any_element(), download.into_any_element()]
         };
         let is_picked = model.downloaded && model.id == picked;
+        // Beside an error, that is what gives way.
+        let gives_way = !has_failed;
+        let called = label(model.name.clone());
         let shown = [
             radio(is_picked, palette).into_any_element(),
-            words(model.name.clone(), 12.5, palette.high()).into_any_element(),
+            div()
+                .flex()
+                .min_w_0()
+                .text_size(px(12.5))
+                .text_color(palette.high())
+                .child(if gives_way { called.cut() } else { called })
+                .into_any_element(),
         ];
-        let name = div().flex().flex_1().items_center().gap(px(10.0));
+        let name = div()
+            .flex()
+            .flex_1()
+            .when(gives_way, |name| name.min_w_0())
+            .items_center()
+            .gap(px(10.0));
         let name = if model.downloaded {
             let id = model.id.clone();
             let ring = format!("pick {id}");
@@ -362,6 +377,7 @@ impl Voice {
                 gpui::Toggled::False
             })
             .flex_1()
+            .when(gives_way, |name| name.min_w_0())
             .gap(px(10.0))
             .children(shown)
             .on_click(cx.listener(move |this, _, _, cx| {
