@@ -122,23 +122,38 @@ pub fn resolve_ollama_base_url(explicit: Option<&str>, ollama_host: Option<&str>
 
 /// Normalize an Ollama host/URL into a `scheme://host:port` probe base.
 /// Accepts the forms `OLLAMA_HOST` and stored configs use in the wild: a full
-/// URL (`http://h:p`, returned as-is bar a trailing slash), `host:port`, a
-/// bare `host` (default port 11434), or `:port` (default host). The bind-all
-/// sentinel `0.0.0.0` is rewritten to loopback `127.0.0.1` — it is not a
-/// dialable address.
+/// URL (`http://h:p`, with the port it has), `host:port`, a bare `host`
+/// (default port 11434), or `:port` (default host). The bind-all addresses
+/// `0.0.0.0` and `[::]` become the loopback ones: a server listens on them,
+/// but not every system lets a client dial them.
 fn normalize_ollama_base(raw: &str) -> String {
     let raw = raw.trim().trim_end_matches('/');
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        return raw.to_string();
-    }
-    let hostport = if let Some(port) = raw.strip_prefix(':') {
-        format!("127.0.0.1:{port}")
-    } else if raw.contains(':') {
-        raw.to_string()
-    } else {
-        format!("{raw}:11434")
+    let (scheme, address) = match raw.split_once("://") {
+        Some((scheme @ ("http" | "https"), address)) => (scheme, address.to_string()),
+        _ => ("http", with_ollama_port(raw)),
     };
-    format!("http://{}", hostport.replacen("0.0.0.0", "127.0.0.1", 1))
+    let dialable = [("0.0.0.0", "127.0.0.1"), ("[::]", "[::1]")]
+        .into_iter()
+        .find_map(|(any, loopback)| {
+            let rest = address.strip_prefix(any)?;
+            let is_whole = rest.is_empty() || rest.starts_with([':', '/']);
+            is_whole.then(|| format!("{loopback}{rest}"))
+        });
+    format!("{scheme}://{}", dialable.unwrap_or(address))
+}
+
+/// `host:port` of an address without a scheme, with what it leaves out.
+fn with_ollama_port(address: &str) -> String {
+    if let Some(port) = address.strip_prefix(':') {
+        return format!("127.0.0.1:{port}");
+    }
+    // The colons inside an IPv6 address's brackets are its own.
+    let after_host = address.rsplit(']').next().unwrap_or(address);
+    if after_host.contains(':') {
+        address.to_string()
+    } else {
+        format!("{address}:11434")
+    }
 }
 
 #[cfg(test)]
