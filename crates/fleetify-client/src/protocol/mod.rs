@@ -9,6 +9,7 @@ mod chat;
 mod command;
 mod frames;
 mod ledger;
+mod library;
 mod mcp;
 mod metrics;
 mod planning;
@@ -39,6 +40,10 @@ pub(crate) use ledger::FleetAnswer;
 pub use ledger::{
     Activity, FleetSnapshot, FleetSnapshotSession, LastDeed, MemoryItem, NamedRouter,
     RoutingDecision, RoutingSummary, RoutingTotals, SessionDetail, Todo, UserMemory,
+};
+pub use library::{
+    Declares, HandlerFile, HookDraft, HookMode, HookSpec, LibraryDraft, LibraryItem, LibraryKind,
+    LibraryScope, PluginInstall, PluginManifest, RuleDraft, RuleFormat, RuleSpec,
 };
 pub(crate) use mcp::McpAnswer;
 pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};

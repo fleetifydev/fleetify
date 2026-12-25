@@ -1113,7 +1113,7 @@ fn marked_server(session: &Session) -> Option<&str> {
 // ── Words ──
 
 /// An agent's name, as its logo's. Empty for one the app has none for.
-pub(super) fn agent_name(tool: &str) -> &'static str {
+pub(crate) fn agent_name(tool: &str) -> &'static str {
     match tool {
         "auto" => "Auto",
         "custom" => "Custom",

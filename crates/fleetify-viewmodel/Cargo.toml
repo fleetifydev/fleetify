@@ -24,6 +24,8 @@ url = "2"
 # How names sort: by the user's language, as the browser's `localeCompare`.
 icu_collator = "2.2"
 icu_locale_core = "2.2"
+# What a name is without its accents, as the browser's `normalize`.
+icu_normalizer = "2.4"
 # What the values here need to cross over to Swift. Only fleetify-ffi turns it
 # on (docs/native/adr/0002-crate-boundaries.md).
 uniffi = { workspace = true, optional = true }

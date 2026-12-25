@@ -7,6 +7,7 @@ mod collation;
 pub mod draft;
 pub mod fleet;
 mod js;
+pub mod library;
 pub mod mcp;
 pub mod mentions;
 pub mod navigation;
