@@ -364,7 +364,7 @@ impl Render for Shell {
             .id("shell")
             .key_context(context)
             .track_focus(&self.focus)
-            .capture_any_mouse_down(|_, _, cx| tooltip::pressed(cx))
+            .capture_any_mouse_down(|event, _, cx| tooltip::pressed(event.position, cx))
             .capture_key_down(cx.listener(|this, event, _, _| this.held.pressed(event)))
             .capture_key_up(cx.listener(|this, event, _, _| this.held.let_go(event)))
             .relative()

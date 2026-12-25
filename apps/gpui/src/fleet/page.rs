@@ -10,6 +10,9 @@ use gpui::{
 };
 
 use super::cards::Cards;
+use super::feed::{self, Feed};
+use super::help::{self, Help};
+use super::island::{Breath, Island, RINGS_AT};
 use super::menu;
 use super::overlay::Overlay;
 use super::scene::{Scene, Spot};
@@ -47,6 +50,10 @@ pub struct FleetPage {
     wires: Entity<Wires>,
     cards: Entity<Cards>,
     overlay: Entity<Overlay>,
+    island: Entity<Island>,
+    breath: Entity<Breath>,
+    feed: Option<Entity<Feed>>,
+    help: Option<Entity<Help>>,
     focus: FocusHandle,
 }
 
@@ -69,6 +76,10 @@ impl FleetPage {
             wires: cx.new(|cx| Wires::new(scene.clone(), cx)),
             cards: cx.new(|cx| Cards::new(scene.clone(), cx)),
             overlay: cx.new(|cx| Overlay::new(scene.clone(), cx)),
+            island: cx.new(|cx| Island::new(scene.clone(), cx)),
+            breath: cx.new(|_| Breath),
+            feed: None,
+            help: None,
             state,
             scene,
             focus,
@@ -158,8 +169,65 @@ impl FleetPage {
             .child(panel)
     }
 
+    /// The island, in the middle over the header.
+    fn island(&self, window: &Window, cx: &App) -> impl IntoElement {
+        let (left, top) = RINGS_AT;
+        let breath = self.island.read(cx).breathes().then(|| {
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .child(self.breath.clone())
+        });
+        let whole = StyleRefinement::default().size_full();
+        let island = div()
+            .relative()
+            .w(px(Island::width(window)))
+            .h(px(super::island::HEIGHT))
+            .child(self.island.clone().cached(whole))
+            .children(breath);
+        div()
+            .absolute()
+            .top(px(6.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(island)
+    }
+
+    /// The feed and the sheet of keys, while they are open.
+    fn panels(&mut self, cx: &mut Context<Self>) -> [Option<gpui::Div>; 2] {
+        let scene = self.scene.read(cx);
+        let (has_feed, has_help) = (scene.is_feed_open, scene.is_help_open);
+        let scene = &self.scene;
+        if !has_feed {
+            self.feed = None;
+        } else if self.feed.is_none() {
+            self.feed = Some(cx.new(|cx| Feed::new(scene.clone(), cx)));
+        }
+        if !has_help {
+            self.help = None;
+        } else if self.help.is_none() {
+            self.help = Some(cx.new(|cx| Help::new(scene.clone(), cx)));
+        }
+        let place = || div().absolute().top(px(12.0));
+        let feed = self.feed.clone().map(|panel| {
+            let whole = StyleRefinement::default().size_full();
+            place()
+                .right_0()
+                .bottom(px(142.0))
+                .w(px(feed::ROOM))
+                .child(panel.cached(whole))
+        });
+        let help = self.help.clone();
+        let help = help.map(|sheet| place().right(px(14.0)).w(px(help::WIDTH)).child(sheet));
+        [feed, help]
+    }
+
     /// The map, and what the pointer does on it.
-    fn map(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn map(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panels = self.panels(cx);
         let scene = self.scene.read(cx);
         let cursor = match &scene.hover {
             _ if scene.is_dragging() => CursorStyle::ClosedHand,
@@ -203,6 +271,7 @@ impl FleetPage {
             .child(layer().child(self.wires.clone().cached(whole())))
             .child(layer().child(self.cards.clone().cached(whole())))
             .child(layer().child(self.overlay.clone().cached(whole())))
+            .children(panels.into_iter().flatten())
     }
 
     /// The right button was pressed: on a card, for what can be done with it.
@@ -291,5 +360,6 @@ impl Render for FleetPage {
             .track_focus(&self.focus)
             .child(self.map(cx))
             .child(header)
+            .child(self.island(window, cx))
     }
 }

@@ -293,9 +293,12 @@ dialog.
 | `crates/fleetify-viewmodel/src/fleet/work.rs`, `opened.rs` | What an open card shows of its session, and which cards are open |
 | `crates/fleetify-viewmodel/src/fleet/selection.rs`, `nav.rs` | What is selected, and the ways there by key |
 | `crates/fleetify-viewmodel/src/fleet/lines.rs`, `motion.rs`, `edges.rs` | The lines, how everything comes, moves and goes, and what waits out of sight |
+| `crates/fleetify-viewmodel/src/fleet/island.rs`, `feed.rs` | What the island says in turn, and what happened across the fleet |
+| `crates/fleetify-viewmodel/src/usage.rs`, `chat/live.rs` | How much of each plan is used, and what an agent goes through at the moment |
 | `apps/gpui/src/fleet/scene.rs` | The map in the window: it follows the chats and the figures, and takes the pointer and the keys |
 | `apps/gpui/src/fleet/open.rs` | Opening and closing cards, and what is done in them: answering, sending, going on to the next |
 | `apps/gpui/src/fleet/body.rs`, `questions.rs`, `menu.rs` | What an open card shows, the questions of an agent, and the menu on a card |
+| `apps/gpui/src/fleet/island.rs`, `gauge.rs`, `feed.rs`, `help.rs` | The island at the top with its round marks, the activity and the sheet of keys |
 | `apps/gpui/src/fleet/wires.rs`, `cards.rs`, `card.rs`, `overlay.rs` | What draws it: the lines and the hub, the cards, a card's face, what lies over the map |
 
 Fleet is not part of this repository's build, which shows the note that stands in
@@ -308,14 +311,22 @@ answer a permission, the digits and Enter a question. A right click opens the ca
 menu. The map is dragged, scrolled and zoomed. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`, Backspace,
 `+`, `-` and `0` go around on it as they do today.
 
+The island at the top says how many agents run, wait and failed, and lets only those
+stay in sight. Beside it stands what the user should know now, one thing after another:
+a plan near its limit, an agent that tries again or whose context is nearly full, the
+longest wait, what finished and the longest run. What the map has to say passes through
+it. `L` opens the activity and `?` the sheet of keys.
+
 ### What it leaves out
 
 - **Without an agent,** the page names what belongs there. The empty map comes with
   Fleet's chat.
 - **The composer under the map.** The map keeps the room free that it takes when
   its height isn't known.
-- **The bar at the top:** the counts, search, filters, the buttons for the camera,
-  the activity and the help, with their keys.
+- **The open island:** the control centre with its sections, and the search. A press on
+  the island, `/` and the search button say that they aren't here yet.
+- **The hints for keys** along the bottom.
+- **`R`** isn't on the sheet of keys, as it goes to Fleet's composer.
 - **The bar** for the selected card and for several cards. They can be picked together
   already.
 - **In an open card:** `R` and the menu's "Reply", which go to Fleet's composer. "Stop
@@ -344,6 +355,13 @@ menu. The map is dragged, scrolled and zoomed. The digits, the arrows, `J`, `K`,
   it goes on to another one, or says that nothing waits.
 - **A card's menu** fades in without growing, and buttons don't shrink while they are
   pressed: GPUI doesn't scale elements.
+- **The sheet of keys and the search button** say Ctrl+K on Windows and Linux. Today they
+  say ⌘K everywhere.
+- **Showing only the agents in one state** ends when none is in it any more. Today the
+  whole map stays dim.
+- **"Retry 2/10"** goes from the island once the model answers, and a switch to another
+  model isn't called a retry. Today both stand there.
+- **The sheet of keys** fades in without growing.
 - **The light around the selected hub** follows the letters' line, not each letter.
 - **Texts of several lines** stand up to a pixel off, as GPUI places each line on a
   whole pixel.
@@ -360,6 +378,11 @@ Fleet's features on.
 - **Dark only:** how the map comes in, agents at work, a project's finished sessions
   folded and unfolded.
 - **Light only:** a card and a station under the pointer.
+- **The island** in both themes, at rest, under the pointer and while an agent runs, the
+  activity and the sheet of keys.
+- **The island without today's beside it:** the three ways to show only some agents, the
+  notes, "Re-center", stopping every agent, the count of what is new, and going to an agent
+  from the activity.
 - **Without today's beside it:** dragging, the wheel, a double click, a click on the
   hub, Escape, opening a session and coming back; in open cards allowing and answering by
   key, picking and typing an answer, "Skip", an answer as it is written, "Continue", a held
@@ -371,7 +394,8 @@ Fleet's features on.
 
 **Not checked:** a trackpad, what is said after a while out of sight, more than two
 columns of projects, a session that Fleet started for another one, an open card with
-sub-agents, and one on a remote server.
+sub-agents, and one on a remote server; in the island, a plan near its limit, an agent
+that tries again and a narrow window.
 
 ## Settings
 

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
@@ -20,6 +21,7 @@ use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
+use fleetify_viewmodel::usage::Usage;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -37,6 +39,8 @@ pub const SIDEBAR_WIDTH: f32 = 256.0;
 pub const SIDEBAR_WIDTHS: (f32, f32) = (170.0, 360.0);
 /// What stays free between a page and the window's right edge.
 pub const PAGE_GAP: f32 = 8.0;
+/// How long what the agents say of their accounts holds.
+const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// What the window is made from: the core's side of it.
 pub struct Core {
@@ -143,9 +147,12 @@ pub struct AppState {
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
+    usage: Shown<Usage>,
+    /// When the agents were last asked how their accounts are paid for.
+    accounts_read: Option<Instant>,
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
-    _tasks: [Task<()>; 4],
+    _tasks: [Task<()>; 5],
     /// Asks who is signed in.
     signing: Task<()>,
     /// The sessions that are being deleted, which can take git a while.
@@ -167,12 +174,14 @@ impl AppState {
             remembered,
         } = core;
         let start = started.borrow_and_update().clone();
+        chats.restore_usage(remembered.get().plans);
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
         let tasks = [
             follow(vm.list().clone(), |this| &mut this.list, cx),
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
             follow(agents.lineup().clone(), |this| &mut this.lineup, cx),
+            follow(chats.usage().clone(), |this| &mut this.usage, cx),
             cx.spawn(async move |this, cx| {
                 while started.changed().await.is_ok() {
                     let start = started.borrow_and_update().clone();
@@ -221,6 +230,8 @@ impl AppState {
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
+            usage: Shown::default(),
+            accounts_read: None,
             servers: HashMap::new(),
             _tasks: tasks,
             signing,
@@ -257,6 +268,26 @@ impl AppState {
     /// The agents and models to pick from.
     pub fn lineup(&self) -> &Lineup {
         &self.lineup.snapshot
+    }
+
+    /// How the agents are paid for, and what is used of their plans.
+    pub fn usage(&self) -> &Usage {
+        &self.usage.snapshot
+    }
+
+    /// Asks the agents how their accounts are paid for. It starts the agents'
+    /// own programs.
+    pub fn read_accounts(&mut self) {
+        self.accounts_read = Some(Instant::now());
+        self.chats.read_accounts();
+    }
+
+    /// Asks them again once what they said is old.
+    pub fn need_accounts(&mut self) {
+        let is_fresh = |read: Instant| read.elapsed() < ACCOUNTS_HOLD;
+        if !self.accounts_read.is_some_and(is_fresh) {
+            self.read_accounts();
+        }
     }
 
     /// Every session's title and its folder's name.
@@ -514,6 +545,19 @@ impl AppState {
                 .update(|state| state.set_list_options(options));
         }
     }
+
+    /// Keeps what is used of the plans for the next launch.
+    fn remember_plans(&self) {
+        let plans = self.usage().accounts();
+        // Before the first answer, what was kept isn't in it yet.
+        if !plans.is_empty() {
+            self.remembered.update(|state| {
+                if state.plans != plans {
+                    state.plans = plans.to_vec();
+                }
+            });
+        }
+    }
 }
 
 /// Says that a screen isn't in this app yet.
@@ -578,6 +622,7 @@ fn follow<S: Snapshot + Default>(
                 let kept = shown(this).update(update);
                 this.look_at_draft(cx);
                 this.remember_list();
+                this.remember_plans();
                 kept
             });
             match kept {

@@ -8,13 +8,13 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{json, Map, Value};
 
 use crate::protocol::{
-    readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
-    CatalogCheck, Cloned, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features,
-    FoundFile, FoundOllama, KeptConversation, KeyCheck, KeyChecks, ListedModels, McpAnswer,
-    McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel,
-    OllamaModels, PluginCommand, ProviderScan, RemoteBranches, RoutingModels, Rules, ScannedAgent,
-    Server, ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped,
-    Switched, TestAnswer, TokenCheck,
+    readable, Account, AccountInUse, AccountKind, Accounts, AgentAccount, AgentAccounts,
+    AgentMessage, AgentSignIn, Attachment, CatalogCheck, Cloned, ConfigHost, Deleted,
+    ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile, FoundOllama, KeptConversation,
+    KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle, McpProbe, McpServer, Message, Metrics,
+    NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand, ProviderScan, RemoteBranches,
+    RoutingModels, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
+    ServerTest, Session, SessionChange, Stopped, Switched, TestAnswer, TokenCheck,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -451,6 +451,14 @@ impl Client {
     pub async fn accounts(&self, id: &str) -> Result<Vec<Account>, ClientError> {
         let path = accounts_path(id);
         let accounts: Accounts = self.call(Method::Get, path, vec![], None).await?;
+        Ok(accounts.accounts)
+    }
+
+    /// Every account of the agents that can say how they are paid for. Each is
+    /// asked, which can take some seconds.
+    pub async fn agent_accounts(&self) -> Result<Vec<AgentAccount>, ClientError> {
+        let path = "/api/usage/accounts".to_owned();
+        let accounts: AgentAccounts = self.call(Method::Get, path, vec![], None).await?;
         Ok(accounts.accounts)
     }
 

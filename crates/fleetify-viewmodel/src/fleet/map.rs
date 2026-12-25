@@ -319,6 +319,10 @@ impl FleetMapVm {
         };
     }
 
+    pub fn sessions(&self) -> &[TreeSession] {
+        &self.sessions
+    }
+
     /// The sessions of a project, the folded ones too.
     pub fn sessions_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a TreeSession> {
         self.sessions.iter().filter(move |s| s.project == project)

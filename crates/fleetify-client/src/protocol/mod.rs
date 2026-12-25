@@ -14,6 +14,7 @@ mod providers;
 mod remote;
 mod session;
 mod settings;
+mod usage;
 
 pub use agents::{
     CatalogCheck, Effort, Features, FoundFile, ListedModel, ListedModels, PluginCommand,
@@ -56,3 +57,5 @@ pub use session::{
 };
 pub use settings::ElsewhereSwitch;
 pub(crate) use settings::{ElsewhereSwitches, Rules, Switched};
+pub(crate) use usage::AgentAccounts;
+pub use usage::{AccountPlan, AgentAccount, Billing, PlanWindow, WindowStatus};

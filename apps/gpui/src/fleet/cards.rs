@@ -29,6 +29,9 @@ use crate::ui::tooltip::titled;
 const RADIUS: f32 = 14.0;
 /// How long a card's line takes to change its colour.
 const FADE: Duration = Duration::from_millis(280);
+/// How strong what the filter leaves out is, and how long it takes to get there.
+const DIM: f32 = 0.22;
+const DIMS: Duration = Duration::from_millis(200);
 /// How far out of the view a node is still drawn, for its shadow.
 const MARGIN: f64 = 40.0;
 /// The ring of a card that changed its state: it opens until here, then grows
@@ -136,6 +139,23 @@ fn ring(state: NodeState, u: f32, scale: f32) -> BoxShadow {
 }
 
 impl Cards {
+    /// How strong a node is while a filter may leave it out.
+    fn strength(&self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let is_kept = self.scene.read(cx).is_kept(node);
+        let to = gpui::black().opacity(if is_kept { 1.0 } else { DIM });
+        let (Node::Head(key) | Node::Fold(key) | Node::Card(key)) = node else {
+            return 1.0;
+        };
+        let kind = match node {
+            Node::Head(_) => "head",
+            Node::Fold(_) => "fold",
+            _ => "card",
+        };
+        window.with_id(SharedString::from(format!("{kind} {key}")), |window| {
+            faded("kept", to, DIMS, window, cx).a
+        })
+    }
+
     fn card(
         &mut self,
         id: &str,
@@ -145,10 +165,12 @@ impl Cards {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
+        let node = Node::Card(id.to_owned());
+        let strength = self.strength(&node, window, cx);
         let scene = self.scene.read(cx);
         let now = scene.now();
-        let node = Node::Card(id.to_owned());
         let Drawn { at, scale, opacity } = drawn(scene, &node, now)?;
+        let opacity = opacity * strength;
         let session = scene.session(id)?.clone();
         let says = scene.face(&session, state, cx);
         let parent = session.parent_id.as_deref();
@@ -322,12 +344,19 @@ impl Cards {
             .child(under(body, measured))
     }
 
-    fn head(&self, column: &TreeColumn, palette: Palette, cx: &Context<Self>) -> Option<Div> {
+    fn head(
+        &self,
+        column: &TreeColumn,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let node = Node::Head(column.key.clone());
+        let strength = self.strength(&node, window, cx);
         let scene = self.scene.read(cx);
         if scene.merged.contains(&column.key) {
             return None;
         }
-        let node = Node::Head(column.key.clone());
         let Drawn { at, scale, opacity } = drawn(scene, &node, scene.now())?;
         let is_on = scene.hover == Some(Spot::Node(node.clone()))
             || scene.selection.current() == Some(&node);
@@ -355,7 +384,7 @@ impl Cards {
                 .child(label(scene.count_of(&column.project).to_string()).tabular())
         });
         let head = placed(at)
-            .opacity(opacity)
+            .opacity(opacity * strength)
             .flex()
             .items_center()
             .px(px(2.0 * scale))
@@ -378,9 +407,16 @@ impl Cards {
         })
     }
 
-    fn fold(&self, column: &TreeColumn, palette: Palette, cx: &Context<Self>) -> Option<Div> {
-        let scene = self.scene.read(cx);
+    fn fold(
+        &self,
+        column: &TreeColumn,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let node = Node::Fold(column.key.clone());
+        let strength = self.strength(&node, window, cx);
+        let scene = self.scene.read(cx);
         let Drawn { at, scale, opacity } = drawn(scene, &node, scene.now())?;
         let color = if scene.hover == Some(Spot::Node(node)) {
             palette.high()
@@ -390,7 +426,7 @@ impl Cards {
         let is_unfolded = scene.map.is_unfolded(&column.project);
         let check = (!is_unfolded).then(|| icon(Icon::Check, 11.0 * scale).stroke(2.4));
         let fold = placed(at)
-            .opacity(opacity)
+            .opacity(opacity * strength)
             .flex()
             .items_center()
             .px(px(6.0 * scale))
@@ -506,7 +542,8 @@ impl Render for Cards {
         // The card in the ring lies over the ring's shadow.
         let mut top = None;
         for column in &columns {
-            nodes.extend(self.head(column, palette, cx).map(Div::into_any_element));
+            let head = self.head(column, palette, window, cx);
+            nodes.extend(head.map(Div::into_any_element));
             for row in &column.rows {
                 let number = numbers.iter().position(|id| *id == row.id);
                 let number = number.map(|at| at + 1).filter(|number| *number <= 9);
@@ -517,7 +554,8 @@ impl Render for Cards {
                     nodes.extend(card.map(Stateful::into_any_element));
                 }
             }
-            nodes.extend(self.fold(column, palette, cx).map(Div::into_any_element));
+            let fold = self.fold(column, palette, window, cx);
+            nodes.extend(fold.map(Div::into_any_element));
         }
         let cursor = self.cursor(palette, window, cx);
         let mut looks = self.looks.values();

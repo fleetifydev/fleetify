@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use fleetify_client::live::{Events, Live, LiveEvent};
-use fleetify_client::protocol::{now_ms, Answer, Command, Session, SessionChange};
+use fleetify_client::protocol::{
+    is_display_only, now_ms, Answer, Command, Event, Session, SessionChange,
+};
 use fleetify_client::{Client, ClientError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, sleep_until, Instant};
@@ -25,6 +27,7 @@ use crate::clock;
 use crate::draft;
 use crate::observe::{Observable, Pace, Publisher, Subscription};
 use crate::sessions::{CommandError, SessionListVm, Sessions};
+use crate::usage::{AccountUse, Report, Usage};
 use crate::work::{Asks, Calls, Closed, Step};
 
 /// Every chat of the app. Cheap to clone; it ends once every clone and every
@@ -36,6 +39,7 @@ use crate::work::{Asks, Calls, Closed, Step};
 pub struct ChatsVm {
     asks: Asks<Core>,
     latest: Latest,
+    usage: Observable<Usage>,
 }
 
 /// One session's chat, for as long as a window shows it. Cheap to clone; the
@@ -81,6 +85,8 @@ impl ChatsVm {
         let (asks, asked) = Asks::new();
         let latest = Latest::default();
         let sessions = list.sessions().subscribe();
+        let told = Publisher::new(Usage::default());
+        let usage = told.observable();
         let core = Core {
             board: Board::new(Box::new(|| uuid::Uuid::new_v4().to_string())),
             client,
@@ -91,8 +97,15 @@ impl ChatsVm {
             enhancing: HashMap::new(),
             calls: Calls::new(),
             latest: latest.clone(),
+            usage: Usage::default(),
+            reads_accounts: false,
+            told,
         };
-        let vm = Self { asks, latest };
+        let vm = Self {
+            asks,
+            latest,
+            usage,
+        };
         (vm, core.run(asked, events, sessions))
     }
 
@@ -139,6 +152,38 @@ impl ChatsVm {
             session_id: draft::ID.to_owned(),
         });
         ChatTranscriptVm { window, transcript }
+    }
+
+    /// What the agents tell of their accounts.
+    pub fn usage(&self) -> &Observable<Usage> {
+        &self.usage
+    }
+
+    /// Takes back what was kept of [`Usage::accounts`].
+    pub fn restore_usage(&self, kept: Vec<AccountUse>) {
+        self.asks.tell(move |core| {
+            core.usage.restore(kept);
+            core.told.publish(core.usage.clone());
+        });
+    }
+
+    /// Asks the agents how their accounts are paid for. Until they answered,
+    /// and for those that don't, it is known once a session on one runs.
+    pub fn read_accounts(&self) {
+        self.asks.tell(|core| {
+            if std::mem::replace(&mut core.reads_accounts, true) {
+                return;
+            }
+            let client = core.client.clone();
+            let asked = async move { client.agent_accounts().await };
+            core.calls.start(asked, |core, accounts| {
+                core.reads_accounts = false;
+                if let Ok(accounts) = accounts {
+                    core.usage.list(accounts);
+                    core.told.publish(core.usage.clone());
+                }
+            });
+        });
     }
 
     /// The servers attached to a session, whose tools its prompts name.
@@ -417,6 +462,10 @@ struct Core {
     enhancing: HashMap<String, oneshot::Sender<Result<String, EnhanceError>>>,
     calls: Calls<Core>,
     latest: Latest,
+    usage: Usage,
+    /// The agents are being asked how their accounts are paid for.
+    reads_accounts: bool,
+    told: Publisher<Usage>,
 }
 
 impl Core {
@@ -496,10 +545,39 @@ impl Core {
             LiveEvent::Connected => self.board.connected(),
             LiveEvent::Disconnected { .. } => self.board.disconnected(now()),
             LiveEvent::Frame(frame) => {
-                if let Some(id) = &frame.session_id {
-                    self.board.event(id, frame.event, now());
+                let Some(id) = &frame.session_id else {
+                    return;
+                };
+                if let Event::Usage {
+                    provider,
+                    billing,
+                    plan,
+                    windows,
+                } = frame.event
+                {
+                    let report = Report {
+                        provider,
+                        billing,
+                        plan,
+                        windows,
+                    };
+                    return self.note_usage(id, report);
                 }
+                self.board.event(id, frame.event, now());
             }
+        }
+    }
+
+    /// Another backend's sessions run on accounts of its own, so they aren't
+    /// counted here.
+    fn note_usage(&mut self, id: &str, report: Report) {
+        if is_display_only(id) {
+            return;
+        }
+        let sessions = self.known.snapshot();
+        if let Some(session) = sessions.0.iter().find(|session| session.id == id) {
+            self.usage.report(session, report);
+            self.told.publish(self.usage.clone());
         }
     }
 
