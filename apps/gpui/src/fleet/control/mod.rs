@@ -257,10 +257,15 @@ impl Control {
         }));
     }
 
-    /// Whether the editor holds something else than the file.
+    /// Whether the editor holds something else than the file, or will.
     fn is_edited(&self, cx: &Context<Self>) -> bool {
         match (&self.rules, &self.editor) {
             (Known::Read(saved), Some(editor)) => *editor.read(cx).value() != **saved,
+            // It is about to be made, with what was written before.
+            (Known::Read(saved), None) => {
+                let draft = self.state.read(cx).rules_draft.as_ref();
+                draft.is_some_and(|draft| draft != saved)
+            }
             _ => false,
         }
     }
@@ -491,12 +496,15 @@ impl Control {
         let Known::Read(saved) = &self.rules else {
             return;
         };
-        let saved = SharedString::from(saved.clone());
+        // What was written before, but not saved.
+        let draft = self.state.read(cx).rules_draft.clone();
+        let text = SharedString::from(draft.unwrap_or_else(|| saved.clone()));
         let editor = cx.new(|cx| area(window, cx).rows(LINES).placeholder(HINT));
-        editor.update(cx, |editor, cx| editor.set_value(saved, window, cx));
+        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
         cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
             InputEvent::Change => {
                 this.has_unsaved = false;
+                this.keep_draft(cx);
                 this.look(window, cx);
                 cx.notify();
             }
@@ -510,23 +518,42 @@ impl Control {
         self.editor = Some(editor);
     }
 
+    /// Keeps what is written but not saved, for when it opens again.
+    fn keep_draft(&self, cx: &mut Context<Self>) {
+        let editor = self.editor.as_ref().filter(|_| self.is_edited(cx));
+        let draft = editor.map(|editor| editor.read(cx).value().to_string());
+        self.state.update(cx, |state, _| state.rules_draft = draft);
+    }
+
     fn save_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone().filter(|_| self.is_edited(cx)) else {
             return;
         };
         let rules = editor.read(cx).value().to_string();
-        let state = self.state.read(cx);
+        let shared = self.state.clone();
+        let state = shared.read(cx);
         let client = state.client.clone();
+        let sent = rules.clone();
         let asked = state
             .runtime
-            .spawn(async move { client.set_fleet_rules(&rules).await });
+            .spawn(async move { client.set_fleet_rules(&sent).await });
         cx.spawn_in(window, async move |this, cx| {
             let saved = asked.await;
+            // It may be closed by now.
+            shared.update(cx, |state, _| {
+                if matches!(saved, Ok(Ok(_))) && state.rules_draft.as_ref() == Some(&rules) {
+                    state.rules_draft = None;
+                }
+            });
             let _ = this.update_in(cx, |this, window, cx| {
                 match saved {
-                    Ok(Ok(rules)) => this.rules = Known::Read(rules),
+                    Ok(Ok(rules)) => {
+                        this.rules = Known::Read(rules);
+                        this.has_unsaved = false;
+                    }
                     _ => this.has_unsaved = true,
                 }
+                this.keep_draft(cx);
                 this.look(window, cx);
                 cx.notify();
             });

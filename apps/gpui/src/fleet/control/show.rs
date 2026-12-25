@@ -520,14 +520,6 @@ impl Control {
         } else {
             line(palette)
         };
-        let trouble = self.has_unsaved.then(|| {
-            div()
-                .flex_none()
-                .pt(px(6.0))
-                .text_size(px(11.5))
-                .text_color(error(palette))
-                .child(label("FLEET.md couldn't be saved"))
-        });
         let editor = div()
             .flex_1()
             .min_h(px(180.0))
@@ -550,7 +542,7 @@ impl Control {
             })
             .child(show_area(editor));
         let whole = div().flex().flex_col().flex_1().min_h_0();
-        Some(whole.child(editor).children(trouble).into_any_element())
+        Some(whole.child(editor).into_any_element())
     }
 
     fn actions(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
@@ -580,7 +572,17 @@ impl Control {
             .pb(px(10.0))
             .border_t_1()
             .border_color(line(palette));
-        Some(bar.children(acts))
+        let saves = self.acts().iter().any(|act| act.does == Deed::SaveRules);
+        // Beside the button, as it is out of sight under the editor.
+        let trouble = (saves && self.has_unsaved).then(|| {
+            div()
+                .self_center()
+                .pl(px(4.0))
+                .text_size(px(11.5))
+                .text_color(error(palette))
+                .child(label("FLEET.md couldn't be saved"))
+        });
+        Some(bar.children(acts).children(trouble))
     }
 
     fn action(

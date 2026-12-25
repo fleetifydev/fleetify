@@ -138,6 +138,8 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// What is written in the editor of Fleet's rules and isn't saved.
+    pub rules_draft: Option<String>,
     /// Whether the last key was held down.
     pub held: Held,
     /// The session that isn't started yet, while its chat shows.
@@ -228,6 +230,7 @@ impl AppState {
             voice,
             remote,
             mcp,
+            rules_draft: None,
             held: Held::default(),
             composing: None,
             drafts: 0,
