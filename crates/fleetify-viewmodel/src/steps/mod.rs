@@ -1,6 +1,7 @@
 //! What the chat says of an agent's tool calls: a line for each, a line for
 //! several, and what goes on right now.
 
+pub mod detail;
 mod icons;
 mod shell;
 

@@ -87,3 +87,52 @@ pub fn agent_task(input: &Value) -> String {
         line => line.to_owned(),
     }
 }
+
+/// Whether a message is one of the agent's commands: `/name`, on one line.
+pub fn is_command(text: &str) -> bool {
+    let mut rest = text.chars();
+    rest.next() == Some('/')
+        && rest.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && !text.contains('\n')
+}
+
+/// What a message is called in the project's memory: the first line that says
+/// something, without its markdown.
+pub fn title_of(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+    let line = line.unwrap_or("Saved message");
+    let line = line.trim_start_matches('#').trim_start();
+    let line = line
+        .strip_prefix(['-', '*', '•'])
+        .filter(|rest| !rest.starts_with('*'))
+        .map_or(line, str::trim_start);
+    let bold = line
+        .strip_prefix("**")
+        .and_then(|line| line.strip_suffix("**"));
+    let title: String = bold.unwrap_or(line).chars().take(120).collect();
+    if title.is_empty() {
+        "Saved message".to_owned()
+    } else {
+        title
+    }
+}
+
+/// The host of an address, as a card names it.
+pub fn host_of(url: &str) -> String {
+    let after = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = after.split(['/', '?', '#']).next().unwrap_or(after);
+    let host = host.rsplit('@').next().unwrap_or(host);
+    host.strip_prefix("www.").unwrap_or(host).to_owned()
+}
+
+/// How large a file is, as its card says it.
+pub fn size_of(bytes: u64) -> String {
+    let count = bytes as f64;
+    if bytes >= 1 << 20 {
+        format!("{:.1} MB", count / 1_048_576.0)
+    } else if bytes >= 1 << 10 {
+        format!("{:.1} KB", count / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
