@@ -8,7 +8,7 @@ use fleetify_client::protocol::WindowStatus;
 use super::feed::ago;
 use super::layout::NodeState;
 use crate::chat::orders::Context;
-use crate::chat::{Live, LiveKind, LiveTone};
+use crate::chat::{Live, LiveKind};
 use crate::usage::{percent, provider_name, resets, window_name, Plan};
 
 /// From here on a chat's context is nearly full, in percent.
@@ -189,20 +189,22 @@ fn window_facts(plans: &[Plan], now: i64, clock: &dyn Fn(i64) -> String) -> Vec<
 fn retries(agents: &[Agent]) -> Option<Fact> {
     let working = agents.iter().filter(|a| a.state == NodeState::Working);
     let mut troubled = working.filter_map(|agent| {
-        let live = agent.live.filter(|live| live.tone != LiveTone::Info)?;
-        Some((agent, live))
+        let live = agent.live?;
+        // Another model, or a chat that couldn't be made shorter, is no retry.
+        let LiveKind::Retry(attempt) = live.kind else {
+            return None;
+        };
+        Some((agent, attempt))
     });
-    let (first, live) = troubled.next()?;
+    let (first, attempt) = troubled.next()?;
     let more = troubled.count();
-    let (value, label) = match (more, live.kind) {
+    let (value, label) = match (more, attempt) {
         (1.., _) => (
             format!("{} retrying", more + 1),
             "agents hit API trouble".to_owned(),
         ),
-        (0, LiveKind::Retry(Some((attempt, most)))) => {
-            (format!("Retry {attempt}/{most}"), first.title.to_owned())
-        }
-        (0, _) => ("Retrying".to_owned(), first.title.to_owned()),
+        (0, Some((attempt, most))) => (format!("Retry {attempt}/{most}"), first.title.to_owned()),
+        (0, None) => ("Retrying".to_owned(), first.title.to_owned()),
     };
     Some(Fact {
         key: "retry".to_owned(),

@@ -118,10 +118,14 @@ impl Chat {
         self.shown.live = live.map(|(live, _)| live);
     }
 
-    /// The agent writes or uses a tool, so it has thought enough.
-    pub fn thought_enough(&mut self) {
-        let is_thinking = |live: &mut Live| live.kind == LiveKind::Thinking;
-        self.shown.live.take_if(is_thinking);
+    /// The model answers, so the agent doesn't try again any more. Unless it
+    /// only `thinks`, it has thought enough.
+    pub fn answers(&mut self, thinks: bool) {
+        self.shown.live.take_if(|live| match live.kind {
+            LiveKind::Retry(_) => true,
+            LiveKind::Thinking => !thinks,
+            _ => false,
+        });
     }
 
     /// Lets go of what has shown for long enough.

@@ -18,6 +18,9 @@ use crate::observe::Snapshot;
 pub struct Usage {
     /// What their agents told as they ran.
     accounts: Vec<AccountUse>,
+    /// What they told before it was known which account they run on. It goes to
+    /// that one once it is.
+    assumed: Vec<AccountUse>,
     /// What each session's agent said of it.
     sessions: HashMap<String, Told>,
     /// What each agent's own program says of its accounts.
@@ -42,6 +45,8 @@ struct Told {
     billing: Option<Billing>,
     /// Its agent and account at that time.
     account: Account,
+    /// It wasn't known yet which account is the agent's default one.
+    is_assumed: bool,
 }
 
 type Account = (String, String);
@@ -100,8 +105,17 @@ impl Usage {
 
     /// The accounts as the agents' programs describe them.
     pub(crate) fn list(&mut self, accounts: Vec<AgentAccount>) {
-        if !accounts.is_empty() {
-            self.listed = accounts;
+        if accounts.is_empty() {
+            return;
+        }
+        self.listed = accounts;
+        for told in self.sessions.values_mut().filter(|told| told.is_assumed) {
+            told.is_assumed = false;
+            told.account.1 = default_of(&self.listed, &told.account.0);
+        }
+        for mut told in std::mem::take(&mut self.assumed) {
+            told.account = default_of(&self.listed, &told.provider);
+            take_in(&mut self.accounts, told);
         }
     }
 
@@ -110,51 +124,36 @@ impl Usage {
         let provider = report.provider;
         let provider = provider.unwrap_or_else(|| provider_of(&session.tool).to_owned());
         let account = self.account_of(session, &provider);
+        let is_assumed = self.listed.is_empty() && own_account(session).is_none();
         let told = self.sessions.entry(session.id.clone()).or_insert(Told {
             billing: None,
             account: (provider.clone(), account.clone()),
+            is_assumed,
         });
         told.account = (provider.clone(), account.clone());
+        told.is_assumed = is_assumed;
         let is_known = |billing: &Billing| !matches!(billing, Billing::Other(_));
         if let Some(billing) = report.billing.filter(is_known) {
             told.billing = Some(billing);
         }
-        let mut known = self.accounts.iter();
-        let known = known.position(|a| a.provider == provider && a.account == account);
-        let at = known.unwrap_or_else(|| {
-            self.accounts.push(AccountUse {
-                provider,
-                account,
-                plan: None,
-                windows: Vec::new(),
-            });
-            self.accounts.len() - 1
-        });
-        let account = &mut self.accounts[at];
-        account.plan = report.plan.or(account.plan.take());
-        for mut window in report.windows {
-            let old = account.windows.iter_mut().find(|old| old.id == window.id);
-            let Some(old) = old else {
-                account.windows.push(window);
-                continue;
-            };
-            // Without its share, the last one holds while it is the same window.
-            if window.used.is_none() && window.resets_at == old.resets_at {
-                window.used = old.used;
-            }
-            *old = window;
-        }
+        let accounts = if is_assumed {
+            &mut self.assumed
+        } else {
+            &mut self.accounts
+        };
+        let told = AccountUse {
+            provider,
+            account,
+            plan: report.plan,
+            windows: report.windows,
+        };
+        take_in(accounts, told);
     }
 
     /// The account `session` runs on: its own, or the agent's default one.
     fn account_of(&self, session: &Session, provider: &str) -> String {
-        let own = session.account_id.as_deref().filter(|id| !id.is_empty());
-        let mut listed = self.listed.iter();
-        let mut default =
-            || listed.find(|account| account.is_default && account.provider == provider);
-        own.or_else(|| default().map(|account| &*account.account))
-            .unwrap_or("system")
-            .to_owned()
+        let own = own_account(session).map(str::to_owned);
+        own.unwrap_or_else(|| default_of(&self.listed, provider))
     }
 
     fn key_of(&self, session: &Session) -> Account {
@@ -194,7 +193,7 @@ impl Usage {
                 continue;
             }
             let (provider, account) = key;
-            let mut told = self.accounts.iter();
+            let mut told = self.assumed.iter().chain(&self.accounts);
             let told = told.find(|a| a.provider == provider && a.account == account);
             let windows = told.map_or(&[][..], |account| &account.windows);
             let mut windows: Vec<_> = windows.iter().map(|w| as_of(w, now)).collect();
@@ -206,6 +205,47 @@ impl Usage {
             });
         }
         plans
+    }
+}
+
+fn own_account(session: &Session) -> Option<&str> {
+    session.account_id.as_deref().filter(|id| !id.is_empty())
+}
+
+/// The account that sessions of `provider` run on when they name none.
+fn default_of(listed: &[AgentAccount], provider: &str) -> String {
+    let mut listed = listed.iter();
+    let default = listed.find(|account| account.is_default && account.provider == provider);
+    default
+        .map_or("system", |account| &account.account)
+        .to_owned()
+}
+
+/// Adds what an agent told of its account to what is known of the accounts.
+fn take_in(accounts: &mut Vec<AccountUse>, told: AccountUse) {
+    let is_it = |a: &AccountUse| a.provider == told.provider && a.account == told.account;
+    let at = accounts.iter().position(is_it).unwrap_or_else(|| {
+        accounts.push(AccountUse {
+            provider: told.provider.clone(),
+            account: told.account.clone(),
+            plan: None,
+            windows: Vec::new(),
+        });
+        accounts.len() - 1
+    });
+    let account = &mut accounts[at];
+    account.plan = told.plan.or(account.plan.take());
+    for mut window in told.windows {
+        let old = account.windows.iter_mut().find(|old| old.id == window.id);
+        let Some(old) = old else {
+            account.windows.push(window);
+            continue;
+        };
+        // Without its share, the last one holds while it is the same window.
+        if window.used.is_none() && window.resets_at == old.resets_at {
+            window.used = old.used;
+        }
+        *old = window;
     }
 }
 

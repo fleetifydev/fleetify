@@ -98,6 +98,7 @@ impl ChatsVm {
             calls: Calls::new(),
             latest: latest.clone(),
             usage: Usage::default(),
+            reads_accounts: false,
             told,
         };
         let vm = Self {
@@ -170,9 +171,13 @@ impl ChatsVm {
     /// and for those that don't, it is known once a session on one runs.
     pub fn read_accounts(&self) {
         self.asks.tell(|core| {
+            if std::mem::replace(&mut core.reads_accounts, true) {
+                return;
+            }
             let client = core.client.clone();
             let asked = async move { client.agent_accounts().await };
             core.calls.start(asked, |core, accounts| {
+                core.reads_accounts = false;
                 if let Ok(accounts) = accounts {
                     core.usage.list(accounts);
                     core.told.publish(core.usage.clone());
@@ -458,6 +463,8 @@ struct Core {
     calls: Calls<Core>,
     latest: Latest,
     usage: Usage,
+    /// The agents are being asked how their accounts are paid for.
+    reads_accounts: bool,
     told: Publisher<Usage>,
 }
 
