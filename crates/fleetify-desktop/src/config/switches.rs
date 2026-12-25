@@ -67,6 +67,18 @@ pub fn save_tour_seen(dir: &Path) -> Result<(), String> {
     save_key(dir, TOUR_SEEN, json!(true))
 }
 
+const INTRO_DONE: &str = "onboardingComplete";
+
+/// Whether the user went through the first set-up.
+pub fn is_intro_done(cfg: &Value) -> bool {
+    cfg.get(INTRO_DONE).and_then(Value::as_bool) == Some(true)
+}
+
+/// Keeps the first set-up from coming again.
+pub fn save_intro_done(dir: &Path) -> Result<(), String> {
+    save_key(dir, INTRO_DONE, json!(true))
+}
+
 const DEFAULT_FOLDER: &str = "defaultFolder";
 
 /// The folder new agents start in, if the user picked one.

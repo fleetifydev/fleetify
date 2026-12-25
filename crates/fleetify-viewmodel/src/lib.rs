@@ -7,6 +7,7 @@ mod clock;
 mod collation;
 pub mod draft;
 pub mod feedback;
+pub mod first_setup;
 pub mod fleet;
 pub mod github;
 mod js;
