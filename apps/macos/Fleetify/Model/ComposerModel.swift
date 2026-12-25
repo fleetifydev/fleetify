@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import FleetifyCore
 import Observation
@@ -27,6 +28,8 @@ final class ComposerModel {
     var isOverUnit = false
     var isOverField = false
     var isDropping: Bool { isOverUnit || isOverField }
+    /// The pointer or the keyboard is on the button at the end, or on its arrow.
+    var isNearMic = false
     /// Counts how often the keys went to another row of what is picked from.
     private(set) var steps = 0
 
@@ -44,10 +47,12 @@ final class ComposerModel {
     @ObservationIgnored var runsWithFrame = CGRect.zero
     /// How far the wheel turned since it last changed the effort.
     @ObservationIgnored private var turned: CGFloat = 0
+    /// Asks macOS whether the app may listen.
+    @ObservationIgnored private var asks: Task<Void, Never>?
     @ObservationIgnored private var pictures: [UInt64: NSImage?] = [:]
 
     enum Open {
-        case attach, more, run
+        case attach, more, microphones, run
     }
 
     enum RunRow {
@@ -137,6 +142,7 @@ final class ComposerModel {
             (group, row) = (choices.group, nil)
             act { $0.refreshModels() }
         }
+        if what == .microphones { core.lookForMicrophones() }
     }
 
     /// Closes what is open. False when nothing is.
@@ -174,6 +180,40 @@ final class ComposerModel {
         }
         act { $0.turnEffort(up: way > 0) }
         return true
+    }
+
+    // MARK: Dictation
+
+    static let arrowWidth: CGFloat = 14
+
+    /// Whether there is a dictation to pick a microphone for.
+    var hasArrow: Bool {
+        guard let mic = state.dictation.mic else { return false }
+        return mic.does != .listens
+    }
+
+    /// How wide the arrow is that picks one.
+    var arrow: CGFloat { hasArrow && (open == .microphones || isNearMic) ? Self.arrowWidth : 0 }
+
+    /// The microphone's button was pressed.
+    func dictate() {
+        guard state.dictation.mic?.does == .rests else { return act { $0.dictate() } }
+        asks?.cancel()
+        // Without the user's yes macOS lets the app listen to silence.
+        asks = Task {
+            let isAllowed = await AVCaptureDevice.requestAccess(for: .audio)
+            // An earlier press may have been let through meanwhile: another one
+            // would end what it began.
+            guard !Task.isCancelled, state.dictation.mic?.does == .rests else { return }
+            act { isAllowed ? $0.dictate() : $0.cantListen() }
+        }
+    }
+
+    /// Closes the microphone and forgets what it heard: the chat or its window
+    /// goes away.
+    func stopListening() {
+        asks?.cancel()
+        act { $0.stopListening() }
     }
 
     // MARK: Files
