@@ -4,7 +4,7 @@
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
-> The macOS app still has M5's placeholder window.
+> The macOS app has the window's layout and the sidebar.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -24,7 +24,7 @@ on its own.
 
 | Screen | GPUI | SwiftUI |
 |---|---|---|
-| Window layout and sidebar | [written](#window-layout-and-sidebar) | to do |
+| Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
 | Chat, with its composer | [written](#chat) | to do |
 | A new session | [written](#a-new-session) | to do |
 | Settings | [written](#settings) | to do |
@@ -125,6 +125,66 @@ took 40 %. A turning or fading SVG needs none of that: GPUI moves those itself
 
 **Not checked:** Windows, Wayland, a real GPU, other scales than 1, sign-in, and a
 screen reader.
+
+## Window layout and sidebar on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Window/MainWindow.swift` | The window: clear, where it opens, its buttons in the sidebar's top row, its keys and presses |
+| `apps/macos/Fleetify/Window/Shell.swift` | The page beside the sidebar, and what opens over both |
+| `apps/macos/Fleetify/Window/Surfaces.swift` | The system's sidebar material, and the parts that move the window |
+| `apps/macos/Fleetify/Sidebar/` | The sidebar: pages, session list, menus, session card, account row |
+| `apps/macos/Fleetify/UI/` | The parts all screens are drawn with: text, icons, logos, shadows, buttons, menu rows, dialogs, motion |
+| `apps/macos/Fleetify/Model/` | What the window shows and does: a copy of the core's list, where the rows are, shortcuts |
+| `crates/fleetify-ffi/src/` | What Swift sees of the core for it: the list with its commands, a session's facts, pages and the way back, the theme, the account, editors, git |
+
+It follows what today's app draws on macOS, which differs from Windows and Linux: the
+window's buttons lie in the sidebar, there is no title bar, and the sidebar and the
+account menu are see-through. The sidebar does what it does in
+[the GPUI app](#window-layout-and-sidebar), but for the search field, which nothing
+opens on macOS today either. The icons, logos and fonts are the files in
+`apps/gpui/assets`.
+
+Pages that aren't here yet say so, and so does what leads to one: New session, Search,
+Library, Settings, Send feedback, Account and Log out.
+
+### What it leaves out
+
+- **In the sidebar:** what [the GPUI app's](#what-it-leaves-out) leaves out.
+- **At the window's bottom right:** the notice that an agent waits.
+- **The desktop picture's colour** in the light at the window's corner. It is
+  Fleetify's blue, as on Windows and Linux.
+- **Shortcuts** for what isn't here yet: ⇧⌘A, which stops all agents, and those of
+  the editor, the terminal and git.
+- **Scrolling the list by its bar.** The bar shows where the list is; the wheel and
+  the trackpad move it.
+
+### What differs on purpose
+
+- **Renaming and resetting** ask in the app's own dialog, as in the GPUI app.
+- **The session menu and the delete dialog show whole,** as there.
+- **Shortcuts wait** while a dialog is open.
+- **A shortcut takes ⌘ only.** Today Ctrl does the same.
+
+### Checked
+
+On Linux, for lack of a Mac:
+
+- **The Swift code** under Swift 6.4, in Swift 6 mode, against stand-ins for SwiftUI
+  and AppKit written for this. That finds a wrong type, not a wrong idea of what
+  Apple's does.
+- **The model over the real core,** in a program without a window, with eight sample
+  sessions: opening a session and the way back and forward, the menu's pin, rename,
+  fork and delete, archiving, sorting, grouping and folding, the card's delay, a drag
+  onto the place that pins, the theme, and the end.
+
+**Fixed on the way:** a write to an agent that had ended could end the whole macOS
+app without a word. Rust's own programs ignore `SIGPIPE`; one that Swift starts has to
+ask for it, and `prepare_process` does now.
+
+**Not checked:** how any of it looks next to today's app, and everything the pointer
+and the keyboard do in a window. What to look at first is in
+[the guide](README.md#what-to-look-at-first-on-a-mac).
 
 ## Chat
 

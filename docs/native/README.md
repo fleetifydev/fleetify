@@ -528,8 +528,8 @@ half met until M7's Windows job has built and started it.
 
 ## M5 progress
 
-**`apps/macos`** is the SwiftUI app: one window that boots the core and lists the
-live sessions, with the design's colours and sizes, as the GPUI skeleton does.
+**`apps/macos`** is the SwiftUI app. M5 left one window that boots the core and lists
+the live sessions; its screens since are in [SCREENS.md](SCREENS.md#order).
 
 | Where | What |
 |---|---|
@@ -584,8 +584,9 @@ Nothing below has run on one. In this order, since each needs the one before:
 
 1. `npm run dev:macos` builds. If Xcode refuses something in `apps/macos/Fleetify`,
    it was only checked against stand-ins for SwiftUI.
-2. The window opens and says "No sessions yet". A session made in this home
-   appears by itself. Another terminal makes one, here in slot 0:
+2. The window opens in the middle of the main display, with the sidebar at its left
+   and "Agents you start show up here, grouped by project." in it. A session made in
+   this home appears by itself. Another terminal makes one, here in slot 0:
 
    ```bash
    curl -s http://127.0.0.1:8865/api/sessions -H 'Content-Type: application/json' \
@@ -594,9 +595,24 @@ Nothing below has run on one. In this order, since each needs the one before:
 
 3. `ls apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS`
    lists the four `fleet-*-mcp` programs next to `Fleetify`.
-4. ⌘Q and the red button both end the app within a moment, and the next start
-   doesn't log "previous session ended without a clean shutdown".
-5. Light and dark follow the system's setting.
+4. ⌘Q ends the app within a moment, and the next start doesn't log "previous session
+   ended without a clean shutdown". The red button closes the window only: the app
+   stays in the Dock, whose icon opens the window again where it was.
+5. The window next to the installed app's, in light and dark, at the same size. Most
+   likely to be off, as each rests on how AppKit or SwiftUI behaves:
+   - the window's three buttons in the sidebar's top row, also after resizing, after
+     full screen, and when another app is in front;
+   - the see-through sidebar and account menu, whose corners have to be round;
+   - moving the window by the sidebar's top row and the page's top, and a double
+     click there;
+   - text: Geist rather than the system's font, and on the same line as today's;
+   - a menu opened by a right click or a click with Control held, and closed by a press
+     beside it, Escape and its letters;
+   - dragging a session onto another, and onto "Drop here to pin", while a plain
+     click still opens it;
+   - folding a group and a session's nested ones, and the card beside a row;
+   - Tab, Space and Return in a dialog, with Keyboard navigation on and off in the
+     system's settings.
 6. The effects, next.
 
 ### The effects in SwiftUI
@@ -629,7 +645,9 @@ A new screen needs its view model in Swift. For each one:
 2. Export the view model from `fleetify-ffi`, as `sessions.rs` does:
    `updates.rs` is what every subscription is made of. A crate that exports
    something for the first time is added to `export_to_swift!`.
-3. Write its `@Observable` model in Swift, as `SessionListModel.swift` is.
+3. Write its `@Observable` model in Swift, as `Model/SessionListModel.swift` is. What
+   a window does with it goes in `Model/AppModel.swift`.
+4. Draw it with the parts in `UI/`, and with colours from `@Environment(\.look)`.
 
 **Checked,** on Linux:
 
@@ -637,7 +655,7 @@ A new screen needs its view model in Swift. For each one:
   and says which of Apple's frameworks the app links.
 - The generated Swift under Swift 6.4, in Swift 6 mode: it compiles, and it is the
   same from the Mac library as from the Linux one.
-- `SessionListModel.swift` over the real core, in a program without a window: the
+- M5's `SessionListModel.swift` over the real core, in a program without a window: the
   list is there within half a second of the start, a new session and a new title
   show up by themselves, a cancelled task ends its subscription, the core ends at
   once, and a second app on the same home is refused.
