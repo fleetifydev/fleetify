@@ -62,9 +62,10 @@ hand key 1 cmd
 picture chat 3
 hand scroll 640 400 -500
 picture chat-up
-hand double 640 400
+# On a line of the list.
+hand double 400 390
 picture selected
-hand right 640 400
+hand right 400 390
 picture selection-menu
 hand key escape
 hand click 330 53
