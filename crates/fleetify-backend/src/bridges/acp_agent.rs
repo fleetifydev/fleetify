@@ -798,6 +798,9 @@ pub struct AcpAgentBridge {
     pub model_name: Option<String>,
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// The agent's session id from the last turn, to resume it.
     pub resume_session_id: Option<String>,
     /// Staff orchestrator prompt or agent-template prompt (see
@@ -840,6 +843,7 @@ impl AcpAgentBridge {
             model_name,
             is_staff,
             agent_template,
+            no_mcp: false,
             resume_session_id: None,
             system_prompt: None,
             servers: Vec::new(),
@@ -1091,27 +1095,21 @@ impl AcpAgentBridge {
         }
         // Fleet's MCP servers (user registry + built-ins). In a container
         // the built-ins point at host paths that don't exist inside. On a
-        // server: only the attached servers, through the tunnel.
+        // server: only the attached servers, through the tunnel. A side
+        // question gets none.
         let mcp_servers = match place.server() {
+            _ if self.no_mcp => json!([]),
             Some(run) => crate::services::mcp_dispatch::acp_servers_for(
                 profile.mcp_servers,
                 &mcp_caps,
                 super::mcp::server_acp_servers(&self.servers, run),
             ),
             None if in_container => json!([]),
-            None => {
-                let map = crate::services::mcp_dispatch::build_session_map(
-                    &self.session_id,
-                    self.is_staff,
-                    self.agent_template.as_deref(),
-                    &self.servers,
-                );
-                crate::services::mcp_dispatch::acp_servers_for(
-                    profile.mcp_servers,
-                    &mcp_caps,
-                    crate::services::mcp_dispatch::to_acp_servers(&map),
-                )
-            }
+            None => crate::services::mcp_dispatch::acp_servers_for(
+                profile.mcp_servers,
+                &mcp_caps,
+                crate::services::mcp_dispatch::to_acp_servers(&self.mcp_map()),
+            ),
         };
 
         // Resume the agent's own session when it can, else start one. A
@@ -1564,13 +1562,39 @@ impl AcpAgentBridge {
         }
     }
 
+    /// The MCP servers this bridge hands the agent, by name: the session's
+    /// (user registry + Fleet's built-ins), none for a side question.
+    pub(crate) fn mcp_map(&self) -> std::collections::BTreeMap<String, Value> {
+        if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+                &self.servers,
+            )
+        }
+    }
+
     fn cold_start_fut(
         &self,
         account_env: Vec<(String, String)>,
         home_override: Option<std::path::PathBuf>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        let bridge = AcpAgentBridge {
+        let bridge = self.cold_start_copy();
+        Box::pin(async move {
+            bridge
+                .cold_start(account_env, home_override, mount_credentials)
+                .await
+        })
+    }
+
+    /// The bridge a cold start runs on: this one's session and settings, with
+    /// abort signals of its own.
+    pub(crate) fn cold_start_copy(&self) -> Self {
+        AcpAgentBridge {
             profile: self.profile,
             session_id: self.session_id.clone(),
             project_path: self.project_path.clone(),
@@ -1578,6 +1602,7 @@ impl AcpAgentBridge {
             model_name: self.model_name.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            no_mcp: self.no_mcp,
             servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             system_prompt: self.system_prompt.clone(),
@@ -1587,12 +1612,7 @@ impl AcpAgentBridge {
             abort_notify: Arc::new(tokio::sync::Notify::new()),
             refused_unasked: self.refused_unasked.clone(),
             state: self.state.clone(),
-        };
-        Box::pin(async move {
-            bridge
-                .cold_start(account_env, home_override, mount_credentials)
-                .await
-        })
+        }
     }
 }
 

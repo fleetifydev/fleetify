@@ -212,6 +212,9 @@ pub struct GrokCliBridge {
     /// permission dialog (they only call read-only tools).
     pub is_staff: bool,
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// The MCP entries of the servers attached to the session
     /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
     /// for staff or a container turn.
@@ -251,6 +254,7 @@ impl GrokCliBridge {
             effort,
             is_staff,
             agent_template,
+            no_mcp: false,
             servers: Vec::new(),
             resume_session_id: None,
             permission_handler: None,
@@ -582,8 +586,14 @@ impl GrokCliBridge {
         // fails saying so. On a server: only the attached servers, through
         // the tunnel (http entries all, which grok takes).
         let mcp_caps = crate::services::mcp_dispatch::acp_mcp_caps(&init);
-        super::mcp::require_http_mcp("Grok Build", !self.servers.is_empty(), &mcp_caps)?;
+        super::mcp::require_http_mcp(
+            "Grok Build",
+            !self.no_mcp && !self.servers.is_empty(),
+            &mcp_caps,
+        )?;
         let mcp_servers = match place.server() {
+            // a side question gets none
+            _ if self.no_mcp => Value::Array(Vec::new()),
             Some(run) => crate::services::mcp_dispatch::acp_server_entries_for(
                 &mcp_caps,
                 Value::Array(grok_acceptable_mcp(&super::mcp::server_acp_servers(
@@ -592,12 +602,7 @@ impl GrokCliBridge {
                 ))),
             ),
             None => {
-                let mcp_map = crate::services::mcp_dispatch::build_session_map(
-                    &self.session_id,
-                    self.is_staff,
-                    self.agent_template.as_deref(),
-                    &self.servers,
-                );
+                let mcp_map = self.mcp_map();
                 let servers = crate::services::mcp_dispatch::acp_server_entries_for(
                     &mcp_caps,
                     Value::Array(grok_acceptable_mcp(
@@ -885,12 +890,34 @@ impl GrokCliBridge {
         }
     }
 
+    /// The MCP servers this bridge hands Grok, by name: the session's (user
+    /// registry + Fleet's built-ins), none for a side question.
+    pub(crate) fn mcp_map(&self) -> std::collections::BTreeMap<String, Value> {
+        if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+                &self.servers,
+            )
+        }
+    }
+
     fn cold_start_fut(
         &self,
         account_env: Vec<(String, String)>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        let bridge = GrokCliBridge {
+        let bridge = self.cold_start_copy();
+        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+    }
+
+    /// The bridge a cold start runs on: this one's session and settings, with
+    /// an abort flag of its own.
+    pub(crate) fn cold_start_copy(&self) -> Self {
+        GrokCliBridge {
             session_id: self.session_id.clone(),
             project_path: self.project_path.clone(),
             permission_mode: self.permission_mode.clone(),
@@ -898,14 +925,14 @@ impl GrokCliBridge {
             effort: self.effort.clone(),
             is_staff: self.is_staff,
             agent_template: self.agent_template.clone(),
+            no_mcp: self.no_mcp,
             servers: self.servers.clone(),
             resume_session_id: self.resume_session_id.clone(),
             permission_handler: self.permission_handler.clone(),
             tool_overrides: self.tool_overrides.clone(),
             aborted: Arc::new(AtomicBool::new(false)),
             state: self.state.clone(),
-        };
-        Box::pin(async move { bridge.cold_start(account_env, mount_credentials).await })
+        }
     }
 }
 

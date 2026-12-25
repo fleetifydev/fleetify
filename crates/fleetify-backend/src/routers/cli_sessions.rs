@@ -102,15 +102,20 @@ async fn put_fleet_aware(
 /// many are open that Fleetify has no row for. `open` is only counted while
 /// the question stands (it starts a `claude` per account), and is `null`
 /// when it could not be read. The answer is the switch itself: the Fleet
-/// page sends it with `PUT /api/cli-sessions/settings`.
-async fn first_run(State(st): State<AppState>, AuthUser(_user): AuthUser) -> Json<Value> {
-    let ask = poller::asking(&st.auth.pool).await;
+/// page sends it with `PUT /api/cli-sessions/settings`. An error when the
+/// question can't be read, so the page asks again rather than take it as
+/// answered.
+async fn first_run(
+    State(st): State<AppState>,
+    AuthUser(_user): AuthUser,
+) -> Result<Json<Value>, ApiError> {
+    let ask = poller::asking(&st.auth.pool).await?;
     let open = if ask {
         poller::open_outside(&st.auth.pool).await
     } else {
         Some(0)
     };
-    Json(json!({"ask": ask, "open": open}))
+    Ok(Json(json!({"ask": ask, "open": open})))
 }
 
 /// `POST /api/sessions/{id}/viewed`: the user opened this row in the chat
@@ -196,6 +201,25 @@ mod tests {
             // What the poller's loops read.
             assert_eq!(poller::enabled(&st.auth.pool).await, on);
         }
+    }
+
+    /// A question that can't be read is an error, not one the user has
+    /// answered: the Fleet page then asks again later instead of never.
+    #[tokio::test]
+    async fn first_run_is_an_error_when_the_question_cannot_be_read() {
+        let st = app_state().await;
+        let Json(answer) = first_run(State(st.clone()), me())
+            .await
+            .expect("the question is read");
+        assert_eq!(answer, json!({"ask": false, "open": 0}));
+
+        sqlx::query("ALTER TABLE app_flags RENAME TO app_flags_away")
+            .execute(&st.auth.pool)
+            .await
+            .unwrap();
+        let refused = first_run(State(st.clone()), me()).await;
+
+        assert!(matches!(refused, Err(ApiError::Internal(_))), "{refused:?}");
     }
 
     #[tokio::test]

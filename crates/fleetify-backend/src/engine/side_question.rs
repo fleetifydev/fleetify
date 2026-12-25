@@ -9,7 +9,8 @@
 //!
 //! Tools: off wherever the agent allows it (Claude Code `--tools ""`, the API models, which
 //! get no tools); elsewhere the agent runs read-only (`plan`) and every permission it asks
-//! for is denied. The prompt tells every agent to answer from the transcript alone.
+//! for is denied. No agent is given MCP servers, Fleet's built-ins included. The prompt
+//! tells every agent to answer from the transcript alone.
 
 use super::*;
 
@@ -87,6 +88,9 @@ pub(crate) fn side_question_bridge(
                 b.base_url = cloudflare_base_url()
                     .ok_or_else(|| "Cloudflare Workers AI has no account ID set.".to_string())?;
             }
+            if pid == "ollama" {
+                b.base_url = ollama_base_url();
+            }
             if pid == "ollama-cloud" {
                 b.base_url = ollama_cloud_base_url_from_cfg();
             }
@@ -112,11 +116,13 @@ pub(crate) fn side_question_bridge(
                 None,
             );
             b.system_prompt = system;
+            b.no_mcp = true;
             AnyBridge::Kimi(Arc::new(b.with_permission_handler(deny)))
         }
         "codex-cli" => {
             let mut b = codex_bridge_for(&row, cwd, false);
             b.system_prompt = system;
+            b.no_mcp = true;
             AnyBridge::Codex(Arc::new(b.with_permission_handler(deny)))
         }
         "opencode" => {
@@ -130,6 +136,7 @@ pub(crate) fn side_question_bridge(
                 None,
             );
             b.system_prompt = system;
+            b.no_mcp = true;
             AnyBridge::OpenCode(Arc::new(b.with_permission_handler(deny)))
         }
         "hermes-agent" => {
@@ -143,10 +150,11 @@ pub(crate) fn side_question_bridge(
                 None,
             );
             b.system_prompt = system;
+            b.no_mcp = true;
             AnyBridge::Hermes(Arc::new(b.with_permission_handler(deny)))
         }
         "grok-build" => {
-            let b = crate::bridges::grok_cli::GrokCliBridge::new(
+            let mut b = crate::bridges::grok_cli::GrokCliBridge::new(
                 side_id.to_string(),
                 cwd,
                 "plan".to_string(),
@@ -155,6 +163,7 @@ pub(crate) fn side_question_bridge(
                 false,
                 None,
             );
+            b.no_mcp = true;
             AnyBridge::GrokCli(Arc::new(b.with_permission_handler(deny)))
         }
         "github-copilot" => AnyBridge::GitHubCopilot(Arc::new(
@@ -167,8 +176,8 @@ pub(crate) fn side_question_bridge(
                 None,
             ),
         )),
-        "antigravity-sdk" => AnyBridge::AntigravitySdk(Arc::new(
-            crate::bridges::antigravity_sdk::AntigravitySdkBridge::new(
+        "antigravity-sdk" => {
+            let mut b = crate::bridges::antigravity_sdk::AntigravitySdkBridge::new(
                 side_id.to_string(),
                 cwd,
                 "plan".to_string(),
@@ -176,8 +185,10 @@ pub(crate) fn side_question_bridge(
                 false,
                 None,
                 system,
-            ),
-        )),
+            );
+            b.no_mcp = true;
+            AnyBridge::AntigravitySdk(Arc::new(b))
+        }
         tool if crate::bridges::acp_agent::profile(tool).is_some() => {
             let profile = crate::bridges::acp_agent::profile(tool).expect("checked above");
             let mut b = crate::bridges::acp_agent::AcpAgentBridge::new(
@@ -190,6 +201,7 @@ pub(crate) fn side_question_bridge(
                 None,
             );
             b.system_prompt = system;
+            b.no_mcp = true;
             AnyBridge::AcpAgent(Arc::new(b.with_permission_handler(deny)))
         }
         "pi-agent" => {
@@ -347,3 +359,6 @@ pub(crate) async fn side_context(
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests;
