@@ -365,8 +365,8 @@ and four ways to start.
   takes the wheel, and its end can't be reached.
 - **An answer that is being written** is plain text in an open card, and formatted once
   it is there.
-- **An answer picked with a digit** shows as picked in the card. Today it does in the bar.
-  A closed card doesn't show its question, so there the digits go to the other cards.
+- **An answer picked with a digit** shows as picked in the card if that is open. Today it
+  only does in the bar.
 - **A key that is held down** answers once. Today `A` and `D` go on with what the agent
   asks for next. The second press of a double click on "Allow" doesn't answer either.
 - **"Always allow"** isn't there when it can't be kept, as in the chat.
@@ -403,6 +403,14 @@ and four ways to start.
   then goes to whoever is selected by that time.
 - **The message to every working agent** is off once Fleet isn't selected any more. Today
   the bar still says that it goes to all of them, while it goes to Fleet alone.
+- **"Reply" and "Message all working"** let go of the cards that are picked. Today the
+  message goes to those.
+- **A double click on "Stop all"** only asks whether to stop them. Today its second press
+  confirms.
+- **Fleet's last answer** leaves out what Fleet writes for the app to carry out. Today that
+  shows on the bar's line.
+- **How the agents run** is what was picked last, also after two quick changes, and what
+  Fleet has after one that failed. A dictation goes on while Fleet's session starts.
 - **`/status`, `/stop` and `/restart`** answer before Fleet has a session of its own too.
   Today they say nothing then.
 - **The question about other apps' sessions** stands over the composer. Today it lies
@@ -448,10 +456,13 @@ Fleet's features on.
 - **The composer under the map** in both themes: the bar for Fleet, for one agent and for
   several, Fleet's last answer, the modes, the models, the list behind an `@`, and the
   empty map with the note on early access; in the dark one alone, a question of Fleet's.
-- **The composer without today's beside it:** the first message to Fleet, one to a
-  selected agent and to all that work, answering Fleet, `/status`, choosing a mode, how
-  the agents run, a model and an effort, also with the wheel, the four ways to start, the
-  question about other apps' sessions, and a narrow window.
+- **The composer without today's beside it:** the first message to Fleet, also one that
+  failed while another page was open, one to a selected agent and to all that work, "Reply"
+  with other cards picked, answering Fleet, allowing and answering on the bar for a closed
+  card, `/status`, choosing a mode, how the agents run, also several times in a row, a model
+  and an effort, also with the wheel, "Stop all" with a double click, dictating without
+  sound to a stand-in for the service while Fleet's session starts, the four ways to start,
+  the question about other apps' sessions, and a narrow window.
 - **At rest** the map draws nothing. While an agent works, the window's thread takes
   about a third more than it does for a chat whose agent works (43 % and 32 % of a
   core, in a debug build that draws without a graphics card).
@@ -461,7 +472,8 @@ columns of projects, a session that Fleet started for another one, an open card 
 sub-agents, and one on a remote server; in the island, a plan near its limit, an agent
 that tries again; in the control centre, a plan's limits, a project's pull request, the
 servers of an agent, a failed save, and reduced motion; under the map, adding files,
-dictating, "Refine only" with a build that can do it, and a permission that Fleet asks for.
+dictating with a real microphone, "Refine only" with a build that can do it, and a
+permission that Fleet asks for.
 
 ## Settings
 
