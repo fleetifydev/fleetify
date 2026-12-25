@@ -11,6 +11,7 @@ use gpui::{div, img, prelude::*, px, App, Div, Image, ImageFormat, ObjectFit};
 
 use crate::assets::Icon;
 use crate::theme::{hsla, Palette};
+use crate::ui::frames;
 use crate::ui::icon::icon;
 
 /// The image in `address`. Not an SVG: GPUI would read the files that one
@@ -30,6 +31,18 @@ fn drawn(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
         "image/bmp" => ImageFormat::Bmp,
         "image/tiff" => ImageFormat::Tiff,
         _ => return None,
+    };
+    image(format, bytes)
+}
+
+/// The image in these bytes, unless it takes too much memory. One that moves for
+/// too long stands still.
+pub fn image(format: ImageFormat, bytes: Vec<u8>) -> Option<Arc<Image>> {
+    let bytes = match format {
+        ImageFormat::Gif => frames::gif(bytes)?,
+        ImageFormat::Webp => frames::webp(bytes)?,
+        // GPUI has a limit for the others.
+        _ => bytes,
     };
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }

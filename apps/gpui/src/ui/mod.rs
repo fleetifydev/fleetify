@@ -11,6 +11,7 @@ pub mod dashes;
 pub mod dialog;
 pub mod field;
 pub mod follow;
+mod frames;
 pub mod glow;
 pub mod held;
 pub mod icon;

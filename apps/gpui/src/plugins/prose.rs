@@ -87,7 +87,9 @@ impl Pictures {
                 tracing::debug!(why = why.reason(), "a plugin's picture didn't load");
             });
             let picture = picture.ok()?;
-            plugin_picture(&picture.kind, picture.bytes)
+            // Looking through a long GIF takes a moment.
+            let read = move || plugin_picture(&picture.kind, picture.bytes);
+            tokio::task::spawn_blocking(read).await.ok().flatten()
         });
         cx.spawn(async move |this, cx| {
             let picture = fetched.await.ok().flatten();
