@@ -16,6 +16,7 @@ pub mod sessions;
 pub mod settings;
 pub mod steps;
 pub mod tool_names;
+pub mod usage;
 mod work;
 
 pub use collation::Collation;

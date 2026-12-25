@@ -14,6 +14,7 @@ impl Chat {
     /// Text of the answer, or of a subagent's.
     pub fn on_text(&mut self, cx: &Cx, text: &str, subagent: Option<&str>) {
         self.touched = cx.now;
+        self.thought_enough();
         if text.is_empty() {
             return;
         }
@@ -57,6 +58,7 @@ impl Chat {
         input: Value,
         subagent: Option<&str>,
     ) {
+        self.thought_enough();
         let input = if input.is_null() {
             Value::Object(Map::new())
         } else {

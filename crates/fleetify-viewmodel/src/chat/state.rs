@@ -33,6 +33,9 @@ pub(super) struct Chat {
     pub touched: i64,
     /// When the agent began to think, while it does.
     pub thinking_since: Option<i64>,
+    /// Until when [`Transcript::live`] shows, if that isn't told by what comes
+    /// next.
+    pub live_until: Option<i64>,
     /// The pages the answer rests on, until it is done.
     pub pages: Vec<Page>,
     pub prompts: Prompts,
@@ -109,6 +112,8 @@ impl Chat {
         self.shown.answer = Arc::default();
         self.shown.thinking = Arc::default();
         self.shown.calls = Arc::default();
+        self.shown.live = None;
+        self.live_until = None;
         self.thinking_since = None;
         self.pages.clear();
     }

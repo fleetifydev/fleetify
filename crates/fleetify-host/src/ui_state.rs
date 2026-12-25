@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
+use fleetify_viewmodel::usage::AccountUse;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
@@ -47,7 +48,7 @@ pub enum ProvidersTab {
 
 /// What is remembered from one launch to the next. A value the file leaves out
 /// is the default, so a new one needs no migration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
     pub theme: ThemeMode,
@@ -62,6 +63,8 @@ pub struct UiState {
     pub member_since: Option<i64>,
     pub providers_tab: ProvidersTab,
     pub voice: VoicePrefs,
+    /// How much of each agent's plan was used, as its agent last told.
+    pub plans: Vec<AccountUse>,
 }
 
 /// [`SortBy`], as the file has it.
