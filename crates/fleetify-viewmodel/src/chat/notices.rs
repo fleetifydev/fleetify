@@ -27,6 +27,7 @@ pub enum Notice {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "NoticeTone"))]
 pub enum Tone {
     Info,
     Warning,

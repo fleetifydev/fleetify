@@ -8,6 +8,9 @@ pub mod links;
 pub mod markdown;
 mod tables;
 
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
+
 /// `$pattern`, compiled once.
 macro_rules! regex {
     ($pattern:expr) => {{

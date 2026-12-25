@@ -30,6 +30,7 @@ pub struct Names<'a> {
 
 /// The line of one tool call: "Edited page.tsx +3 −1".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "StepLine"))]
 pub struct Line {
     pub verb: String,
     /// What it acted on.

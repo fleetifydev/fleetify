@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::message::{Block, Message, Role};
-use crate::js;
+use crate::{clock, js};
 
 /// The messages the chat shows: without what introduced an agent to its work,
 /// and each tool call together with its result, when that came in a later
@@ -115,6 +115,11 @@ pub fn title_of(text: &str) -> String {
     } else {
         title
     }
+}
+
+/// When a message was written, in Unix milliseconds.
+pub fn written_at(message: &Message) -> Option<i64> {
+    clock::parse(&message.timestamp)
 }
 
 /// The host of an address, as a card names it.
