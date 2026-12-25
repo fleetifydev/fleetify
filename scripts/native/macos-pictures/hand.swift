@@ -4,6 +4,7 @@
 //   hand click|double|right|over <x> <y>
 //   hand drag <x> <y> <to x> <to y>
 //   hand scroll <x> <y> <points, down when positive>
+//   hand window <app>    waits for a window of the app; fails when none comes
 import CoreGraphics
 import Foundation
 
@@ -67,5 +68,14 @@ case "scroll":
         left -= step
         rest(0.02)
     }
+case "window":
+    let isThere = {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.contains {
+            $0[kCGWindowOwnerName as String] as? String == given[1] && $0[kCGWindowLayer as String] as? Int == 0
+        }
+    }
+    for _ in 0..<60 where !isThere() { rest(0.25) }
+    exit(isThere() ? 0 : 1)
 default: exit(2)
 }

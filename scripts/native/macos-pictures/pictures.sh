@@ -21,6 +21,15 @@ picture() {
   screencapture -x "$out/$1.png" || echo "::warning::No picture of $1."
 }
 
+# An app that a shell starts isn't in front, and keys go to the one that is. The
+# press is on an empty part of the sidebar.
+if ! hand window Fleetify; then
+  echo "::error::The app has no window ($theme)."
+  exit 1
+fi
+hand click 120 580
+sleep 1
+
 if [ "$theme" = light ]; then
   picture light-window 8
   hand key 3 cmd
