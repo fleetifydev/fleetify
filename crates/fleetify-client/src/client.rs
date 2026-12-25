@@ -134,6 +134,20 @@ impl Client {
         self.call(Method::Patch, path, vec![], Some(body)).await
     }
 
+    /// How much `session_id` may spend, in dollars. `None` for as much as it
+    /// takes.
+    pub async fn set_budget(
+        &self,
+        session_id: &str,
+        limit: Option<f64>,
+    ) -> Result<(), ClientError> {
+        let path = format!("{}/budget", session_path(session_id));
+        let body = json!({ "budget_limit": limit });
+        self.call(Method::Patch, path, vec![], Some(body))
+            .await
+            .map(done)
+    }
+
     /// Makes a session with a copy of `session_id`'s messages.
     pub async fn fork_session(&self, session_id: &str) -> Result<Session, ClientError> {
         self.act_on(session_id, "fork").await

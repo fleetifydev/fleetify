@@ -11,7 +11,7 @@ use super::chat::{
     DispatchStream, ExternalOpen, LoginKind, PermissionPrompt, QuestionPrompt, RemoteRefusal,
     SlashCommand, SpawnForm,
 };
-use super::usage::{Billing, PlanWindow};
+use super::usage::{AgentSetup, Billing, PlanWindow, TurnReport};
 
 /// The time as the wire has it: Unix milliseconds.
 pub fn now_ms() -> u64 {
@@ -357,6 +357,12 @@ pub enum Event {
         #[serde(default, deserialize_with = "readable")]
         windows: Vec<PlanWindow>,
     },
+    /// What the session's agent runs with.
+    Env {
+        env: AgentSetup,
+    },
+    /// How a turn that is over went.
+    TurnStats(TurnReport),
     /// What the agent goes through right now: a retry, a shortening of the
     /// chat, another model, a long thought.
     Live {
