@@ -2,9 +2,9 @@
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
-> GitHub, Routines, the command palette, feedback, the first launch's tour and the
-> settings are written for Windows and Linux. Next: the splash, signing in and the
-> first set-up.
+> GitHub, Routines, the command palette, feedback, the splash, signing in, the first
+> launch's tour and the settings are written for Windows and Linux. Next: the first
+> set-up.
 > The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
@@ -39,7 +39,8 @@ on its own.
 | Routines | [written](#routines) | to do |
 | Command palette, feedback | [written](#command-palette-and-feedback) | to do |
 | The first launch's tour | [written](#the-first-launchs-tour) | to do |
-| Splash, signing in, the first set-up | to do | to do |
+| Splash and signing in | [written](#splash-and-signing-in) | to do |
+| The first set-up | to do | to do |
 
 ## Window layout and sidebar
 
@@ -1022,6 +1023,55 @@ which was signed out; the thanks came from a stand-in for the answer.
 
 **Not checked:** feedback that reaches the server; the system's window to pick a picture;
 "Stop all agents"; reduced motion; Windows, Wayland, a real GPU.
+
+## Splash and signing in
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/account.rs` | Who is signed in, and what the sign-in screen says |
+| `crates/fleetify-host/src/account.rs` | Finds out who is signed in, signs in and out, and reads the sign-in's events |
+| `crates/fleetify-host/src/host.rs` | `Link`: what the screens reach the core by |
+| `apps/gpui/src/launch/mod.rs` | Which screen the app is at, and the window for it |
+| `apps/gpui/src/launch/stage.rs`, `backdrop.rs` | What a window holds, and the drifting light behind the screens before the app |
+| `apps/gpui/src/launch/welcome.rs`, `spring.rs` | The sign-in screen with the launch's motion |
+| `apps/gpui/src/launch/not_kept.rs` | The bar that says that the keychain didn't take the sign-in |
+
+The splash is the light alone. It stays until it is known who is signed in, for ten
+seconds at most, and on the way into the app also until the agents' models are here,
+for eight at most. When the sign-in server can't be reached, the app opens for whoever
+was signed in last; their name is kept in `ui-state.json`, and is gone after a
+sign-out.
+
+What the app shows is one user's: the view models, the routines' schedule and the
+window's state are made at the sign-in and dropped at the sign-out.
+
+### What it leaves out
+
+- **The first set-up:** whoever signs in goes straight to the app, and isn't asked
+  about dashboard sync. Without an answer nothing is sent, as today.
+- **Growing and blurring:** GPUI can do neither to an element. The mark of the launch's
+  motion does both, since it is a picture; the parts of the page after it only fade in,
+  each in its turn. The pressed button gets smaller, but not its words.
+- **The bar about an update** over the sign-in screen, which comes with the updates.
+
+### What differs on purpose
+
+- **Another size takes another window.** GPUI can't put an open one in the middle, so
+  the app opens the new one there and closes the old one behind it.
+
+### Checked
+
+With a stand-in for the sign-in server. Side by side with today's app, light and dark:
+the sign-in screen as it is, hovered, waiting for the browser and with an error; the
+bar about the keychain; the moments of the launch's motion, in the dark theme. Without
+today's beside it: the button pressed and reached by the keyboard; the way into the app
+after a sign-in, on a later launch and without a sign-in at all; signing out and in
+again; a sign-in that the server no longer takes, at the start and while the app is open;
+a server that is down or takes 12 seconds to answer, also with a sign-in begun meanwhile;
+a keychain that refuses; reduced motion.
+
+**Not checked:** a sign-in at the real server; a sign-out from another device; Windows,
+Wayland, a real GPU, two displays.
 
 ## The first launch's tour
 

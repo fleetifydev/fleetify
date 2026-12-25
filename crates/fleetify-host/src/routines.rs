@@ -2,7 +2,7 @@
 //! (`services/routines-runtime.ts`). They run while the app is open.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fleetify_client::protocol::{NewSession, Session, SessionChange};
@@ -15,6 +15,7 @@ use fleetify_viewmodel::routines::{next_run, Book, Routine, Run, Schedule, Statu
 use fleetify_viewmodel::sessions::SessionListVm;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tokio::time::{interval, timeout, Instant, MissedTickBehavior};
 
 use crate::backend_ready::{wait_until_bound, BackendStart};
@@ -53,6 +54,18 @@ struct Kept {
     remembered: UiStateStore,
     runtime: Handle,
     book: watch::Sender<Arc<Book>>,
+    work: Mutex<JoinSet<()>>,
+}
+
+/// The routines run while this is there. Without it they stop where they are,
+/// and what ran counts as interrupted from the next [`Routines`] on.
+#[must_use]
+pub struct Running(Routines);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.work().abort_all();
+    }
 }
 
 impl Routines {
@@ -73,6 +86,7 @@ impl Routines {
                 remembered,
                 runtime,
                 book: watch::Sender::new(book.clone()),
+                work: Mutex::default(),
             }),
         };
         this.hide_sessions(&book);
@@ -81,9 +95,9 @@ impl Routines {
     }
 
     /// Runs what is due from now on, once the backend is up.
-    pub fn start(&self, started: watch::Receiver<BackendStart>) {
+    pub fn start(&self, started: watch::Receiver<BackendStart>) -> Running {
         let this = self.clone();
-        self.kept.runtime.spawn(async move {
+        self.spawn(async move {
             wait_until_bound(started).await;
             // Until then a routine's own session would seem to be gone.
             this.sessions_listed().await;
@@ -94,6 +108,20 @@ impl Routines {
                 this.run_due();
             }
         });
+        Running(self.clone())
+    }
+
+    fn work(&self) -> MutexGuard<'_, JoinSet<()>> {
+        // What a panic left behind is still a whole value.
+        let work = self.kept.work.lock();
+        work.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let mut all = self.work();
+        // Lets go of what has ended.
+        while all.try_join_next().is_some() {}
+        all.spawn_on(work, &self.kept.runtime);
     }
 
     pub fn known(&self) -> Arc<Book> {
@@ -157,7 +185,7 @@ impl Routines {
         });
         if begins {
             let this = self.clone();
-            self.kept.runtime.spawn(async move {
+            self.spawn(async move {
                 this.carry_out(&run).await;
             });
         }

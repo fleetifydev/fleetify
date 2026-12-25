@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use chrono::{Local, TimeZone as _};
+use fleetify_viewmodel::account::Account;
 use gpui::{
     div, prelude::*, px, relative, ClipboardItem, Context, Div, Entity, FontWeight, SharedString,
     Task, Window,
@@ -12,7 +13,7 @@ use super::devices::Devices;
 use super::parts::{button, card, filled, heading, line, medium, row, strong_line, value};
 use super::parts::{Tone, Tones, GREEN};
 use crate::assets::{mono, Icon};
-use crate::state::{Account, AppState};
+use crate::state::AppState;
 use crate::theme::{palette, Palette};
 use crate::ui::icon::icon;
 use crate::ui::text::label;
@@ -224,7 +225,7 @@ impl Render for AccountPage {
         let state = self.state.clone();
         let leave = medium(button(LEAVE, Tones::danger(), 7.0, true, window, cx))
             .child(label(LEAVE))
-            .on_click(move |_, _, cx| state.update(cx, |state, cx| state.sign_out(cx)));
+            .on_click(move |_, _, cx| state.read(cx).sign_out(cx));
         div()
             .child(head(&account, palette))
             .child(heading("Account details", palette))

@@ -403,6 +403,38 @@ pub fn width_of(text: &str, font: Font, size: f32, window: &Window) -> f32 {
     line.width.into()
 }
 
+/// How wide `text` has to be for lines of about the same length, no more of them
+/// than in the width `most` (`text-wrap: balance`).
+pub fn balanced(text: &str, font: &Font, size: f32, most: f32, window: &Window) -> f32 {
+    let mut starts = ends_of(text);
+    starts.push(text.len());
+    let width = |line: &str| width_of(line.trim_end(), font.clone(), size, window);
+    // How many lines it takes, and how wide the widest is.
+    let lines = |room: f32| {
+        let (mut from, mut count, mut widest) = (0, 1, 0.0_f32);
+        for pair in starts.windows(2) {
+            if width(&text[from..pair[1]]) > room {
+                widest = widest.max(width(&text[from..pair[0]]));
+                from = pair[0];
+                count += 1;
+            }
+        }
+        (count, widest.max(width(&text[from..])))
+    };
+    let (count, mut found) = lines(most);
+    let (mut least, mut enough) = (0.0, most);
+    while enough - least > 1.0 {
+        let between = f32::midpoint(least, enough);
+        let (needs, widest) = lines(between);
+        if needs > count || widest > between {
+            least = between;
+        } else {
+            (enough, found) = (between, widest);
+        }
+    }
+    found
+}
+
 /// Whether a line of ASCII may end between `one` and `next`, as Chromium has
 /// it: not at a slash, so an address stays whole.
 fn ends_between(before: Option<char>, one: char, next: char) -> bool {

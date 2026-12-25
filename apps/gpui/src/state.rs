@@ -15,6 +15,7 @@ use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::routines::Routines;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
+use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
@@ -31,6 +32,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
 use crate::fleet::{Access, Own, Planner};
+use crate::launch::Launch;
 use crate::library::LibraryStore;
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
@@ -56,9 +58,12 @@ const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// What the window is made from: the core's side of it.
 pub struct Core {
+    pub account: Account,
     pub sessions: SessionListVm,
     pub chats: ChatsVm,
     pub agents: AgentsVm,
+    /// The agents' models are asked for while somebody has this.
+    pub prepared: watch::Receiver<bool>,
     pub client: Client,
     /// What the desktop services ask of the app, and where its settings are.
     pub services: Arc<dyn DesktopHost>,
@@ -75,51 +80,11 @@ pub struct Core {
     pub remembered: UiStateStore,
 }
 
-/// Who is signed in, as the account row says it.
-#[derive(Debug, Clone, Default)]
-pub struct Account {
-    pub id: Option<String>,
-    /// What the account itself has.
-    pub own_name: Option<String>,
-    pub email: Option<String>,
-}
-
-impl Account {
-    fn from_user(user: &Value) -> Self {
-        let text = |key: &str| user[key].as_str().map(str::to_owned);
-        Self {
-            id: text("sub").or_else(|| text("id")),
-            own_name: text("name"),
-            email: text("email"),
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        match (&self.own_name, &self.email) {
-            (Some(name), _) => name,
-            (None, Some(email)) => email.split('@').next().unwrap_or(email),
-            (None, None) => "User",
-        }
-    }
-
-    /// The first letters of the name's first two words.
-    pub fn initials(&self) -> String {
-        let words = self.name().split_whitespace();
-        let letters: String = words
-            .filter_map(|word| word.chars().next())
-            .take(2)
-            .flat_map(char::to_uppercase)
-            .collect();
-        if letters.is_empty() {
-            "U".to_owned()
-        } else {
-            letters
-        }
-    }
-}
-
-/// The state behind the window. The views watch it.
+/// The state behind the window. The views watch it. It is one user's: another
+/// sign-in makes another.
 pub struct AppState {
+    /// The screens around the app.
+    pub launch: Entity<Launch>,
     pub vm: SessionListVm,
     pub client: Client,
     pub services: Arc<dyn DesktopHost>,
@@ -197,18 +162,24 @@ pub struct AppState {
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
     _tasks: [Task<()>; 6],
-    /// Asks who is signed in.
-    signing: Task<()>,
+    _prepared: watch::Receiver<bool>,
     /// The sessions that are being deleted, which can take git a while.
     pub deleting: HashSet<String>,
 }
 
 impl AppState {
-    pub fn new(core: Core, overlays: Entity<Overlays>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        core: Core,
+        launch: Entity<Launch>,
+        overlays: Entity<Overlays>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let Core {
+            account,
             sessions: vm,
             chats,
             agents,
+            prepared,
             client,
             services,
             setup,
@@ -249,9 +220,12 @@ impl AppState {
                 }
             }),
         ];
-        let signing = who_is_signed_in(&runtime, cx);
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
-        let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
+        let remote = cx.new(|cx| {
+            let mut remote = RemoteServers::new(runtime.clone(), client.clone());
+            remote.follow(account.id.clone(), cx);
+            remote
+        });
         let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
         let library = cx.new(|_| LibraryStore::new(runtime.clone(), client.clone()));
         let plugins = {
@@ -263,6 +237,7 @@ impl AppState {
             Planner::new(runtime, client, vm.clone(), overlays.clone())
         });
         let mut state = Self {
+            launch,
             vm,
             client,
             services,
@@ -287,7 +262,7 @@ impl AppState {
             library_open: false,
             library,
             points_at_bypass: false,
-            account: Account::default(),
+            account,
             routers: None,
             routers_asked: 0,
             unproven_routers: HashSet::new(),
@@ -312,7 +287,7 @@ impl AppState {
             accounts_read: None,
             servers: HashMap::new(),
             _tasks: tasks,
-            signing,
+            _prepared: prepared,
             deleting: HashSet::new(),
         };
         state.has_started(cx);
@@ -667,15 +642,8 @@ impl AppState {
         window.refresh();
     }
 
-    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let done = self
-            .runtime
-            .spawn(fleetify_desktop::auth::sign_out_and_forget());
-        cx.spawn(async move |this, cx| {
-            let _ = done.await;
-            let _ = this.update(cx, Self::ask_who_is_signed_in);
-        })
-        .detach();
+    pub fn sign_out(&self, cx: &App) {
+        self.launch.read(cx).sign_out();
     }
 
     /// Reads the services that route again. Done once they are here.
@@ -700,11 +668,6 @@ impl AppState {
                 }
             });
         })
-    }
-
-    /// Asks again who is signed in, after something may have changed it.
-    pub fn ask_who_is_signed_in(&mut self, cx: &mut Context<Self>) {
-        self.signing = who_is_signed_in(&self.runtime.clone(), cx);
     }
 
     fn remember_list(&self) {
@@ -768,19 +731,6 @@ pub fn open_page(url: &str, cx: &App) -> bool {
         cx.open_url(url);
     }
     matches!(target, LinkTarget::External(_))
-}
-
-fn who_is_signed_in(runtime: &Handle, cx: &mut Context<AppState>) -> Task<()> {
-    let asked = runtime.spawn(fleetify_desktop::auth::get_state());
-    cx.spawn(async move |this, cx| {
-        let Ok(check) = asked.await else { return };
-        let _ = this.update(cx, |this, cx| {
-            this.account = Account::from_user(&check.state["user"]);
-            let id = this.account.id.clone();
-            this.remote.update(cx, |remote, cx| remote.follow(id, cx));
-            cx.notify();
-        });
-    })
 }
 
 /// Keeps `shown` as `observed` is, until the state is gone.

@@ -366,8 +366,8 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
   `environment::prepare`, then `Host::boot`, as the example does.
 - The host has no Browser panel hooks and no window colour for the sign-in page
   yet; both come with the first real screens.
-- The sign-in screen calls `Host::identity_changed` after a sign-in or sign-out,
-  and unfollows the last user's sessions: that closes their socket, and the next
+- The sign-in screen signs in and out through `Link`, which tells the backend of it,
+  and drops the last user's view models: that closes their socket, and the next
   one opens with the new user's token.
 - The home's lock refuses a second app. It doesn't yet hand the second launch's
   arguments to the first, and the Tauri app doesn't take it

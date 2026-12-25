@@ -1,0 +1,387 @@
+//! Which screen the app is at (`App.tsx`): the splash until it is known who is
+//! signed in, the sign-in screen, or the app itself for the user who is.
+//!
+//! What the app shows of a user is made as they sign in, and gone once they are
+//! signed out.
+
+mod backdrop;
+mod not_kept;
+mod spring;
+mod stage;
+mod welcome;
+
+use std::time::{Duration, Instant};
+
+use fleetify_desktop::auth::is_no_auth;
+use fleetify_host::account::{SignInEvent, Standing};
+use fleetify_host::agent_setup::AgentSetup;
+use fleetify_host::backend_ready::BackendStart;
+use fleetify_host::github::GitHubSetup;
+use fleetify_host::routines::{Routines, Running};
+use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::Link;
+use fleetify_viewmodel::account::Account;
+use gpui::{
+    px, size, AppContext as _, Bounds, Context, SharedString, Task, WindowBounds,
+    WindowDecorations, WindowOptions,
+};
+use gpui_base::Root;
+use serde_json::Value;
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+pub use self::not_kept::warning;
+use self::stage::Stage;
+use crate::state::Core;
+
+/// The window's size at the screens before the app (`ONBOARDING_SIZE` in
+/// `ui/src/App.tsx`), and at the app itself (`MAIN_SIZE`).
+const SMALL: (f32, f32) = (760.0, 740.0);
+const MAIN: (f32, f32) = (1500.0, 960.0);
+
+/// How long the splash waits to hear who is signed in. The answer still counts
+/// when it comes later.
+const ANSWERS: Duration = Duration::from_secs(10);
+/// How long the app waits for the agents' models before it shows, so that they
+/// are there the first time the user picks one.
+const PREPARES: Duration = Duration::from_secs(8);
+/// How long the sign-in screen takes to go.
+const LEAVES: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Splash,
+    /// The sign-in screen. It opens with the launch's motion as the app starts,
+    /// and else fades in.
+    Welcome {
+        is_launch: bool,
+    },
+    Main,
+}
+
+/// What it is made from.
+pub struct Parts {
+    pub link: Link,
+    pub remembered: UiStateStore,
+    /// What the pulls of models say.
+    pub pulls: broadcast::Sender<Value>,
+    pub sign_ins: mpsc::UnboundedReceiver<SignInEvent>,
+}
+
+/// What was asked of the core. It ends with whoever waits for the answer.
+struct Asked<T>(JoinHandle<T>);
+
+impl<T> Drop for Asked<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub struct Launch {
+    link: Link,
+    remembered: UiStateStore,
+    pulls: broadcast::Sender<Value>,
+    screen: Screen,
+    /// The size of the window, and how many there were: a new size takes a new
+    /// window, since GPUI can't put an open one in the middle.
+    size: (f32, f32),
+    window: usize,
+    /// What the app is made from for the user who signed in, until it is.
+    ready: Option<Core>,
+    /// Runs the user's routines.
+    routines: Option<Running>,
+    /// The browser is open for the sign-in, or the app is about to show.
+    is_busy: bool,
+    /// Why the last sign-in didn't work.
+    error: Option<SharedString>,
+    /// The sign-in screen goes.
+    is_leaving: bool,
+    /// The system's keychain didn't take the sign-in, and the user hasn't put
+    /// that aside.
+    is_not_kept: bool,
+    /// When the first window opened: the light behind the screens moves on from
+    /// one to the next.
+    since: Instant,
+    /// Hears who is signed in as the app starts.
+    starting: Task<()>,
+    signing_in: Task<()>,
+    /// Waits until the app can show.
+    entering: Task<()>,
+    _sign_ins: Task<()>,
+}
+
+impl Launch {
+    /// Opens the window, and finds out who is signed in.
+    pub fn new(parts: Parts, cx: &mut Context<Self>) -> Self {
+        let Parts {
+            link,
+            remembered,
+            pulls,
+            mut sign_ins,
+        } = parts;
+        // Somebody was signed in, so they most likely are.
+        let is_known = is_no_auth() || remembered.get().account != Account::default();
+        let sign_ins = cx.spawn(async move |this, cx| {
+            while let Some(event) = sign_ins.recv().await {
+                let told = this.update(cx, |this, cx| match event {
+                    SignInEvent::SignedOut => this.signed_out(cx),
+                    SignInEvent::NotKept => {
+                        this.is_not_kept = true;
+                        cx.notify();
+                    }
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut launch = Self {
+            link,
+            remembered,
+            pulls,
+            screen: Screen::Splash,
+            size: if is_known { MAIN } else { SMALL },
+            window: 0,
+            ready: None,
+            routines: None,
+            is_busy: false,
+            error: None,
+            is_leaving: false,
+            is_not_kept: false,
+            since: Instant::now(),
+            starting: Task::ready(()),
+            signing_in: Task::ready(()),
+            entering: Task::ready(()),
+            _sign_ins: sign_ins,
+        };
+        launch.open_window(cx);
+        launch.start(cx);
+        launch
+    }
+
+    /// Finds out who is signed in, and goes on from there.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let link = self.link.clone();
+        let handle = self.link.handle();
+        let mut asked = Asked(handle.spawn(async move { link.standing().await }));
+        self.starting = cx.spawn(async move |this, cx| {
+            let cap = cx.background_executor().timer(ANSWERS);
+            let standing = tokio::select! {
+                standing = &mut asked.0 => standing,
+                () = cap => {
+                    let _ = this.update(cx, |this, cx| this.welcome(true, cx));
+                    (&mut asked.0).await
+                }
+            };
+            let standing = standing.unwrap_or_else(|error| {
+                tracing::error!(%error, "couldn't find out who is signed in");
+                Standing::SignedOut
+            });
+            let _ = this.update(cx, |this, cx| {
+                let last = this.remembered.get().account.clone();
+                match standing {
+                    Standing::SignedIn(account) => this.enter(account, cx),
+                    Standing::Unreachable if last != Account::default() => this.enter(last, cx),
+                    Standing::Unreachable => this.welcome(true, cx),
+                    Standing::SignedOut => {
+                        this.forget_account();
+                        this.welcome(true, cx);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Signs the user in with their browser.
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
+        // Two at once would each put its own tokens in place of the other's.
+        self.starting = Task::ready(());
+        self.is_busy = true;
+        self.error = None;
+        cx.notify();
+        let link = self.link.clone();
+        let handle = self.link.handle();
+        let mut asked = Asked(handle.spawn(async move { link.sign_in().await }));
+        self.signing_in = cx.spawn(async move |this, cx| {
+            let answer = (&mut asked.0).await.unwrap_or_else(|error| {
+                tracing::error!(%error, "the sign-in stopped");
+                Err(String::new())
+            });
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok(account) => this.enter(account, cx),
+                Err(why) => {
+                    let why = if why.is_empty() {
+                        "Sign-in failed".into()
+                    } else {
+                        why.into()
+                    };
+                    this.error = Some(why);
+                    this.is_busy = false;
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    /// Signs the user out. The screen changes once that is done, as it does
+    /// after a sign-out from another device.
+    pub fn sign_out(&self) {
+        // Without a sign-in there is nothing to sign out of.
+        if !is_no_auth() {
+            let link = self.link.clone();
+            self.link
+                .handle()
+                .spawn(async move { link.sign_out().await });
+        }
+    }
+
+    /// The user is signed in: gets the app ready for them, and shows it.
+    fn enter(&mut self, account: Account, cx: &mut Context<Self>) {
+        self.starting = Task::ready(());
+        self.signing_in = Task::ready(());
+        self.is_busy = true;
+        self.error = None;
+        self.remembered
+            .update(|state| state.account = account.clone());
+        let (link, remembered) = (&self.link, &self.remembered);
+        let (client, runtime) = (link.client().clone(), link.handle().clone());
+        let models = link.view_models("en-US", remembered.get().list_options());
+        let routines = Routines::new(client.clone(), &models, remembered.clone(), runtime.clone());
+        self.routines = Some(routines.start(link.started()));
+        let mut prepared = models.prepared.clone();
+        let mut started = link.started();
+        self.ready = Some(Core {
+            account,
+            sessions: models.sessions,
+            chats: models.chats,
+            agents: models.agents,
+            prepared: models.prepared,
+            setup: AgentSetup::new(client.clone(), link.services(), runtime.clone()),
+            github: GitHubSetup::new(
+                client.clone(),
+                link.services(),
+                remembered.clone(),
+                runtime.clone(),
+            ),
+            client,
+            services: link.services(),
+            routines,
+            pulls: self.pulls.clone(),
+            started: link.started(),
+            runtime,
+            remembered: remembered.clone(),
+        });
+        self.entering = cx.spawn(async move |this, cx| {
+            let cap = cx.background_executor().timer(PREPARES);
+            tokio::select! {
+                _ = prepared.wait_for(|is_prepared| *is_prepared) => {}
+                // Then the app says why.
+                _ = started.wait_for(|start| matches!(start, BackendStart::Failed(_))) => {}
+                () = cap => {}
+            }
+            let leaves = this.update(cx, |this, cx| {
+                this.is_leaving = matches!(this.screen, Screen::Welcome { .. });
+                cx.notify();
+                this.is_leaving && !cx.reduce_motion()
+            });
+            if leaves.unwrap_or(false) {
+                cx.background_executor().timer(LEAVES).await;
+            }
+            let _ = this.update(cx, |this, cx| this.show(Screen::Main, MAIN, cx));
+        });
+        cx.notify();
+    }
+
+    /// The user is signed out: nothing of theirs stays.
+    fn signed_out(&mut self, cx: &mut Context<Self>) {
+        self.is_not_kept = false;
+        let is_theirs = self.screen == Screen::Main || self.ready.is_some();
+        // The start hears of it itself, and a sign-in that is under way goes on.
+        if !is_theirs {
+            return;
+        }
+        self.entering = Task::ready(());
+        self.ready = None;
+        self.routines = None;
+        self.is_busy = false;
+        self.is_leaving = false;
+        self.error = None;
+        self.forget_account();
+        self.welcome(false, cx);
+    }
+
+    fn forget_account(&self) {
+        self.remembered
+            .update(|state| state.account = Account::default());
+    }
+
+    /// Shows the sign-in screen, unless it does already.
+    fn welcome(&mut self, is_launch: bool, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Welcome { .. }) {
+            self.show(Screen::Welcome { is_launch }, SMALL, cx);
+        }
+        cx.notify();
+    }
+
+    fn show(&mut self, screen: Screen, size: (f32, f32), cx: &mut Context<Self>) {
+        self.screen = screen;
+        if self.size != size {
+            self.size = size;
+            self.open_window(cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens a window for the screen, in the middle of the display that the last
+    /// one is on, and closes that once it is there.
+    fn open_window(&mut self, cx: &mut Context<Self>) {
+        self.window += 1;
+        let nth = self.window;
+        let display = cx.windows().first().and_then(|window| {
+            let display = window.update(cx, |_, window, cx| window.display(cx));
+            display.ok().flatten().map(|display| display.id())
+        });
+        let (width, height) = self.size;
+        let bounds = Bounds::centered(display, size(px(width), px(height)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: display,
+            // The app draws its own.
+            titlebar: None,
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some("com.fleetify.app".to_owned()),
+            ..WindowOptions::default()
+        };
+        let launch = cx.entity();
+        let opened = cx.open_window(options, move |window, cx| {
+            window.set_window_title("Fleetify");
+            let stage = cx.new(|cx| Stage::new(launch, nth, window, cx));
+            cx.new(|cx| Root::new(stage, window, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = match opened.await {
+                Ok(window) => window.window_id(),
+                Err(error) => {
+                    tracing::error!(error = format!("{error:#}"), "couldn't open the window");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            let is_last = this.update(cx, |this, _| this.window == nth);
+            if !is_last.unwrap_or(false) {
+                return;
+            }
+            cx.update(|cx| {
+                for window in cx.windows() {
+                    if window.window_id() != opened {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
