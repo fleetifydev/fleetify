@@ -1,5 +1,6 @@
-//! What a closed card says (`fleet/card-face.tsx`). Its text keeps its size on
-//! screen while the camera moves, and as much is shown as then fits.
+//! What a card says of its session (`fleet/card-face.tsx`). Its text keeps its
+//! size on screen while the camera moves, and on a closed card as much is shown
+//! as then fits. On an open one, everything else is under it.
 
 use fleetify_viewmodel::fleet::face::{
     short, Face, FaceServer, Graphic, Lines, Note, Room, Row, RowTone, Segment, Tick, TickKind,
@@ -17,7 +18,7 @@ use crate::assets::{system_ui, Icon};
 use crate::theme::{hsla, Palette};
 use crate::ui::icon::icon;
 use crate::ui::mark::loader;
-use crate::ui::text::{label, paragraph};
+use crate::ui::text::{closed_up, label, paragraph};
 use crate::ui::tooltip::titled;
 
 /// Of the height that the card has for its face, what its text may count on.
@@ -48,10 +49,22 @@ fn sized(size: f32, text: f32) -> Div {
     div().text_size(px(size * text))
 }
 
+/// The size of the text on the face of an open card, px of the map.
+pub const OPEN_TEXT: f64 = 14.0;
+
+/// How high the face of an open card is, px of the map: its title, a line of
+/// what it does, and its foot.
+pub fn open_height(face: &Face, text: f64) -> f64 {
+    let doing = face.doing.as_ref().map_or(0.0, |_| 0.12 + 1.118);
+    2.0 * f64::from(PADDING[1]) + (1.3 + doing + 0.3 + 1.053) * text
+}
+
 /// The face of a card that is `width` px wide on screen. `text` is the size of
 /// its text, px of the map.
+#[expect(clippy::too_many_arguments, reason = "all of it is about one card")]
 pub fn face(
     face: &Face,
+    is_open: bool,
     width: f32,
     text: f64,
     scale: Scale,
@@ -60,7 +73,12 @@ pub fn face(
     cx: &App,
 ) -> Div {
     let e = scale.text;
-    let fitted = face.fitted(Room::of(text, ROOM));
+    let room = if is_open {
+        Room::default()
+    } else {
+        Room::of(text, ROOM)
+    };
+    let fitted = face.fitted(room);
     let side = PADDING[0] * scale.map + 0.2 * e;
     let body = width - 2.0 * side - (ICON + GAP) * e;
     let family = system_ui(cx);
@@ -103,7 +121,7 @@ pub fn face(
                 .mt(px(0.12 * e))
                 .text_color(palette.med())
                 .child(
-                    paragraph(doing.clone())
+                    paragraph(closed_up(doing))
                         .spacing(SPACING / DOING)
                         .within(px(body))
                         .most(fitted.lines),

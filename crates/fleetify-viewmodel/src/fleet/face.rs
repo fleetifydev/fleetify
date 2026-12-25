@@ -103,11 +103,11 @@ pub struct Activity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PlanStep {
-    is_done: bool,
-    is_now: bool,
+pub(super) struct PlanStep {
+    pub is_done: bool,
+    pub is_now: bool,
     is_next: bool,
-    text: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,13 +157,13 @@ pub enum TickKind {
 }
 
 /// A tool call, live or from the saved messages.
-struct Call<'a> {
-    name: &'a str,
-    input: &'a Value,
-    started_at: i64,
+pub(super) struct Call<'a> {
+    pub name: &'a str,
+    pub input: &'a Value,
+    pub started_at: i64,
     ended_at: Option<i64>,
-    status: StepStatus,
-    output: Option<&'a str>,
+    pub status: StepStatus,
+    pub output: Option<&'a str>,
 }
 
 impl Activity {
@@ -254,7 +254,7 @@ impl Activity {
 
 /// The session's steps: the live ones where this run of the app saw any, else
 /// those of its saved messages.
-fn calls(chat: &Transcript) -> Vec<Call<'_>> {
+pub(super) fn calls(chat: &Transcript) -> Vec<Call<'_>> {
     if !chat.steps.is_empty() {
         let steps = chat.steps.iter().map(|step| Call {
             name: &step.name,
@@ -308,8 +308,8 @@ fn calls(chat: &Transcript) -> Vec<Call<'_>> {
 }
 
 /// What a tool does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
     Read,
     Edit,
     Run,
@@ -320,7 +320,7 @@ enum Kind {
     Other,
 }
 
-fn kind(tool: &str) -> Kind {
+pub(super) fn kind(tool: &str) -> Kind {
     #[rustfmt::skip]
     const KINDS: [(Kind, &[&str]); 7] = [
         (Kind::Read, &["read", "notebookread", "view"]),
@@ -339,7 +339,7 @@ fn kind(tool: &str) -> Kind {
 }
 
 /// A step under way: "Editing".
-fn verb(tool: &str) -> &str {
+pub(super) fn verb(tool: &str) -> &str {
     match kind(tool) {
         Kind::Read => "Reading",
         Kind::Edit => "Editing",
@@ -368,7 +368,7 @@ fn did(tool: &str) -> String {
 }
 
 /// What a tool asks to do.
-fn deed(tool: &str) -> String {
+pub(super) fn deed(tool: &str) -> String {
     let deed = match tool {
         "Bash" | "PowerShell" => "run a shell command",
         "Read" => "read a file",
@@ -386,24 +386,24 @@ fn deed(tool: &str) -> String {
     deed.to_owned()
 }
 
-fn is_plan(tool: &str) -> bool {
+pub(super) fn is_plan(tool: &str) -> bool {
     tool.eq_ignore_ascii_case("todowrite")
 }
 
 /// The file a tool works on, where it says one.
-fn path(input: &Value) -> Option<&str> {
+pub(super) fn path(input: &Value) -> Option<&str> {
     let keys = ["file_path", "path", "notebook_path"];
     let mut given = keys.iter().map(|key| &input[*key]);
     given.find(|value| !value.is_null())?.as_str()
 }
 
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     let mut parts = path.split('/');
     parts.rfind(|part| !part.is_empty()).unwrap_or(path)
 }
 
 /// What a tool works on, short: a file's name, a command, a pattern.
-fn target(input: &Value) -> String {
+pub(super) fn target(input: &Value) -> String {
     if let Some(path) = path(input) {
         return file_name(path).to_owned();
     }
@@ -440,7 +440,7 @@ fn files(calls: &[Call]) -> Vec<FileRow> {
 }
 
 /// The lines a file tool puts in and takes out, by its input.
-fn changed(input: &Value) -> Lines {
+pub(super) fn changed(input: &Value) -> Lines {
     let count = |text: &Value| match text.as_str() {
         None | Some("") => 0,
         Some(text) => text.split('\n').count() as u64,
@@ -466,7 +466,7 @@ fn changed(input: &Value) -> Lines {
 }
 
 /// The agent's plan, from the last time it wrote one.
-fn plan(calls: &[Call]) -> Vec<PlanStep> {
+pub(super) fn plan(calls: &[Call]) -> Vec<PlanStep> {
     let written = |call: &&Call| is_plan(call.name) && call.input["todos"].is_array();
     let Some(todos) = calls.iter().rfind(written) else {
         return Vec::new();
@@ -487,12 +487,12 @@ fn plan(calls: &[Call]) -> Vec<PlanStep> {
     steps.collect()
 }
 
-fn has_text(block: &Block) -> bool {
+pub(super) fn has_text(block: &Block) -> bool {
     block.text().is_some_and(|text| !text.is_empty())
 }
 
 /// The texts of a message.
-fn texts(blocks: &[Block]) -> String {
+pub(super) fn texts(blocks: &[Block]) -> String {
     let texts: Vec<_> = blocks.iter().filter_map(Block::text).collect();
     js::trim(&texts.join(" ")).to_owned()
 }
@@ -514,20 +514,20 @@ fn closing(blocks: &[Block]) -> String {
     js::trim(&tail.join(" ")).to_owned()
 }
 
-fn last_said(chat: &Transcript) -> Option<String> {
+pub(super) fn last_said(chat: &Transcript) -> Option<String> {
     let of_agent = |message: &&std::sync::Arc<Message>| message.role == Role::Assistant;
     let messages = chat.messages.iter().rev().filter(of_agent);
     let mut said = messages.map(|message| closing(&message.content));
     said.find(|text| !text.is_empty())
 }
 
-fn first_line(text: &str) -> &str {
+pub(super) fn first_line(text: &str) -> &str {
     let mut lines = text.split('\n').map(js::trim);
     lines.find(|line| !line.is_empty()).unwrap_or_default()
 }
 
 /// A request on one line, without markdown's marks and what can't be seen.
-fn ask_line(ask: &str) -> String {
+pub(super) fn ask_line(ask: &str) -> String {
     let shown = |c: char| {
         let is_hidden = c.is_control()
             || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{180e}'
@@ -1144,7 +1144,7 @@ fn agent_name(tool: &str) -> &'static str {
 }
 
 /// How long something has run: "8s", "1:24", "12m", "3h 5m", "2d".
-fn running(ms: i64) -> String {
+pub(super) fn running(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
     let minutes = seconds / 60;
     match seconds {
@@ -1157,7 +1157,7 @@ fn running(ms: i64) -> String {
 }
 
 /// How long ago something was, to the nearest: "now", "4m", "3h", "12d".
-fn age(ms: i64) -> String {
+pub(super) fn age(ms: i64) -> String {
     let minutes = (ms as f64 / 60_000.0).round().max(0.0);
     match minutes {
         ..1.0 => "now".to_owned(),

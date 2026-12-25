@@ -1,8 +1,10 @@
 //! What a button says of itself when the pointer rests on it. The React UI
 //! leaves it to the browser (`title`), which draws the system's.
 
+use std::time::{Duration, Instant};
+
 use gpui::{
-    div, font, prelude::*, px, relative, App, Context, Div, Pixels, SharedString, Stateful,
+    div, font, prelude::*, px, relative, App, Context, Div, Global, Pixels, SharedString, Stateful,
     TextRun, Window,
 };
 
@@ -17,6 +19,20 @@ const LAST_LINES: usize = 10;
 const MOST_LETTERS: usize = 240;
 const SIZE: f32 = 11.5;
 const WIDEST: f32 = 460.0;
+/// How long the pointer rests on an element before GPUI shows its tooltip.
+const RESTS: Duration = Duration::from_millis(500);
+
+/// When the pointer was last pressed.
+struct Pressed(Instant);
+
+impl Global for Pressed {}
+
+/// Notes that the pointer was pressed. A tooltip that was about to come then
+/// stays away, as a browser's does: GPUI would show it over the menu that the
+/// press opened.
+pub fn pressed(cx: &mut App) {
+    cx.set_global(Pressed(Instant::now()));
+}
 
 /// The lines of what it says.
 struct Tooltip(Vec<SharedString>);
@@ -33,7 +49,13 @@ pub fn titled_by(
     title: impl Fn(&App) -> SharedString + 'static,
 ) -> Stateful<Div> {
     element.tooltip(move |_, cx| {
-        let lines = lines(&title(cx));
+        let pressed = cx.try_global::<Pressed>();
+        let is_late = pressed.is_some_and(|pressed| pressed.0.elapsed() < RESTS);
+        let lines = if is_late {
+            Vec::new()
+        } else {
+            lines(&title(cx))
+        };
         cx.new(|_| Tooltip(lines)).into()
     })
 }
@@ -77,6 +99,9 @@ fn width(lines: &[SharedString], window: &Window) -> Pixels {
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.0.is_empty() {
+            return div();
+        }
         let palette = palette(window, cx);
         let width = width(&self.0, window);
         let lines = self.0.iter().cloned();

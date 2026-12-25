@@ -347,6 +347,11 @@ impl FleetMapVm {
             .map(|row| row.id.as_str())
     }
 
+    /// The sessions that wait for the user, the one that waits longest first.
+    pub fn asking(&self) -> impl Iterator<Item = &str> {
+        self.waiting_since.keys().map(String::as_str)
+    }
+
     /// Places everything, by what it measures. Every stack stays where it was
     /// as far as it can. The first time, the camera opens on the overview.
     pub fn lay_out(&mut self, sizes: &Sizes, now: f64) {

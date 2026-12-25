@@ -5,11 +5,12 @@ use std::time::Duration;
 use fleetify_viewmodel::fleet::layout::Size;
 use gpui::{
     actions, canvas, div, prelude::*, px, App, Context, CursorStyle, DispatchPhase, Entity,
-    FocusHandle, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, ScrollEvent, StyleRefinement, Window,
+    FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Render, ScrollEvent, StyleRefinement, Window,
 };
 
 use super::cards::Cards;
+use super::menu;
 use super::overlay::Overlay;
 use super::scene::{Scene, Spot};
 use super::wires::Wires;
@@ -17,7 +18,7 @@ use crate::assets::{system_ui, Icon};
 use crate::chat::header::HEIGHT;
 use crate::state::{not_here_yet, AppState};
 use crate::theme::{palette, Palette};
-use crate::ui::button::{fading, Fades};
+use crate::ui::button::{fading, is_ringed, Fades};
 use crate::ui::icon::icon;
 use crate::ui::text::label;
 
@@ -49,6 +50,12 @@ pub struct FleetPage {
     focus: FocusHandle,
 }
 
+impl Focusable for FleetPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl FleetPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scene = cx.new(|cx| Scene::new(state.clone(), window, cx));
@@ -74,21 +81,27 @@ impl FleetPage {
     }
 
     /// A key was pressed, and nothing else took it. False when it means
-    /// nothing on the map either.
+    /// nothing on the map either. It `repeats` while it is held down.
     pub fn key(
         &mut self,
         event: &KeyDownEvent,
+        repeats: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // These press the button that has the keyboard.
+        // These press the button that has the keyboard, if a key brought it
+        // there: one that was only clicked, as in the sidebar, lets go of it.
         let presses = matches!(&*event.keystroke.key, "enter" | "space");
-        let is_elsewhere = !self.focus.is_focused(window) && window.focused(cx).is_some();
-        if presses && is_elsewhere && !event.keystroke.modifiers.modified() {
-            return false;
+        if presses && !event.keystroke.modifiers.modified() {
+            if let Some(focused) = window.focused(cx).filter(|focused| *focused != self.focus) {
+                if is_ringed(&focused, window, cx) {
+                    return false;
+                }
+                self.focus.focus(window, cx);
+            }
         }
         self.scene
-            .update(cx, |scene, cx| scene.key(event, window, cx))
+            .update(cx, |scene, cx| scene.key(event, repeats, window, cx))
     }
 
     pub fn step_waiting(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -151,7 +164,7 @@ impl FleetPage {
         let cursor = match &scene.hover {
             _ if scene.is_dragging() => CursorStyle::ClosedHand,
             Some(Spot::Node(_) | Spot::Station(_)) => CursorStyle::PointingHand,
-            None => CursorStyle::OpenHand,
+            Some(Spot::Body(_)) | None => CursorStyle::OpenHand,
         };
         let whole = || StyleRefinement::default().size_full();
         let layer = || div().absolute().inset_0();
@@ -163,8 +176,14 @@ impl FleetPage {
             .w_full()
             .overflow_hidden()
             .cursor(cursor)
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if event.click_count == 1 {
+                    this.scene.update(cx, |scene, _| scene.forget_click());
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::pressed))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::asked))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 // While a button is down, the whole window is listened to.
                 if !this.scene.read(cx).is_pressed() {
@@ -186,7 +205,23 @@ impl FleetPage {
             .child(layer().child(self.overlay.clone().cached(whole())))
     }
 
+    /// The right button was pressed: on a card, for what can be done with it.
+    fn asked(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at = event.position;
+        let card = self
+            .scene
+            .update(cx, |scene, cx| scene.card_at(at, window, cx));
+        if let Some(id) = card {
+            self.focus.focus(window, cx);
+            menu::open(&self.scene, id, at, window, cx);
+        }
+    }
+
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Something in an open card took it.
+        if window.default_prevented() {
+            return;
+        }
         self.focus.focus(window, cx);
         self.scene.update(cx, |scene, cx| {
             scene.pressed(event.button, event.position, cx)

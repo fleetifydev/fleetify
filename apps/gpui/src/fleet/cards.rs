@@ -1,6 +1,7 @@
 //! The nodes of Fleet's map: the cards, the projects' names, the rows for
 //! what is finished, and the ring around what is selected.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use fleetify_viewmodel::fleet::face::text_size;
@@ -9,12 +10,14 @@ use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::motion::RING;
 use fleetify_viewmodel::fleet::selection::numbered;
 use gpui::{
-    div, prelude::*, px, rgba, AnyElement, BoxShadow, Context, Div, Entity, FontWeight, Hsla,
+    div, prelude::*, px, rgba, AnyElement, App, BoxShadow, Context, Div, Entity, FontWeight, Hsla,
     Pixels, Render, SharedString, Stateful, Window,
 };
 
-use super::card::{face, Scale};
-use super::scene::{fold_text, Scene, Spot, DOT, HEAD_GAP, HEAD_TEXT};
+use super::body::{under, Ink, Look};
+use super::card::{face, open_height, Scale, OPEN_TEXT};
+use super::open::Unfold;
+use super::scene::{fold_text, unix_now, Scene, Spot, CARD_H, DOT, HEAD_GAP, HEAD_TEXT};
 use super::{bounds, colored, length, urgent, AMBER, RED};
 use crate::assets::{mono, system_ui, Icon};
 use crate::theme::{cast, curve, hsla, palette, Palette};
@@ -34,13 +37,18 @@ const RING_OPENS: f32 = 0.18;
 const RING_WIDTHS: [f32; 2] = [3.0, 16.0];
 
 pub struct Cards {
-    scene: Entity<Scene>,
+    pub(super) scene: Entity<Scene>,
+    /// What the user opened in the open cards.
+    pub(super) looks: HashMap<String, Look>,
 }
 
 impl Cards {
     pub fn new(scene: Entity<Scene>, cx: &mut Context<Self>) -> Self {
         cx.observe(&scene, |_, _, cx| cx.notify()).detach();
-        Self { scene }
+        Self {
+            scene,
+            looks: HashMap::new(),
+        }
     }
 }
 
@@ -63,16 +71,20 @@ fn drawn(scene: &Scene, node: &Node, now: f64) -> Option<Drawn> {
     let mut at = scene.in_view(place);
     at.w *= look.scale;
     at.h *= look.scale;
-    let view = scene.field();
-    let is_seen = at.x < view.w + MARGIN
-        && at.x + at.w > -MARGIN
-        && at.y < view.h + MARGIN
-        && at.y + at.h > -MARGIN;
-    is_seen.then(|| Drawn {
+    is_seen(scene, at).then(|| Drawn {
         at,
         scale: (scene.map.camera().2 * look.scale) as f32,
         opacity: look.opacity as f32,
     })
+}
+
+/// Whether something is drawn `at` this place in the view.
+pub fn is_seen(scene: &Scene, at: Placed) -> bool {
+    let view = scene.field();
+    at.x < view.w + MARGIN
+        && at.x + at.w > -MARGIN
+        && at.y < view.h + MARGIN
+        && at.y + at.h > -MARGIN
 }
 
 fn placed(at: Placed) -> Div {
@@ -125,7 +137,7 @@ fn ring(state: NodeState, u: f32, scale: f32) -> BoxShadow {
 
 impl Cards {
     fn card(
-        &self,
+        &mut self,
         id: &str,
         state: NodeState,
         number: Option<usize>,
@@ -146,20 +158,30 @@ impl Cards {
             _ => session.title.clone(),
         };
         let zoom = scene.map.camera().2;
-        let is_hovered = scene.hover == Some(Spot::Node(node.clone()));
+        let is_on_face = scene.hover == Some(Spot::Node(node.clone()));
+        let is_hovered = is_on_face || scene.hover == Some(Spot::Body(id.to_owned()));
         let is_selected = scene.selection.current() == Some(&node);
         let is_picked = scene.picked.contains(id);
         let changed = scene.rings.get(id).copied();
         let badge = number.filter(|_| scene.keyboard);
+        let unfold = scene.unfold(id).copied();
+        let is_open = unfold.is_some_and(|unfold| unfold.is_open);
 
         let edge = match urgent(state) {
+            _ if is_selected && (urgent(state).is_some() || !is_hovered) => palette.fg(0.2),
             Some(color) => color.opacity(0.3),
             None if is_hovered => palette.fg(0.13),
-            None if is_selected => palette.fg(0.2),
             None => hsla(palette.theme.color.fleet.card_line),
         };
-        let edge = window.with_id(SharedString::from(id.to_owned()), |window| {
-            faded("line", edge, FADE, window, cx)
+        // One that waits or failed gets another surface while it is selected.
+        let surface = if is_selected && urgent(state).is_some() {
+            palette.theme.color.surface.sidebar
+        } else {
+            palette.theme.color.fleet.card
+        };
+        let (edge, surface) = window.with_id(SharedString::from(id.to_owned()), |window| {
+            let edge = faded("line", edge, FADE, window, cx);
+            (edge, faded("surface", hsla(surface), FADE, window, cx))
         });
         let mut shadows = palette.pick(
             vec![cast(
@@ -192,37 +214,112 @@ impl Cards {
         } else {
             line(edge, 1.0, scale, least)
         };
+        // An open card is read up close, and its face is as large as the rest.
+        let text = if is_open { OPEN_TEXT } else { text_size(zoom) };
+        // The face of an open card is only as high as it has to be.
+        let face_height = if is_open {
+            open_height(&says, text)
+        } else {
+            CARD_H
+        };
         // Under the pointer, another surface lies over the line too.
-        let wash = is_hovered.then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(RADIUS * scale))
-                .bg(palette.srf())
+        let wash = is_on_face.then(|| {
+            let wash = div().absolute().inset_0().bg(palette.srf());
+            if is_open {
+                wash.rounded_t(px(12.0 * scale))
+            } else {
+                wash.rounded(px(RADIUS * scale))
+            }
         });
-        let text = text_size(zoom);
         let size = Scale {
             map: scale,
             text: text as f32 * scale,
         };
         // Its name keeps what the pointer finds on it apart from other cards'.
+        let front = div()
+            .id(SharedString::from(format!("{id} face")))
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(length(face_height * f64::from(scale)))
+            .children(wash)
+            .child(face(
+                &says,
+                is_open,
+                at.w as f32,
+                text,
+                size,
+                palette,
+                window,
+                cx,
+            ));
+        let body = unfold
+            .map(|unfold| self.unfolded(id, state, unfold, (at.w, face_height), scale, window, cx));
+        let front = if title.is_empty() {
+            front
+        } else {
+            titled(front, title)
+        };
         let card = placed(at)
             .id(SharedString::from(id.to_owned()))
             .opacity(opacity)
             .rounded(px(RADIUS * scale))
-            .bg(hsla(palette.theme.color.fleet.card))
+            .bg(surface)
             .shadow(shadows)
             .child(around)
-            .children(wash)
-            .child(face(&says, at.w as f32, text, size, palette, window, cx))
+            .child(front)
+            .children(body)
             .children(badge.map(|number| {
                 numeral(number, urgent(state).is_some(), scale, palette).font_family(mono(cx))
             }));
-        Some(if title.is_empty() {
-            card
-        } else {
-            titled(card, title)
-        })
+        Some(card)
+    }
+
+    /// What an open card shows under its face, as far as it is open. `at` is how
+    /// wide the card is on screen, and how high its face on the map.
+    #[expect(clippy::too_many_arguments, reason = "all of it is about one card")]
+    fn unfolded(
+        &mut self,
+        id: &str,
+        state: NodeState,
+        unfold: Unfold,
+        at: (f64, f64),
+        scale: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (width, face) = at;
+        let (width, top) = (length(width), face * f64::from(scale));
+        let shown = unfold.shown(self.scene.read(cx).now());
+        let palette = palette(window, cx);
+        let ink = Ink::new(scale, unix_now(), palette, cx);
+        let body = window.with_id(SharedString::from(id.to_owned()), |window| {
+            self.body(id, state, width, &ink, window, cx)
+        });
+        let body = body.id("body").opacity(shown.opacity as f32);
+        let (scene, of) = (self.scene.downgrade(), id.to_owned());
+        let measured = move |height: Pixels, window: &mut Window, cx: &mut App| {
+            let body = f64::from(f32::from(height) / scale);
+            let is_new = scene
+                .read_with(cx, |scene, _| scene.is_new_measure(&of, face, body))
+                .unwrap_or(false);
+            if !is_new {
+                return;
+            }
+            // The map can't be laid out anew in the middle of drawing it.
+            let (scene, of) = (scene.clone(), of.clone());
+            window.defer(cx, move |window, cx| {
+                let _ = scene.update(cx, |scene, cx| scene.measure(&of, face, body, window, cx));
+            });
+        };
+        div()
+            .absolute()
+            .top(length(top))
+            .left_0()
+            .w(width)
+            .h(length(unfold.body() * shown.height * f64::from(scale)))
+            .child(under(body, measured))
     }
 
     fn head(&self, column: &TreeColumn, palette: Palette, cx: &Context<Self>) -> Option<Div> {
@@ -335,7 +432,9 @@ impl Cards {
             faded(name, to, FADE, window, cx).a
         };
         let shown = strength("cursor", is_on);
-        let depth = shown * strength("cursor depth", is_there);
+        // It goes at once as the ring leaves, and comes slowly.
+        let depth = strength("cursor depth", is_there);
+        let depth = if is_there { shown * depth } else { 0.0 };
         let mut at = at.filter(|_| shown > 0.0)?;
         // The line is outside of what is selected.
         let line = f64::from(zoom);
@@ -398,6 +497,8 @@ fn numeral(number: usize, waits: bool, scale: f32, palette: Palette) -> Div {
 impl Render for Cards {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
+        let scene = self.scene.read(cx);
+        self.looks.retain(|id, _| scene.unfold(id).is_some());
         let columns = self.scene.read(cx).map.columns().to_vec();
         let numbers = numbered(&columns);
         let selected = self.scene.read(cx).selection.session().map(str::to_owned);
@@ -419,6 +520,10 @@ impl Render for Cards {
             nodes.extend(self.fold(column, palette, cx).map(Div::into_any_element));
         }
         let cursor = self.cursor(palette, window, cx);
+        let mut looks = self.looks.values();
+        let is_typing = looks.any(|look| look.fields.has_keyboard(window, cx));
+        self.scene
+            .update(cx, |scene, _| scene.map.set_typing(is_typing));
         div()
             .size_full()
             .children(self.hub(cx))

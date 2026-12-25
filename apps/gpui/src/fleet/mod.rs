@@ -1,9 +1,13 @@
 //! Fleet: every agent on one map around the hub (`fleet/fleet-roots.tsx`).
 
+mod body;
 mod card;
 mod cards;
+mod menu;
+mod open;
 mod overlay;
 mod page;
+mod questions;
 mod scene;
 mod unavailable;
 mod wires;

@@ -7,8 +7,8 @@ use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
     actions, div, prelude::*, px, App, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
-    Entity, FocusHandle, KeyBinding, KeyContext, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    ResizeEdge, StyleRefinement, Window,
+    Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Window,
 };
 
 use crate::chat::{self, ChatPage};
@@ -21,9 +21,11 @@ use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
 use crate::theme::{hsla, palette, Palette};
 use crate::title_bar::{self, TitleBar};
 use crate::ui::glow::Glow;
+use crate::ui::held::Held;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
 use crate::ui::nudged;
 use crate::ui::text::{label, lettered, paragraph};
+use crate::ui::tooltip;
 
 actions!(
     fleetify,
@@ -78,6 +80,7 @@ pub struct Shell {
     fleet: Option<Entity<FleetPage>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
+    held: Held,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags the sidebar's edge.
@@ -94,9 +97,15 @@ impl Shell {
         // The shortcuts reach the window's views only along the focused one.
         cx.on_focus_lost(window, |this, window, cx| {
             let open = this.overlays.read(cx).focus().cloned();
-            open.unwrap_or_else(|| this.focus.clone()).focus(window, cx);
+            let map = this.fleet.as_ref().filter(|_| !this.is_busy(cx));
+            let map = map.map(|fleet| fleet.focus_handle(cx));
+            let next = open.or(map).unwrap_or_else(|| this.focus.clone());
+            next.focus(window, cx);
         })
         .detach();
+        // Another window hears of the keys that are let go meanwhile.
+        cx.observe_window_activation(window, |this, _, _| this.held = Held::default())
+            .detach();
         let fleet_place = FleetPlace::default();
         let (overlays, remote) = {
             let state = state.read(cx);
@@ -111,6 +120,7 @@ impl Shell {
             chat: None,
             fleet: None,
             settings: None,
+            held: Held::default(),
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -354,6 +364,9 @@ impl Render for Shell {
             .id("shell")
             .key_context(context)
             .track_focus(&self.focus)
+            .capture_any_mouse_down(|_, _, cx| tooltip::pressed(cx))
+            .capture_key_down(cx.listener(|this, event, _, _| this.held.pressed(event)))
+            .capture_key_up(cx.listener(|this, event, _, _| this.held.let_go(event)))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -399,7 +412,8 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if let Some(fleet) = this.keyed_fleet(window, cx) {
-                    if fleet.update(cx, |fleet, cx| fleet.key(event, window, cx)) {
+                    let repeats = this.held.is_repeated();
+                    if fleet.update(cx, |fleet, cx| fleet.key(event, repeats, window, cx)) {
                         cx.stop_propagation();
                     }
                 }
