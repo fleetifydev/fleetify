@@ -23,6 +23,7 @@ use self::appearance::Appearance;
 use self::diagnostics::Diagnostics;
 use self::general::General;
 use self::plugins::Plugins;
+pub use self::providers::select;
 use self::providers::Providers;
 use self::remote::Remote;
 use self::routers::RoutersPage;
