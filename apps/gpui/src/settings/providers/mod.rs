@@ -11,7 +11,7 @@ pub mod kit;
 mod models;
 mod ollama;
 mod ollama_models;
-mod picker;
+pub mod picker;
 mod provider_card;
 pub mod select;
 mod sign_in;

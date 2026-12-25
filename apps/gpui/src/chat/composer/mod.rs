@@ -52,6 +52,7 @@ use run_panel::RunPanel;
 use setup::Setup;
 
 pub use hub::Leaves;
+pub use sending::enhanced_text;
 
 /// The column the chat and the composer are in.
 const COLUMN: f32 = 780.0;

@@ -14,6 +14,7 @@ use crate::settings::parts::{line, small_text};
 use crate::settings::tools::press;
 use crate::shell::Cancel;
 use crate::theme::{cast, hsla, palette, Palette};
+use crate::ui::body::Look;
 use crate::ui::dialog::scrim;
 use crate::ui::field::{field, hinted};
 use crate::ui::follow::Follower;
@@ -303,6 +304,18 @@ pub fn boxed(edge: Hsla, palette: Palette) -> Div {
         .bg(sunken(palette))
         .text_size(px(13.0))
         .text_color(palette.high())
+}
+
+/// The field of what an item says, with room for so many `lines`.
+pub fn body_look(lines: u8) -> Look {
+    const LINE: f32 = 19.5;
+    Look {
+        frame: |palette, cx| boxed(line(palette), palette).font_family(mono(cx)),
+        hint: None,
+        lines,
+        line: LINE,
+        least: LINE,
+    }
 }
 
 /// The state of a field with `text` in it. The dialog follows what is typed.

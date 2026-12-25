@@ -10,10 +10,9 @@ use gpui::{
 use gpui_base::input::InputState;
 
 use super::agents::AgentSelect;
-use super::body::{BodyField, Written};
 use super::files::pick_file;
 use super::kit::{
-    dialog, leading, limit, named, show_field, text_field, Editor, Parts, Saver, KEEPS,
+    body_look, dialog, leading, limit, named, show_field, text_field, Editor, Parts, Saver, KEEPS,
 };
 use super::names::NameFields;
 use super::store::LibraryStore;
@@ -22,6 +21,7 @@ use crate::settings::parts::line;
 use crate::settings::tools::press;
 use crate::state::AppState;
 use crate::theme::{palette, Palette};
+use crate::ui::body::{BodyField, Written};
 use crate::ui::icon::icon;
 use crate::ui::text::label;
 
@@ -110,7 +110,7 @@ impl ItemDialog {
             let picked = first.agents.clone();
             cx.new(|_| AgentSelect::new(state.clone(), offered, picked))
         });
-        let body = cx.new(|cx| BodyField::new(LINES, window, cx));
+        let body = cx.new(|cx| BodyField::new(body_look(LINES), window, cx));
         cx.observe(&names, |_, _, cx| cx.notify()).detach();
         if let Some(agents) = &agents {
             cx.observe(agents, |_, _, cx| cx.notify()).detach();

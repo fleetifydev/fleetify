@@ -15,7 +15,6 @@ use gpui::{
 };
 use gpui_base::input::InputState;
 
-use super::default_model::DefaultModel;
 use super::kit::{typed, words, Boxed};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::line;
@@ -33,6 +32,8 @@ use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
 const HEIGHT: f32 = 272.0;
+/// How far it is from the card.
+const APART: Pixels = px(6.0);
 const COMES: Duration = Duration::from_millis(140);
 /// CSS's `ease-out`.
 const EASE_OUT: CubicBezier = CubicBezier {
@@ -44,13 +45,32 @@ const EASE_OUT: CubicBezier = CubicBezier {
 /// From how many models on they can be searched.
 const MANY: usize = 20;
 
-pub struct ModelPicker {
+/// What a model is picked for.
+pub trait PicksModel: Sized + 'static {
+    fn chosen(&self) -> Chosen;
+
+    fn pick(&mut self, agent: String, model: String, cx: &mut Context<Self>);
+
+    fn pick_effort(&mut self, effort: String, cx: &mut Context<Self>);
+}
+
+/// Where the panel is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Hangs {
+    /// Under the card, at its right.
+    Under,
+    /// Over it, at its left.
+    Over,
+}
+
+pub struct ModelPicker<V> {
     state: Entity<AppState>,
     /// Whose model it picks.
-    of: WeakEntity<DefaultModel>,
+    of: WeakEntity<V>,
+    hangs: Hangs,
     /// Where the button is that it opened from.
     button: Rc<Cell<Bounds<Pixels>>>,
-    /// The card with the button, which it is under.
+    /// The card with the button, which it is at.
     card: Rc<Cell<Bounds<Pixels>>>,
     focus: FocusHandle,
     /// The provider whose models show.
@@ -64,18 +84,18 @@ pub struct ModelPicker {
     _redrawn: Subscription,
 }
 
-impl EventEmitter<DismissEvent> for ModelPicker {}
+impl<V: 'static> EventEmitter<DismissEvent> for ModelPicker<V> {}
 
-impl Focusable for ModelPicker {
+impl<V: 'static> Focusable for ModelPicker<V> {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl ModelPicker {
+impl<V: PicksModel> ModelPicker<V> {
     pub fn new(
         state: Entity<AppState>,
-        of: &Entity<DefaultModel>,
+        (of, hangs): (&Entity<V>, Hangs),
         [button, card]: [Rc<Cell<Bounds<Pixels>>>; 2],
         [agent, model]: [&str; 2],
         window: &mut Window,
@@ -87,6 +107,7 @@ impl ModelPicker {
         let mut picker = Self {
             _redrawn: cx.observe(of, |_, _, cx| cx.notify()),
             of: of.downgrade(),
+            hangs,
             state,
             button,
             card,
@@ -683,7 +704,7 @@ fn gliding(text: String) -> impl IntoElement {
         })
 }
 
-impl Render for ModelPicker {
+impl<V: PicksModel> Render for ModelPicker<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
         let Ok(chosen) = self.of.read_with(cx, |of, _| of.chosen()) else {
@@ -704,6 +725,8 @@ impl Render for ModelPicker {
         let card = self.card.get();
         let place = self.button.clone();
         let whole = window.viewport_size();
+        let hangs = self.hangs;
+        let down = if hangs == Hangs::Under { 14.0 } else { -14.0 };
         let coming = Animation::new(COMES).with_easing(curve(EASE_OUT));
         div()
             .id("model-picker")
@@ -711,14 +734,13 @@ impl Render for ModelPicker {
             .role(Role::Menu)
             .occlude()
             .absolute()
-            .right(whole.width - card.right())
             .rounded(px(12.0))
             .border_1()
             .border_color(line(palette))
             .bg(hsla(palette.theme.color.surface.popover))
             .shadow(vec![cast(
                 gpui::black().opacity(0.45),
-                [0.0, 14.0],
+                [0.0, down],
                 36.0,
                 0.0,
             )])
@@ -735,7 +757,13 @@ impl Render for ModelPicker {
             .child(efforts)
             .with_animation("in", coming, move |picker, time| {
                 let below = px(4.0 * (1.0 - time));
-                picker.opacity(time).top(card.bottom() + px(6.0) + below)
+                let picker = picker.opacity(time);
+                if hangs == Hangs::Under {
+                    let picker = picker.right(whole.width - card.right());
+                    return picker.top(card.bottom() + APART + below);
+                }
+                let picker = picker.left(card.left());
+                picker.bottom(whole.height - card.top() + APART - below)
             })
             .into_any_element()
     }

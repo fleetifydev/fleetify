@@ -19,14 +19,12 @@ mod store;
 mod uninstall_dialog;
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use fleetify_client::protocol::PluginInstall;
-use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::plugins::{Address, Search};
 use gpui::{
-    div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, App, Context, Div,
-    Entity, FontWeight, Pixels, SharedString, Subscription, Task, Window,
+    div, prelude::*, px, relative, App, Context, Div, Entity, FontWeight, SharedString,
+    Subscription, Task, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 
@@ -36,17 +34,18 @@ use self::connections::{Connections, Wanted};
 use self::detail::{Back, DetailPage};
 use self::install_dialog::{InstallDialog, Offer};
 use self::installed::Installed;
-use self::kit::{button, ground, words, Skin};
+use self::kit::{button, words, Skin};
 use self::review::ReviewDialog;
 pub use self::store::PluginStore;
 use self::uninstall_dialog::UninstallDialog;
 use crate::assets::Icon;
 use crate::overlays::Overlays;
-use crate::state::{AppState, PAGE_GAP};
-use crate::theme::{curve, palette, Palette};
+use crate::state::AppState;
+use crate::theme::{palette, Palette};
 use crate::ui::field::field;
 use crate::ui::high;
 use crate::ui::icon::icon;
+use crate::ui::page::{coming, page, Column};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::label;
 
@@ -351,78 +350,6 @@ impl Render for PluginsPage {
             .child(coming("enter", 8.0, page))
             .child(self.over.clone())
     }
-}
-
-/// How wide the whole page is.
-fn page_width(state: &Entity<AppState>, window: &Window, cx: &App) -> Pixels {
-    let state = state.read(cx);
-    let sidebar = if state.sidebar_open {
-        state.sidebar_width
-    } else {
-        0.0
-    };
-    window.viewport_size().width - px(sidebar + PAGE_GAP)
-}
-
-/// The column in the middle of a page.
-struct Column {
-    widest: f32,
-    beside: f32,
-    below: f32,
-}
-
-impl Column {
-    /// How wide what is in it is.
-    fn room(&self, state: &Entity<AppState>, window: &Window, cx: &App) -> Pixels {
-        page_width(state, window, cx).min(px(self.widest)) - px(2.0 * self.beside)
-    }
-
-    fn show(&self, parts: Vec<AnyElement>) -> Div {
-        div()
-            .w_full()
-            .max_w(px(self.widest))
-            .mx_auto()
-            .pt(px(4.0))
-            .px(px(self.beside))
-            .pb(px(self.below))
-            .children(parts)
-    }
-}
-
-/// A page that scrolls, under the strip that the window is moved by.
-fn page(
-    name: &'static str,
-    scroll: &SmoothScroll,
-    content: Div,
-    palette: Palette,
-    window: &mut Window,
-    cx: &App,
-) -> Div {
-    const STRIP: f32 = 44.0;
-    let area = scroll
-        .area(name, window, cx)
-        .child(content)
-        // Its own padding is not in what scrolls.
-        .child(div());
-    let area = scroll.with_thumb(name, area, palette);
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .size_full()
-        .bg(ground(palette))
-        .text_color(palette.high())
-        .child(div().flex_none().h(px(STRIP)))
-        .child(area.flex_1().min_h_0().w_full())
-}
-
-/// Has a page come up from `below`.
-fn coming(name: &'static str, below: f32, page: Div) -> impl IntoElement {
-    const COMES: Duration = Duration::from_millis(260);
-    let comes = Animation::new(COMES).with_easing(curve(easing::ARRIVE));
-    page.with_animation(name, comes, move |page, time| {
-        page.opacity(time).top(px(below * (1.0 - time)))
-    })
 }
 
 /// Asks whether to install a plugin.

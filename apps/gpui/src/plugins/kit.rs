@@ -11,7 +11,6 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use gpui_base::motion::transition;
 
-use super::page_width;
 use crate::assets::{mono, Icon};
 use crate::overlays::{tell, Overlays};
 use crate::settings::parts::{filled, line, small_text, Tone, Tones, GREEN, RED};
@@ -25,6 +24,7 @@ use crate::ui::follow::Follower;
 use crate::ui::icon::icon;
 use crate::ui::mark::turning;
 use crate::ui::motion::{over, Hover};
+use crate::ui::page::page_width;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
