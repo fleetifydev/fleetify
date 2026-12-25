@@ -14,7 +14,7 @@ use gpui_base::input::{InputEvent, InputState};
 
 use super::draft_menu::open_draft_menu;
 use crate::assets::Icon;
-use crate::sidebar::menus::{open_session_menu, FromHeader};
+use crate::sidebar::menus::{open_session_menu, FromHeader, Opener};
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::button::{fading, Fades};
@@ -143,7 +143,14 @@ impl Header {
                 Box::new(clear) as Box<dyn Fn(&mut App)>
             }),
         };
-        open_session_menu(&self.state, &self.session, at, Some(from), window, cx);
+        open_session_menu(
+            &self.state,
+            &self.session,
+            at,
+            Opener::Header(from),
+            window,
+            cx,
+        );
     }
 }
 
