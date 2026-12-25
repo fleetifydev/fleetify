@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::changelog::{on_card, Changelog};
-use super::connections::{connect_github, controls, primary, quiet_frame, Connections, Wanted};
+use super::connections::{controls, primary, quiet_frame, Connections, Wanted};
 use super::info::{info, WIDTH};
 use super::install_dialog::Offer;
 use super::kit::{button, card, words, wrong_line, Skin, TURNS};
@@ -109,6 +109,9 @@ pub struct DetailPage {
     tab: Tab,
     /// The install, with its version, that the servers were looked at for.
     looked_at: Option<(String, String)>,
+    /// Whether the plugin was to be installed, as Fleetify does itself with
+    /// some.
+    has_set_up: bool,
     /// The secrets of that one, from when they are first shown.
     secrets: Option<((String, String), Entity<SecretsEditor>)>,
     pub(super) pictures: Pictures,
@@ -163,6 +166,7 @@ impl DetailPage {
             known: Known::Reading,
             tab: Tab::default(),
             looked_at: None,
+            has_set_up: false,
             secrets: None,
             pictures: Pictures::new(runtime),
             scroll: SmoothScroll::default(),
@@ -220,6 +224,14 @@ impl DetailPage {
         let install = known.install_of_detail(&shown.detail);
         let at = install.map(|install| (install.id.clone(), install.version.clone()));
         let servers = install.map(|install| install.mcp_servers.clone());
+        let is_missing = install.is_none() && known.is_detail_built_in(&shown.detail);
+        if is_missing && !self.has_set_up {
+            self.has_set_up = true;
+            // One that failed waits for the user.
+            if self.store.read(cx).github_failure().is_none() {
+                self.store.update(cx, PluginStore::set_up_github);
+            }
+        }
         if self.looked_at == at {
             return;
         }
@@ -274,10 +286,13 @@ impl DetailPage {
             .children(controls);
         // The card's own sides, the icon and the gaps.
         const TAKEN: f32 = 38.0 + 48.0 + 32.0;
-        let failed = install.is_some_and(|install| {
-            let known = self.store.read(cx).known();
-            known.failure(&install.id).is_some()
-        });
+        let store = self.store.read(cx);
+        let failed = match install {
+            Some(install) => store.known().failure(&install.id).is_some(),
+            None => {
+                store.known().is_detail_built_in(&shown.detail) && store.github_failure().is_some()
+            }
+        };
         // The controls are at the most about this wide.
         let beside = if failed { WHY } else { 150.0 };
         let room = f32::from(COLUMN.room(&self.state, window, cx)) - TAKEN - beside;
@@ -306,9 +321,16 @@ impl DetailPage {
         let is_built_in = known.is_detail_built_in(detail);
         let Some(install) = install else {
             if is_built_in {
-                let connect = primary("Connect", true, palette, window, cx);
-                let connect = connect.on_click(connect_github(&self.state));
-                return vec![connect.into_any_element()];
+                let Some(why) = self.store.read(cx).github_failure() else {
+                    let waits = primary("Setting up…", false, palette, window, cx);
+                    return vec![waits.into_any_element()];
+                };
+                let retry = primary("Retry", true, palette, window, cx);
+                let retry = retry.on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, PluginStore::set_up_github);
+                }));
+                let why = wrong_line(why, 11.5).max_w(px(WHY)).text_right();
+                return vec![retry.into_any_element(), why.into_any_element()];
             }
             let offer = Offer {
                 source_id: detail.source_id.clone(),

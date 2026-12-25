@@ -9,7 +9,7 @@ mod detail;
 mod info;
 mod install_dialog;
 mod installed;
-mod kit;
+pub(crate) mod kit;
 mod prose;
 mod review;
 mod secrets;
@@ -104,7 +104,7 @@ impl PluginsPage {
                 state.overlays.clone(),
             )
         };
-        store.update(cx, PluginStore::look);
+        store.update(cx, PluginStore::look).detach();
         let query = field("Search plugins, skills, MCPs…", window, cx);
         cx.subscribe(&query, |this, query, event, cx| {
             if matches!(event, InputEvent::Change) {

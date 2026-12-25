@@ -18,11 +18,11 @@ use crate::ui::icon::icon;
 /// names, and what an agent writes must not make the app open any.
 pub fn picture(address: &str) -> Option<Arc<Image>> {
     let (kind, data) = parts(address)?;
-    drawn(kind, BASE64.decode(data).ok()?)
+    read_picture(kind, BASE64.decode(data).ok()?)
 }
 
 /// The image that these bytes of this `kind` are, unless it is an SVG.
-fn drawn(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
+pub fn read_picture(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
     let format = match kind {
         "image/png" => ImageFormat::Png,
         "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
@@ -56,7 +56,7 @@ pub fn plugin_picture_at(address: &str) -> Option<Arc<Image>> {
 /// The same from its bytes.
 pub fn plugin_picture(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
     if kind != "image/svg+xml" {
-        return drawn(kind, bytes);
+        return read_picture(kind, bytes);
     }
     let is_whole = std::str::from_utf8(&bytes).is_ok_and(names_no_file);
     is_whole.then(|| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)))

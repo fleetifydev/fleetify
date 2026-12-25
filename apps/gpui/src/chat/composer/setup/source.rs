@@ -6,7 +6,8 @@ use std::time::Duration;
 use fleetify_desktop::github_link;
 use fleetify_viewmodel::draft::{repository, Source};
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, Div, Entity, FontWeight, SharedString, Task, Window,
+    div, prelude::*, px, AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Task,
+    Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 use serde_json::Value;
@@ -14,6 +15,7 @@ use serde_json::Value;
 use super::parts::{bare, heading, quiet, row, words, TEXT};
 use super::{typed, Setup};
 use crate::assets::{mono, Icon};
+use crate::github;
 use crate::settings::parts::{filled, line, strong_line};
 use crate::theme::{hsla, Palette};
 use crate::ui::button::faded;
@@ -407,7 +409,11 @@ impl Setup {
             .bg(palette.srf())
             .child(words(name, 11.0, FontWeight::SEMIBOLD, palette.high()))
             .on_click(cx.listener(|this, _, window, cx| {
-                this.not_here_yet("Connecting GitHub", window, cx);
+                let setup = cx.weak_entity();
+                let closed = move |cx: &mut App| {
+                    let _ = setup.update(cx, Self::read_repositories);
+                };
+                github::open(&this.state, closed, window, cx);
             }));
         div()
             .flex()

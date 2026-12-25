@@ -8,10 +8,10 @@ use fleetify_client::protocol::{
     PluginChange, PluginDetail, PluginOrder, PluginReview, PluginSecret,
 };
 use fleetify_client::{Client, ClientError};
-use fleetify_viewmodel::plugins::{refusal, Plugins};
+use fleetify_viewmodel::plugins::{refusal, shown, GitHubPlugin, Plugins};
 use gpui::{AsyncApp, Context, Entity, SharedString, Task, WeakEntity};
 use tokio::runtime::Handle;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 use crate::ask::ask;
 use crate::mcp::McpStore;
@@ -23,6 +23,18 @@ struct Reads {
     is_reading: bool,
     /// What went wrong the last time.
     error: Option<SharedString>,
+    /// Which one was answered last.
+    answered: watch::Sender<usize>,
+}
+
+/// How far the plugin for GitHub is, which Fleetify installs itself.
+#[derive(Default)]
+enum GitHubSetUp {
+    /// Nobody has looked yet, or it is installed.
+    #[default]
+    Settled,
+    Underway,
+    Failed(SharedString),
 }
 
 /// Which list.
@@ -60,6 +72,7 @@ pub struct PluginStore {
     /// The sources whose plugins are being read again.
     refreshing: HashSet<String>,
     is_sweeping: bool,
+    github: GitHubSetUp,
 }
 
 impl PluginStore {
@@ -78,6 +91,7 @@ impl PluginStore {
             turns: HashMap::new(),
             refreshing: HashSet::new(),
             is_sweeping: false,
+            github: GitHubSetUp::default(),
         }
     }
 
@@ -113,9 +127,16 @@ impl PluginStore {
         self.refreshing.contains(source)
     }
 
+    /// Looks at everything as the app starts, and installs the plugin for
+    /// GitHub if it is missing.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        let looked = self.look(cx);
+        self.github_after(looked, cx);
+    }
+
     /// Reads everything again, the catalog from the sources themselves, and
-    /// puts in the updates that need no asking.
-    pub fn look(&mut self, cx: &mut Context<Self>) {
+    /// puts in the updates that need no asking. Done once it is read.
+    pub fn look(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let reads = [
             self.read_installs(cx),
             self.read_sources(cx),
@@ -127,7 +148,92 @@ impl PluginStore {
             }
             let _ = this.update(cx, Self::sweep);
         })
+    }
+
+    /// Why the plugin for GitHub couldn't be installed.
+    pub fn github_failure(&self) -> Option<SharedString> {
+        match &self.github {
+            GitHubSetUp::Failed(why) => Some(why.clone()),
+            GitHubSetUp::Settled | GitHubSetUp::Underway => None,
+        }
+    }
+
+    /// Installs the plugin for GitHub if it is missing. It says in
+    /// [`Self::github_failure`] why it can't.
+    pub fn set_up_github(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.github, GitHubSetUp::Underway) {
+            return;
+        }
+        let reads = [self.read_installs(cx), self.read_catalog(false, cx)];
+        let read = cx.spawn(async move |_, _| {
+            for read in reads {
+                read.await;
+            }
+        });
+        self.github_after(read, cx);
+    }
+
+    /// The same once the plugins are `read`.
+    fn github_after(&mut self, read: Task<()>, cx: &mut Context<Self>) {
+        self.github = GitHubSetUp::Underway;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            read.await;
+            let done = Self::add_github(&this, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.github = match done {
+                    Ok(()) => GitHubSetUp::Settled,
+                    Err(why) => {
+                        tracing::warn!(%why, "the plugin for GitHub couldn't be installed");
+                        GitHubSetUp::Failed(why)
+                    }
+                };
+                cx.notify();
+            });
+        })
         .detach();
+    }
+
+    async fn add_github(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Result<(), SharedString> {
+        const MORE: &str = "The GitHub plugin ships more than its listing shows.";
+        const UNLISTED: &str =
+            "GitHub was set up, but the plugin list couldn't be refreshed. Retry.";
+        let installing = this.update(cx, |this, cx| {
+            // What was read before may be out of date, and says nothing then.
+            let error = this.installs.error.as_ref().or(this.catalog.error.as_ref());
+            if let Some(why) = error {
+                return Err(why.clone());
+            }
+            let order = match this.known.github() {
+                GitHubPlugin::Installed => return Ok(None),
+                GitHubPlugin::Refused(why) => return Err(why.into()),
+                GitHubPlugin::Missing(entry) => PluginOrder {
+                    source_id: entry.source_id.clone(),
+                    plugin_path: entry.path.clone(),
+                    secrets: BTreeMap::new(),
+                    shown: shown(&entry.manifest),
+                },
+            };
+            Ok(Some(this.install(order, cx)))
+        });
+        // The app is closing.
+        let Ok(installing) = installing else {
+            return Ok(());
+        };
+        let Some(installing) = installing? else {
+            return Ok(());
+        };
+        if installing.await?.is_some() {
+            return Err(MORE.into());
+        }
+        let is_listed = this.read_with(cx, |this, _| {
+            matches!(this.known.github(), GitHubPlugin::Installed)
+        });
+        if is_listed.unwrap_or(true) {
+            Ok(())
+        } else {
+            Err(UNLISTED.into())
+        }
     }
 
     pub fn read_installs(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -150,7 +256,8 @@ impl PluginStore {
         self.read(|this| &mut this.catalog, Plugins::list_catalog, call, cx)
     }
 
-    /// Asks for a list, and keeps it. Done once it is here.
+    /// Asks for a list, and keeps it. Done once it is here, or one that was
+    /// asked for later.
     fn read<T: Send + 'static>(
         &mut self,
         which: Which,
@@ -166,17 +273,24 @@ impl PluginStore {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
-            let _ = this.update(cx, |this, cx| {
+            let later = this.update(cx, |this, cx| {
                 // One that was asked for later knows more.
-                if which(this).asked != nth {
-                    return;
+                let reads = which(this);
+                if reads.asked != nth {
+                    return Some(reads.answered.subscribe());
                 }
                 let error = answer.map(|all| keep(&mut this.known, all)).err();
                 let reads = which(this);
                 reads.is_reading = false;
                 reads.error = error.map(Into::into);
+                reads.answered.send_replace(nth);
                 cx.notify();
+                None
             });
+            if let Ok(Some(mut answered)) = later {
+                // It fails if the app is closing.
+                let _ = answered.wait_for(|answered| *answered > nth).await;
+            }
         })
     }
 

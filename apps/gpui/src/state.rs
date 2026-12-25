@@ -12,6 +12,7 @@ use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::routers::list_routers;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
+use fleetify_host::github::GitHubSetup;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
@@ -60,6 +61,8 @@ pub struct Core {
     /// What the desktop services ask of the app, and where its settings are.
     pub services: Arc<dyn DesktopHost>,
     pub setup: AgentSetup,
+    /// The user's GitHub sign-in.
+    pub github: GitHubSetup,
     /// What the pulls of models say.
     pub pulls: broadcast::Sender<Value>,
     pub started: watch::Receiver<BackendStart>,
@@ -119,6 +122,8 @@ pub struct AppState {
     chats: ChatsVm,
     pub agents: AgentsVm,
     pub setup: AgentSetup,
+    /// The user's GitHub sign-in.
+    pub github: GitHubSetup,
     pub pulls: broadcast::Sender<Value>,
     pub runtime: Handle,
     pub remembered: UiStateStore,
@@ -184,7 +189,7 @@ pub struct AppState {
     accounts_read: Option<Instant>,
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
-    _tasks: [Task<()>; 5],
+    _tasks: [Task<()>; 6],
     /// Asks who is signed in.
     signing: Task<()>,
     /// The sessions that are being deleted, which can take git a while.
@@ -200,6 +205,7 @@ impl AppState {
             client,
             services,
             setup,
+            github,
             pulls,
             mut started,
             runtime,
@@ -211,6 +217,12 @@ impl AppState {
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
         let tasks = [
+            // Fleetify brings the plugin for GitHub as soon as the user signs in.
+            // Its server may be there already, and shows how it stood before.
+            crate::github::when_changed(&github, cx, |this, cx| {
+                this.plugins.update(cx, PluginStore::set_up_github);
+                this.mcp.update(cx, McpStore::probe_github);
+            }),
             follow(vm.list().clone(), |this| &mut this.list, cx),
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
             follow(agents.lineup().clone(), |this| &mut this.lineup, cx),
@@ -249,6 +261,7 @@ impl AppState {
             chats,
             agents,
             setup,
+            github,
             pulls,
             runtime,
             remembered,
@@ -297,10 +310,13 @@ impl AppState {
     }
 
     /// Once the backend answers, looks what the plugins' sources have now, and
-    /// puts in the updates that need no asking.
+    /// puts in the updates that need no asking. The backend also has to know
+    /// which GitHub sign-in the user chose.
     fn has_started(&mut self, cx: &mut Context<Self>) {
         if matches!(self.start, BackendStart::Bound) {
-            self.plugins.update(cx, PluginStore::look);
+            self.plugins.update(cx, PluginStore::start);
+            let github = self.github.clone();
+            self.runtime.spawn(async move { github.tell().await });
         }
     }
 

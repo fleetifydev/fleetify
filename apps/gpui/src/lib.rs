@@ -17,6 +17,7 @@ mod assets;
 mod chat;
 mod draft;
 mod fleet;
+mod github;
 mod library;
 mod mcp;
 mod overlays;
@@ -39,6 +40,7 @@ use fleetify_desktop::events::EventSink;
 use fleetify_desktop::ollama;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
+use fleetify_host::github::GitHubSetup;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::{environment, Host, HostOptions};
 use gpui::{
@@ -98,6 +100,12 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
         setup: AgentSetup::new(
             host.client().clone(),
             host.services(),
+            host.handle().clone(),
+        ),
+        github: GitHubSetup::new(
+            host.client().clone(),
+            host.services(),
+            remembered.clone(),
             host.handle().clone(),
         ),
         pulls,

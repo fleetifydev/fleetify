@@ -59,6 +59,14 @@ impl Setup {
         // What lies over the page then goes under them.
         let overlays = state.read(cx).overlays.clone();
         cx.observe(&overlays, |_, _, cx| cx.notify()).detach();
+        // Also one that goes through once its dialog is closed.
+        let github = state.read(cx).github.clone();
+        crate::github::when_changed(&github, cx, |this, cx| {
+            if this.open == Some(Open::Source) {
+                this.read_repositories(cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             draft: None,
             open: None,
