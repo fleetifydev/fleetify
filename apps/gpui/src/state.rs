@@ -636,9 +636,14 @@ impl AppState {
 
     /// Leaves it for a page of the window.
     pub fn lead_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.uncover_all(cx);
+        self.show(page, cx);
+    }
+
+    /// Leaves the settings and the library.
+    pub fn uncover_all(&mut self, cx: &mut Context<Self>) {
         self.close_settings(cx);
         self.library_open = false;
-        self.show(page, cx);
     }
 
     /// Leaves it. The settings lead back to the library where they were opened

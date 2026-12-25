@@ -43,7 +43,7 @@ const ICONS = [
   "folder-input", "folder-open", "folder-plus", "folder-search", "folder-tree",
   "funnel", "gauge", "gem", "git-branch", "git-fork", "git-pull-request", "globe",
   "hammer", "hard-drive", "hash", "hexagon", "image", "inbox", "info", "key-round",
-  "layers", "layout-template", "library", "link", "list", "list-checks", "list-plus",
+  "layers", "layout-grid", "layout-template", "library", "link", "list", "list-checks", "list-plus",
   "loader-circle", "locate", "lock", "log-in", "log-out", "message-circle",
   "message-square", "message-square-text", "messages-square", "mic", "minus",
   "monitor", "moon", "network", "notebook-pen", "octagon-x", "package",

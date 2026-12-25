@@ -2,8 +2,8 @@
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
-> GitHub, Routines and the settings are written for Windows and Linux. Next: the command
-> palette, feedback and the first-run tour.
+> GitHub, Routines, the command palette, feedback and the settings are written for
+> Windows and Linux. Next: the first-run tour.
 > The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
@@ -36,7 +36,8 @@ on its own.
 | Plugins | [written](#plugins) | to do |
 | Connecting GitHub | [written](#connecting-github) | to do |
 | Routines | [written](#routines) | to do |
-| Command palette, feedback, first-run tour | to do | to do |
+| Command palette, feedback | [written](#command-palette-and-feedback) | to do |
+| First-run tour | to do | to do |
 
 ## Window layout and sidebar
 
@@ -58,8 +59,6 @@ and to pin, change its width, and pick the theme.
 
 ### What it leaves out
 
-- **Pages.** The page area names what belongs there. Search (Ctrl+K), Library and
-  feedback say that they aren't here yet.
 - **In the sidebar:** the usage line and bars with their cost, the read-only
   sections (sessions of other backends, "On other devices"), Export, and the
   models' display names: the card shows the model's ID.
@@ -963,6 +962,64 @@ What is left is at most a pixel.
 **Not checked:** "Browse", which opens the system's window for a folder; a real agent; a lost
 connection during a run; older messages that can't be read; a computer that sleeps past a
 routine's time; a trackpad; Windows, Wayland, and a real GPU.
+
+## Command palette and feedback
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/palette.rs` | What the palette lists, and what is found in it |
+| `apps/gpui/src/command_palette.rs` | The palette, with the field for a task |
+| `crates/fleetify-viewmodel/src/feedback.rs` | What feedback can be about, and what is said when it doesn't go |
+| `apps/gpui/src/feedback.rs` | The feedback dialog. `fleetify-desktop` sends it |
+
+Ctrl+K and "Search" in the sidebar open the palette. On Fleet's map, Ctrl+K goes to
+the search of Fleet's own panel, as today. "Send feedback" is in the account's menu
+and in a session's.
+
+### What it leaves out
+
+- **"Clear chat"** in the palette. Today it is listed and does nothing: nobody listens
+  to what it says.
+- **The blur** behind the palette and the dialog. GPUI can't blur what is behind an
+  element.
+
+### What differs on purpose
+
+- **The palette's keys** are those that work: none for Fleet and Routines, and
+  Ctrl+Shift+S for the sidebar. Today it shows Ctrl+1, Ctrl+2 and Ctrl+B, which open
+  sessions or do nothing of the kind.
+- **Over the settings or the Library** a command that leads somewhere leaves them
+  first. Today the page changes unseen underneath.
+- **"Turn on Auto mode"** sets the mode that Fleet's composer shows, and turning it off
+  goes back to Manual. Today it changes a setting that the composer doesn't follow.
+- **The picked row** stays on its command while the agents go on and the list changes.
+  Once its command is gone, none is picked until the user picks again. Today the place
+  stays, and with it another command can come under Enter.
+- **The feedback dialog** is in the middle of the window. Today it is squeezed into the
+  sidebar, whose blur holds what is fixed inside it.
+- **A press beside it** closes it only while nothing is written or attached. Today what
+  was written is lost.
+- **A file that can't go with it** (not a picture, or over 5 MB) is said. Today it is
+  left out without a word.
+- **Closed while it is sent**, a failure is told over the window, and so is a file
+  window that the system can't open. Today nothing is said.
+
+### Checked
+
+Side by side with today's app, light and dark: the palette at first, with something
+typed, without a match, and with the field for a task; the dialog at first, written in,
+with two pictures, while it is sent, refused, and with its thanks. Today's dialog was
+taken out of the sidebar's hold for this.
+
+Tried with stand-ins for the agents: going to a page from the settings, the Library, a
+session, the theme, the sidebar, Fleet's chat, Auto mode on and off, a task for an agent,
+stopping one, the arrows to the end of the list, the mouse, Ctrl+K and a press beside it
+to close; an agent that ends while its "Stop" is picked; a dialog that comes up over the
+palette. Refused feedback, also after the dialog was closed, came from the app itself,
+which was signed out; the thanks came from a stand-in for the answer.
+
+**Not checked:** feedback that reaches the server; the system's window to pick a picture;
+"Stop all agents"; reduced motion; Windows, Wayland, a real GPU.
 
 ## Settings
 

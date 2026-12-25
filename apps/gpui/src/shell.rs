@@ -15,6 +15,7 @@ use gpui::{
 use gpui_base::motion::transition;
 
 use crate::chat::{self, ChatPage};
+use crate::command_palette;
 use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
 use crate::library::LibraryPage;
 use crate::overlays::Overlays;
@@ -24,7 +25,7 @@ use crate::routines::RoutinesPage;
 use crate::settings::parts::line;
 use crate::settings::{SettingsPage, Tab};
 use crate::sidebar::{self, Sidebar};
-use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
+use crate::state::{AppState, PAGE_GAP, SIDEBAR_WIDTHS};
 use crate::theme::{hsla, palette, Palette};
 use crate::title_bar::{self, TitleBar};
 use crate::ui::glow::Glow;
@@ -648,8 +649,11 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
-                if this.is_busy(cx) {
+                if this.busy(cx).is_some() {
                     return;
+                }
+                if this.state.read(cx).is_covered() {
+                    return command_palette::open(&this.state, window, cx);
                 }
                 if let Some(plugins) = &this.plugins {
                     if plugins.update(cx, |plugins, cx| plugins.search(window, cx)) {
@@ -659,7 +663,7 @@ impl Render for Shell {
                 // On the map everything is found from the island.
                 match this.fleet.as_ref().filter(|fleet| fleet.read(cx).has_map()) {
                     Some(fleet) => fleet.update(cx, |fleet, cx| fleet.search(window, cx)),
-                    None => not_here_yet(&this.state, "The command palette", window, cx),
+                    None => command_palette::open(&this.state, window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {

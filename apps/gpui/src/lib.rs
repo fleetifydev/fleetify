@@ -15,7 +15,9 @@
 mod ask;
 mod assets;
 mod chat;
+mod command_palette;
 mod draft;
+mod feedback;
 mod fleet;
 mod github;
 mod library;

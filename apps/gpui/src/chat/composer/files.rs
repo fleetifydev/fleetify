@@ -44,7 +44,7 @@ impl Added {
 }
 
 /// What the browser takes a file of this name for.
-fn media_type(name: &str) -> Option<&'static str> {
+pub fn media_type(name: &str) -> Option<&'static str> {
     let (_, ending) = name.rsplit_once('.')?;
     Some(match &*ending.to_lowercase() {
         "png" => "image/png",

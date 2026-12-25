@@ -141,6 +141,7 @@ icons! {
     Keyboard = "keyboard",
     Layers = "layers",
     LayoutDashboard = "layout-dashboard",
+    LayoutGrid = "layout-grid",
     LayoutTemplate = "layout-template",
     Library = "library",
     Link = "link",

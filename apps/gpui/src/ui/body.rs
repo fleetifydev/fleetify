@@ -64,6 +64,12 @@ impl BodyField {
         self.area.read(cx).value().to_string()
     }
 
+    /// Asks for something else while nothing is written.
+    pub fn ask(&mut self, hint: &'static str, cx: &mut Context<Self>) {
+        self.look.hint = Some(hint);
+        cx.notify();
+    }
+
     pub fn write(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.area
             .update(cx, |area, cx| area.set_value(text, window, cx));

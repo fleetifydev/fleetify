@@ -33,6 +33,7 @@ mod welcome;
 mod wires;
 
 pub(crate) use bar::Toolbar;
+pub(crate) use control::parts::key_chip;
 pub(crate) use mention::mention_sign;
 pub(crate) use overlay::mark;
 pub(crate) use own::{Access, Own};
@@ -50,8 +51,8 @@ use crate::theme::Palette;
 use crate::ui::button::pressable;
 
 /// What waits for the user, what broke and what was written, in both themes.
-const AMBER: u32 = 0x00fb_923c;
-const RED: u32 = 0x00f8_7171;
+pub(crate) const AMBER: u32 = 0x00fb_923c;
+pub(crate) const RED: u32 = 0x00f8_7171;
 const GREEN: u32 = 0x004a_de80;
 /// What Fleet itself says and learns.
 const BLUE: u32 = 0x0060_a5fa;
@@ -63,7 +64,7 @@ const FIND: &str = if cfg!(target_os = "macos") {
     "Ctrl+K"
 };
 
-fn colored(hex: u32) -> Hsla {
+pub(crate) fn colored(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
