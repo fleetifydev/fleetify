@@ -1,5 +1,6 @@
 //! What the native apps show and how it changes, with no UI framework.
 
+pub mod account;
 pub mod agents;
 pub mod chat;
 mod clock;

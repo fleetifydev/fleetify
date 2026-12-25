@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::fleet::map::CameraMode;
 use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::github::Choice;
@@ -55,6 +56,8 @@ pub enum ProvidersTab {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    /// Who was signed in last. It is gone after a sign-out.
+    pub account: Account,
     pub theme: ThemeMode,
     pub fleet_view: FleetView,
     pub sort_by: Sorted,

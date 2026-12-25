@@ -78,9 +78,7 @@ pub enum BootError {
 /// crash, which the next launch reports.
 pub struct Host {
     runtime: Runtime,
-    services: Arc<Services>,
-    client: Client,
-    started: watch::Receiver<BackendStart>,
+    link: Link,
     /// Kept so the log's last lines are written.
     _log: Option<tracing_appender::non_blocking::WorkerGuard>,
     home: HomeLock,
@@ -156,43 +154,43 @@ impl Host {
         runtime.spawn(integrations_cache::prime_gh_cli());
         account_services::start();
 
-        Ok(Self {
-            runtime,
+        let link = Link {
             services,
             client: Client::new(Arc::new(transport)),
             started,
+            handle: runtime.handle().clone(),
+        };
+        Ok(Self {
+            runtime,
+            link,
             _log: log,
             home,
         })
     }
 
-    /// The client of this process's backend. Its calls fail with
-    /// [`TransportError::NotUp`] until the backend has bound.
+    /// What the app's windows need of it.
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    /// As [`Link::client`].
     pub fn client(&self) -> &Client {
-        &self.client
+        self.link.client()
     }
 
-    /// How the backend's start goes: pending, bound, or failed and why.
+    /// As [`Link::started`].
     pub fn started(&self) -> watch::Receiver<BackendStart> {
-        self.started.clone()
+        self.link.started()
     }
 
-    /// The runtime the core works on, for the app's own async work.
+    /// As [`Link::handle`].
     pub fn handle(&self) -> &Handle {
-        self.runtime.handle()
+        self.link.handle()
     }
 
-    /// The app as the desktop services ask for it.
+    /// As [`Link::services`].
     pub fn services(&self) -> Arc<dyn DesktopHost> {
-        self.services.clone()
-    }
-
-    /// Hands the backend over to whoever is signed in now, or to nobody. The
-    /// app does so after each sign-in and sign-out it asked for; sign-in does
-    /// it itself after the others.
-    pub fn identity_changed(&self) -> impl Future<Output = ()> + Send + 'static {
-        let services = self.services.clone();
-        async move { services.identity_changed().await }
+        self.link.services()
     }
 
     /// Ends the core as the app quits: stops what would outlive the process
@@ -227,11 +225,58 @@ impl Host {
     }
 }
 
+/// What an app's windows need of its [`Host`] while it runs. Cheap to clone. It
+/// doesn't keep the host.
+#[derive(Clone)]
+pub struct Link {
+    services: Arc<Services>,
+    client: Client,
+    started: watch::Receiver<BackendStart>,
+    handle: Handle,
+}
+
+impl Link {
+    /// The client of this process's backend. Its calls fail with
+    /// [`TransportError::NotUp`] until the backend has bound.
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// How the backend's start goes: pending, bound, or failed and why.
+    pub fn started(&self) -> watch::Receiver<BackendStart> {
+        self.started.clone()
+    }
+
+    /// The runtime the core works on, for the app's own async work.
+    pub fn handle(&self) -> &Handle {
+        &self.handle
+    }
+
+    /// The app as the desktop services ask for it.
+    pub fn services(&self) -> Arc<dyn DesktopHost> {
+        self.services.clone()
+    }
+
+    /// Hands the backend over to whoever is signed in now, or to nobody. It
+    /// comes after each sign-in and sign-out that the app asked for; the
+    /// desktop services do it themselves after the others.
+    pub(crate) fn identity_changed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let services = self.services.clone();
+        async move { services.identity_changed().await }
+    }
+}
+
 /// The user's access token for the app's own client, a new one with `renew`.
 async fn access_token(renew: bool) -> Result<String, TransportError> {
     let token = auth::access_token_or_reason(renew).await;
     token.map_err(|why| match why {
-        NoBearer::SignedOut | NoBearer::Refused => TransportError::SignedOut,
+        NoBearer::SignedOut => TransportError::SignedOut,
+        NoBearer::Refused => {
+            // Ends the sign-in, which the app hears of. Not in this call: it
+            // is over as soon as the app lets go of the user's view models.
+            fleetify_desktop::runtime::spawn(auth::handle_remote_sign_out());
+            TransportError::SignedOut
+        }
         NoBearer::Unreachable => TransportError::SignInUnreachable,
     })
 }
