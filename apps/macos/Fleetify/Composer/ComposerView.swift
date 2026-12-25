@@ -1,0 +1,316 @@
+import AppKit
+import FleetifyCore
+import SwiftUI
+
+/// Where a message is written (`chat/chat-input.tsx`): the field with its
+/// buttons, over it what the agent asks and what goes with the message, and
+/// under it what the message runs with.
+struct ComposerView: View {
+    let app: AppModel
+    let composer: ComposerModel
+    /// How large the page is.
+    let page: CGSize
+
+    /// The widest that it is.
+    private static let most: CGFloat = 780
+    /// What is free around it.
+    private static let side: CGFloat = 16
+
+    @Environment(\.look) private var look
+
+    private var width: CGFloat { max(0, min(page.width - 2 * Self.side, Self.most)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Chips(composer: composer, width: width)
+            if composer.isDropping { DropHint() }
+            if let question = composer.state.question {
+                Opening { QuestionPanel(composer: composer, question: question) }
+                    .id(question.id)
+            }
+            if let permission = composer.state.permission {
+                Opening { PermissionPanel(composer: composer, permission: permission, window: page.height) }
+                    .id(permission.id)
+            }
+            row
+            Tray(composer: composer)
+        }
+        .padding(1)
+        .frame(width: width)
+        .background(box(12).fill(look.theme.color.surface.sidebar))
+        .overlay {
+            box(12)
+                .strokeBorder(
+                    composer.isDropping ? look.ink(0.3) : look.theme.color.border.control,
+                    style: StrokeStyle(lineWidth: 1, dash: composer.isDropping ? [3, 3] : [])
+                )
+                .allowsHitTesting(false)
+        }
+        .dropDestination(for: URL.self) { files, _ in
+            composer.attach(files)
+            return true
+        } isTargeted: {
+            composer.isOverUnit = $0
+        }
+        // What opens over the unit stands on its upper edge.
+        .overlay(alignment: .top) {
+            Color.clear
+                .frame(height: 0)
+                .overlay(alignment: .bottomLeading) {
+                    OverComposer(composer: composer, width: width)
+                }
+        }
+        .padding(.bottom, Self.side)
+        .frame(maxWidth: .infinity)
+        // Its texts aren't the page's.
+        .environment(\.pageTexts, nil)
+    }
+
+    private var row: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            PresenceButton(app: app, composer: composer)
+                .padding(.bottom, 2)
+            ComposerField(composer: composer, width: max(0, width - 148))
+            // A menu that is wider than what is free beside it moves back.
+            let free = (page.width - width) / 2 + 89
+            Tool(composer: composer, which: .attach, title: "Attach, mention a file, run a command", icon: .plus) {
+                AttachMenu(composer: composer)
+            }
+            .menuMoved(by: min(0, free - ComposerMenu<EmptyView>.width))
+            .padding(.bottom, 2)
+            Tool(composer: composer, which: .more, title: "More actions", icon: .ellipsis) {
+                MoreMenu(app: app, composer: composer)
+            }
+            .padding(.bottom, 2)
+            PrimaryButton(composer: composer)
+        }
+        .padding(8)
+    }
+}
+
+/// What is open over the unit.
+private struct OverComposer: View {
+    let composer: ComposerModel
+    let width: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            if let picking = composer.state.picking {
+                PickingPopup(composer: composer, picking: picking, width: width)
+            } else if composer.open == .run {
+                RunPanel(composer: composer)
+                    .transition(.runPanel)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .moves(Motion.Easing.easeIn.animation(0.12), with: composer.open == .run)
+    }
+}
+
+/// A panel over the field. Its height opens; it closes at once.
+private struct Opening<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    @State private var isOpen = false
+
+    var body: some View {
+        Unfold(isOpen: isOpen, height: Motion.Easing.arrive.animation(0.24)) { content }
+            .onAppear { isOpen = true }
+    }
+}
+
+private struct DropHint: View {
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Line("Drop files here", Typography.Size.s13)
+            .foregroundStyle(look.low)
+            .frame(maxWidth: .infinity)
+            .padding(17.5)
+            .overlay(box(9).strokeBorder(look.ink(0.18), style: StrokeStyle(lineWidth: 1.5, dash: [4.5, 4.5])))
+            .padding(8)
+    }
+}
+
+// MARK: What goes with the message
+
+/// The files that go with the message, and the message that waits.
+private struct Chips: View {
+    let composer: ComposerModel
+    let width: CGFloat
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let state = composer.state
+        if state.question == nil, !state.files.isEmpty || state.queued != nil {
+            Wrapped(gap: 6) {
+                ForEach(state.files, id: \.number) { file in
+                    if file.isImage, let picture = composer.picture(file) {
+                        ImageChip(name: file.name, picture: picture) { remove(file) }
+                    } else {
+                        FileChip(name: file.name) { remove(file) }
+                    }
+                }
+                if let queued = state.queued {
+                    QueuedChip(composer: composer, queued: queued)
+                        .modifier(AsWideAs(most: min(width - 30, 420)))
+                }
+            }
+            .padding(.top, 12)
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private func remove(_ file: ComposerFile) {
+        composer.act { $0.removeFile(file: file.number) }
+    }
+}
+
+private struct FileChip: View {
+    let name: String
+    let remove: @MainActor () -> Void
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Icon(.fileText, 13, stroke: 1.8).foregroundStyle(look.dim)
+            Line(name, Typography.Size.s12).foregroundStyle(look.med)
+            Cross(name: "Remove \(name)", action: remove)
+        }
+        .chip(look.ink(0.06))
+        .modifier(AsWideAs(most: 240))
+        .help(name)
+    }
+}
+
+private struct ImageChip: View {
+    let name: String
+    let picture: NSImage
+    let remove: @MainActor () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Image(nsImage: picture)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFill()
+            .frame(width: 44, height: 44)
+            .background(look.ink(0.06))
+            .clipShape(box(9))
+            .accessibilityLabel(name)
+            .overlay(alignment: .topTrailing) {
+                Press("Remove \(name)", radius: 5, action: remove) { _ in
+                    Icon(.x, 10, stroke: 2.2)
+                        .foregroundStyle(.white)
+                        .frame(width: 16, height: 16)
+                        .background(box(5).fill(.black.opacity(0.65)))
+                }
+                .opacity(isHovered ? 1 : 0)
+                .padding(3)
+            }
+            .hovers($isHovered)
+            .help(name)
+    }
+}
+
+/// The message that goes out when the turn that runs ends.
+private struct QueuedChip: View {
+    let composer: ComposerModel
+    let queued: QueuedMessage
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Icon(.clock, 12).foregroundStyle(look.dim)
+            Press(
+                "Edit the queued message", radius: 4,
+                hint: "Queued, sends when this turn ends:\n\(queued.text)\n\nClick to edit"
+            ) {
+                composer.act { $0.editQueued() }
+                composer.focus()
+            } content: { isHovered in
+                HStack(spacing: 6) {
+                    Line("Queued", Typography.Size.s12, .medium).foregroundStyle(look.med).fixedSize()
+                    Line(queued.words, Typography.Size.s12).foregroundStyle(isHovered ? look.high : look.low)
+                }
+            }
+            Cross(name: "Drop the queued message") { composer.act { $0.dropQueued() } }
+        }
+        .chip(look.ink(0.045))
+    }
+}
+
+/// The button that takes a chip away.
+private struct Cross: View {
+    let name: String
+    let action: @MainActor () -> Void
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Press(name, radius: 5, action: action) { isHovered in
+            Icon(.x, 11)
+                .foregroundStyle(isHovered ? look.high : look.dim)
+                .frame(width: 18, height: 18)
+                .background(box(5).fill(look.ink(isHovered ? 0.1 : 0)))
+        }
+    }
+}
+
+extension View {
+    fileprivate func chip(_ fill: Color) -> some View {
+        padding(.leading, 8)
+            .padding(.trailing, 5)
+            .frame(height: 26)
+            .background(box(8).fill(fill))
+    }
+}
+
+/// Things in a row that goes on below when it is full, each in the middle of its
+/// row's height.
+private struct Wrapped: Layout {
+    let gap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let rows = rows(of: subviews, within: proposal.width ?? .infinity)
+        let height = rows.reduce(0) { $0 + $1.height } + gap * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var y = bounds.minY
+        for row in rows(of: subviews, within: bounds.width) {
+            var x = bounds.minX
+            for (nth, size) in row.parts {
+                let place = CGPoint(x: x, y: y + (row.height - size.height) / 2)
+                subviews[nth].place(at: place, proposal: ProposedViewSize(size))
+                x += size.width + gap
+            }
+            y += row.height + gap
+        }
+    }
+
+    private struct Row {
+        var parts: [(Int, CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func rows(of subviews: Subviews, within width: CGFloat) -> [Row] {
+        var rows = [Row()]
+        for (nth, view) in subviews.enumerated() {
+            let size = view.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
+            if let last = rows.last, !last.parts.isEmpty, last.width + gap + size.width > width { rows.append(Row()) }
+            let at = rows.count - 1
+            rows[at].width += size.width + (rows[at].parts.isEmpty ? 0 : gap)
+            rows[at].height = max(rows[at].height, size.height)
+            rows[at].parts.append((nth, size))
+        }
+        return rows
+    }
+}

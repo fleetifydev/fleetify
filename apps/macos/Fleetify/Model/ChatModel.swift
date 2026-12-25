@@ -17,6 +17,7 @@ final class ChatModel {
     @ObservationIgnored let core: Chat
     @ObservationIgnored let scroll = PageScroll()
     @ObservationIgnored let texts = PageTexts()
+    @ObservationIgnored let composer: ComposerModel
 
     private(set) var messages: [ChatMessage] = []
     private(set) var live: LiveAnswer?
@@ -60,6 +61,7 @@ final class ChatModel {
     init(core: Core, session: String) {
         self.session = session
         self.core = core.chat(sessionId: session)
+        composer = ComposerModel(core: self.core.composer())
         scroll.nearStart = { [weak self] in self?.loadOlder() }
         texts.scroll = { [weak self] in self?.scroll.move(by: $0) }
         texts.order = { [weak self] in self?.order() ?? [:] }
@@ -254,7 +256,7 @@ func dataIn(_ address: String) -> Data? {
 
 /// The picture in a `data:` address. Drawings (SVG) aren't read: what an agent
 /// writes must not make the app look at other files.
-private func readPicture(_ address: String) -> NSImage? {
+func readPicture(_ address: String) -> NSImage? {
     let kinds = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "tiff"]
     let head = address.prefix(20).lowercased()
     guard

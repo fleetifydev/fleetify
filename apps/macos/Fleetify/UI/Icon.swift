@@ -3,6 +3,8 @@ import SwiftUI
 
 /// The icons in use, by the names of their files in `apps/gpui/assets/icons`.
 enum Glyph: String {
+    case arrowRight = "arrow-right"
+    case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
     case bookOpen = "book-open"
     case bookmark
@@ -17,16 +19,22 @@ enum Glyph: String {
     case chevronsUpDown = "chevrons-up-down"
     case circleAlert = "circle-exclamation-point"
     case circleHelp = "circle-question-mark"
+    case clock
     case codeXml = "code-xml"
     case copy
     case download
     case ellipsis
     case externalLink = "external-link"
     case fileText = "file-text"
+    case folder
+    case folderGit = "folder-git-2"
     case gauge
+    case gitBranch = "git-branch"
     case globe
     case library
     case link
+    case listChecks = "list-checks"
+    case lock
     case logOut = "log-out"
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
@@ -35,6 +43,7 @@ enum Glyph: String {
     case moon
     case network
     case panelLeft = "panel-left"
+    case pencilLine = "pencil-line"
     case pin
     case picture = "image"
     case pinOff = "pin-off"
@@ -44,13 +53,19 @@ enum Glyph: String {
     case search
     case server
     case settings
+    case shieldAlert = "shield-exclamation-point"
+    case shieldCheck = "shield-check"
     case sparkles
     case store
     case sun
     case triangleAlert = "triangle-exclamation-point"
+    case undo = "undo-2"
     case userRound = "user-round"
+    case wand = "wand-sparkles"
     case workflow
     case wrench
+    case x
+    case zap
 }
 
 /// An icon in the colour of the text around it. `stroke` is the width of its

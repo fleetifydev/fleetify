@@ -41,6 +41,7 @@ extension AppModel {
             chat.newName = nil
             return true
         }
+        if let composer = chat?.composer, composer.takes(event, key, held, typedIn: field) { return true }
         if isEscape, held.isEmpty { return leaveChat() }
         return shortcut(key, held, isRepeat: event.isARepeat)
     }
@@ -107,10 +108,18 @@ extension AppModel {
     func pressed(at point: CGPoint) {
         // What is pressed doesn't take the keyboard from the name's field.
         if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
+        if dialog == nil { chat?.composer.pressed(at: point) }
         guard let menu, !menuFrame.contains(point) else { return }
         // The account's row closes its menu itself.
         if menu == .account, accountRow.contains(point) { return }
         closeMenu()
+    }
+
+    /// The wheel turned somewhere in the window. True where it did something
+    /// other than scroll.
+    func scrolled(_ event: NSEvent, at point: CGPoint) -> Bool {
+        guard dialog == nil, menu == nil, let chat else { return false }
+        return chat.composer.scrolled(event, at: point)
     }
 
     /// Opens the menu of what is under the pointer. False where there is none.
