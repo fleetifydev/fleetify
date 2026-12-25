@@ -1,7 +1,13 @@
 //! `gh auth login`: in a terminal window of its own, or out of sight with the
 //! one-time code shown in the app, and the check whether `gh` is signed in.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::events::EventSink;
 use crate::git;
@@ -54,40 +60,35 @@ pub async fn login_launch() -> serde_json::Value {
 }
 
 // In-process gh-auth flow that surfaces the one-time device code in the
-// app itself. Spawns `gh auth login --web` under a real PTY so gh sees a
-// terminal, parses output for the code + verification URL, auto-presses
-// Enter so gh opens the browser, and emits `gh-auth-event` updates as it
-// progresses:
+// app itself. Runs `gh auth login --web` in a terminal that nobody sees, and
+// tells gh to ask nothing: else it wants to know first how git should sign in.
+// It then prints the code and the page's address, and waits for the user.
+// `gh-auth-event` says how far it is:
 //   • { phase: "code", code: "XXXX-XXXX" } — one-time device code
 //   • { phase: "url",  url:  "https://…" } — verification URL
 //   • { phase: "log",  line: "…" }         — verbatim line (debug)
 //   • { phase: "done", ok, login?, error? } — process exit + resolved user
 // The renderer should listen to `gh-auth-event` to drive its UI and treat
-// the `done` payload as the source of truth. The currently-running child
-// is stashed in `GH_AUTH_CHILD` so [`login_cancel`] can kill it.
-static GH_AUTH_CHILD: OnceLock<Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>>> =
-    OnceLock::new();
-fn gh_auth_child_slot() -> &'static Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>> {
-    GH_AUTH_CHILD.get_or_init(|| Mutex::new(None))
+// the `done` payload as the source of truth. gh opens no browser this way:
+// whoever hears of the address does.
+
+/// Stops the sign-in that runs. Dropping it does the same.
+static RUNNING: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+
+fn running() -> MutexGuard<'static, Option<oneshot::Sender<()>>> {
+    // What a panic left behind is still a whole value.
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `gh auth login --web` out of sight and reports it as `gh-auth-event`.
 pub async fn login_capture(events: Arc<dyn EventSink>) -> serde_json::Value {
-    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    // Ends a leftover from a previous run, so we never race two
+    // `gh auth login` processes against the same OAuth slot.
+    let (stop, stopped) = oneshot::channel();
+    running().replace(stop);
 
-    // Kill any leftover child from a previous (cancelled) run so we never
-    // race two `gh auth login` processes against the same OAuth slot.
-    if let Ok(mut g) = gh_auth_child_slot().lock() {
-        if let Some(mut prev) = g.take() {
-            let _ = prev.kill();
-        }
-    }
-
-    // Resolve gh once so portable-pty gets an absolute path. CommandBuilder
-    // on Windows would only auto-append ".exe" via CreateProcess; macOS
-    // GUI launches strip /opt/homebrew/bin from PATH. Doing the lookup
-    // ourselves (via the shared resolver in crate::git) makes the spawn
-    // behave the same on Win / macOS / Linux.
+    // Resolve gh once: macOS GUI launches strip /opt/homebrew/bin from PATH,
+    // and the shared resolver in crate::git knows where else it may be.
     let gh_bin = match git::resolve_gh() {
         Some(p) => p,
         None => {
@@ -105,128 +106,9 @@ pub async fn login_capture(events: Arc<dyn EventSink>) -> serde_json::Value {
         }
     };
 
-    let events_inner = events.clone();
-    let gh_bin_inner = gh_bin.clone();
-    let pump = tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: 30,
-                cols: 120,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("openpty: {e}"))?;
-
-        let mut cmd = CommandBuilder::new(gh_bin_inner.as_os_str());
-        cmd.args([
-            "auth",
-            "login",
-            "--web",
-            "--hostname",
-            "github.com",
-            "--git-protocol",
-            "https",
-        ]);
-        // gh checks $TERM to decide whether to colorize / animate. Force a
-        // sane value so its prompts render predictably regardless of the
-        // host shell's environment (and so ConPTY-spawned children on
-        // Windows don't fall back to a TERM-less "dumb" mode).
-        cmd.env("TERM", "xterm-256color");
-        // What every child the app starts gets (`fleetify_core::process`).
-        crate::pty::apply_child_env_defaults(&mut cmd);
-
-        let child = pair.slave.spawn_command(cmd).map_err(|e| {
-            format!("Couldn't launch gh: {e}. Is the GitHub CLI installed and on PATH?")
-        })?;
-        drop(pair.slave);
-
-        // Stash the child so login_cancel can reach it.
-        if let Ok(mut slot) = gh_auth_child_slot().lock() {
-            *slot = Some(child);
-        }
-
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| format!("clone reader: {e}"))?;
-        let mut writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| format!("take writer: {e}"))?;
-
-        let mut buf = [0u8; 4096];
-        let mut carry = String::new();
-        let mut sent_enter = false;
-        let mut emitted_code = false;
-
-        loop {
-            match std::io::Read::read(&mut reader, &mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    carry.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    while let Some(idx) = carry.find(['\n', '\r']) {
-                        let raw: String = carry.drain(..=idx).collect();
-                        let line = strip_ansi(raw.trim_end_matches(['\n', '\r']).trim());
-                        if line.is_empty() {
-                            continue;
-                        }
-
-                        events_inner.emit(
-                            "gh-auth-event",
-                            serde_json::json!({ "phase": "log", "line": &line }),
-                        );
-
-                        if !emitted_code {
-                            if let Some(code) = parse_device_code(&line) {
-                                events_inner.emit(
-                                    "gh-auth-event",
-                                    serde_json::json!({ "phase": "code", "code": code }),
-                                );
-                                emitted_code = true;
-                            }
-                        }
-                        if let Some(url) = parse_verification_url(&line) {
-                            events_inner.emit(
-                                "gh-auth-event",
-                                serde_json::json!({ "phase": "url", "url": url }),
-                            );
-                        }
-                        // gh prints "Press Enter to open …" once the code is
-                        // ready. Auto-confirm so the browser pops without the
-                        // user having to interact with a hidden terminal.
-                        if !sent_enter && line.to_lowercase().contains("press enter") {
-                            let _ = std::io::Write::write_all(&mut writer, b"\r\n");
-                            sent_enter = true;
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-
-        // Reclaim the child to wait on it.
-        let mut child = match gh_auth_child_slot().lock() {
-            Ok(mut slot) => match slot.take() {
-                Some(c) => c,
-                None => return Err("gh process disappeared".into()),
-            },
-            Err(_) => return Err("gh child slot poisoned".into()),
-        };
-        let status = child.wait().map_err(|e| format!("wait: {e}"))?;
-        if !status.success() {
-            return Err(format!(
-                "gh auth login exited with code {}",
-                status.exit_code()
-            ));
-        }
-        Ok(())
-    })
-    .await;
-
-    let pump_result: Result<(), String> = match pump {
-        Ok(r) => r,
-        Err(e) => Err(format!("join: {e}")),
+    let pump_result = tokio::select! {
+        ended = run_login(&gh_bin, &*events) => ended,
+        _ = stopped => Err("gh auth login was stopped".to_owned()),
     };
 
     let (ok, error) = match pump_result {
@@ -286,13 +168,141 @@ pub async fn login_capture(events: Arc<dyn EventSink>) -> serde_json::Value {
     }
 }
 
-/// Stops the sign-in [`login_capture`] is running, if any.
-pub async fn login_cancel() -> serde_json::Value {
-    if let Ok(mut slot) = gh_auth_child_slot().lock() {
-        if let Some(mut child) = slot.take() {
-            let _ = child.kill();
+/// Runs gh's sign-in until it ends, and tells what it says. gh ends with it.
+async fn run_login(gh: &Path, events: &dyn EventSink) -> Result<(), String> {
+    /// How often to look whether gh has ended. The terminal doesn't say so on
+    /// Windows.
+    const LOOKS: Duration = Duration::from_millis(150);
+    let mut hidden = Hidden::start(gh)?;
+    let mut has_code = false;
+    let status = loop {
+        tokio::select! {
+            Some(line) = hidden.lines.recv() => heard(&line, &mut has_code, events),
+            () = tokio::time::sleep(LOOKS) => {
+                let ended = hidden.child.try_wait();
+                if let Some(status) = ended.map_err(|e| format!("wait: {e}"))? {
+                    break status;
+                }
+            }
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "gh auth login exited with code {}",
+        status.exit_code()
+    ))
+}
+
+/// gh's sign-in in a terminal that nobody sees. gh ends when this is dropped.
+struct Hidden {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// What gh writes, a line at a time.
+    lines: mpsc::UnboundedReceiver<String>,
+    /// The terminal is there for as long as this is.
+    _master: Box<dyn MasterPty + Send>,
+}
+
+impl Hidden {
+    fn start(gh: &Path) -> Result<Self, String> {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("openpty: {e}"))?;
+        let mut cmd = CommandBuilder::new(gh);
+        cmd.args([
+            "auth",
+            "login",
+            "--web",
+            "--hostname",
+            "github.com",
+            "--git-protocol",
+            "https",
+        ]);
+        // Else it asks first how git should sign in, and nobody answers.
+        cmd.env("GH_PROMPT_DISABLED", "1");
+        // So what it writes doesn't depend on where the app was started.
+        cmd.env("TERM", "xterm-256color");
+        // What every child the app starts gets (`fleetify_core::process`).
+        crate::pty::apply_child_env_defaults(&mut cmd);
+        let reader = pair.master.try_clone_reader();
+        let reader = reader.map_err(|e| format!("clone reader: {e}"))?;
+        let writer = pair.master.take_writer();
+        let writer = writer.map_err(|e| format!("take writer: {e}"))?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| {
+            format!("Couldn't launch gh: {e}. Is the GitHub CLI installed and on PATH?")
+        })?;
+        let (said, lines) = mpsc::unbounded_channel();
+        // It ends with the terminal, or with gh.
+        std::thread::spawn(move || read_lines(reader, writer, &said));
+        Ok(Self {
+            child,
+            lines,
+            _master: pair.master,
+        })
+    }
+}
+
+impl Drop for Hidden {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
         }
     }
+}
+
+/// Hands on what is written to a terminal, and answers for it.
+fn read_lines(mut from: impl Read, mut to: impl Write, said: &mpsc::UnboundedSender<String>) {
+    /// A program asks where the cursor is, and waits for the answer: gh for
+    /// seconds, a terminal on Windows for good.
+    const ASKS: &[u8] = b"\x1b[6n";
+    const FIRST_PLACE: &[u8] = b"\x1b[1;1R";
+    let mut read = [0; 4096];
+    let mut left = Vec::new();
+    while let Ok(count @ 1..) = from.read(&mut read) {
+        left.extend_from_slice(&read[..count]);
+        while let Some(at) = left.windows(ASKS.len()).position(|part| part == ASKS) {
+            left.drain(at..at + ASKS.len());
+            // It fails if gh has ended.
+            let _ = to.write_all(FIRST_PLACE).and_then(|()| to.flush());
+        }
+        while let Some(end) = left.iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
+            let line: Vec<u8> = left.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line).into_owned();
+            if said.send(line).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Tells what a line of gh's says.
+fn heard(line: &str, has_code: &mut bool, events: &dyn EventSink) {
+    let line = strip_ansi(line.trim());
+    if line.is_empty() {
+        return;
+    }
+    let tell = |what| events.emit("gh-auth-event", what);
+    tell(serde_json::json!({ "phase": "log", "line": &line }));
+    if !*has_code {
+        if let Some(code) = parse_device_code(&line) {
+            *has_code = true;
+            tell(serde_json::json!({ "phase": "code", "code": code }));
+        }
+    }
+    if let Some(url) = parse_verification_url(&line) {
+        tell(serde_json::json!({ "phase": "url", "url": url }));
+    }
+}
+
+/// Stops the sign-in [`login_capture`] is running, if any.
+pub async fn login_cancel() -> serde_json::Value {
+    running().take();
     serde_json::json!({ "ok": true })
 }
 
@@ -321,16 +331,17 @@ fn strip_ansi(s: &str) -> String {
 }
 
 // One-time device codes are formatted "XXXX-XXXX" — 4 alphanumerics, a
-// dash, then 4 more. gh prints them after "code:" so we anchor on that.
+// dash, then 4 more. gh prints them after "code:", or as "code (XXXX-XXXX)"
+// where it could copy them to the clipboard, so we anchor on that.
 fn parse_device_code(line: &str) -> Option<String> {
     // ASCII-only lowercasing keeps every byte offset, so `pos` is valid in
     // `line` too. Unicode lowercasing can change lengths (`İ` 2 → 3 bytes).
     let lower = line.to_ascii_lowercase();
-    let pos = lower.find("code:")?;
+    let pos = lower.find("code:").or_else(|| lower.find("code ("))?;
     let rest = &line[pos + 5..];
     let candidate: String = rest
         .chars()
-        .skip_while(|c| c.is_whitespace())
+        .skip_while(|c| c.is_whitespace() || *c == '(')
         .take(9)
         .collect();
     if candidate.chars().count() != 9 {
