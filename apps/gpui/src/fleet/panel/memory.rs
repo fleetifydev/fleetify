@@ -18,6 +18,7 @@ use crate::settings::parts::line;
 use crate::state::AppState;
 use crate::theme::{hsla, Palette};
 use crate::ui::button::{pressable, ringed};
+use crate::ui::dashes::dashed;
 use crate::ui::field::{field, hinted};
 use crate::ui::icon::icon;
 use crate::ui::text::{label, paragraph};
@@ -411,16 +412,13 @@ impl Memory {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if !self.is_adding {
-            return ringed(pressable("add", "Add a memory"), "add", 6.0, window, cx)
+            let add = ringed(pressable("add", "Add a memory"), "add", 6.0, window, cx);
+            return dashed(add, 6.0, line(palette))
                 .self_start()
                 .gap(px(5.0))
                 .mt(px(2.0))
                 .py(px(4.0))
                 .px(px(8.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_dashed()
-                .border_color(line(palette))
                 .text_size(px(11.0))
                 .text_color(palette.low())
                 .child(icon(Icon::Plus, 11.0))

@@ -5,7 +5,6 @@ mod bundle;
 mod card;
 mod dialog;
 mod kit;
-mod menu;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -19,14 +18,16 @@ use gpui::{
 };
 
 use self::bundle::BundleDialog;
-use self::card::CardMenu;
+use self::card::Pick;
 use self::dialog::ServerDialog;
-use self::kit::{error_box, press};
+use self::kit::error_box;
+pub use self::kit::press;
 use crate::assets::Icon;
 use crate::mcp::McpStore;
 use crate::settings::parts::{filled, line, strong_line};
 use crate::state::{open_page, AppState};
 use crate::theme::{hsla, palette, Palette};
+use crate::ui::actions::Actions;
 use crate::ui::button::faded;
 use crate::ui::dialog::Question;
 use crate::ui::icon::icon;
@@ -44,7 +45,7 @@ pub struct Tools {
     store: Entity<McpStore>,
     /// Where the servers are saved.
     file: Option<SharedString>,
-    menus: HashMap<String, CardMenu>,
+    menus: HashMap<String, Actions<Pick>>,
     /// The sign-ins that go on, by server. Nobody waits for them once the page
     /// is closed.
     signing: HashMap<String, Task<()>>,
