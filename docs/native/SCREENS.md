@@ -294,11 +294,14 @@ dialog.
 | `crates/fleetify-viewmodel/src/fleet/selection.rs`, `nav.rs` | What is selected, and the ways there by key |
 | `crates/fleetify-viewmodel/src/fleet/lines.rs`, `motion.rs`, `edges.rs` | The lines, how everything comes, moves and goes, and what waits out of sight |
 | `crates/fleetify-viewmodel/src/fleet/island.rs`, `feed.rs` | What the island says in turn, and what happened across the fleet |
-| `crates/fleetify-viewmodel/src/usage.rs`, `chat/live.rs` | How much of each plan is used, and what an agent goes through at the moment |
+| `crates/fleetify-viewmodel/src/fleet/control/` | What the control centre lists and says, its search and commands, and what can be done from it |
+| `crates/fleetify-viewmodel/src/usage.rs`, `chat/live.rs` | How much of each plan is used, how each agent ran, and what one goes through at the moment |
 | `apps/gpui/src/fleet/scene.rs` | The map in the window: it follows the chats and the figures, and takes the pointer and the keys |
 | `apps/gpui/src/fleet/open.rs` | Opening and closing cards, and what is done in them: answering, sending, going on to the next |
 | `apps/gpui/src/fleet/body.rs`, `questions.rs`, `menu.rs` | What an open card shows, the questions of an agent, and the menu on a card |
 | `apps/gpui/src/fleet/island.rs`, `gauge.rs`, `feed.rs`, `help.rs` | The island at the top with its round marks, the activity and the sheet of keys |
+| `apps/gpui/src/fleet/dock.rs`, `control/` | The island's frame, which grows into the control centre, and the control centre |
+| `apps/gpui/src/fleet/deeds.rs` | What the control centre asks of the map |
 | `apps/gpui/src/fleet/wires.rs`, `cards.rs`, `card.rs`, `overlay.rs` | What draws it: the lines and the hub, the cards, a card's face, what lies over the map |
 
 Fleet is not part of this repository's build, which shows the note that stands in
@@ -317,14 +320,22 @@ a plan near its limit, an agent that tries again or whose context is nearly full
 longest wait, what finished and the longest run. What the map has to say passes through
 it. `L` opens the activity and `?` the sheet of keys.
 
+Under the pointer, at a press, with `/` or with Ctrl+K the island opens into the control
+centre: what needs the user, the agents, the projects, how the agents perform, the
+accounts, Fleet's settings, and the servers and keys. A row is picked with the arrows,
+its actions with the right arrow, and Enter does what stands first. What is typed
+searches all of it and the map's commands, and the map dims what it doesn't find.
+
 ### What it leaves out
 
 - **Without an agent,** the page names what belongs there. The empty map comes with
   Fleet's chat.
 - **The composer under the map.** The map keeps the room free that it takes when
   its height isn't known.
-- **The open island:** the control centre with its sections, and the search. A press on
-  the island, `/` and the search button say that they aren't here yet.
+- **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
+  head of the overview, and the commands for the look, the island and the demo. "Write to
+  it", "Answer in words" and the message to every working agent say that Fleet's composer
+  isn't here yet.
 - **The hints for keys** along the bottom.
 - **`R`** isn't on the sheet of keys, as it goes to Fleet's composer.
 - **The bar** for the selected card and for several cards. They can be picked together
@@ -361,6 +372,16 @@ it. `L` opens the activity and `?` the sheet of keys.
   whole map stays dim.
 - **"Retry 2/10"** goes from the island once the model answers, and a switch to another
   model isn't called a retry. Today both stand there.
+- **The control centre's keys** read Ctrl+ on Windows and Linux. Today they read ⌘
+  everywhere.
+- **The control centre's sections** scroll to the one that is picked. Today the last one
+  is cut off at the edge.
+- **Escape in the editor of Fleet's rules** goes back to the search, and what is written
+  stays. Today it closes the control centre, and the text is lost.
+- **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
+  like an empty file, which saving would then put in its place.
+- **The providers' keys** stand in the order of their names.
+- **A long folder** breaks at the edge, not after a hyphen.
 - **The sheet of keys** fades in without growing.
 - **The light around the selected hub** follows the letters' line, not each letter.
 - **Texts of several lines** stand up to a pixel off, as GPUI places each line on a
@@ -383,6 +404,15 @@ Fleet's features on.
 - **The island without today's beside it:** the three ways to show only some agents, the
   notes, "Re-center", stopping every agent, the count of what is new, and going to an agent
   from the activity.
+- **The control centre** in both themes: the overview, the agents, the performance and the
+  effort for new sessions; in the dark one alone, the projects, the accounts, the other
+  settings and what a search finds; in the light one alone, the servers and keys, and the
+  actions with the keyboard on them, one asked again.
+- **The control centre without today's beside it:** opening it with the pointer, with a
+  press and with keys, and each way to close it, going through sections, rows and actions
+  by key, allowing, going to an agent on the map and in its chat, a new session in a
+  project, an agent's permissions, effort and budget, the effort for new sessions, saving
+  the rules, and a narrow window.
 - **Without today's beside it:** dragging, the wheel, a double click, a click on the
   hub, Escape, opening a session and coming back; in open cards allowing and answering by
   key, picking and typing an answer, "Skip", an answer as it is written, "Continue", a held
@@ -395,7 +425,8 @@ Fleet's features on.
 **Not checked:** a trackpad, what is said after a while out of sight, more than two
 columns of projects, a session that Fleet started for another one, an open card with
 sub-agents, and one on a remote server; in the island, a plan near its limit, an agent
-that tries again and a narrow window.
+that tries again; in the control centre, a plan's limits, a project's pull request, the
+servers of an agent, a failed save, and reduced motion.
 
 ## Settings
 
