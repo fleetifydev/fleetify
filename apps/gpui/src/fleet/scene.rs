@@ -12,6 +12,7 @@ use fleetify_client::protocol::{Metrics, Session};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::fleet::edges::{chips, EdgeChip, Waiting};
 use fleetify_viewmodel::fleet::face::{servers_of, Activity, Face, Told};
+use fleetify_viewmodel::fleet::feed::{feed, unread, Entry, Source, Trail};
 use fleetify_viewmodel::fleet::layout::{
     card_width, merged, NodeState, Placed, Side, Size, TreeColumn, TreeSession,
 };
@@ -24,13 +25,13 @@ use fleetify_viewmodel::fleet::selection::{numbered, up_from, Selection, SideSum
 use fleetify_viewmodel::fleet::FleetMapVm;
 use fleetify_viewmodel::observe::Shown;
 use gpui::{
-    font, px, App, Context, Entity, FontWeight, KeyDownEvent, Modifiers, MouseButton, MouseUpEvent,
-    Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
+    font, px, App, Context, Entity, EventEmitter, FontWeight, KeyDownEvent, Modifiers, MouseButton,
+    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
 };
 
 use super::open::{Keyed, Told as Tells, Unfold};
 use crate::assets::system_ui;
-use crate::state::AppState;
+use crate::state::{not_here_yet, AppState};
 use crate::ui::text::width_of;
 
 /// A closed card's height, px of the map.
@@ -99,6 +100,8 @@ pub(super) struct Followed {
     pub chat: ChatTranscriptVm,
     pub shown: Shown<Transcript>,
     activity: Activity,
+    /// What it has for the activity feed.
+    pub trail: Trail,
     /// What its card tells while it is open. A closed one's isn't kept up.
     pub told: Tells,
     has_told: bool,
@@ -158,6 +161,11 @@ pub struct Meanwhile {
     pub finished: usize,
 }
 
+/// The map said something new.
+pub struct Said(pub SharedString);
+
+impl EventEmitter<Said> for Scene {}
+
 pub struct Scene {
     pub state: Entity<AppState>,
     pub map: FleetMapVm,
@@ -174,7 +182,16 @@ pub struct Scene {
     pub keyboard: bool,
     /// The cards that just changed their state, with it and since when.
     pub rings: HashMap<String, (NodeState, f64)>,
-    pub said: Option<SharedString>,
+    /// What it said a moment ago.
+    said: Option<SharedString>,
+    /// The only state whose cards don't step back.
+    pub filter: Option<NodeState>,
+    /// What happened, newest first.
+    pub feed: Vec<Entry>,
+    pub is_feed_open: bool,
+    pub is_help_open: bool,
+    /// When the feed was last looked at, in Unix milliseconds.
+    looked_at: i64,
     pub meanwhile: Option<Meanwhile>,
     pub(super) opened: Opened,
     pub(super) unfolds: HashMap<String, Unfold>,
@@ -247,6 +264,11 @@ impl Scene {
             keyboard: false,
             rings: HashMap::new(),
             said: None,
+            filter: None,
+            feed: Vec::new(),
+            is_feed_open: false,
+            is_help_open: false,
+            looked_at: unix_now(),
             meanwhile: None,
             opened: Opened::default(),
             unfolds: HashMap::new(),
@@ -277,6 +299,7 @@ impl Scene {
         scene.map.set_focused(window.is_window_active());
         scene.measure_soon(Duration::ZERO, cx);
         scene.sync(window, cx);
+        scene.state.update(cx, |state, _| state.need_accounts());
         scene
     }
 
@@ -289,6 +312,21 @@ impl Scene {
 
     pub fn session(&self, id: &str) -> Option<&Arc<Session>> {
         self.sessions.iter().find(|session| session.id == id)
+    }
+
+    pub fn sessions(&self) -> &[Arc<Session>] {
+        &self.sessions
+    }
+
+    /// What a session is called where it is only named.
+    pub fn title_of(&self, id: &str) -> SharedString {
+        let title = self.session(id).map(|session| &session.title);
+        let title = title.filter(|title| !title.is_empty());
+        title.map_or_else(|| "Session".into(), |title| title.clone().into())
+    }
+
+    pub fn state_of(&self, id: &str) -> NodeState {
+        self.states.get(id).copied().unwrap_or(NodeState::Done)
     }
 
     /// Whether an agent works.
@@ -333,6 +371,12 @@ impl Scene {
         let tree: Vec<_> = sessions.iter().map(of).collect();
         self.sessions = sessions;
         self.note_states(&tree, cx);
+        self.feed = feed(tree.iter().map(|session| Source {
+            id: &session.id,
+            created_at: session.created_at,
+            state: session.state,
+            trail: self.chats.get(&session.id).map(|chat| &chat.trail),
+        }));
         self.map.set_sessions(tree);
         self.arrange(window, cx);
         cx.notify();
@@ -355,6 +399,10 @@ impl Scene {
             states.insert(session.id.clone(), state);
         }
         self.states = states;
+        // With none left in the state that was asked for, all of the map would
+        // step back.
+        let is_left = |state: &NodeState| self.states.values().any(|of| of == state);
+        self.filter = self.filter.filter(is_left);
         if turned {
             self.measure_soon(METRICS_SOON, cx);
         }
@@ -427,6 +475,7 @@ impl Scene {
         let followed = Followed {
             chat,
             activity: Activity::of(&shown.snapshot),
+            trail: Trail::of(&shown.snapshot),
             told: Tells::default(),
             has_told: false,
             shown,
@@ -448,6 +497,7 @@ impl Scene {
                 for chat in this.chats.values_mut().filter(|chat| chat.is_stale) {
                     chat.is_stale = false;
                     chat.activity = Activity::of(&chat.shown.snapshot);
+                    chat.trail = Trail::of(&chat.shown.snapshot);
                     chat.has_told = false;
                 }
                 this.sync(window, cx);
@@ -698,6 +748,7 @@ impl Scene {
                 self.set_hover(self.spot_at(at), cx);
             }
         }
+        self.state.update(cx, |state, _| state.need_accounts());
         if self.chats.values().any(Followed::is_due) {
             self.sync(window, cx);
         }
@@ -759,15 +810,16 @@ impl Scene {
 
     /// Says something for a moment.
     pub(super) fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.said = Some(what.into());
+        let what = what.into();
+        // Said again while it stands, it only stands longer.
+        if self.said.as_ref() != Some(&what) {
+            self.said = Some(what.clone());
+            cx.emit(Said(what));
+        }
         self.saying = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAID_FOR).await;
-            let _ = this.update(cx, |this, cx| {
-                this.said = None;
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, _| this.said = None);
         });
-        cx.notify();
     }
 
     // ── The pointer ──
@@ -1233,6 +1285,101 @@ impl Scene {
         }
     }
 
+    // ── What the island asks for ──
+
+    /// Shows only the sessions in this state, or all of them again. The others
+    /// step back.
+    pub fn filter_by(&mut self, state: NodeState, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.filter.take() == Some(state) {
+            return;
+        }
+        self.filter = Some(state);
+        let ids: Vec<_> = self.all_in(state).map(|of| of.id.clone()).collect();
+        self.map.fit_sessions(&ids, self.now());
+        self.wake(window, cx);
+    }
+
+    fn all_in(&self, state: NodeState) -> impl Iterator<Item = &Arc<Session>> {
+        let sessions = self.sessions.iter();
+        sessions.filter(move |session| self.state_of(&session.id) == state)
+    }
+
+    /// Whether a node is one that the filter shows.
+    pub fn is_kept(&self, node: &Node) -> bool {
+        let Some(filter) = self.filter else {
+            return true;
+        };
+        match node {
+            Node::Hub => true,
+            Node::Card(id) => self.state_of(id) == filter,
+            Node::Head(key) | Node::Fold(key) => {
+                let column = self.map.columns().iter().find(|column| column.key == *key);
+                column.is_some_and(|column| {
+                    let mut sessions = self.map.sessions_of(&column.project);
+                    sessions.any(|session| session.state == filter)
+                })
+            }
+        }
+    }
+
+    /// How many lines came to the feed since the user last looked.
+    pub fn unread(&self) -> usize {
+        if self.is_feed_open {
+            0
+        } else {
+            unread(&self.feed, self.looked_at)
+        }
+    }
+
+    pub fn toggle_feed(&mut self, cx: &mut Context<Self>) {
+        self.is_feed_open = !self.is_feed_open;
+        self.looked_at = unix_now();
+        cx.notify();
+    }
+
+    pub fn toggle_help(&mut self, cx: &mut Context<Self>) {
+        self.is_help_open = !self.is_help_open;
+        cx.notify();
+    }
+
+    /// Goes to a session, whose card may be folded away with its project's
+    /// finished ones.
+    pub fn go_to_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let node = Node::Card(id.to_owned());
+        if !self.nodes().any(|shown| shown == node) {
+            let columns = self.map.columns().iter();
+            let mut projects = columns.map(|column| &column.project);
+            let of = |project: &&String| self.map.sessions_of(project).any(|s| s.id == id);
+            let Some(project) = projects.find(of).cloned() else {
+                return;
+            };
+            if !self.map.is_unfolded(&project) {
+                self.map.toggle_finished(&project);
+                self.arrange(window, cx);
+            }
+        }
+        self.go_to(node, false, window, cx);
+    }
+
+    /// Stops every agent that works.
+    pub fn stop_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.all_in(NodeState::Working).collect();
+        let state = self.state.read(cx);
+        for session in &ids {
+            state.stop(&session.id);
+        }
+        match ids.len() {
+            0 => self.say("Nothing to stop", cx),
+            1 => self.say("Stopping 1 agent", cx),
+            count => self.say(format!("Stopping {count} agents"), cx),
+        }
+    }
+
+    pub fn search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        not_here_yet(&self.state, "Fleet's search", window, cx);
+    }
+
     // ── The keyboard ──
 
     /// A key was pressed on the map. False when it means nothing there. One
@@ -1250,6 +1397,10 @@ impl Scene {
             self.open_selected(cx);
             return true;
         }
+        if keys.secondary(cx) && stroke.key == "f" && !keys.shift && !keys.alt {
+            self.search(window, cx);
+            return true;
+        }
         if keys.control || keys.platform || keys.alt {
             return false;
         }
@@ -1257,7 +1408,7 @@ impl Scene {
         let now = self.now();
         let typed = stroke.key_char.as_deref().unwrap_or(&stroke.key);
         match typed {
-            "a" | "A" | "d" | "D" if repeats => {}
+            "a" | "A" | "d" | "D" | "l" | "L" | "?" if repeats => {}
             "=" | "+" => self.map.zoom_by(ZOOM_STEP, now),
             "-" => self.map.zoom_by(1.0 / ZOOM_STEP, now),
             "0" => self.map.fit(now),
@@ -1269,6 +1420,12 @@ impl Scene {
             "h" | "H" => self.go_to(Node::Hub, false, window, cx),
             "o" | "O" => self.open_selected(cx),
             "c" | "C" => self.toggle_all(window, cx),
+            "l" | "L" => self.toggle_feed(cx),
+            "?" => self.toggle_help(cx),
+            "/" => {
+                self.search(window, cx);
+                return true;
+            }
             "a" | "A" => self.permit_selected(true, window, cx),
             "d" | "D" => self.permit_selected(false, window, cx),
             digit if matches!(digit.as_bytes(), [b'1'..=b'9']) => {
@@ -1322,8 +1479,16 @@ impl Scene {
 
     /// Escape was pressed. False when there is nothing to let go of.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_help_open {
+            self.toggle_help(cx);
+            return true;
+        }
         if !self.picked.is_empty() {
             self.picked.clear();
+            cx.notify();
+            return true;
+        }
+        if self.filter.take().is_some() {
             cx.notify();
             return true;
         }

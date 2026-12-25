@@ -3,6 +3,10 @@
 mod body;
 mod card;
 mod cards;
+mod feed;
+mod gauge;
+mod help;
+mod island;
 mod menu;
 mod open;
 mod overlay;
@@ -16,12 +20,23 @@ pub use page::{bind_keys, FleetPage, NextWaiting, PreviousWaiting, CONTEXT};
 pub use unavailable::unavailable;
 
 use fleetify_viewmodel::fleet::layout::{NodeState, Placed};
-use gpui::{px, rgb, Bounds, Hsla, Pixels};
+use gpui::{prelude::*, px, rgb, Bounds, Div, Hsla, Pixels, Stateful};
+
+use crate::settings::parts::filled;
+use crate::theme::Palette;
+use crate::ui::button::pressable;
 
 /// What waits for the user, what broke and what was written, in both themes.
 const AMBER: u32 = 0x00fb_923c;
 const RED: u32 = 0x00f8_7171;
 const GREEN: u32 = 0x004a_de80;
+
+/// The key that finds a session or a command.
+const FIND: &str = if cfg!(target_os = "macos") {
+    "⌘K"
+} else {
+    "Ctrl+K"
+};
 
 fn colored(hex: u32) -> Hsla {
     rgb(hex).into()
@@ -34,6 +49,17 @@ fn urgent(state: NodeState) -> Option<Hsla> {
         NodeState::Failed => Some(colored(RED)),
         NodeState::Working | NodeState::Done => None,
     }
+}
+
+/// A small button for an icon, quiet until the pointer is on it.
+fn small_button(id: &'static str, name: &'static str, palette: Palette) -> Stateful<Div> {
+    pressable(id, name)
+        .flex_none()
+        .size(px(22.0))
+        .justify_center()
+        .rounded(px(6.0))
+        .text_color(palette.dim())
+        .hover(|style| style.bg(filled(palette)).text_color(palette.high()))
 }
 
 fn length(at: f64) -> Pixels {

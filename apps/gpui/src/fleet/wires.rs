@@ -30,6 +30,9 @@ const LIT: f32 = 0.62;
 const BREATH: (f32, f32) = (0.22, 0.4);
 const BREATH_MS: f64 = 3600.0;
 const LINE_MS: f64 = 500.0;
+/// How strong the lines are while a filter leaves cards out.
+const FILTERED: f32 = 0.3;
+const FILTERED_MS: f64 = 300.0;
 
 /// A station: its ring's radius and line, its colour at rest, and how much
 /// larger it is under the pointer and pressed.
@@ -142,6 +145,7 @@ struct Changes {
     bars: [Option<Change>; 3],
     press: Option<Change>,
     glow: Option<Change>,
+    filtered: Option<Change>,
     is_moving: bool,
 }
 
@@ -209,6 +213,18 @@ impl Wires {
             let u = if u < 1.0 { u } else { 2.0 - u };
             BREATH.0 + (BREATH.1 - BREATH.0) * curve(EASE_IN_OUT)(u as f32)
         };
+        let strength = if scene.filter.is_some() {
+            FILTERED
+        } else {
+            1.0
+        };
+        let strength = step(
+            &mut self.changes.filtered,
+            strength,
+            (now, FILTERED_MS),
+            EASE,
+            &mut self.changes.is_moving,
+        );
         let project = |key: &str| {
             let column = map.columns().iter().find(|column| column.key == key);
             column.map_or(NodeState::Done, |c| map.project_state(&c.project))
@@ -255,7 +271,7 @@ impl Wires {
             let stroke = Stroke {
                 course: course.cut(scene.motion.drawn(line, now)),
                 width,
-                color: mix(share),
+                color: mix(share).opacity(strength),
             };
             // Among the roots, what is lit lies over the others, and the quiet
             // ones over the rest.

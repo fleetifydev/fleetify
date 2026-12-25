@@ -88,9 +88,7 @@ impl Overlay {
     }
 
     fn name_of(&self, id: &str, cx: &App) -> SharedString {
-        let title = self.scene.read(cx).session(id).map(|s| s.title.clone());
-        let title = title.filter(|title| !title.is_empty());
-        title.unwrap_or_else(|| "Session".to_owned()).into()
+        self.scene.read(cx).title_of(id)
     }
 
     // ── The chips ──
@@ -236,19 +234,6 @@ impl Overlay {
                     .update(cx, |scene, cx| scene.recenter(window, cx));
             }));
         dropped("meanwhile comes", Duration::from_millis(350), pill)
-    }
-
-    fn said(&self, what: SharedString, palette: Palette) -> impl IntoElement {
-        let pill = pill(palette, 0.94)
-            .shadow(vec![cast(
-                gpui::black().opacity(0.6),
-                [0.0, 10.0],
-                28.0,
-                -14.0,
-            )])
-            .child(label(what.clone()));
-        // What is said next comes in anew.
-        dropped(what, Duration::from_millis(250), pill)
     }
 
     // ── On the map ──
@@ -425,7 +410,7 @@ fn dropped(id: impl Into<ElementId>, takes: Duration, pill: impl IntoElement) ->
 }
 
 /// Fleetify's three lines.
-fn mark(across: f32, color: Hsla) -> impl IntoElement {
+pub fn mark(across: f32, color: Hsla) -> impl IntoElement {
     const LINES: [(f32, f32, f32); 3] = [(18.0, 4.0, 1.0), (11.0, 10.5, 0.85), (7.0, 17.0, 0.7)];
     let canvas = gpui::canvas(
         |_, _, _| (),
@@ -564,18 +549,13 @@ impl Render for Overlay {
         let up = self.up(palette, window, cx);
         let station = self.station(palette, window, cx);
         let chips = self.chips(palette, window, cx);
-        let (meanwhile, said) = {
-            let scene = self.scene.read(cx);
-            (scene.meanwhile, scene.said.clone())
-        };
+        let meanwhile = self.scene.read(cx).meanwhile;
         let meanwhile = meanwhile.map(|all| self.meanwhile(all, palette, cx));
-        let said = said.map(|what| self.said(what, palette));
         div()
             .size_full()
             .children(up)
             .children(chips)
             .children(station)
             .children(meanwhile)
-            .children(said)
     }
 }

@@ -11,7 +11,7 @@ use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, Transcript};
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::work::{Asks, Work};
-use gpui::{Context, SharedString, Window};
+use gpui::{Context, Window};
 
 use super::cards::is_seen;
 use super::scene::{Scene, CARD_H};
@@ -153,6 +153,10 @@ impl Scene {
     pub fn is_open(&self, id: &str) -> bool {
         let state = self.states.get(id).copied().unwrap_or(NodeState::Done);
         self.opened.is_open(id, state, self.selection.session())
+    }
+
+    pub fn has_open_card(&self) -> bool {
+        self.carded().any(|(id, _)| self.is_open(id))
     }
 
     pub fn unfold(&self, id: &str) -> Option<&Unfold> {
@@ -336,7 +340,7 @@ impl Scene {
     pub(super) fn toggle_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.map.pick(None);
         let cards: Vec<_> = self.carded().map(|(id, s)| (id.to_owned(), s)).collect();
-        if cards.iter().any(|(id, _)| self.is_open(id)) {
+        if self.has_open_card() {
             let cards = cards.iter().map(|(id, state)| (id.as_str(), *state));
             self.opened.close_all(cards, self.selection.session());
             self.map.center_hub(self.now());
@@ -560,11 +564,5 @@ impl Scene {
 
     pub fn works(&self, id: &str) -> bool {
         self.states.get(id) == Some(&NodeState::Working)
-    }
-
-    pub fn title_of(&self, id: &str) -> SharedString {
-        let title = self.session(id).map(|session| session.title.clone());
-        let title = title.filter(|title| !title.is_empty());
-        title.unwrap_or_else(|| "Session".to_owned()).into()
     }
 }
