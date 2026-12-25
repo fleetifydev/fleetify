@@ -23,6 +23,7 @@ mod mcp;
 mod overlays;
 mod plugins;
 mod remote;
+mod routines;
 mod session_actions;
 mod settings;
 mod shell;
@@ -41,6 +42,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::routines::Routines;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::{environment, Host, HostOptions};
 use gpui::{
@@ -91,6 +93,13 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
     let remembered = UiStateStore::open(&data_dir, host.handle().clone());
     let options = remembered.get().list_options();
     let models = host.view_models("en-US", options);
+    let routines = Routines::new(
+        host.client().clone(),
+        &models,
+        remembered.clone(),
+        host.handle().clone(),
+    );
+    routines.start(host.started());
     let core = Core {
         sessions: models.sessions,
         chats: models.chats,
@@ -108,6 +117,7 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
             remembered.clone(),
             host.handle().clone(),
         ),
+        routines,
         pulls,
         started: host.started(),
         runtime: host.handle().clone(),

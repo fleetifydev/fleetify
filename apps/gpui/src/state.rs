@@ -13,6 +13,7 @@ use fleetify_desktop::routers::list_routers;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::routines::Routines;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
@@ -63,6 +64,8 @@ pub struct Core {
     pub setup: AgentSetup,
     /// The user's GitHub sign-in.
     pub github: GitHubSetup,
+    /// The routines, and what runs them.
+    pub routines: Routines,
     /// What the pulls of models say.
     pub pulls: broadcast::Sender<Value>,
     pub started: watch::Receiver<BackendStart>,
@@ -124,6 +127,7 @@ pub struct AppState {
     pub setup: AgentSetup,
     /// The user's GitHub sign-in.
     pub github: GitHubSetup,
+    pub routines: Routines,
     pub pulls: broadcast::Sender<Value>,
     pub runtime: Handle,
     pub remembered: UiStateStore,
@@ -206,6 +210,7 @@ impl AppState {
             services,
             setup,
             github,
+            routines,
             pulls,
             mut started,
             runtime,
@@ -262,6 +267,7 @@ impl AppState {
             agents,
             setup,
             github,
+            routines,
             pulls,
             runtime,
             remembered,

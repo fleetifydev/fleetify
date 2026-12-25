@@ -20,6 +20,7 @@ use crate::library::LibraryPage;
 use crate::overlays::Overlays;
 use crate::plugins::PluginsPage;
 use crate::remote::Prompts;
+use crate::routines::RoutinesPage;
 use crate::settings::parts::line;
 use crate::settings::{SettingsPage, Tab};
 use crate::sidebar::{self, Sidebar};
@@ -102,6 +103,7 @@ pub struct Shell {
     /// The library, while it is. The settings may be over it.
     library: Option<Entity<LibraryPage>>,
     plugins: Option<Entity<PluginsPage>>,
+    routines: Option<Entity<RoutinesPage>>,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags an edge.
@@ -157,6 +159,7 @@ impl Shell {
             settings: None,
             library: None,
             plugins: None,
+            routines: None,
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -174,8 +177,10 @@ impl Shell {
     /// if that shows.
     fn busy(&self, cx: &App) -> Option<Entity<Overlays>> {
         let on_page = || {
-            let page = self.plugins.as_ref()?;
-            (!self.state.read(cx).is_covered()).then(|| page.read(cx).over().clone())
+            let plugins = self.plugins.as_ref().map(|page| page.read(cx).over());
+            let routines = || self.routines.as_ref().map(|page| page.read(cx).over());
+            let over = plugins.or_else(routines)?;
+            (!self.state.read(cx).is_covered()).then(|| over.clone())
         };
         if self.overlays.read(cx).is_busy() {
             return Some(self.overlays.clone());
@@ -420,7 +425,27 @@ impl Shell {
         self.plugins.clone()
     }
 
-    /// What the page area says until its screens are written.
+    /// The routines, if they are what is open.
+    fn routines(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<RoutinesPage>> {
+        let is_shown = {
+            let state = self.state.read(cx);
+            !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending)
+                && state.page() == Some(Page::Routines)
+        };
+        if !is_shown {
+            self.routines = None;
+        } else if self.routines.is_none() {
+            let state = self.state.clone();
+            self.routines = Some(cx.new(|cx| RoutinesPage::new(state, window, cx)));
+        }
+        self.routines.clone()
+    }
+
+    /// What the page area says while the core starts, or once it couldn't.
     fn page(
         &self,
         palette: Palette,
@@ -452,11 +477,7 @@ impl Shell {
                 "Fleetify's core didn't start".to_owned(),
                 format!("{why:?}"),
             ),
-            BackendStart::Pending => ("Starting…".to_owned(), String::new()),
-            _ => (
-                "Routines".to_owned(),
-                "This page isn't here yet.".to_owned(),
-            ),
+            _ => ("Starting…".to_owned(), String::new()),
         };
         div()
             .flex_1()
@@ -518,6 +539,7 @@ impl Render for Shell {
                 }
                 let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
                 let plugins = self.plugins(window, cx);
+                let routines = self.routines(window, cx);
                 if let Some(chat) = self.chat(window, cx) {
                     self.fleet = None;
                     self.panel = None;
@@ -527,6 +549,11 @@ impl Render for Shell {
                     self.fleet = None;
                     self.panel = None;
                     return below.child(plugins);
+                }
+                if let Some(routines) = routines {
+                    self.fleet = None;
+                    self.panel = None;
+                    return below.child(routines);
                 }
                 match self.fleet(window, cx) {
                     Some(fleet) => {
