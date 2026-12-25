@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use fleetify_viewmodel::fleet::map::CameraMode;
 use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::github::Choice;
+use fleetify_viewmodel::routines::Book;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs};
@@ -78,6 +79,9 @@ pub struct UiState {
     pub knows_plan: bool,
     /// Which GitHub sign-in Fleetify and its agents use.
     pub github: Choice,
+    /// The tasks that agents do again and again, and their runs.
+    #[serde(with = "shared")]
+    pub routines: Arc<Book>,
 }
 
 /// Something shared, as what it is of.

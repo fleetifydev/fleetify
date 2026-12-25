@@ -15,6 +15,7 @@ pub mod navigation;
 pub mod observe;
 pub mod plugins;
 pub mod remote;
+pub mod routines;
 pub mod sessions;
 pub mod settings;
 pub mod steps;
