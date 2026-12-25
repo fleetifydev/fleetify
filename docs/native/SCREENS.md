@@ -1,8 +1,8 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session, Fleet's map and the settings are written for Windows and Linux. Next:
-> Fleet's chat, then the rest. The macOS app still has M5's placeholder window.
+> new session, Fleet's map and chat, and the settings are written for Windows and Linux.
+> Next: Fleet's panel and planner, then the rest. The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -27,7 +27,8 @@ on its own.
 | A new session | [written](#a-new-session) | to do |
 | Settings | [written](#settings) | to do |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
-| Fleet's chat, and going into an agent from the map | to do | to do |
+| Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
+| Fleet's panel and planner | to do | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
@@ -58,8 +59,7 @@ and to pin, change its width, and pick the theme.
   models' display names: the card shows the model's ID.
 - **At the window's bottom right:** the first-run tour, and the notice that an
   agent waits.
-- **Motion:** the cross-fade between Fleet's map and chat, which comes with those
-  pages, and the slight growing of a menu or dialog as it opens. GPUI can't scale
+- **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
 ### What differs on purpose
@@ -148,7 +148,7 @@ These say that they aren't here yet where the user can reach them.
 - **In the head:** the share menu, the run indicator.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
   its session. A click opens their run in the right panel.
-- **In the transcript:** Fleet's own chat and its cards, the full cards for a
+- **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in and a refusing server, images from a host, math, and other views and
   styles than the default.
 - **Commands:** `/help`, the saved prompts, and the cards that list skills,
@@ -313,10 +313,11 @@ its place. The map is for a build that has it.
 
 A click selects a card and opens it, and a click on its face closes it. One that waits
 for the user opens as it is selected. Space opens and closes it too, `C` all of them, a
-double click all of a project. Enter goes to its session, and so does `O`. `A` and `D`
-answer a permission, the digits and Enter a question. A right click opens the card's
-menu. The map is dragged, scrolled and zoomed. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`, Backspace,
-`+`, `-` and `0` go around on it as they do today.
+double click all of a project. Enter and `O` go into its session, and Shift+O opens the
+session's own page. `A` and `D` answer a permission, the digits and Enter a question. A right click
+opens the card's menu. The map is dragged, scrolled and zoomed. The digits, the arrows,
+`J`, `K`, Tab, `N`, `H`, `Z`, Backspace, `+`, `-` and `0` go around on it as they do
+today.
 
 The island at the top says how many agents run, wait and failed, and lets only those
 stay in sight. Beside it stands what the user should know now, one thing after another:
@@ -340,9 +341,6 @@ and four ways to start.
 
 ### What it leaves out
 
-- **Fleet's conversation** as a page of its own, which today also stands in place of the
-  empty map once Fleet has spoken. The whole of its last answer can be read over the
-  composer.
 - **Fleet's planner:** "Co-pilot" and "Auto" say that it isn't here yet, and the mode
   stays.
 - **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
@@ -351,7 +349,6 @@ and four ways to start.
 - **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
   says so.
 - **How the empty map builds itself up** after the first tour, which comes with the tour.
-- **Fleet's panel** says that it isn't here yet.
 - **In a project's head:** what its sessions cost.
 - **Blur** behind what lies over the map.
 
@@ -474,6 +471,74 @@ that tries again; in the control centre, a plan's limits, a project's pull reque
 servers of an agent, a failed save, and reduced motion; under the map, adding files,
 dictating with a real microphone, "Refine only" with a build that can do it, and a
 permission that Fleet asks for.
+
+## Fleet's chat, and going into an agent
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/fleet/page.rs` | Fleet's page: the map, the page before there is an agent, or Fleet's chat, and what the user is inside of |
+| `apps/gpui/src/fleet/dive.rs` | Going into an agent or into Fleet and out again: the camera, and what fades when |
+| `apps/gpui/src/fleet/cockpit.rs` | An agent's page: its name, what can be done with it, what it is doing, and its chat |
+| `apps/gpui/src/fleet/facts.rs` | What is known of a session: its branch, changes, model and context. The bar on the composer shows it too |
+| `apps/gpui/src/fleet/welcome.rs` | What Fleet's chat shows before anything is said: the greeting, four ways to start and the programs that were found |
+| `apps/gpui/src/chat/landing.rs` | Where a composer stands: in the middle, at the end, or over the map, and the way between |
+
+Going into an agent moves the map's camera onto its card while its page fades in. The
+page has the agent's chat with its own composer, what it is doing at the moment, and at
+the top its name with Stop, Restart, Fork, Pin, Rename, Reset and Archive. Reset and
+Archive ask once more. Going into the hub shows what was said with Fleet, over the
+composer that is under the map. Escape, or "Fleet" or "Map" at the top, goes back out to
+where the map was.
+
+Inside, Tab and `N` go on to the next agent that waits, `A` and `D` answer a permission,
+`R` or Enter goes to the composer, `H` goes back to the hub, and `/` or Ctrl+K to the
+search.
+
+The switch in the sidebar shows Fleet's chat as a page of its own. It also stands in
+place of the empty map once something was said to Fleet.
+
+### What it leaves out
+
+- **Fleet's panel** says that it isn't here yet.
+- **An agent's workspace:** `I` and a press on what the agent is doing say that it isn't
+  here yet. The button for it at the top is left out.
+- **The transcript's outline,** as in the chat.
+- **The page's growing** from 94 % as it comes. GPUI can't scale an element. The map
+  behind it does come closer.
+- **Blur** behind the header of Fleet's chat.
+
+### What differs on purpose
+
+- **The menu behind `…` and the field for a new name** show whole. Today the header cuts
+  them off.
+- **When something at the top fails,** a dialog says so. Today the header hides that.
+- **`/` and Ctrl+K go back out** before the search opens. Today it opens unseen under the
+  page and pushes that aside. `L` and `?` do nothing inside; today they open unseen too.
+- **`R` and Enter inside an agent** go to its composer. Today they go to Fleet's, which
+  can't be seen.
+- **A digit goes to the composer** inside an agent that asks something, where the question
+  is answered. Today it picks an answer unseen, which Enter then sends.
+- **After an answer the page stays** while the user writes to the agent. Today it goes on to
+  the next one that waits, and the text is lost.
+- **The programs that were found** stand in the settings' order, as on the empty map.
+
+### Checked
+
+As for the map.
+
+- **Side by side in both themes:** an agent that is done, Fleet's chat as a page, and the
+  greeting with a way to start under the pointer. In the dark one alone, being inside
+  Fleet.
+- **Without today's beside it:** how a page comes and goes, an agent that waits, works or
+  was never asked anything, going on to the next with Tab, allowing with `A`, a new name,
+  Pin, Fork, Archive, Reset as far as it asks again, writing to an agent and to Fleet from
+  inside, Escape while they work, `I`, `H`, `/`, Ctrl+K, a digit while an agent asks, a double click
+  on Fork, writing right after an answer, a narrower window meanwhile, the first message to Fleet
+  with the composer's way down, and being inside Fleet in a narrow window. Going in and out with
+  reduced motion was tried with that switched on in the code, not in the system's settings.
+
+**Not checked:** Stop, Restart and Reset carried out from an agent's page, one that
+fails, denying with `D`, adding files and dictating inside an agent, and a trackpad.
 
 ## Settings
 
