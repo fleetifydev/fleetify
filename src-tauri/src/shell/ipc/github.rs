@@ -118,16 +118,16 @@ pub async fn gh_auth_login_launch() -> serde_json::Value {
 }
 
 // In-process gh-auth flow that surfaces the one-time device code in the
-// app itself. Spawns `gh auth login --web` under a real PTY so gh sees a
-// terminal, parses output for the code + verification URL, auto-presses
-// Enter so gh opens the browser, and emits `gh-auth-event` updates as it
-// progresses:
+// app itself. Spawns `gh auth login --web` under a real PTY with its prompts
+// off, since nobody sees them, parses output for the code + verification
+// URL, and emits `gh-auth-event` updates as it progresses:
 //   • { phase: "code", code: "XXXX-XXXX" } — one-time device code
 //   • { phase: "url",  url:  "https://…" } — verification URL
 //   • { phase: "log",  line: "…" }         — verbatim line (debug)
 //   • { phase: "done", ok, login?, error? } — process exit + resolved user
 // The renderer should listen to `gh-auth-event` to drive its UI and treat
-// the `done` payload as the source of truth. The currently-running child
+// the `done` payload as the source of truth. gh opens no browser with its
+// prompts off: the renderer does, on `url`. The currently-running child
 // is stashed in `GH_AUTH_CHILD` so `gh_auth_login_cancel` can kill it.
 static GH_AUTH_CHILD: OnceLock<Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>>> =
     OnceLock::new();
@@ -191,12 +191,19 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
             "github.com",
             "--git-protocol",
             "https",
+            // gh adds this itself when it asks about git. Without it GitHub
+            // refuses a push that changes a workflow file.
+            "--scopes",
+            "workflow",
         ]);
         // gh checks $TERM to decide whether to colorize / animate. Force a
         // sane value so its prompts render predictably regardless of the
         // host shell's environment (and so ConPTY-spawned children on
         // Windows don't fall back to a TERM-less "dumb" mode).
         cmd.env("TERM", "xterm-256color");
+        // Else gh asks first how git should sign in, and waits for an answer
+        // that nobody can give.
+        cmd.env("GH_PROMPT_DISABLED", "1");
         // What every child the app starts gets (`fleetify_core::process`).
         crate::shell::pty::apply_child_env_defaults(&mut cmd);
 
@@ -221,7 +228,6 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
 
         let mut buf = [0u8; 4096];
         let mut carry = String::new();
-        let mut sent_enter = false;
         let mut emitted_code = false;
 
         loop {
@@ -229,6 +235,12 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
                 Ok(0) => break,
                 Ok(n) => {
                     carry.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    // gh asks where the cursor is and waits 5 s for the answer,
+                    // so say that it is at the start.
+                    while let Some(at) = carry.find(CURSOR_QUERY) {
+                        carry.replace_range(at..at + CURSOR_QUERY.len(), "");
+                        let _ = std::io::Write::write_all(&mut writer, b"\x1b[1;1R");
+                    }
                     while let Some(idx) = carry.find(['\n', '\r']) {
                         let raw: String = carry.drain(..=idx).collect();
                         let line = strip_ansi(raw.trim_end_matches(['\n', '\r']).trim());
@@ -255,13 +267,6 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
                                 "gh-auth-event",
                                 serde_json::json!({ "phase": "url", "url": url }),
                             );
-                        }
-                        // gh prints "Press Enter to open …" once the code is
-                        // ready. Auto-confirm so the browser pops without the
-                        // user having to interact with a hidden terminal.
-                        if !sent_enter && line.to_lowercase().contains("press enter") {
-                            let _ = std::io::Write::write_all(&mut writer, b"\r\n");
-                            sent_enter = true;
                         }
                     }
                 }
@@ -299,6 +304,7 @@ pub async fn gh_auth_login_capture(app: tauri::AppHandle) -> serde_json::Value {
     };
 
     let login = if ok {
+        let_git_sign_in(&gh_bin).await;
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         // Use the same resolved gh path so the post-login probe doesn't
         // diverge from the spawn (matters on macOS where the GUI app's
@@ -361,6 +367,63 @@ pub async fn gh_auth_login_cancel() -> serde_json::Value {
 }
 
 // ── helpers for gh_auth_login_capture ─────────────────────────────
+/// A program's question to its terminal: where is the cursor?
+const CURSOR_QUERY: &str = "\x1b[6n";
+
+/// Lets git sign in to github.com with gh, for the app's own pushes and the
+/// agents', unless git can sign in there already. gh offers this during its
+/// sign-in, but not with its prompts off.
+async fn let_git_sign_in(gh: &std::path::Path) {
+    let home = fleetify_core::user_home();
+    match git_can_sign_in(&home).await {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(error) => {
+            tracing::warn!(%error, "couldn't tell whether git can sign in to github.com");
+            return;
+        }
+    }
+    let (rc, _, error) = git::run(
+        gh.to_str().unwrap_or("gh"),
+        &["auth", "setup-git", "--hostname", "github.com"],
+        &home,
+        std::time::Duration::from_secs(10),
+    )
+    .await;
+    if rc != 0 {
+        tracing::warn!(error = error.trim(), "couldn't let git sign in with gh");
+    }
+}
+
+/// Whether git has a sign-in for github.com, without asking the user for one.
+/// What git answers holds the password, so it goes nowhere.
+async fn git_can_sign_in(home: &std::path::Path) -> std::io::Result<bool> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let asked = async {
+        let mut git =
+            fleetify_core::git::tokio_command(Some(home), &["credential", "fill"]).await?;
+        let mut git = git
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            .env("GCM_INTERACTIVE", "never")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Some(mut stdin) = git.stdin.take() {
+            stdin
+                .write_all(b"protocol=https\nhost=github.com\n\n")
+                .await?;
+        }
+        git.wait().await
+    };
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(5), asked).await;
+    Ok(answered.map_err(std::io::Error::from)??.success())
+}
+
 // gh decorates its prompts with ANSI colours; strip CSI sequences so
 // pattern matches on the cleaned text don't need to know about escapes.
 fn strip_ansi(s: &str) -> String {
@@ -385,16 +448,17 @@ fn strip_ansi(s: &str) -> String {
 }
 
 // One-time device codes are formatted "XXXX-XXXX" — 4 alphanumerics, a
-// dash, then 4 more. gh prints them after "code:" so we anchor on that.
+// dash, then 4 more. gh prints them after "code:", or as "code (XXXX-XXXX)"
+// if it could copy the code to the clipboard, so we anchor on that.
 fn parse_device_code(line: &str) -> Option<String> {
     // ASCII-only lowercasing keeps every byte offset, so `pos` is valid in
     // `line` too. Unicode lowercasing can change lengths (`İ` 2 → 3 bytes).
     let lower = line.to_ascii_lowercase();
-    let pos = lower.find("code:")?;
+    let pos = lower.find("code:").or_else(|| lower.find("code ("))?;
     let rest = &line[pos + 5..];
     let candidate: String = rest
         .chars()
-        .skip_while(|c| c.is_whitespace())
+        .skip_while(|c| c.is_whitespace() || *c == '(')
         .take(9)
         .collect();
     if candidate.chars().count() != 9 {
