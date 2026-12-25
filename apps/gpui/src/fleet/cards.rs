@@ -71,16 +71,20 @@ fn drawn(scene: &Scene, node: &Node, now: f64) -> Option<Drawn> {
     let mut at = scene.in_view(place);
     at.w *= look.scale;
     at.h *= look.scale;
-    let view = scene.field();
-    let is_seen = at.x < view.w + MARGIN
-        && at.x + at.w > -MARGIN
-        && at.y < view.h + MARGIN
-        && at.y + at.h > -MARGIN;
-    is_seen.then(|| Drawn {
+    is_seen(scene, at).then(|| Drawn {
         at,
         scale: (scene.map.camera().2 * look.scale) as f32,
         opacity: look.opacity as f32,
     })
+}
+
+/// Whether something is drawn `at` this place in the view.
+pub fn is_seen(scene: &Scene, at: Placed) -> bool {
+    let view = scene.field();
+    at.x < view.w + MARGIN
+        && at.x + at.w > -MARGIN
+        && at.y < view.h + MARGIN
+        && at.y + at.h > -MARGIN
 }
 
 fn placed(at: Placed) -> Div {
@@ -428,7 +432,9 @@ impl Cards {
             faded(name, to, FADE, window, cx).a
         };
         let shown = strength("cursor", is_on);
-        let depth = shown * strength("cursor depth", is_there);
+        // It goes at once as the ring leaves, and comes slowly.
+        let depth = strength("cursor depth", is_there);
+        let depth = if is_there { shown * depth } else { 0.0 };
         let mut at = at.filter(|_| shown > 0.0)?;
         // The line is outside of what is selected.
         let line = f64::from(zoom);

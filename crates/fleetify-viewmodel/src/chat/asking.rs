@@ -184,6 +184,10 @@ impl Form {
         &self.request.id
     }
 
+    pub fn request(&self) -> &QuestionRequest {
+        &self.request
+    }
+
     pub fn questions(&self) -> &[Question] {
         &self.request.questions
     }

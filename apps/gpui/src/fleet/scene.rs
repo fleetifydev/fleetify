@@ -28,7 +28,7 @@ use gpui::{
     Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
 };
 
-use super::open::{Told as Tells, Unfold};
+use super::open::{Keyed, Told as Tells, Unfold};
 use crate::assets::system_ui;
 use crate::state::AppState;
 use crate::ui::text::width_of;
@@ -180,8 +180,8 @@ pub struct Scene {
     pub(super) unfolds: HashMap<String, Unfold>,
     /// The card that is brought into view once it is known how high it gets.
     pub(super) brings: Option<String>,
-    /// The answer that was picked by its number, on which card.
-    pub(super) keyed: Option<(String, String)>,
+    /// The answer that was picked by its number.
+    pub(super) keyed: Option<Keyed>,
     sessions: Vec<Arc<Session>>,
     pub(super) chats: HashMap<String, Followed>,
     pub(super) states: HashMap<String, NodeState>,
@@ -194,9 +194,9 @@ pub struct Scene {
     frame_at: Option<f64>,
     is_awake: bool,
     drag: Option<Drag>,
-    /// What the last click was on. A double click is one on what its first click
-    /// was on, which may have moved the map.
-    clicked_on: Option<Spot>,
+    /// What the last click was on, if the map took it. A double click is one on
+    /// what its first click was on, which may have moved the map.
+    clicked_on: Option<Option<Spot>>,
     /// Where the pointer is while it is on the map.
     pointer: Option<(f64, f64)>,
     /// The clock of the faces, as it was drawn last, in seconds.
@@ -658,6 +658,7 @@ impl Scene {
         if is_turning {
             self.arrange(window, cx);
         }
+        self.note_brought();
         let mut is_busy = self.motion.advance(now, dt) | is_turning;
         // What is selected stays where it is in the view.
         let is = held.as_ref().and_then(|node| self.motion.at(node));
@@ -934,6 +935,12 @@ impl Scene {
         }
     }
 
+    /// The pointer is pressed anew, wherever that is on the map.
+    pub fn forget_click(&mut self) {
+        self.clicked_on = None;
+        self.brings = None;
+    }
+
     pub fn released(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take_if(|drag| drag.button == event.button) else {
             return;
@@ -942,7 +949,7 @@ impl Scene {
         cx.notify();
         let spot = self.spot_at(self.local(event.position));
         if drag.is_on {
-            self.clicked_on = spot;
+            self.clicked_on = Some(spot);
             let (vx, vy) = drag.speed(self.now());
             self.map.flick(vx, vy);
             return self.wake(window, cx);
@@ -953,10 +960,12 @@ impl Scene {
         }
         let keys = event.modifiers;
         if event.click_count == 2 {
-            let spot = self.clicked_on.take();
-            return self.double_clicked(spot, window, cx);
+            // Something in a card may have taken the first one.
+            if let Some(spot) = self.clicked_on.take() {
+                return self.double_clicked(spot, window, cx);
+            }
         }
-        self.clicked_on.clone_from(&spot);
+        self.clicked_on = Some(spot.clone());
         match spot {
             Some(Spot::Node(node)) => self.clicked(node, true, keys, window, cx),
             Some(Spot::Body(id)) => self.clicked(Node::Card(id), false, keys, window, cx),
@@ -1012,7 +1021,7 @@ impl Scene {
         match spot {
             Some(Spot::Node(Node::Card(id))) => {
                 self.toggle(&id, window, cx);
-                if self.brings.is_none() {
+                if !self.is_open(&id) {
                     let grows = self.grows(&id);
                     self.map.focus(&Node::Card(id), grows, now);
                 }
@@ -1028,6 +1037,7 @@ impl Scene {
     }
 
     pub fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.brings = None;
         let (now, at) = (self.now(), self.local(event.position));
         let by = event.delta.pixel_delta(px(LINE));
         let (mut dx, mut dy) = (f64::from(f32::from(by.x)), f64::from(f32::from(by.y)));
@@ -1059,6 +1069,7 @@ impl Scene {
     }
 
     fn chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.brings = None;
         self.map.pick(self.selection.session().map(str::to_owned));
         // One that waits opens, and one that was open may close.
         self.arrange(window, cx);
@@ -1224,10 +1235,12 @@ impl Scene {
 
     // ── The keyboard ──
 
-    /// A key was pressed on the map. False when it means nothing there.
+    /// A key was pressed on the map. False when it means nothing there. One
+    /// that only `repeats` answers nothing: the next question may have come.
     pub fn key(
         &mut self,
         event: &KeyDownEvent,
+        repeats: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1240,9 +1253,11 @@ impl Scene {
         if keys.control || keys.platform || keys.alt {
             return false;
         }
+        self.brings = None;
         let now = self.now();
         let typed = stroke.key_char.as_deref().unwrap_or(&stroke.key);
         match typed {
+            "a" | "A" | "d" | "D" if repeats => {}
             "=" | "+" => self.map.zoom_by(ZOOM_STEP, now),
             "-" => self.map.zoom_by(1.0 / ZOOM_STEP, now),
             "0" => self.map.fit(now),
@@ -1268,6 +1283,7 @@ impl Scene {
                 "left" => self.walk(Step::Left, window, cx),
                 "right" => self.walk(Step::Right, window, cx),
                 "backspace" => self.back(window, cx),
+                "enter" if repeats => {}
                 "enter" => self.enter(window, cx),
                 "space" => self.toggle_selected(window, cx),
                 _ => return false,

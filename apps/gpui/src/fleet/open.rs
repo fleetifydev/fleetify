@@ -13,6 +13,7 @@ use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::work::{Asks, Work};
 use gpui::{Context, SharedString, Window};
 
+use super::cards::is_seen;
 use super::scene::{Scene, CARD_H};
 use crate::theme::curve;
 
@@ -113,6 +114,14 @@ impl Unfold {
             _ => CARD_H,
         }
     }
+}
+
+/// An answer that was picked by its number.
+pub struct Keyed {
+    session: String,
+    /// The question's.
+    request: String,
+    option: String,
 }
 
 /// What a chat tells an open card.
@@ -247,7 +256,7 @@ impl Scene {
         let Some(unfold) = self.unfolds.get_mut(id) else {
             return;
         };
-        if unfold.measured.is_none() && unfold.is_moving(now) {
+        if unfold.measured.is_none() {
             // It opens from here on.
             unfold.since = now;
         }
@@ -255,11 +264,26 @@ impl Scene {
         self.arrange(window, cx);
         if self.brings.as_deref() == Some(id) {
             self.brings = None;
-            let grows = self.grows(id);
-            self.map.focus(&Node::Card(id.to_owned()), grows, now);
+            self.bring(id);
         }
         self.wake(window, cx);
         cx.notify();
+    }
+
+    /// Brings a card into view with all that it is going to show.
+    fn bring(&mut self, id: &str) {
+        let (grows, now) = (self.grows(id), self.now());
+        self.map.focus(&Node::Card(id.to_owned()), grows, now);
+    }
+
+    /// A card that opened as high as it was measured before isn't brought into
+    /// view any later.
+    pub(super) fn note_brought(&mut self) {
+        let now = self.now();
+        let unfold = self.brings.as_ref().and_then(|id| self.unfolds.get(id));
+        if unfold.is_some_and(|unfold| unfold.measured.is_some() && !unfold.is_moving(now)) {
+            self.brings = None;
+        }
     }
 
     /// Opens a card or closes it.
@@ -285,8 +309,18 @@ impl Scene {
             }
         } else {
             self.opened.open(id);
+            let node = Node::Card(id.to_owned());
+            self.choose(Some(node.clone()), window, cx);
+            // One that is drawn says how high it gets.
+            let is_measured = self.unfold(id).is_some_and(|u| u.measured.is_some());
+            let is_drawn = || {
+                let place = self.place(&node).map(|place| self.in_view(place));
+                place.is_some_and(|at| is_seen(self, at))
+            };
+            if is_measured || !is_drawn() {
+                self.bring(id);
+            }
             self.brings = Some(id.to_owned());
-            self.choose(Some(Node::Card(id.to_owned())), window, cx);
         }
         self.turned(window, cx);
     }
@@ -368,21 +402,29 @@ impl Scene {
         }
     }
 
-    /// Answers the permission that a session waits for. Says which tool that
-    /// was for.
-    pub fn permit(&self, id: &str, allow: bool, always: bool) -> Option<String> {
+    /// Answers the permission `request` of a session if that is still what it
+    /// waits for: the next one may have come since a card was drawn. Says which
+    /// tool it was for.
+    pub fn permit(&self, id: &str, request: &str, allow: bool, always: bool) -> Option<String> {
         let chat = self.chats.get(id)?;
-        let request = chat.shown.snapshot.permission.as_ref()?;
-        chat.chat
-            .answer_permission(&request.id, allow, always, None);
-        Some(request.tool_name.clone())
+        let asked = chat.shown.snapshot.permission.as_ref()?;
+        if asked.id != request {
+            return None;
+        }
+        chat.chat.answer_permission(request, allow, always, None);
+        Some(asked.tool_name.clone())
+    }
+
+    /// The questions that a session's card shows, if they are still asked.
+    fn asked(&self, id: &str) -> Option<&Form> {
+        let asked = self.chats.get(id)?.shown.snapshot.questions.as_ref()?;
+        self.form(id).filter(|form| form.id() == asked.id)
     }
 
     /// Answers the questions of a session, or skips them.
     pub fn answer(&self, id: &str, answers: Option<Vec<Answer>>) {
-        let form = self.form(id).map(Form::id);
-        if let Some((chat, request)) = self.chat(id).zip(form) {
-            chat.answer_questions(request, answers);
+        if let Some((chat, form)) = self.chat(id).zip(self.asked(id)) {
+            chat.answer_questions(form.id(), answers);
         }
     }
 
@@ -405,56 +447,80 @@ impl Scene {
         let Some(id) = self.selection.session().map(str::to_owned) else {
             return;
         };
-        if let Some(tool) = self.permit(&id, allow, false) {
+        let Some(request) = self.permission_of(&id) else {
+            return;
+        };
+        if let Some(tool) = self.permit(&id, &request, allow, false) {
             let did = if allow { "Allowed" } else { "Denied" };
             self.say(format!("{did} {tool}"), cx);
             self.advance_from(id, window, cx);
         }
     }
 
+    /// The permission that a session's card asks for: by what an open one
+    /// shows, which may be a moment behind.
+    fn permission_of(&self, id: &str) -> Option<String> {
+        let chat = self.chats.get(id)?;
+        if self.is_open(id) {
+            return match &chat.told.work.asks {
+                Asks::Permission { request, .. } => Some(request.id.clone()),
+                _ => None,
+            };
+        }
+        let asked = chat.shown.snapshot.permission.as_ref();
+        asked.map(|request| request.id.clone())
+    }
+
+    /// The questions of the selected card, if it shows them.
+    fn asked_openly(&self) -> Option<(&str, &Form)> {
+        let id = self.selection.session().filter(|id| self.is_open(id))?;
+        let asks = &self.chats.get(id)?.told.work.asks;
+        let form = self.asked(id)?;
+        matches!(asks, Asks::Questions(_)).then_some((id, form))
+    }
+
     /// Picks an answer of the selected card by its number. False when it
     /// doesn't ask for just one.
     pub(super) fn pick_answer(&mut self, number: usize, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.selection.session().map(str::to_owned) else {
+        let Some((id, form)) = self.asked_openly() else {
             return false;
         };
-        let Some(Asks::Questions(request)) = self.chats.get(&id).map(|c| c.told.work.asks.clone())
-        else {
+        let Some(question) = one_choice(form.request()) else {
             return false;
         };
-        let Some(question) = one_choice(&request) else {
-            return false;
+        let Some(option) = question.options.get(number - 1) else {
+            return true;
         };
-        if let Some(option) = question.options.get(number - 1) {
-            if let Some(form) = self.form_mut(&id) {
-                form.pick(0, &option.label);
-            }
-            self.keyed = Some((id, option.label.clone()));
-            cx.notify();
+        let keyed = Keyed {
+            session: id.to_owned(),
+            request: form.id().to_owned(),
+            option: option.label.clone(),
+        };
+        if let Some(form) = self.form_mut(&keyed.session) {
+            form.pick(0, &keyed.option);
         }
+        self.keyed = Some(keyed);
+        cx.notify();
         true
     }
 
     /// Sends the answer that was picked by its number. False when none was.
     pub(super) fn send_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((id, label)) = self.keyed.take() else {
+        let Some(keyed) = self.keyed.take() else {
             return false;
         };
-        if self.selection.session() != Some(&id) {
-            return false;
-        }
-        let Some(Asks::Questions(request)) = self.chats.get(&id).map(|c| c.told.work.asks.clone())
-        else {
-            return false;
-        };
-        // Another one may have been pressed, or another question come.
-        let is_still = self.form(&id).is_some_and(|form| form.is_picked(0, &label));
-        let Some(question) = one_choice(&request).filter(|_| is_still) else {
+        // Another card may be selected by now, another question have come, or
+        // another answer been pressed.
+        let asked = self.asked_openly().filter(|(id, form)| {
+            *id == keyed.session && form.id() == keyed.request && form.is_picked(0, &keyed.option)
+        });
+        let Some(question) = asked.and_then(|(_, form)| one_choice(form.request())) else {
             return false;
         };
-        self.answer(&id, Some(vec![choice(question, &label)]));
-        self.say(format!("Answered: {label}"), cx);
-        self.advance_from(id, window, cx);
+        let answer = choice(question, &keyed.option);
+        self.answer(&keyed.session, Some(vec![answer]));
+        self.say(format!("Answered: {}", keyed.option), cx);
+        self.advance_from(keyed.session, window, cx);
         true
     }
 
@@ -473,6 +539,10 @@ impl Scene {
     }
 
     fn go_on_from(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // It asks for the next thing already.
+        if self.map.asking().any(|asks| asks == id) {
+            return;
+        }
         let mut waiting = self.map.asking().chain(self.map.waiting());
         let next = waiting.find(|next| *next != id).map(str::to_owned);
         drop(waiting);

@@ -44,6 +44,8 @@ const SENT_FOR: Duration = Duration::from_millis(1500);
 /// How long the mark of a turn that goes on takes to fade and come back.
 const BREATHES: Duration = Duration::from_millis(1600);
 const TURNS: Duration = Duration::from_millis(800);
+/// Of a changed line, as much as is drawn.
+const LETTERS: usize = 400;
 
 /// What the user opened in a card. Forgotten when the card closes.
 #[derive(Default)]
@@ -457,11 +459,12 @@ fn button(
         .child(label(id).spacing(-0.01))
 }
 
-fn hunk(hunk: &Hunk, width: Pixels, ink: &Ink) -> Div {
+fn hunk(hunk: &Hunk, ink: &Ink) -> Div {
     let palette = ink.palette;
     let sign = ink.px(12.0);
-    let room = width - 2.0 * (ink.px(7.0) + ink.hairline()) - sign;
     let line = |sign_of: &'static str, line: &String| {
+        // More of it doesn't fit on a card.
+        let line: String = line.chars().take(LETTERS).collect();
         div()
             .flex()
             .px(ink.px(7.0))
@@ -472,7 +475,13 @@ fn hunk(hunk: &Hunk, width: Pixels, ink: &Ink) -> Div {
                     .text_color(palette.ghost())
                     .child(label(sign_of)),
             )
-            .child(div().flex_1().min_w_0().child(written(line).within(room)))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label(line.replace('\t', "    ")).cut()),
+            )
     };
     let removed = hunk.removed.iter();
     let removed = removed.map(|text| line("−", text).text_color(palette.ghost()));
@@ -756,7 +765,7 @@ fn step_row(
                 .flex()
                 .flex_1()
                 .min_w_0()
-                .child(label(target.to_owned()).cut()),
+                .child(label(closed_up(target)).cut()),
         )
 }
 
@@ -795,7 +804,7 @@ fn opened(whole: &str, width: Pixels, ink: &Ink) -> Div {
     let palette = ink.palette;
     let whole = (!whole.is_empty()).then(|| {
         ink.mono(11.0, 13.0, palette.med())
-            .child(written(whole).within(width))
+            .child(paragraph(closed_up(whole)).within(width))
     });
     div()
         .flex()
@@ -829,7 +838,7 @@ fn helped(helped: &Helped, width: Pixels, ink: &Ink) -> Div {
             .child(elbow(13.0, line, ink))
             .child(
                 ink.text(12.0, 18.0, ink.palette.med())
-                    .child(written(&helped.summary).within(width - ink.px(2.0))),
+                    .child(paragraph(closed_up(&helped.summary)).within(width - ink.px(2.0))),
             )
     });
     kids(ink)
@@ -1005,16 +1014,20 @@ impl Cards {
                 let command =
                     command.map(|command| self.inset(id, command, width, ink, window, cx));
                 let mut answer = |name: &'static str, allow: bool, always: bool| {
-                    let answers = self.does(id, move |scene, id, _| {
-                        scene.permit(id, allow, always);
-                    });
-                    button(name, always, answers, ink, window, cx)
+                    let (scene, of) = (self.scene.clone(), id.to_owned());
+                    let asked = request.id.clone();
+                    let answers = move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        // The second of a double click would be on the next one.
+                        if event.click_count() == 1 {
+                            scene.read(cx).permit(&of, &asked, allow, always);
+                        }
+                    };
+                    button(name, always, Box::new(answers), ink, window, cx)
                 };
-                let answers = [
-                    answer("Deny", false, false),
-                    answer("Allow", true, false),
-                    answer("Always allow", true, true),
-                ];
+                let mut answers = vec![answer("Deny", false, false), answer("Allow", true, false)];
+                if request.can_always_allow {
+                    answers.push(answer("Always allow", true, true));
+                }
                 block(ink)
                     .child(kicker("Permission", Some(&request.tool_name), AMBER, ink))
                     .child(
@@ -1054,7 +1067,7 @@ impl Cards {
     ) -> AnyElement {
         let target = (!broke.target.is_empty()).then(|| {
             ink.mono(12.0, 17.4, ink.palette.high())
-                .child(paragraph(broke.target.clone()).within(width).most(2))
+                .child(paragraph(closed_up(&broke.target)).within(width).most(2))
         });
         block(ink)
             .child(kicker("Failed", broke.verb.as_deref(), RED, ink))
@@ -1304,9 +1317,7 @@ impl Cards {
         let out = |window: &mut Window, cx: &mut Context<Self>| {
             let room = width - ink.px(26.0 + 6.0);
             let came = match &step.came {
-                Came::Changes(hunks) => {
-                    div().children(hunks.iter().map(|one| hunk(one, room, ink)))
-                }
+                Came::Changes(hunks) => div().children(hunks.iter().map(|one| hunk(one, ink))),
                 Came::Text(text) => {
                     let name = SharedString::from(format!("output {}", step.id));
                     let content = div()
@@ -1446,7 +1457,7 @@ impl Cards {
         let name = SharedString::from(format!("file {}", file.path));
         let out = |_: &mut Window, _: &mut Context<Self>| {
             let room = width - ink.px(26.0 + 6.0);
-            let hunks = file.hunks.iter().map(|one| hunk(one, room, ink));
+            let hunks = file.hunks.iter().map(|one| hunk(one, ink));
             opened(&file.path, room, ink).children(hunks)
         };
         let out = window.with_id(name.clone(), |window| {
