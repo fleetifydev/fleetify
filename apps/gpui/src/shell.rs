@@ -7,10 +7,11 @@ use fleetify_host::backend_ready::BackendStart;
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
+use fleetify_viewmodel::tour::Spot;
 use gpui::{
     actions, div, prelude::*, px, AnyView, App, Context, CursorStyle, Decorations, DragMoveEvent,
     Empty, Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Window,
+    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Task, Window,
 };
 use gpui_base::motion::transition;
 
@@ -28,6 +29,7 @@ use crate::sidebar::{self, Sidebar};
 use crate::state::{AppState, PAGE_GAP, SIDEBAR_WIDTHS};
 use crate::theme::{hsla, palette, Palette};
 use crate::title_bar::{self, TitleBar};
+use crate::tour;
 use crate::ui::glow::Glow;
 use crate::ui::held::Held;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
@@ -93,6 +95,8 @@ pub struct Shell {
     overlays: Entity<Overlays>,
     _prompts: Entity<Prompts>,
     _keys: Subscription,
+    /// Waits for the moment to show the tour of the first launch.
+    _tour: Task<()>,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
     /// Fleet's page, while it is open.
@@ -149,6 +153,7 @@ impl Shell {
         };
         Self {
             _keys: keys,
+            _tour: Self::wait_for_tour(&state, window, cx),
             _prompts: cx.new(|cx| Prompts::new(remote, overlays.clone(), window, cx)),
             title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
@@ -166,6 +171,34 @@ impl Shell {
             edge_at: px(0.0),
             state,
         }
+    }
+
+    /// Opens the tour of the first launch once the sessions show and nothing
+    /// lies over them, unless the user saw it.
+    fn wait_for_tour(
+        state: &Entity<AppState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        if !tour::is_due(state.read(cx)) {
+            return Task::ready(());
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut was_clear = false;
+            loop {
+                cx.background_executor().timer(tour::RESTS).await;
+                let is_open = this.update_in(cx, |this, window, cx| {
+                    let is_clear = this.state.read(cx).list().loaded && !this.is_busy(cx);
+                    // The sessions get a moment to show first.
+                    let is_due = std::mem::replace(&mut was_clear, is_clear) && is_clear;
+                    is_due && tour::open(&this.state, window, cx)
+                });
+                // Or the window is gone.
+                if is_open.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
     }
 
     /// Whether a menu, a dialog, the settings or the library are open. The
@@ -212,6 +245,7 @@ impl Shell {
         let is_working = self.state.read(cx).is_fleet_working();
         sidebar::panel(width, palette)
             .child(self.sidebar.clone().cached(whole))
+            .child(self.state.read(cx).spots.mark(Spot::Sidebar))
             .children(is_working.then(|| self.fleet_underway.clone()))
             .child(
                 div()

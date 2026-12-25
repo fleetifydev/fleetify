@@ -14,6 +14,7 @@ use std::time::Duration;
 use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::{motion::easing, CubicBezier};
 use fleetify_viewmodel::navigation::Page;
+use fleetify_viewmodel::tour::Spot;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Hsla,
     Pixels, SharedString, Stateful, Task, Window,
@@ -318,6 +319,7 @@ impl Sidebar {
         [
             SideRow::new("New session", plus)
                 .show(palette, window, cx)
+                .child(self.state.read(cx).spots.mark(Spot::NewSession))
                 .on_click({
                     let state = self.state.clone();
                     move |_, _, cx| state.update(cx, |state, cx| state.new_session(cx))

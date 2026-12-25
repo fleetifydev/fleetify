@@ -3,6 +3,7 @@
 use fleetify_desktop::system;
 use fleetify_host::ui_state::ThemeMode;
 use fleetify_tokens::Color;
+use fleetify_viewmodel::tour::Spot;
 use gpui::{
     div, point, prelude::*, px, relative, AnyElement, App, Bounds, BoxShadow, Context,
     DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels, Window,
@@ -92,7 +93,9 @@ impl Render for AccountRow {
             .text_size(px(9.0))
             .text_color(palette.fg(0.82))
             .child(label(account.initials()).spacing(0.03));
-        row.child(avatar)
+        let spot = (!self.in_settings).then(|| self.state.read(cx).spots.mark(Spot::Settings));
+        row.children(spot)
+            .child(avatar)
             .child(
                 div()
                     .flex()
