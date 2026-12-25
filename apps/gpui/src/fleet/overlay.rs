@@ -10,8 +10,9 @@ use fleetify_viewmodel::fleet::lines::Point;
 use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::selection::SideSummary;
 use gpui::{
-    div, fill, font, prelude::*, px, relative, Animation, AnimationExt as _, App, Bounds, Context,
-    Div, ElementId, Entity, FontWeight, Hsla, Render, SharedString, Stateful, Window,
+    div, fill, font, prelude::*, px, relative, svg, Animation, AnimationExt as _, AnyElement, App,
+    Bounds, Context, Div, ElementId, Entity, FontWeight, Hsla, Render, SharedString, Stateful,
+    Window,
 };
 
 use super::scene::{Meanwhile, Scene, Spot};
@@ -410,7 +411,13 @@ fn dropped(id: impl Into<ElementId>, takes: Duration, pill: impl IntoElement) ->
 }
 
 /// Fleetify's three lines.
-pub fn mark(across: f32, color: Hsla) -> impl IntoElement {
+pub fn mark(across: f32, color: Hsla) -> AnyElement {
+    // Lines this thin would each start on a whole pixel.
+    if across < 12.0 {
+        const LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="3" rx="1.5"/><rect x="3" y="10.5" width="11" height="3" rx="1.5" fill-opacity="0.85"/><rect x="3" y="17" width="7" height="3" rx="1.5" fill-opacity="0.7"/></svg>"##;
+        let lines = svg().data(LINES).flex_none().size(px(across));
+        return lines.text_color(color).into_any_element();
+    }
     const LINES: [(f32, f32, f32); 3] = [(18.0, 4.0, 1.0), (11.0, 10.5, 0.85), (7.0, 17.0, 0.7)];
     let canvas = gpui::canvas(
         |_, _, _| (),
@@ -426,7 +433,8 @@ pub fn mark(across: f32, color: Hsla) -> impl IntoElement {
             }
         },
     );
-    div().flex_none().size(px(across)).child(canvas.size_full())
+    let mark = div().flex_none().size(px(across));
+    mark.child(canvas.size_full()).into_any_element()
 }
 
 fn says(summary: &SideSummary, s: f32, palette: Palette) -> Div {

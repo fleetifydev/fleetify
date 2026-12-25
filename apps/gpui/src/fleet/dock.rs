@@ -120,8 +120,10 @@ impl Dock {
         self.is_held = false;
         self.waiting = Task::ready(());
         if self.control.take().is_some() {
-            self.scene
-                .update(cx, |scene, cx| scene.show_found(None, cx));
+            self.scene.update(cx, |scene, cx| {
+                scene.show_search(false, cx);
+                scene.show_found(None, cx);
+            });
             self.island.update(cx, |island, cx| island.come_back(cx));
             cx.notify();
         }
@@ -130,6 +132,8 @@ impl Dock {
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open(window, cx);
         self.hold();
+        self.scene
+            .update(cx, |scene, cx| scene.show_search(true, cx));
         if let Some(control) = &self.control {
             control.update(cx, |control, cx| control.search(window, cx));
         }

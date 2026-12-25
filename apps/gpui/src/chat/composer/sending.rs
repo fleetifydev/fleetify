@@ -136,6 +136,9 @@ impl Composer {
         if self.is_locked() {
             return;
         }
+        if self.has_target() {
+            return self.submit_to_target(window, cx);
+        }
         let text = self.text.clone();
         if !self.seen.turn.running {
             let files = self.files.clone();
@@ -154,6 +157,41 @@ impl Composer {
             None => self.queued = Some(Unsent { text, files }),
         }
         self.set_text("", window, cx);
+    }
+
+    /// Sends what was typed to the agents selected on the map, unless it is one
+    /// of the app's own commands.
+    fn submit_to_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text.trim();
+        if text == "/new" || orders::order(text).is_some() {
+            let (text, files) = (text.to_owned(), self.files.clone());
+            self.send(&text, files, false, window, cx);
+        } else {
+            self.send_to_target(window, cx);
+        }
+    }
+
+    /// Sends the answers to what Fleet asked in a message: to Fleet alone, and
+    /// as they are. False when they didn't go out.
+    pub(super) fn answer_fleet(&self, answers: &str, cx: &mut Context<Self>) -> bool {
+        let model_name = match self.model_now(cx) {
+            Ok(gone) => gone,
+            Err(why) => {
+                self.chat.note_error(&why);
+                return false;
+            }
+        };
+        let change = SessionChange {
+            model_name,
+            ..SessionChange::default()
+        };
+        self.change(change, cx);
+        let message = Outgoing {
+            text: answers.to_owned(),
+            ..Outgoing::default()
+        };
+        self.chat.send(self.with_roster(message, cx));
+        true
     }
 
     /// Sends the message that waited for the turn to end.
@@ -203,6 +241,11 @@ impl Composer {
             self.sent_it(keeps, window, cx);
             return true;
         }
+        if self.order_fleet(text, cx) {
+            self.sent.add(text);
+            self.sent_it(keeps, window, cx);
+            return true;
+        }
         let gone = match self.model_now(cx) {
             Ok(gone) => gone,
             Err(why) => {
@@ -240,13 +283,25 @@ impl Composer {
                 .collect(),
             ..Outgoing::default()
         };
-        if is_draft {
+        let message = if compacts {
+            message
+        } else {
+            self.with_roster(message, cx)
+        };
+        if self.is_new_fleet() {
+            if !self.start_fleet(message, files, change, window, cx) {
+                return false;
+            }
+        } else if is_draft {
             if !self.start(message, files, change, window, cx) {
                 return false;
             }
         } else {
             self.change(change, cx);
             self.name_after(text, compacts, cx);
+            if !compacts {
+                self.tell_everyone(&message, cx);
+            }
             self.chat.send(message);
         }
         self.sent_it(keeps, window, cx);
@@ -255,7 +310,7 @@ impl Composer {
         true
     }
 
-    fn sent_it(&mut self, keeps: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sent_it(&mut self, keeps: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.enhanced = Enhanced::No;
         if !keeps {
             self.files.clear();
@@ -317,6 +372,11 @@ impl Composer {
         change.apply(&mut changed);
         if changed == *session {
             return;
+        }
+        if self.is_new_fleet() {
+            return self
+                .state
+                .update(cx, |state, cx| state.change_fleet(&change, cx));
         }
         if self.choices.is_draft() {
             return self

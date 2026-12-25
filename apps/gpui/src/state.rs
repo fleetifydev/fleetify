@@ -28,6 +28,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
+use crate::fleet::{Access, Own};
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
@@ -149,6 +150,11 @@ pub struct AppState {
     /// The chat of the session that was started from it, until the session is
     /// in the list and its chat shows.
     pub(crate) handed_over: Option<ChatTranscriptVm>,
+    /// Fleet's own session while there is none yet.
+    pub(crate) fleet_own: Option<Own>,
+    /// The chat of the one that was started, until the map shows it.
+    pub(crate) fleet_started: Option<ChatTranscriptVm>,
+    pub(crate) fleet_access: Access,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -235,6 +241,9 @@ impl AppState {
             composing: None,
             drafts: 0,
             handed_over: None,
+            fleet_own: None,
+            fleet_started: None,
+            fleet_access: Access::default(),
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
@@ -264,6 +273,9 @@ impl AppState {
     fn find(&self, id: &str) -> Option<&Arc<Session>> {
         if id == draft::ID {
             return self.draft().map(|draft| draft.session());
+        }
+        if id == draft::FLEET_ID {
+            return self.fleet_draft().map(|draft| draft.session());
         }
         self.sessions().find(|session| session.id == id)
     }
@@ -366,7 +378,9 @@ impl AppState {
             .0
             .iter()
             .filter(|session| {
-                !is_studio_tool(&session.tool) && !self.list().options.hidden.contains(&session.id)
+                !is_studio_tool(&session.tool)
+                    && !self.list().options.hidden.contains(&session.id)
+                    && !self.is_fleets(&session.id)
             })
             .count()
     }
@@ -379,6 +393,7 @@ impl AppState {
             session.archived_at.is_none()
                 && session.title.trim() != "New chat"
                 && !hidden.contains(&session.id)
+                && !self.is_fleets(&session.id)
         })
     }
 
@@ -638,6 +653,7 @@ fn follow<S: Snapshot + Default>(
                 cx.notify();
                 let kept = shown(this).update(update);
                 this.look_at_draft(cx);
+                this.look_at_fleet();
                 this.remember_list();
                 this.remember_usage();
                 kept

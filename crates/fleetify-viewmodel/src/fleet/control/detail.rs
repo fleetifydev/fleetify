@@ -350,7 +350,8 @@ impl<'a> Fleet<'a> {
             blocks.push(turn.detail(&turn_model(&turn, agent)));
         }
         blocks.push(now_part(about.now(agent.state)));
-        blocks.extend(agent.context.and_then(context_bar));
+        let context = agent.context.and_then(context_bar);
+        blocks.extend(context.map(Block::Bar));
         if let Some(plan) = &about.plan {
             let label = Label::new("Plan").note(format!("{}/{}", plan.done, plan.total));
             let mut done = vec![Block::Progress(plan.done as f64 / plan.total.max(1) as f64)];
@@ -666,7 +667,9 @@ fn now_part(now: Now) -> Block {
     part(PartKind::Plain, label, vec![says])
 }
 
-fn context_bar(context: Context) -> Option<Block> {
+/// How full a chat's context is. `None` until its agent said how much it can
+/// hold.
+pub fn context_bar(context: Context) -> Option<Bar> {
     if context.most == 0 {
         return None;
     }
@@ -680,7 +683,7 @@ fn context_bar(context: Context) -> Option<Block> {
         _ => (Tone::Plain, ""),
     };
     let (used, most) = (tokens(context.used), tokens(context.most));
-    Some(Block::Bar(Bar {
+    Some(Bar {
         name: "Context".to_owned(),
         is_named: true,
         share,
@@ -690,7 +693,7 @@ fn context_bar(context: Context) -> Option<Block> {
         title: Some(format!(
             "Context window: {used} of {most} tokens ({share}%){warns}"
         )),
-    }))
+    })
 }
 
 /// How the last turn went, with the usual time of the last ones.

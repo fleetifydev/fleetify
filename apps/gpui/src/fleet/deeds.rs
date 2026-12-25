@@ -9,7 +9,6 @@ use gpui::{Context, Window};
 
 use super::menu::branch;
 use super::scene::Scene;
-use crate::state::not_here_yet;
 
 impl Scene {
     /// Whether a session still asks for what [`Followed::about`] tells: the
@@ -19,7 +18,8 @@ impl Scene {
     pub(super) fn asks_as_told(&self, id: &str) -> bool {
         self.chats.get(id).is_some_and(|chat| {
             let (told, is) = (chat.about(), About::of(&chat.shown.snapshot));
-            (&told.wants, &told.tool, &told.options) == (&is.wants, &is.tool, &is.options)
+            (&told.wants, &told.tool, &told.question, &told.options)
+                == (&is.wants, &is.tool, &is.question, &is.options)
         })
     }
 
@@ -78,11 +78,6 @@ impl Scene {
         });
     }
 
-    /// Says that Fleet's own composer isn't written yet.
-    pub(super) fn no_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        not_here_yet(&self.state, "Fleet's composer", window, cx);
-    }
-
     /// What the commands depend on.
     pub(super) fn standing(&self) -> Standing {
         let selected = self.selection.session().and_then(|id| {
@@ -114,7 +109,12 @@ impl Scene {
             Order::Allow { always } => self.permit_selected(true, always, window, cx),
             Order::Deny => self.permit_selected(false, false, window, cx),
             Order::Dive | Order::OpenPage => self.open_selected(cx),
-            Order::Talk | Order::MessageAll => self.no_composer(window, cx),
+            Order::Talk => {
+                if let Some(id) = self.selection.session().map(str::to_owned) {
+                    self.reply_to(&id, window, cx);
+                }
+            }
+            Order::MessageAll => self.write_to_all(window, cx),
             Order::ToggleCard => {
                 if let Some(id) = self.selection.session().map(str::to_owned) {
                     self.toggle(&id, window, cx);
@@ -179,7 +179,8 @@ impl Scene {
         match deed {
             Deed::Go(id) => self.go_to_session(&id, window, cx),
             Deed::Dive(id) => self.open_chat(&id, cx),
-            Deed::Write(_) | Deed::MessageAll => self.no_composer(window, cx),
+            Deed::Write(id) => self.reply_to(&id, window, cx),
+            Deed::MessageAll => self.write_to_all(window, cx),
             Deed::Allow { id, always } => self.permit_waiting(id, true, always, window, cx),
             Deed::Deny(id) => self.permit_waiting(id, false, false, window, cx),
             Deed::Answer { id, label } => self.answer_with(id, &label, window, cx),

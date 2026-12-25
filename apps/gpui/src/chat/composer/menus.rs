@@ -37,6 +37,8 @@ pub(super) enum Menu {
     Attach,
     More,
     Microphones,
+    /// What Fleet does with a message.
+    Fleet,
 }
 
 /// What the last button does.
@@ -58,16 +60,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let attach = "Attach, mention a file, run a command";
-        let attach = self.tool(Menu::Attach, attach, Icon::Plus, palette, window, cx);
-        let more = self.tool(
-            Menu::More,
-            "More actions",
-            Icon::Ellipsis,
-            palette,
-            window,
-            cx,
-        );
+        let attach = self.tool(Menu::Attach, palette, window, cx);
+        let more = self.tool(Menu::More, palette, window, cx);
         div()
             .flex()
             .flex_none()
@@ -80,23 +74,55 @@ impl Composer {
     fn tool(
         &self,
         which: Menu,
-        title: &'static str,
-        shown: Icon,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.tool_as(which, Quiet::USUAL, palette, window, cx)
+            .mb(px(2.0))
+    }
+
+    /// The same as it looks under the map.
+    pub(super) fn hub_tool(
+        &self,
+        which: Menu,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = Quiet {
+            size: 26.0,
+            radius: 7.0,
+            icon: 15.0,
+            rest: palette.low(),
+        };
+        self.tool_as(which, |_| look, palette, window, cx)
+    }
+
+    fn tool_as(
+        &self,
+        which: Menu,
+        look: impl Fn(Palette) -> Quiet,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (title, shown) = match which {
+            Menu::Attach if self.hub.is_some() => ("Attach or start from a source", Icon::Plus),
+            Menu::Attach => ("Attach, mention a file, run a command", Icon::Plus),
+            _ => ("More actions", Icon::Ellipsis),
+        };
+        let look = look(palette);
         let is_open = matches!(&self.open, Some(Open::Menu(open)) if *open == which);
         let menu = is_open.then(|| match which {
             Menu::Attach => self.attach_menu(palette, cx),
             _ => self.more_menu(palette, window, cx),
         });
-        let button = quiet(title, title, shown, is_open, palette, window, cx)
+        let button = quiet(title, shown, is_open, look, palette, window, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(which, cx)));
         div()
             .relative()
             .flex_none()
-            .mb(px(2.0))
             .children(is_open.then(|| noted(&self.opener)))
             .child(button)
             .children(menu)
@@ -151,7 +177,8 @@ impl Composer {
             }),
         );
         let can_write = !self.is_locked();
-        let mention = (has_folder && can_write).then(|| {
+        let has_files = has_folder && self.hub.is_none();
+        let mention = (has_files && can_write).then(|| {
             item("Mention a file", None, "@", false, palette).on_click(cx.listener(
                 |this, _, window, cx| {
                     this.close_menu(cx);
@@ -172,7 +199,8 @@ impl Composer {
             .left_0()
             .child(attach)
             .children(mention)
-            .children(command);
+            .children(command)
+            .children(self.sources(palette, cx));
         rising(menu, palette)
     }
 
@@ -262,6 +290,14 @@ impl Composer {
         let runs = self.seen.turn.running;
         let is_locked = self.is_locked();
         match &self.answering {
+            // What is for an agent doesn't wait for Fleet.
+            None if self.has_target() && !is_locked => {
+                if self.is_empty() {
+                    Does::Listen
+                } else {
+                    Does::Send
+                }
+            }
             Some(_) if runs => Does::Stop,
             Some(answering) if answering.is_answered(&self.text) => Does::Send,
             Some(_) => Does::Nothing,
@@ -455,43 +491,62 @@ fn key(button: Stateful<Div>, hovered: bool) -> Stateful<Div> {
         ])
 }
 
+/// How such a button looks.
+#[derive(Clone, Copy)]
+struct Quiet {
+    size: f32,
+    radius: f32,
+    icon: f32,
+    rest: Hsla,
+}
+
+impl Quiet {
+    /// Beside the field.
+    const USUAL: fn(Palette) -> Self = |palette| Self {
+        size: 28.0,
+        radius: 8.0,
+        icon: 16.0,
+        rest: palette.dim(),
+    };
+}
+
 /// A button that is quiet until the pointer is on it, or its menu open.
 fn quiet(
-    id: &'static str,
     title: &'static str,
     shown: Icon,
     is_open: bool,
+    look: Quiet,
     palette: Palette,
     window: &mut Window,
     cx: &mut Context<Composer>,
 ) -> Stateful<Div> {
-    window.with_id(id, |window| {
+    window.with_id(title, |window| {
         let hover = Hover::of("hover", window, cx);
         let on = is_open || hover.is_on(cx);
-        let color = if on { palette.high() } else { palette.dim() };
+        let color = if on { palette.high() } else { look.rest };
         let color = faded("color", color, FADES, window, cx);
         let wash = palette.fg(if on { 0.07 } else { 0.0 });
         let wash = faded("wash", wash, FADES, window, cx);
-        let button = pressable(id, title);
+        let button = pressable(title, title);
         let button = if is_open {
             button
         } else {
             titled(button, title)
         };
-        soft_ring(button, 8.0, palette, window, cx)
+        soft_ring(button, look.radius, palette, window, cx)
             .justify_center()
-            .size(px(28.0))
-            .rounded(px(8.0))
+            .size(px(look.size))
+            .rounded(px(look.radius))
             .bg(wash)
             .text_color(color)
             .on_hover(hover.listen())
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(icon(shown, 16.0).stroke(1.9))
+            .child(icon(shown, look.icon).stroke(1.9))
     })
 }
 
 /// A row of the menus, with a key at its end.
-fn item(
+pub(super) fn item(
     name: &'static str,
     shown: Option<Icon>,
     key: &'static str,

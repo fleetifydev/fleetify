@@ -9,6 +9,7 @@ use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::chat::asking::{asked, Answering, Asked};
 use fleetify_viewmodel::chat::PermissionRequest;
+use fleetify_viewmodel::fleet::ask;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, Div, Entity, FocusHandle,
     Focusable as _, FontWeight, Keystroke, MouseButton, SharedString, Window,
@@ -147,12 +148,17 @@ pub(super) struct Asking {
 impl Composer {
     /// Takes the questions the agent asks now.
     pub(super) fn look_at_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = self.seen.questions.as_ref();
-        let id = asked.map(|asked| &*asked.id);
+        let asked = self.seen.questions.clone().or_else(|| {
+            // Fleet can ask in a message, too.
+            let hub = self.hub.as_ref()?;
+            let asked = ask::asked(&self.seen)?;
+            (hub.done_with.as_ref() != Some(&asked.id)).then(|| Arc::new(asked))
+        });
+        let id = asked.as_ref().map(|asked| &*asked.id);
         if self.answering.as_ref().map(Answering::id) == id {
             return;
         }
-        self.answering = asked.cloned().map(Answering::new);
+        self.answering = asked.map(Answering::new);
         self.new_own(window, cx);
         cx.notify();
     }
@@ -226,7 +232,16 @@ impl Composer {
             return;
         };
         if let Some(answers) = answers {
-            self.chat.answer_questions(answering.id(), Some(answers));
+            let id = answering.id().to_owned();
+            if ask::is_of_message(&id) {
+                // Without having gone out they stay, to be sent again.
+                if !self.answer_fleet(&ask::answer(&answers), cx) {
+                    return cx.notify();
+                }
+                self.is_done_with(&id, window, cx);
+            } else {
+                self.chat.answer_questions(&id, Some(answers));
+            }
             self.set_text("", window, cx);
         } else if answering.step() != from {
             self.set_text("", window, cx);
@@ -243,10 +258,24 @@ impl Composer {
         }
     }
 
-    fn skip(&self) {
-        if let Some(answering) = &self.answering {
-            self.chat.answer_questions(answering.id(), None);
+    fn skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.answering.as_ref().map(|now| now.id().to_owned());
+        if let Some(id) = id {
+            if !self.is_done_with(&id, window, cx) {
+                self.chat.answer_questions(&id, None);
+            }
         }
+    }
+
+    /// Lets go of the questions in a message of Fleet's. False when these are
+    /// the agent's, which waits for the answer.
+    fn is_done_with(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(hub) = self.hub.as_mut().filter(|_| ask::is_of_message(id)) else {
+            return false;
+        };
+        hub.done_with = Some(id.to_owned());
+        self.look_at_questions(window, cx);
+        true
     }
 
     /// Takes the permission prompt that waits now.
@@ -537,7 +566,7 @@ impl Composer {
             .child(
                 plain("Skip")
                     .text_color(palette.dim())
-                    .on_click(cx.listener(|this, _, _, _| this.skip())),
+                    .on_click(cx.listener(|this, _, window, cx| this.skip(window, cx))),
             )
             .children(back)
             .child(div().flex_1())

@@ -1,25 +1,37 @@
 //! Fleet: every agent on one map around the hub (`fleet/fleet-roots.tsx`).
 
+mod bar;
 mod body;
 mod card;
 mod cards;
 mod control;
 mod deeds;
 mod dock;
+mod empty;
 mod feed;
 mod gauge;
 mod help;
 mod island;
+mod mention;
 mod menu;
+mod notes;
 mod open;
 mod overlay;
+mod own;
 mod page;
+mod peek;
 mod questions;
 mod scene;
+mod talk;
 mod unavailable;
 mod wires;
 
+pub(crate) use bar::Toolbar;
+pub(crate) use mention::mention_sign;
+pub(crate) use overlay::mark;
+pub(crate) use own::{Access, Own};
 pub use page::{bind_keys, FleetPage, NextWaiting, PreviousWaiting, CONTEXT};
+pub(crate) use scene::Scene;
 pub use unavailable::unavailable;
 
 use fleetify_viewmodel::fleet::layout::{NodeState, Placed};

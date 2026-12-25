@@ -218,6 +218,15 @@ pub struct Scene {
     pub(super) brings: Option<String>,
     /// The answer that was picked by its number.
     pub(super) keyed: Option<Keyed>,
+    /// A message for Fleet goes to every agent that works.
+    pub(super) writes_to_all: bool,
+    /// "Stop all" under the map was pressed once.
+    pub(super) confirms_stop: bool,
+    pub(super) confirming: Task<()>,
+    /// The control centre was opened to search in it.
+    pub(super) searches: bool,
+    /// Something was said in Fleet's own chat.
+    pub(super) has_spoken: bool,
     sessions: Vec<Arc<Session>>,
     pub(super) chats: HashMap<String, Followed>,
     pub(super) states: HashMap<String, NodeState>,
@@ -296,6 +305,11 @@ impl Scene {
             unfolds: HashMap::new(),
             brings: None,
             keyed: None,
+            writes_to_all: false,
+            confirms_stop: false,
+            confirming: Task::ready(()),
+            searches: false,
+            has_spoken: false,
             sessions: Vec::new(),
             chats: HashMap::new(),
             states: HashMap::new(),
@@ -609,6 +623,13 @@ impl Scene {
             self.arrange(window, cx);
             cx.notify();
         }
+    }
+
+    /// Keeps what the map shows out of its lowest `covered` px.
+    pub fn set_covered(&mut self, covered: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.map.set_covered(Some(covered));
+        self.arrange(window, cx);
+        self.wake(window, cx);
     }
 
     /// Lays the map out anew if anything on it changed.
@@ -1384,6 +1405,11 @@ impl Scene {
         sessions.filter(move |session| self.state_of(&session.id) == state)
     }
 
+    /// Whether the user searches the map.
+    pub fn is_searched(&self) -> bool {
+        self.searches || self.found.is_some()
+    }
+
     /// Lets the sessions step back that a search doesn't find. `None` once
     /// there is no search any more.
     pub fn show_found(&mut self, found: Option<HashSet<String>>, cx: &mut Context<Self>) {
@@ -1523,6 +1549,12 @@ impl Scene {
                 self.search(cx);
                 return true;
             }
+            "r" | "R" if repeats => {}
+            "r" | "R" => {
+                if let Some(id) = self.selection.session().map(str::to_owned) {
+                    self.reply_to(&id, window, cx);
+                }
+            }
             "a" | "A" => self.permit_selected(true, false, window, cx),
             "d" | "D" => self.permit_selected(false, false, window, cx),
             digit if matches!(digit.as_bytes(), [b'1'..=b'9']) => {
@@ -1570,7 +1602,7 @@ impl Scene {
             Some(Node::Head(key)) => self.fit_project(&key),
             Some(Node::Fold(key)) => self.toggle_finished(&key, window, cx),
             Some(Node::Card(_)) => self.open_selected(cx),
-            Some(Node::Hub) => {}
+            Some(Node::Hub) => self.talk_to_fleet(window, cx),
         }
     }
 

@@ -23,6 +23,7 @@ use self::appearance::Appearance;
 use self::diagnostics::Diagnostics;
 use self::general::General;
 use self::plugins::Plugins;
+pub(crate) use self::providers::kit::redrawn_by;
 pub use self::providers::select;
 use self::providers::Providers;
 use self::remote::Remote;

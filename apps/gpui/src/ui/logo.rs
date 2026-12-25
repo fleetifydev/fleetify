@@ -170,6 +170,7 @@ pub struct Logo {
     tool: SharedString,
     size: f32,
     radius: f32,
+    is_grey: bool,
 }
 
 /// The logo of the agent named `tool` (`claude-code`), `size` px across.
@@ -178,6 +179,7 @@ pub fn logo(tool: impl Into<SharedString>, size: f32) -> Logo {
         tool: tool.into(),
         size,
         radius: 0.0,
+        is_grey: false,
     }
 }
 
@@ -185,6 +187,12 @@ impl Logo {
     /// Cuts the corners of one in its own colours.
     pub fn rounded(mut self, radius: f32) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// Takes its colours away.
+    pub fn grey(mut self) -> Self {
+        self.is_grey = true;
         self
     }
 }
@@ -261,7 +269,7 @@ impl Element for Logo {
         );
         let place = Bounds::centered_at(bounds.center(), own);
         let corners = Corners::all(px(self.radius));
-        if let Err(error) = window.paint_image(place, place, corners, image, 0, false) {
+        if let Err(error) = window.paint_image(place, place, corners, image, 0, self.is_grey) {
             tracing::debug!(%error, "couldn't draw a logo");
         }
     }

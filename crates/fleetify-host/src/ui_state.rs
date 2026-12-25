@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_viewmodel::fleet::map::CameraMode;
+use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs};
@@ -70,6 +71,10 @@ pub struct UiState {
     #[serde(with = "shared")]
     pub runs: Runs,
     pub camera: Camera,
+    /// How much Fleet does with a message on its own.
+    pub fleet_mode: FleetMode,
+    /// Whether the user has read that Fleet is free for now.
+    pub knows_plan: bool,
 }
 
 /// Something shared, as what it is of.

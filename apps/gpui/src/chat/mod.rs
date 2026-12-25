@@ -6,15 +6,15 @@ mod composer;
 mod details;
 mod draft_menu;
 pub mod header;
-mod ink;
+pub(crate) mod ink;
 mod landing;
-mod markdown;
+pub(crate) mod markdown;
 mod memory;
 mod menu;
 mod message;
 mod notices;
 mod steps;
-mod transcript;
+pub(crate) mod transcript;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -31,8 +31,7 @@ use gpui::{
 use crate::state::{AppState, PAGE_GAP};
 use crate::theme::palette;
 use crate::ui::strut;
-use composer::Composer;
-pub(crate) use composer::Unsent;
+pub(crate) use composer::{Composer, Leaves, Unsent};
 use header::{Clear, Header};
 use landing::Landing;
 use transcript::TranscriptView;

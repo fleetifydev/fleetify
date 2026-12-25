@@ -14,13 +14,12 @@ use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 use super::list::{ChatGlance, Entry, GroupBy, ListOptions, Listing, Mode, SortBy};
 use super::order::{can_drop, plan_drop, Drop, Place};
 use crate::collation::Collation;
+use crate::fleet::turn::FLEET_TITLE;
 use crate::observe::{list, ListChange, Observable, Pace, Publisher, Snapshot};
 use crate::work::{Asks, Calls, Closed, Step};
 
 /// How often the backend is asked for the list while a window shows it.
 const REFRESH: Duration = Duration::from_secs(5);
-/// The session behind the Fleet page, which is no row of the list.
-const STAFF_TITLE: &str = "Staff Agent";
 
 /// The session list at a moment.
 #[derive(Debug, Clone, Default)]
@@ -30,6 +29,8 @@ pub struct SessionList {
     /// The sessions in the list's order, for what a drag may do.
     pub places: Arc<Vec<Place>>,
     pub options: Arc<ListOptions>,
+    /// The session behind Fleet's own chat, which is no row of the list.
+    pub fleet: Option<Arc<str>>,
     /// Whether the backend has answered yet. Until then the list is not
     /// empty but unknown.
     pub loaded: bool,
@@ -43,6 +44,7 @@ pub enum SessionListChange {
     Entries(ListChange<Arc<Entry>>),
     Places(Arc<Vec<Place>>),
     Options(Arc<ListOptions>),
+    Fleet(Option<Arc<str>>),
     Loaded,
     Trouble(Option<Arc<str>>),
 }
@@ -61,6 +63,9 @@ impl Snapshot for SessionList {
         if self.options != next.options {
             changes.push(SessionListChange::Options(next.options.clone()));
         }
+        if self.fleet != next.fleet {
+            changes.push(SessionListChange::Fleet(next.fleet.clone()));
+        }
         if self.loaded != next.loaded {
             changes.push(SessionListChange::Loaded);
         }
@@ -75,6 +80,7 @@ impl Snapshot for SessionList {
             SessionListChange::Entries(change) => change.apply(Arc::make_mut(&mut self.entries)),
             SessionListChange::Places(places) => self.places = places,
             SessionListChange::Options(options) => self.options = options,
+            SessionListChange::Fleet(fleet) => self.fleet = fleet,
             SessionListChange::Loaded => self.loaded = true,
             SessionListChange::Trouble(trouble) => self.trouble = trouble,
         }
@@ -160,7 +166,7 @@ impl SessionListVm {
             sessions: Vec::new(),
             chats: HashMap::new(),
             removed: HashSet::new(),
-            staff: None,
+            fleet: None,
             loaded: false,
             trouble: None,
             shown: true,
@@ -465,6 +471,11 @@ fn take_back(session: &mut Session, before: &Session, after: &Session) {
     back!(tool, model_name, effort, permission_mode, sandbox);
 }
 
+/// Whether a session is the one behind Fleet's own chat.
+fn is_fleet(session: &Session) -> bool {
+    session.title == FLEET_TITLE
+}
+
 fn put(names: &mut HashSet<String>, name: String, there: bool) {
     if there {
         names.insert(name);
@@ -483,7 +494,7 @@ struct Core {
     chats: HashMap<String, ChatGlance>,
     /// Taken off the list here. The backend may still name them for a while.
     removed: HashSet<String>,
-    staff: Option<String>,
+    fleet: Option<Arc<str>>,
     loaded: bool,
     trouble: Option<Arc<str>>,
     shown: bool,
@@ -545,6 +556,7 @@ impl Core {
             entries: Arc::new(entries),
             places: Arc::new(places),
             options: Arc::new(self.options.clone()),
+            fleet: self.fleet.clone(),
             loaded: self.loaded,
             trouble: self.trouble.clone(),
         });
@@ -552,7 +564,9 @@ impl Core {
 
     fn entries(&self) -> (Vec<Place>, Vec<Arc<Entry>>) {
         let mut options = self.options.clone();
-        options.hidden.extend(self.staff.clone());
+        options
+            .hidden
+            .extend(self.fleet.as_deref().map(str::to_owned));
         let listing = Listing {
             now: i64::try_from(now_ms()).unwrap_or(i64::MAX),
             chats: &self.chats,
@@ -592,12 +606,12 @@ impl Core {
         // The backend knows of a removal once it no longer names the session.
         self.removed.retain(|id| ids.contains(id.as_str()));
         if !self
-            .staff
+            .fleet
             .as_deref()
-            .is_some_and(|staff| ids.contains(staff))
+            .is_some_and(|fleet| ids.contains(fleet))
         {
-            let staff = sessions.iter().find(|s| s.title == STAFF_TITLE);
-            self.staff = staff.map(|session| session.id.clone());
+            let fleet = sessions.iter().find(|session| is_fleet(session));
+            self.fleet = fleet.map(|session| session.id.as_str().into());
         }
         sessions.retain(|session| !self.removed.contains(&session.id));
         self.sessions = sessions;
@@ -616,6 +630,9 @@ impl Core {
 
     fn add(&mut self, session: Session) {
         if self.sessions.iter().all(|had| had.id != session.id) {
+            if self.fleet.is_none() && is_fleet(&session) {
+                self.fleet = Some(session.id.as_str().into());
+            }
             self.sessions.push(session);
             self.changes += 1;
             self.changed = true;
