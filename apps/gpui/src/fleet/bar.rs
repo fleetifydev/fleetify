@@ -5,20 +5,23 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fleetify_client::protocol::WindowStatus;
+use fleetify_content::directives::{strip_directives, strip_streaming};
 use fleetify_desktop::git;
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::chat::{Live, LiveTone};
-use fleetify_viewmodel::fleet::bar::{Bar, BarAct, BarLook, Exchange, Head, Prompt, Who};
+use fleetify_viewmodel::chat::{Block, Live, LiveTone};
+use fleetify_viewmodel::fleet::bar::{Bar, BarAct, BarDeed, BarLook, Exchange, Head, Prompt, Who};
 use fleetify_viewmodel::fleet::control::{self, context_bar, ActLook, Tone};
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::text::model_name;
 use fleetify_viewmodel::usage::UseLine;
 use gpui::{
-    canvas, div, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Bounds, Context,
-    Div, Entity, FontWeight, Hsla, MouseButton, Pixels, SharedString, Stateful, Task, Window,
+    canvas, div, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
+    Context, Div, Entity, FontWeight, Hsla, MouseButton, Pixels, SharedString, Stateful, Task,
+    Window,
 };
 use gpui_base::motion::transition;
 
@@ -113,7 +116,7 @@ impl Toolbar {
 
     /// Takes what was said in Fleet's own chat.
     fn listen(&mut self, transcript: &Entity<TranscriptView>, cx: &mut Context<Self>) {
-        let exchange = Exchange::of(transcript.read(cx).transcript());
+        let exchange = without_directives(Exchange::of(transcript.read(cx).transcript()));
         if self.exchange == exchange {
             return;
         }
@@ -205,6 +208,26 @@ impl Toolbar {
             cx.background_executor().timer(ASKS).await;
         })
     }
+}
+
+/// The same without what Fleet writes for the app to carry out.
+fn without_directives(mut exchange: Exchange) -> Exchange {
+    if let Some(live) = exchange.live.take() {
+        let live = strip_streaming(&live);
+        exchange.is_thinking = live.is_empty();
+        exchange.live = (!live.is_empty()).then_some(live);
+    }
+    if let Some(reply) = &mut exchange.reply {
+        let has_some = |block: &Block| block.text().is_some_and(|text| text.contains("[["));
+        if reply.content.iter().any(has_some) {
+            for block in &mut Arc::make_mut(reply).content {
+                if let Block::Text { text } = block {
+                    *text = strip_directives(text);
+                }
+            }
+        }
+    }
+    exchange
 }
 
 // ── How it looks ──
@@ -307,7 +330,13 @@ impl Toolbar {
             || act.title(),
             |key| format!("{} ({})", act.label, named(key)),
         );
-        pressed(id, title, look, window, cx).on_click(cx.listener(move |this, _, window, cx| {
+        let pressed = pressed(id, title, look, window, cx);
+        pressed.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            // The second press of a double click confirms nothing.
+            let confirms = does == BarDeed::StopAll && this.scene.read(cx).confirms_stop;
+            if confirms && event.click_count() > 1 {
+                return;
+            }
             let does = does.clone();
             this.scene
                 .update(cx, |scene, cx| scene.carry_bar(does, window, cx));

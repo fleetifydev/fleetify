@@ -268,20 +268,23 @@ impl Toolbar {
                 .child(paragraph(asked).in_room_of(room * 0.8 - 22.0));
             div().flex().justify_end().child(own)
         });
-        let texts: Vec<SharedString> = if let Some(live) = &self.exchange.live {
-            vec![live.clone().into()]
+        let texts: Vec<String> = if let Some(live) = &self.exchange.live {
+            vec![live.clone()]
         } else {
             let reply = self.exchange.reply.iter();
             let reply = reply.filter(|_| !self.exchange.is_thinking);
             reply
                 .flat_map(|reply| reply.content.iter())
                 .filter_map(Block::text)
-                .map(|text| text.to_owned().into())
+                .map(str::to_owned)
                 .collect()
         };
+        let texts = texts.into_iter().filter(|text| !text.trim().is_empty());
+        let texts: Vec<SharedString> = texts.map(SharedString::from).collect();
+        let is_waiting = self.exchange.live.is_some() || self.exchange.is_thinking;
         let state = self.scene.read(cx).state.clone();
         let session: Arc<str> = state.read(cx).fleet_id().into();
-        let reply = if texts.is_empty() {
+        let reply = if texts.is_empty() && is_waiting {
             let waits = div()
                 .text_size(px(12.0))
                 .line_height(px(18.0))
