@@ -1,8 +1,9 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session, Fleet's map, chat and panel, and the settings are written for Windows and
-> Linux. Next: Fleet's planner, then the rest. The macOS app still has M5's placeholder window.
+> new session, Fleet's map, chat, panel and planner, and the settings are written for
+> Windows and Linux. Next: Routines, Plugins and Library, then the rest. The macOS app
+> still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -29,7 +30,7 @@ on its own.
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
-| Fleet's planner | to do | to do |
+| Fleet's planner | [written](#fleets-planner) | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
@@ -342,8 +343,6 @@ and four ways to start.
 
 ### What it leaves out
 
-- **Fleet's planner:** "Co-pilot" and "Auto" say that it isn't here yet, and the mode
-  stays.
 - **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
   head of the overview, and the commands for the look, the island and the demo.
 - **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
@@ -601,6 +600,58 @@ As for the map.
 **Not checked:** stopping all, archiving and deleting carried out from the panel, a
 question that fails, the panel without a session, a session in a terminal or in the
 background, reduced motion, and a trackpad.
+
+## Fleet's planner
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/fleet/plan.rs` | Which message is a goal, the plan the user agrees to, and what is said about it |
+| `apps/gpui/src/fleet/planner.rs` | Planning, giving out the tasks and following them, and the box over the composer |
+| `apps/gpui/src/chat/composer/hub.rs` | The note that the next message is a goal |
+
+In the modes "Co-pilot" and "Auto" a message to Fleet is a goal: Fleet plans which
+agent does what for it. With "Co-pilot" the user reads the plan first, may leave out
+tasks, and gives out the rest; with "Auto" they go out at once. The box then follows how
+far each agent is. When no agent fits, the user picks a folder, and a new agent works on
+the goal there. Messages to an agent and the app's own commands go where they always do.
+
+### What it leaves out
+
+- **Fleet's mode in the control centre,** as [on the map](#fleets-map).
+
+### What differs on purpose
+
+- **When the tasks can't be given out,** a notice says why, and the tasks that were left
+  out stay out. Today nothing is said, and they are back.
+- **While the tasks are given out,** the box says that Fleet plans. Today it is empty.
+- **When a new agent was started but didn't get the goal,** the goal is offered for that
+  agent. Today the next try starts another one.
+- **A newer goal** has the box, also when the plan of the one before comes later. Today
+  the older plan then shows. With "Auto" the older one's tasks still go out, and a notice
+  says when they can't.
+- **When the system's window to pick a folder can't open,** a notice says why.
+- **What was attached to a goal** stays in the composer, as a plan is made of words alone.
+  Today it is lost.
+- **The note about the next message** goes while an agent is selected, as the message is
+  for that agent. Today it stays.
+- **A long plan** scrolls. Today it grows out of the window.
+- **The box** comes in without growing.
+
+### Checked
+
+Side by side with today's app, with a stand-in for the planner.
+
+- **Dark:** the note, planning, a plan, and the agents waiting, at work, done and failed.
+- **Both themes:** the note, and a goal that no agent fits.
+- **Without today's beside it:** leaving out a task, a planner that can't be reached,
+  tasks that are refused, "Auto", a second goal while the first is planned, a new agent,
+  also one that didn't get the goal, a selected agent, the composer's lists over the box,
+  another page and back, a long plan while the window's height changes, and a second goal
+  with "Auto".
+
+**Not checked:** a real planner, the system's window to pick a folder (a stand-in answered
+for it, also with an error), a goal with something attached, the box in Fleet's chat and on
+the empty map, reduced motion, and a trackpad.
 
 ## Settings
 
