@@ -328,6 +328,25 @@ impl SessionListVm {
         self.command(move |core, answer| core.set_up(id, change, answer))
     }
 
+    /// Lets a session spend up to `limit` dollars, or as much as it takes.
+    pub fn set_budget(
+        &self,
+        session_id: &str,
+        limit: Option<f64>,
+    ) -> impl Future<Output = Outcome> + Send {
+        let id = session_id.to_owned();
+        self.command(move |core, answer| {
+            let client = core.client.clone();
+            let call = async move { (client.set_budget(&id, limit).await, id) };
+            core.calls.start(call, move |core, (done, id)| {
+                if done.is_ok() {
+                    core.change(&id, |session| session.budget_limit = limit);
+                }
+                let _ = answer.send(done.map_err(Into::into));
+            });
+        })
+    }
+
     /// Takes a session off the list. The backend keeps it.
     pub fn archive(&self, session_id: &str) -> impl Future<Output = Outcome> + Send {
         self.take_off(session_id, |client, id| async move {

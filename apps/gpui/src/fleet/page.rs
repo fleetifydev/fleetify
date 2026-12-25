@@ -10,9 +10,9 @@ use gpui::{
 };
 
 use super::cards::Cards;
+use super::dock::{self, Dock};
 use super::feed::{self, Feed};
 use super::help::{self, Help};
-use super::island::{Breath, Island, RINGS_AT};
 use super::menu;
 use super::overlay::Overlay;
 use super::scene::{Scene, Spot};
@@ -50,8 +50,7 @@ pub struct FleetPage {
     wires: Entity<Wires>,
     cards: Entity<Cards>,
     overlay: Entity<Overlay>,
-    island: Entity<Island>,
-    breath: Entity<Breath>,
+    dock: Entity<Dock>,
     feed: Option<Entity<Feed>>,
     help: Option<Entity<Help>>,
     focus: FocusHandle,
@@ -76,8 +75,7 @@ impl FleetPage {
             wires: cx.new(|cx| Wires::new(scene.clone(), cx)),
             cards: cx.new(|cx| Cards::new(scene.clone(), cx)),
             overlay: cx.new(|cx| Overlay::new(scene.clone(), cx)),
-            island: cx.new(|cx| Island::new(scene.clone(), cx)),
-            breath: cx.new(|_| Breath),
+            dock: cx.new(|cx| Dock::new(scene.clone(), window, cx)),
             feed: None,
             help: None,
             state,
@@ -88,7 +86,13 @@ impl FleetPage {
 
     /// Escape was pressed. False when the map has nothing to let go of.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.scene.update(cx, |scene, cx| scene.escape(window, cx))
+        self.dock.update(cx, |dock, cx| dock.escape(cx))
+            || self.scene.update(cx, |scene, cx| scene.escape(window, cx))
+    }
+
+    /// Opens the control centre to search in it.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.update(cx, |dock, cx| dock.search(window, cx));
     }
 
     /// A key was pressed, and nothing else took it. False when it means
@@ -169,31 +173,16 @@ impl FleetPage {
             .child(panel)
     }
 
-    /// The island, in the middle over the header.
-    fn island(&self, window: &Window, cx: &App) -> impl IntoElement {
-        let (left, top) = RINGS_AT;
-        let breath = self.island.read(cx).breathes().then(|| {
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .child(self.breath.clone())
-        });
+    /// The island, in the middle over the header, or what it opens to.
+    fn dock(&self) -> impl IntoElement {
         let whole = StyleRefinement::default().size_full();
-        let island = div()
-            .relative()
-            .w(px(Island::width(window)))
-            .h(px(super::island::HEIGHT))
-            .child(self.island.clone().cached(whole))
-            .children(breath);
         div()
             .absolute()
-            .top(px(6.0))
+            .top(px(dock::TOP))
             .left_0()
             .right_0()
-            .flex()
-            .justify_center()
-            .child(island)
+            .h(px(dock::HEIGHT))
+            .child(self.dock.clone().cached(whole))
     }
 
     /// The feed and the sheet of keys, while they are open.
@@ -360,6 +349,6 @@ impl Render for FleetPage {
             .track_focus(&self.focus)
             .child(self.map(cx))
             .child(header)
-            .child(self.island(window, cx))
+            .child(self.dock())
     }
 }

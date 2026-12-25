@@ -36,7 +36,8 @@ pub use frames::{
 pub(crate) use mcp::McpAnswer;
 pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};
 pub use metrics::{
-    LiveTurn, Metrics, Outcomes, Pace, RecentTurn, SessionMetrics, Spread, TokenCount, TurnSummary,
+    LiveTurn, Metrics, Outcomes, Pace, PaceBasis, Rate, RecentTurn, SessionMetrics, Spread,
+    TokenCount, TurnGroup, TurnSummary,
 };
 pub use providers::{
     Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
@@ -58,4 +59,7 @@ pub use session::{
 pub use settings::ElsewhereSwitch;
 pub(crate) use settings::{ElsewhereSwitches, Rules, Switched};
 pub(crate) use usage::AgentAccounts;
-pub use usage::{AccountPlan, AgentAccount, Billing, PlanWindow, WindowStatus};
+pub use usage::{
+    AccountPlan, AgentAccount, AgentSetup, Billing, ModelTokens, PlanWindow, SetupServer,
+    TurnReport, WindowStatus,
+};

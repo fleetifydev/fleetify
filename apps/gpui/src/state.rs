@@ -33,6 +33,7 @@ use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
+use crate::ui::held::Held;
 
 /// The sidebar's width, and how far a drag can take it.
 pub const SIDEBAR_WIDTH: f32 = 256.0;
@@ -137,6 +138,10 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// What is written in the editor of Fleet's rules and isn't saved.
+    pub rules_draft: Option<String>,
+    /// Whether the last key was held down.
+    pub held: Held,
     /// The session that isn't started yet, while its chat shows.
     pub(crate) composing: Option<Composing>,
     /// How many there were.
@@ -174,7 +179,8 @@ impl AppState {
             remembered,
         } = core;
         let start = started.borrow_and_update().clone();
-        chats.restore_usage(remembered.get().plans);
+        let kept = remembered.get();
+        chats.restore_usage(kept.plans, kept.runs);
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
         let tasks = [
@@ -224,6 +230,8 @@ impl AppState {
             voice,
             remote,
             mcp,
+            rules_draft: None,
+            held: Held::default(),
             composing: None,
             drafts: 0,
             handed_over: None,
@@ -546,14 +554,23 @@ impl AppState {
         }
     }
 
-    /// Keeps what is used of the plans for the next launch.
-    fn remember_plans(&self) {
+    /// Keeps what is used of the plans, and how the agents ran, for the next
+    /// launch.
+    fn remember_usage(&self) {
         let plans = self.usage().accounts();
         // Before the first answer, what was kept isn't in it yet.
         if !plans.is_empty() {
             self.remembered.update(|state| {
                 if state.plans != plans {
                     state.plans = plans.to_vec();
+                }
+            });
+        }
+        let runs = self.usage().runs();
+        if !runs.is_empty() {
+            self.remembered.update(|state| {
+                if !Arc::ptr_eq(&state.runs, runs) {
+                    state.runs = runs.clone();
                 }
             });
         }
@@ -622,7 +639,7 @@ fn follow<S: Snapshot + Default>(
                 let kept = shown(this).update(update);
                 this.look_at_draft(cx);
                 this.remember_list();
-                this.remember_plans();
+                this.remember_usage();
                 kept
             });
             match kept {

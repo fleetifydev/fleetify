@@ -8,7 +8,7 @@ use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
     actions, div, prelude::*, px, App, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
     Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Window,
+    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Window,
 };
 
 use crate::chat::{self, ChatPage};
@@ -43,7 +43,7 @@ actions!(
 /// Opens the session with this place in the list, from 1.
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = fleetify, no_json)]
-struct OpenNth(u8);
+pub struct OpenNth(pub u8);
 
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
@@ -74,13 +74,13 @@ pub struct Shell {
     fleet_underway: Entity<FleetUnderway>,
     overlays: Entity<Overlays>,
     _prompts: Entity<Prompts>,
+    _keys: Subscription,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
     /// Fleet's map, while it is open.
     fleet: Option<Entity<FleetPage>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
-    held: Held,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags the sidebar's edge.
@@ -104,14 +104,25 @@ impl Shell {
         })
         .detach();
         // Another window hears of the keys that are let go meanwhile.
-        cx.observe_window_activation(window, |this, _, _| this.held = Held::default())
-            .detach();
+        cx.observe_window_activation(window, |this, _, cx| {
+            this.state
+                .update(cx, |state, _| state.held = Held::default());
+        })
+        .detach();
+        // Seen here before a shortcut takes it.
+        let (keys, handle) = (state.clone(), window.window_handle());
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == handle {
+                keys.update(cx, |state, _| state.held.pressed(&event.keystroke));
+            }
+        });
         let fleet_place = FleetPlace::default();
         let (overlays, remote) = {
             let state = state.read(cx);
             (state.overlays.clone(), state.remote.clone())
         };
         Self {
+            _keys: keys,
             _prompts: cx.new(|cx| Prompts::new(remote, overlays.clone(), window, cx)),
             title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
@@ -120,7 +131,6 @@ impl Shell {
             chat: None,
             fleet: None,
             settings: None,
-            held: Held::default(),
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -365,8 +375,14 @@ impl Render for Shell {
             .key_context(context)
             .track_focus(&self.focus)
             .capture_any_mouse_down(|event, _, cx| tooltip::pressed(event.position, cx))
-            .capture_key_down(cx.listener(|this, event, _, _| this.held.pressed(event)))
-            .capture_key_up(cx.listener(|this, event, _, _| this.held.let_go(event)))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.is_held {
+                    this.state.update(cx, |state, _| state.held.repeats());
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event, _, cx| {
+                this.state.update(cx, |state, _| state.held.let_go(event));
+            }))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -412,7 +428,7 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if let Some(fleet) = this.keyed_fleet(window, cx) {
-                    let repeats = this.held.is_repeated();
+                    let repeats = this.state.read(cx).held.is_repeated();
                     if fleet.update(cx, |fleet, cx| fleet.key(event, repeats, window, cx)) {
                         cx.stop_propagation();
                     }
@@ -435,8 +451,13 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
-                if !this.is_busy(cx) {
-                    not_here_yet(&this.state, "The command palette", window, cx);
+                if this.is_busy(cx) {
+                    return;
+                }
+                // On the map everything is found from the island.
+                match &this.fleet {
+                    Some(fleet) => fleet.update(cx, |fleet, cx| fleet.search(window, cx)),
+                    None => not_here_yet(&this.state, "The command palette", window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {

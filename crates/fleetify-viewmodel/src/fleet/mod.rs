@@ -1,6 +1,7 @@
 //! The Fleet map: every project's sessions around one hub.
 
 pub mod camera;
+pub mod control;
 pub mod edges;
 pub mod face;
 pub mod feed;

@@ -4,12 +4,15 @@
 //! It moves by frames while something moves, and looks around a few times a
 //! second otherwise. Nothing is drawn anew at rest.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::{Metrics, Session};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
+use fleetify_viewmodel::fleet::control::{About, Since};
 use fleetify_viewmodel::fleet::edges::{chips, EdgeChip, Waiting};
 use fleetify_viewmodel::fleet::face::{servers_of, Activity, Face, Told};
 use fleetify_viewmodel::fleet::feed::{feed, unread, Entry, Source, Trail};
@@ -17,7 +20,7 @@ use fleetify_viewmodel::fleet::layout::{
     card_width, merged, NodeState, Placed, Side, Size, TreeColumn, TreeSession,
 };
 use fleetify_viewmodel::fleet::lines::{lines, Lines, Lit};
-use fleetify_viewmodel::fleet::map::{Node, Sizes, StackStyle, ZOOM_STEP};
+use fleetify_viewmodel::fleet::map::{CameraMode, Node, Sizes, StackStyle, ZOOM_STEP};
 use fleetify_viewmodel::fleet::motion::{Cursor, Motion, RING};
 use fleetify_viewmodel::fleet::nav::{Step, Walk};
 use fleetify_viewmodel::fleet::opened::Opened;
@@ -31,7 +34,7 @@ use gpui::{
 
 use super::open::{Keyed, Told as Tells, Unfold};
 use crate::assets::system_ui;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::ui::text::width_of;
 
 /// A closed card's height, px of the map.
@@ -60,7 +63,6 @@ const READ_AGAIN: Duration = Duration::from_secs(30);
 /// Every so often, a few of a chat's changes become one of the map's.
 const SETTLE: Duration = Duration::from_millis(100);
 const LOOK_AROUND: Duration = Duration::from_millis(250);
-const METRICS_SINCE: &str = "7d";
 const METRICS_EVERY: Duration = Duration::from_secs(15);
 /// The figures follow a turn that starts or ends.
 const METRICS_SOON: Duration = Duration::from_millis(1200);
@@ -105,12 +107,21 @@ pub(super) struct Followed {
     /// What its card tells while it is open. A closed one's isn't kept up.
     pub told: Tells,
     has_told: bool,
+    /// What the control centre tells of it, once that is open.
+    about: OnceCell<Rc<About>>,
     is_stale: bool,
     opened: Instant,
     _follows: Task<()>,
 }
 
 impl Followed {
+    pub fn about(&self) -> Rc<About> {
+        let about = self
+            .about
+            .get_or_init(|| Rc::new(About::of(&self.shown.snapshot)));
+        about.clone()
+    }
+
     /// Whether its messages couldn't be read, and it is time to try again.
     fn is_due(&self) -> bool {
         let shown = &self.shown.snapshot;
@@ -166,6 +177,11 @@ pub struct Said(pub SharedString);
 
 impl EventEmitter<Said> for Scene {}
 
+/// The user wants to search the map.
+pub struct Searched;
+
+impl EventEmitter<Searched> for Scene {}
+
 pub struct Scene {
     pub state: Entity<AppState>,
     pub map: FleetMapVm,
@@ -186,6 +202,9 @@ pub struct Scene {
     said: Option<SharedString>,
     /// The only state whose cards don't step back.
     pub filter: Option<NodeState>,
+    /// The sessions that a search finds. While there is one, the others step
+    /// back.
+    found: Option<HashSet<String>>,
     /// What happened, newest first.
     pub feed: Vec<Entry>,
     pub is_feed_open: bool,
@@ -203,7 +222,9 @@ pub struct Scene {
     pub(super) chats: HashMap<String, Followed>,
     pub(super) states: HashMap<String, NodeState>,
     metrics: Metrics,
+    /// When they were read, or 0 until they are.
     metrics_at: i64,
+    since: Since,
     field: Size,
     origin: Point<Pixels>,
     laid_out: Option<(Vec<TreeColumn>, Sizes, Size)>,
@@ -265,6 +286,7 @@ impl Scene {
             rings: HashMap::new(),
             said: None,
             filter: None,
+            found: None,
             feed: Vec::new(),
             is_feed_open: false,
             is_help_open: false,
@@ -279,6 +301,7 @@ impl Scene {
             states: HashMap::new(),
             metrics: Metrics::default(),
             metrics_at: 0,
+            since: Since::default(),
             field: Size::default(),
             origin: Point::default(),
             laid_out: None,
@@ -297,6 +320,8 @@ impl Scene {
             _looks_around: looks_around,
         };
         scene.map.set_focused(window.is_window_active());
+        let camera = scene.state.read(cx).remembered.get().camera;
+        scene.map.set_camera_mode(camera.into());
         scene.measure_soon(Duration::ZERO, cx);
         scene.sync(window, cx);
         // Another account may be the main one since the map was last open.
@@ -479,6 +504,7 @@ impl Scene {
             trail: Trail::of(&shown.snapshot),
             told: Tells::default(),
             has_told: false,
+            about: OnceCell::new(),
             shown,
             is_stale: false,
             opened: Instant::now(),
@@ -500,6 +526,7 @@ impl Scene {
                     chat.activity = Activity::of(&chat.shown.snapshot);
                     chat.trail = Trail::of(&chat.shown.snapshot);
                     chat.has_told = false;
+                    chat.about.take();
                 }
                 this.sync(window, cx);
             });
@@ -512,6 +539,7 @@ impl Scene {
             let state = self.state.read(cx);
             (state.client.clone(), state.runtime.clone())
         };
+        let since = self.since;
         self.metering = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             loop {
@@ -520,7 +548,7 @@ impl Scene {
                 };
                 if !is_hidden {
                     let client = client.clone();
-                    let asked = runtime.spawn(async move { client.metrics(METRICS_SINCE).await });
+                    let asked = runtime.spawn(async move { client.metrics(since.id()).await });
                     // Without them the cards leave out their figures.
                     if let Ok(Ok(metrics)) = asked.await {
                         let _ = this.update(cx, |this, cx| {
@@ -533,6 +561,21 @@ impl Scene {
                 cx.background_executor().timer(METRICS_EVERY).await;
             }
         });
+    }
+
+    /// How the sessions perform, and when that was read, once it is.
+    pub fn metrics(&self) -> Option<(&Metrics, i64)> {
+        (self.metrics_at > 0).then_some((&self.metrics, self.metrics_at))
+    }
+
+    /// The time that they are of.
+    pub fn since(&self) -> Since {
+        self.since
+    }
+
+    pub fn measure_since(&mut self, since: Since, cx: &mut Context<Self>) {
+        self.since = since;
+        self.measure_soon(Duration::ZERO, cx);
     }
 
     // ── Where it is ──
@@ -1162,6 +1205,12 @@ impl Scene {
         }
     }
 
+    /// The same for the project of this name.
+    pub fn show_project(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.map.fit_project(name, self.now());
+        self.wake(window, cx);
+    }
+
     fn toggle_finished(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let column = self.map.columns().iter().find(|column| column.key == key);
         if let Some(project) = column.map(|column| column.project.clone()) {
@@ -1212,7 +1261,7 @@ impl Scene {
         }
     }
 
-    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let motion = &self.motion;
         let Some(node) = self.selection.back(|node| motion.at(node).is_some()) else {
             return;
@@ -1226,7 +1275,7 @@ impl Scene {
     }
 
     /// Between a close look at what is selected and all that goes on.
-    fn toggle_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
         let selected = self.selection.current().filter(|node| **node != Node::Hub);
         match selected.filter(|_| self.map.camera().2 < 0.9).cloned() {
@@ -1279,11 +1328,32 @@ impl Scene {
         cx.notify();
     }
 
-    fn open_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selection.session().map(str::to_owned) {
-            self.state
-                .update(cx, |state, cx| state.open_session(&id, cx));
+    /// Has the camera do as much on its own as `mode` says, from now on.
+    pub fn set_camera_mode(
+        &mut self,
+        mode: CameraMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.map.set_camera_mode(mode);
+        let remembered = &self.state.read(cx).remembered;
+        remembered.update(|kept| kept.camera = mode.into());
+        if mode == CameraMode::Still {
+            cx.notify();
+        } else {
+            self.recenter(window, cx);
         }
+    }
+
+    pub fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selection.session().map(str::to_owned) {
+            self.open_chat(&id, cx);
+        }
+    }
+
+    pub fn open_chat(&self, id: &str, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.open_session(id, cx));
     }
 
     // ── What the island asks for ──
@@ -1291,34 +1361,53 @@ impl Scene {
     /// Shows only the sessions in this state, or all of them again. The others
     /// step back.
     pub fn filter_by(&mut self, state: NodeState, window: &mut Window, cx: &mut Context<Self>) {
+        let state = Some(state).filter(|state| self.filter != Some(*state));
+        self.show_only(state, window, cx);
+    }
+
+    pub fn show_only(
+        &mut self,
+        state: Option<NodeState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
-        if self.filter.take() == Some(state) {
-            return;
-        }
-        self.filter = Some(state);
+        self.filter = state;
+        let Some(state) = state else { return };
         let ids: Vec<_> = self.all_in(state).map(|of| of.id.clone()).collect();
         self.map.fit_sessions(&ids, self.now());
         self.wake(window, cx);
     }
 
-    fn all_in(&self, state: NodeState) -> impl Iterator<Item = &Arc<Session>> {
+    pub fn all_in(&self, state: NodeState) -> impl Iterator<Item = &Arc<Session>> {
         let sessions = self.sessions.iter();
         sessions.filter(move |session| self.state_of(&session.id) == state)
     }
 
-    /// Whether a node is one that the filter shows.
+    /// Lets the sessions step back that a search doesn't find. `None` once
+    /// there is no search any more.
+    pub fn show_found(&mut self, found: Option<HashSet<String>>, cx: &mut Context<Self>) {
+        if self.found != found {
+            self.found = found;
+            cx.notify();
+        }
+    }
+
+    /// Whether a node is one that a search or the filter shows.
     pub fn is_kept(&self, node: &Node) -> bool {
-        let Some(filter) = self.filter else {
-            return true;
+        let is_shown = |id: &str, state| match (&self.found, self.filter) {
+            (Some(found), _) => found.contains(id),
+            (None, Some(filter)) => state == filter,
+            (None, None) => true,
         };
         match node {
             Node::Hub => true,
-            Node::Card(id) => self.state_of(id) == filter,
+            Node::Card(id) => is_shown(id, self.state_of(id)),
             Node::Head(key) | Node::Fold(key) => {
                 let column = self.map.columns().iter().find(|column| column.key == *key);
                 column.is_some_and(|column| {
                     let mut sessions = self.map.sessions_of(&column.project);
-                    sessions.any(|session| session.state == filter)
+                    sessions.any(|session| is_shown(&session.id, session.state))
                 })
             }
         }
@@ -1365,10 +1454,17 @@ impl Scene {
 
     /// Stops every agent that works.
     pub fn stop_all(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<_> = self.all_in(NodeState::Working).collect();
+        let working = self.all_in(NodeState::Working);
+        let ids: Vec<_> = working.map(|session| session.id.clone()).collect();
+        self.stop(&ids, cx);
+    }
+
+    /// Stops those of these agents that work.
+    pub fn stop(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        let ids: Vec<_> = ids.iter().filter(|id| self.works(id)).collect();
         let state = self.state.read(cx);
-        for session in &ids {
-            state.stop(&session.id);
+        for id in &ids {
+            state.stop(id);
         }
         match ids.len() {
             0 => self.say("Nothing to stop", cx),
@@ -1377,8 +1473,8 @@ impl Scene {
         }
     }
 
-    pub fn search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        not_here_yet(&self.state, "Fleet's search", window, cx);
+    pub fn search(&self, cx: &mut Context<Self>) {
+        cx.emit(Searched);
     }
 
     // ── The keyboard ──
@@ -1399,7 +1495,7 @@ impl Scene {
             return true;
         }
         if keys.secondary(cx) && stroke.key == "f" && !keys.shift && !keys.alt {
-            self.search(window, cx);
+            self.search(cx);
             return true;
         }
         if keys.control || keys.platform || keys.alt {
@@ -1424,11 +1520,11 @@ impl Scene {
             "l" | "L" => self.toggle_feed(cx),
             "?" => self.toggle_help(cx),
             "/" => {
-                self.search(window, cx);
+                self.search(cx);
                 return true;
             }
-            "a" | "A" => self.permit_selected(true, window, cx),
-            "d" | "D" => self.permit_selected(false, window, cx),
+            "a" | "A" => self.permit_selected(true, false, window, cx),
+            "d" | "D" => self.permit_selected(false, false, window, cx),
             digit if matches!(digit.as_bytes(), [b'1'..=b'9']) => {
                 let number = usize::from(digit.as_bytes()[0] - b'0');
                 if !self.pick_answer(number, cx) {
