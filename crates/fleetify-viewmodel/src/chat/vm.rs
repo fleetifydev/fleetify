@@ -135,6 +135,13 @@ impl ChatsVm {
     /// A window on the chat of the session that isn't started yet. It is
     /// empty: nothing of an earlier one is left, and nothing is fetched.
     pub fn open_draft(&self) -> ChatTranscriptVm {
+        self.open_new(draft::ID)
+    }
+
+    /// As [`open_draft`](Self::open_draft), for the one that goes by `id`
+    /// until it is started.
+    pub fn open_new(&self, id: &str) -> ChatTranscriptVm {
+        let session_id = id.to_owned();
         let mut first = Transcript::default();
         first.history.loaded = true;
         first.history.older = false;
@@ -142,14 +149,14 @@ impl ChatsVm {
         let transcript = shown.observable();
         let number = NEXT_WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.asks.tell(move |core| {
-            core.board.start_draft(draft::ID, first);
+            core.board.start_draft(&session_id, first);
             let windows = BTreeMap::from([(number, shown)]);
-            core.windows.insert(draft::ID.to_owned(), windows);
+            core.windows.insert(session_id, windows);
         });
         let window = Arc::new(Window {
             asks: self.asks.clone(),
             number,
-            session_id: draft::ID.to_owned(),
+            session_id: id.to_owned(),
         });
         ChatTranscriptVm { window, transcript }
     }

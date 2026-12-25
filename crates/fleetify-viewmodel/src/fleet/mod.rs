@@ -1,5 +1,6 @@
 //! The Fleet map: every project's sessions around one hub.
 
+pub mod bar;
 pub mod camera;
 pub mod control;
 pub mod edges;
@@ -15,6 +16,7 @@ pub mod nav;
 pub mod opened;
 pub mod selection;
 pub mod text;
+pub mod turn;
 pub mod work;
 
 pub use map::FleetMapVm;

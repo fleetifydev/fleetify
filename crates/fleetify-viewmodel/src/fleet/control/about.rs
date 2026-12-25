@@ -12,7 +12,8 @@ pub struct About {
     pub wants: Option<String>,
     /// The tool that it wants to use.
     pub tool: Option<String>,
-    question: Option<String>,
+    /// What it asks first.
+    pub question: Option<String>,
     /// The answers to pick from, where one of them is the whole answer.
     pub options: Vec<String>,
     /// The step under way, else the last one.

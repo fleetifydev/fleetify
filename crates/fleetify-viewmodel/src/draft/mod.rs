@@ -13,10 +13,13 @@ use fleetify_client::protocol::{NewSession, Session, SessionChange};
 use crate::agents::models::{self, Use, ASKED, AUTO};
 use crate::agents::{Agent, Lineup};
 use crate::clock;
+use crate::fleet::turn::FLEET_TITLE;
 use crate::sessions::list::folder_name;
 
 /// What the draft goes by where a session has its ID.
 pub const ID: &str = "__composer__";
+/// The same for the session behind Fleet's own chat.
+pub const FLEET_ID: &str = "__fleet__";
 /// The title of a chat nobody named.
 const UNNAMED: &str = "New chat";
 const USUAL_EFFORT: &str = "high";
@@ -111,6 +114,20 @@ impl Draft {
             repository: None,
             is_chosen: false,
         }
+    }
+
+    /// The session behind Fleet's own chat, which starts with what the user
+    /// writes to Fleet first.
+    pub fn of_fleet<'a>(defaults: Defaults, sessions: impl Iterator<Item = &'a Session>) -> Self {
+        let mut draft = Self::new(defaults, sessions);
+        let session = draft.session_mut();
+        FLEET_ID.clone_into(&mut session.id);
+        FLEET_TITLE.clone_into(&mut session.title);
+        session.project_path.clear();
+        "bypassPermissions".clone_into(&mut session.permission_mode);
+        session.use_worktree = false;
+        session.effort = None;
+        draft
     }
 
     pub fn session(&self) -> &Arc<Session> {
