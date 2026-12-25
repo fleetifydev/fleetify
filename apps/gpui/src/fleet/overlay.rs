@@ -253,7 +253,7 @@ impl Overlay {
         let opacity = faded("up", to, UP_FADES, window, cx).a;
         let up = self.up.as_ref().filter(|_| opacity > 0.0)?;
 
-        let (x, y, zoom) = self.scene.read(cx).map.camera();
+        let (x, y, zoom) = self.scene.read(cx).camera();
         let s = zoom as f32;
         let mark = up.is_hub.then(|| mark(13.0 * s, palette.med()));
         let button = pressable("up", up.name.clone())
@@ -357,7 +357,7 @@ impl Overlay {
         let opacity = faded("station", to, SAYS_FADES, window, cx).a;
         let (side, at) = self.station.filter(|_| opacity > 0.0)?;
         let scene = self.scene.read(cx);
-        let (x, y, zoom) = scene.map.camera();
+        let (x, y, zoom) = scene.camera();
         let s = zoom as f32;
         let summary = scene.summary(side);
         let left = match side {

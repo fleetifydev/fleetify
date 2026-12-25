@@ -207,6 +207,12 @@ impl Composer {
         if self.dismiss_picking(cx) || self.close(cx) {
             return true;
         }
+        // From inside of Fleet's conversation it only leads back to the map.
+        let hub = self.hub.as_ref();
+        if hub.is_some_and(|hub| hub.scene.read(cx).dived().is_some()) {
+            cx.emit(Leaves);
+            return false;
+        }
         let stops = self.seen.turn.running && !self.has_target();
         let asks = self.asking.is_some();
         if stops || asks {

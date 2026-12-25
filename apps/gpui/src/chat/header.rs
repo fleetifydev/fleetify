@@ -16,7 +16,7 @@ use super::draft_menu::open_draft_menu;
 use crate::assets::Icon;
 use crate::sidebar::menus::{open_session_menu, FromHeader};
 use crate::state::AppState;
-use crate::theme::{hsla, palette};
+use crate::theme::{hsla, palette, Palette};
 use crate::ui::button::{fading, Fades};
 use crate::ui::field::{field, show};
 use crate::ui::icon::icon;
@@ -162,10 +162,28 @@ fn shown_title(session: &Session) -> &str {
     }
 }
 
+/// What keeps a header's line readable over what is scrolled under it.
+pub(crate) fn cover(palette: Palette) -> gpui::Div {
+    let card = hsla(palette.theme.color.surface.card);
+    // The React UI blurs what is under its header. GPUI can't, so more of the
+    // surface covers it.
+    let cover = card.opacity(0.94);
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .child(div().h(px(34.0)).bg(cover))
+        .child(div().h(px(10.0)).bg(linear_gradient(
+            180.0,
+            linear_color_stop(cover, 0.0),
+            linear_color_stop(card.opacity(0.0), 1.0),
+        )))
+}
+
 impl Render for Header {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
-        let card = hsla(palette.theme.color.surface.card);
         let across = f32::from(window.viewport_size().width);
         let hover = Hover::of("title hover", window, cx);
         let lit = hover.is_on(cx);
@@ -230,20 +248,6 @@ impl Render for Header {
             .child(place)
             .child(name)
             .child(chevron);
-        // The React UI blurs what is under its header. GPUI can't, so more of
-        // the surface covers it.
-        let cover = card.opacity(0.94);
-        let under = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .child(div().h(px(34.0)).bg(cover))
-            .child(div().h(px(10.0)).bg(linear_gradient(
-                180.0,
-                linear_color_stop(cover, 0.0),
-                linear_color_stop(card.opacity(0.0), 1.0),
-            )));
         div()
             .absolute()
             .top_0()
@@ -252,7 +256,7 @@ impl Render for Header {
             .h(px(HEIGHT))
             // What is scrolled under it isn't pressed through it.
             .occlude()
-            .child(under)
+            .child(cover(palette))
             .child(
                 div()
                     .relative()

@@ -8,8 +8,8 @@ use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::turn::Target;
 use gpui::{Context, EventEmitter, Task, Window};
 
+use super::dive::Inside;
 use super::scene::Scene;
-use crate::state::not_here_yet;
 
 /// How long "Stop all" waits for its second press.
 const CONFIRMS: Duration = Duration::from_secs(3);
@@ -34,6 +34,9 @@ impl Scene {
 
     /// Who a message goes to. `None` when that is Fleet itself.
     pub fn target(&self) -> Option<Target> {
+        if self.talks {
+            return None;
+        }
         let picks = self.picks();
         if !picks.is_empty() {
             return Some(Target::picked(picks));
@@ -51,7 +54,7 @@ impl Scene {
     }
 
     pub fn is_hub_selected(&self) -> bool {
-        self.selection.current() == Some(&Node::Hub)
+        !self.talks && self.selection.current() == Some(&Node::Hub)
     }
 
     /// Selects a session to write to it, and no longer to those picked.
@@ -78,7 +81,7 @@ impl Scene {
     /// Goes to Fleet's own chat, or starts one.
     pub(super) fn talk_to_fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_spoken {
-            not_here_yet(&self.state, "Fleet's conversation", window, cx);
+            self.dive(Inside::Fleet, window, cx);
         } else {
             cx.emit(Writes);
         }
@@ -87,7 +90,7 @@ impl Scene {
     /// Whether there is something for the bar on the composer: agents on the
     /// map, or what Fleet said last.
     pub fn is_docked(&self, cx: &gpui::App) -> bool {
-        self.has_spoken || self.state.read(cx).agents().next().is_some()
+        !self.talks && (self.has_spoken || self.state.read(cx).agents().next().is_some())
     }
 
     /// Notes whether anything was said in Fleet's own chat.
@@ -96,6 +99,18 @@ impl Scene {
             self.has_spoken = has_spoken;
             cx.notify();
         }
+    }
+
+    /// Fleet's own chat takes the map's place, or gives it back.
+    pub fn set_talking(&mut self, talks: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.talks == talks {
+            return;
+        }
+        self.end_dive(cx);
+        self.talks = talks;
+        self.map.set_behind(talks);
+        self.wake(window, cx);
+        cx.notify();
     }
 
     /// The control centre was opened to search in it, or closed.
@@ -136,6 +151,7 @@ impl Scene {
             writes_to_all: self.is_to_all(),
             confirms_stop: self.confirms_stop,
             has_spoken: self.has_spoken,
+            is_inside: self.dived() == Some(&Inside::Fleet),
             keyboard: self.keyboard,
         })
     }
@@ -185,7 +201,7 @@ impl Scene {
             BarDeed::Send => {
                 self.send_picked(window, cx);
             }
-            BarDeed::Dive => self.open_selected(cx),
+            BarDeed::Dive => self.dive_selected(window, cx),
             BarDeed::Stop => {
                 if let Some(id) = self.selection.session().map(str::to_owned) {
                     self.stop(&[id], cx);

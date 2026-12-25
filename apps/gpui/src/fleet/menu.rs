@@ -2,6 +2,7 @@
 //! `fleet/fleet-roots.tsx`).
 
 use std::future::Future;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use fleetify_client::protocol::Session;
@@ -13,6 +14,7 @@ use gpui::{
 };
 
 use super::colored;
+use super::dive::Inside;
 use super::open::EASE;
 use super::scene::Scene;
 use super::RED;
@@ -94,30 +96,48 @@ fn open_as(
     overlays.update(cx, |overlays, cx| overlays.open_menu(&menu, window, cx));
 }
 
+/// Something that was asked for a session didn't work.
+pub struct Failed {
+    pub what: &'static str,
+    pub why: String,
+}
+
+impl EventEmitter<Failed> for Scene {}
+
 impl Scene {
-    /// Does something with a session, and says how it went.
+    /// Does something with a session, and says how it went. What it returns
+    /// can be upgraded until then.
     pub(super) fn carry_out<T: Send + 'static>(
         &self,
         name: &'static str,
         does: impl Future<Output = Result<T, CommandError>> + Send + 'static,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Weak<()> {
         let outcome = self.state.read(cx).runtime.spawn(does);
+        let runs = Rc::new(());
+        let is_running = Rc::downgrade(&runs);
         cx.spawn(async move |this, cx| {
+            let _runs = runs;
             let outcome = outcome.await;
             let _ = this.update(cx, |this, cx| match outcome {
                 Ok(Ok(_)) => this.say(format!("{name}: done"), cx),
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "couldn't {name} a session");
-                    this.say(format!("{name} did not work"), cx);
+                    this.failed(name, error.to_string(), cx);
                 }
                 Err(error) => {
                     tracing::error!(%error, "a command ended");
-                    this.say(format!("{name} did not work"), cx);
+                    this.failed(name, "It ended before it was done.".to_owned(), cx);
                 }
             });
         })
         .detach();
+        is_running
+    }
+
+    fn failed(&mut self, what: &'static str, why: String, cx: &mut Context<Self>) {
+        self.say(format!("{what} did not work"), cx);
+        cx.emit(Failed { what, why });
     }
 
     pub(super) fn copy(&mut self, name: &str, text: String, cx: &mut Context<Self>) {
@@ -232,10 +252,8 @@ impl CardMenu {
             self.row(
                 Row::new(Icon::ExternalLink, 13.0, "Open the full chat").key("↵"),
                 palette,
-                |scene, session, _, cx| {
-                    scene
-                        .state
-                        .update(cx, |state, cx| state.open_session(&session.id, cx));
+                |scene, session, window, cx| {
+                    scene.dive(Inside::Agent(session.id.clone()), window, cx);
                 },
                 cx,
             )

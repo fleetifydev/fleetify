@@ -37,14 +37,14 @@ const BRANCH: f32 = 28.0;
 const QUICK: Duration = Duration::from_millis(150);
 
 /// A way to start.
-struct Start {
-    name: &'static str,
-    icon: Icon,
+pub(super) struct Start {
+    pub name: &'static str,
+    pub icon: Icon,
     /// What it writes for the user. Without that it opens a new session.
     text: Option<&'static str>,
 }
 
-const STARTS: [Start; 4] = [
+pub(super) static STARTS: [Start; 4] = [
     Start {
         name: "Open a project",
         icon: Icon::FolderOpen,
@@ -69,6 +69,40 @@ const STARTS: [Start; 4] = [
 
 /// The user picked a way to start, which begins the message like this.
 pub struct Begins(pub &'static str);
+
+/// Does what `start` is for.
+pub(super) fn begin<V: EventEmitter<Begins>>(
+    start: &Start,
+    state: &Entity<AppState>,
+    cx: &mut Context<V>,
+) {
+    match start.text {
+        Some(text) => cx.emit(Begins(text)),
+        None => state.update(cx, |state, cx| state.new_session_from(Source::Local, cx)),
+    }
+}
+
+/// A program that this computer has.
+pub(super) struct Installed {
+    pub id: String,
+    pub name: String,
+    pub is_signed_out: bool,
+}
+
+/// The programs that were found, in the order that the settings have.
+pub(super) fn installed(state: &AppState, scan: &Scan) -> Vec<Installed> {
+    let programs = state.lineup().agents.iter();
+    let programs = programs.filter(|agent| agent.spec.kind == Kind::Cli);
+    let found = programs.filter_map(|agent| {
+        let found = scan.of(&agent.spec.id).filter(|found| found.installed)?;
+        Some(Installed {
+            id: agent.spec.id.clone(),
+            name: agent.spec.display_name.clone(),
+            is_signed_out: found.auth_required && !found.authenticated,
+        })
+    });
+    found.collect()
+}
 
 pub struct Empty {
     state: Entity<AppState>,
@@ -122,19 +156,13 @@ impl Empty {
         canvas(note, |_, (), _, _| ()).absolute().inset_0()
     }
 
-    /// The programs that were found, in the order that the settings have.
+    /// The programs that were found.
     fn agents(&self, palette: Palette, cx: &Context<Self>) -> Vec<Div> {
         let scan = self.scan.borrow();
         if scan.agents.is_none() {
             return Vec::new();
         }
-        let lineup = self.state.read(cx).lineup();
-        let programs = lineup.agents.iter();
-        let programs = programs.filter(|agent| agent.spec.kind == Kind::Cli);
-        let found = programs.filter_map(|agent| {
-            let found = scan.of(&agent.spec.id).filter(|found| found.installed)?;
-            Some((agent, found.auth_required && !found.authenticated))
-        });
+        let found = installed(self.state.read(cx), &scan);
         let small = |text: &str| {
             div()
                 .text_size(px(11.5))
@@ -161,8 +189,9 @@ impl Empty {
         };
         let colors = &palette.theme.color;
         let shown: Vec<_> = found
-            .map(|(agent, is_signed_out)| {
-                let (color, says) = if is_signed_out {
+            .into_iter()
+            .map(|agent| {
+                let (color, says) = if agent.is_signed_out {
                     (palette.med(), "Sign in")
                 } else {
                     (palette.high(), "Ready")
@@ -171,12 +200,8 @@ impl Empty {
                     .bg(mixed(colors.surface.card, colors.text.primary, 0.04))
                     .shadow(vec![palette.ring(palette.fg(0.09), true)])
                     .text_color(color)
-                    .child(
-                        div()
-                            .opacity(0.85)
-                            .child(logo(agent.spec.id.clone(), 16.0).grey()),
-                    )
-                    .child(label(agent.spec.display_name.clone()))
+                    .child(div().opacity(0.85).child(logo(agent.id, 16.0).grey()))
+                    .child(label(agent.name))
                     .child(small(says))
             })
             .collect();
@@ -234,12 +259,8 @@ impl Empty {
                 )
                 .child(label(start.name).spacing(-0.006))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    match start.text {
-                        Some(text) => cx.emit(Begins(text)),
-                        None => this
-                            .state
-                            .update(cx, |state, cx| state.new_session_from(Source::Local, cx)),
-                    }
+                    let state = this.state.clone();
+                    begin(start, &state, cx);
                 }))
         })
     }

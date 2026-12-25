@@ -36,6 +36,8 @@ pub struct View<'a> {
     pub confirms_stop: bool,
     /// Whether anything was said in Fleet's own chat.
     pub has_spoken: bool,
+    /// Whether Fleet's own chat is open in front of the map.
+    pub is_inside: bool,
     /// Whether the keyboard was used last.
     pub keyboard: bool,
 }
@@ -301,6 +303,13 @@ fn prompts(view: &View) -> Vec<Prompt> {
     fn keys<const N: usize>(keys: [(&'static str, &'static str); N]) -> Vec<Prompt> {
         let keys = keys.into_iter();
         keys.map(|(key, does)| (key.into(), does.into())).collect()
+    }
+    if view.is_inside {
+        return keys([
+            ("R", "write to Fleet"),
+            ("Tab", "next waiting"),
+            ("Esc", "back to map"),
+        ]);
     }
     let turn = |is_open| if is_open { "close" } else { "open" };
     match (view.selected, view.session) {

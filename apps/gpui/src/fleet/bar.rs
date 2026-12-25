@@ -3,83 +3,45 @@
 //! `AgentFacts` in `fleet/fleet-tools.tsx`).
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleetify_client::protocol::WindowStatus;
 use fleetify_content::directives::{strip_directives, strip_streaming};
-use fleetify_desktop::git;
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::chat::{Block, Live, LiveTone};
+use fleetify_viewmodel::chat::Block;
 use fleetify_viewmodel::fleet::bar::{Bar, BarAct, BarDeed, BarLook, Exchange, Head, Prompt, Who};
-use fleetify_viewmodel::fleet::control::{self, context_bar, ActLook, Tone};
-use fleetify_viewmodel::fleet::layout::NodeState;
-use fleetify_viewmodel::fleet::text::model_name;
-use fleetify_viewmodel::usage::UseLine;
+use fleetify_viewmodel::fleet::control::ActLook;
 use gpui::{
-    canvas, div, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
-    Context, Div, Entity, FontWeight, Hsla, MouseButton, Pixels, SharedString, Stateful, Task,
-    Window,
+    canvas, div, prelude::*, px, Animation, AnimationExt as _, App, Bounds, ClickEvent, Context,
+    Div, Entity, FontWeight, Hsla, MouseButton, Pixels, SharedString, Stateful, Window,
 };
-use gpui_base::motion::transition;
 
-use super::control::parts::{alarm, error, key_chip, named, state_sign};
-use super::island::on_the_clock;
+use super::control::parts::{key_chip, named};
+use super::facts::Facts;
 use super::menu;
 use super::overlay::mark;
 use super::peek::Peek;
-use super::scene::{unix_now, Scene};
-use super::{colored, AMBER, GREEN, RED};
+use super::scene::Scene;
+use super::{colored, AMBER, RED};
 use crate::assets::{mono, system_ui, Icon};
 use crate::chat::transcript::TranscriptView;
 use crate::settings::parts::filled;
 use crate::theme::{curve, hsla, Palette};
 use crate::ui::button::{faded, pressable, ringed};
 use crate::ui::icon::icon;
-use crate::ui::logo::logo;
-use crate::ui::motion::{over, Hover};
+use crate::ui::motion::Hover;
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
 
-/// How often git is asked what changed.
-const ASKS: Duration = Duration::from_millis(500);
 const COMES: Duration = Duration::from_millis(200);
 const FADES: Duration = Duration::from_millis(120);
-/// How long the context's meter takes to fill.
-const FILLS: Duration = Duration::from_millis(400);
-
-/// What git says of a session's folder.
-#[derive(Default, PartialEq)]
-struct Changes {
-    branch: Option<String>,
-    plus: i64,
-    minus: i64,
-}
-
-/// What stands after the name of a session.
-#[derive(PartialEq)]
-struct Facts {
-    id: String,
-    tool: String,
-    /// The branch it was made with.
-    branch: Option<String>,
-    files: usize,
-    model: String,
-    live: Option<Live>,
-    used: Option<UseLine>,
-    context: Option<control::Bar>,
-}
 
 pub struct Toolbar {
     pub(super) scene: Entity<Scene>,
     bar: Option<Bar>,
-    facts: Option<Facts>,
-    /// The folder that git is asked about, and what it said.
-    folder: Option<PathBuf>,
-    changes: Changes,
-    asking: Task<()>,
+    /// What is known of the session it is about.
+    facts: Entity<Facts>,
     /// What was said last between the user and Fleet.
     pub(super) exchange: Exchange,
     pub(super) peek: Peek,
@@ -99,12 +61,9 @@ impl Toolbar {
         })
         .detach();
         let mut this = Self {
+            facts: cx.new(|cx| Facts::new(scene.clone(), cx)),
             scene,
             bar: None,
-            facts: None,
-            folder: None,
-            changes: Changes::default(),
-            asking: Task::ready(()),
             exchange: Exchange::default(),
             peek: Peek::default(),
             more: Rc::default(),
@@ -140,73 +99,16 @@ impl Toolbar {
             .is_some_and(|head| matches!(head.who, Who::Session(_)));
         let session = scene.selection.session().filter(|_| is_of_session);
         let session = session.and_then(|id| scene.session(id));
-        let facts = session.map(|session| {
-            let chat = scene.chats.get(&session.id);
-            let shown = chat.map(|chat| &chat.shown.snapshot);
-            let usage = scene.state.read(cx).usage();
-            let model = session.model_name.as_deref().unwrap_or_default();
-            Facts {
-                id: session.id.clone(),
-                tool: session.tool.clone(),
-                branch: menu::branch(session),
-                files: chat.map_or(0, |chat| chat.about().files),
-                model: if model.is_empty() {
-                    String::new()
-                } else {
-                    model_name(model)
-                },
-                live: shown.and_then(|shown| shown.live.clone()),
-                used: usage.use_of(session, unix_now(), &on_the_clock),
-                context: shown.and_then(|shown| shown.context).and_then(context_bar),
-            }
-        });
-        let folder = session.and_then(|session| menu::folder(session));
-        let folder = folder.map(PathBuf::from);
-        if self.folder != folder {
-            self.changes = Changes::default();
-            self.asking = Self::ask(folder.clone(), scene.state.read(cx).runtime.clone(), cx);
-            self.folder = folder;
-        }
-        if self.bar != bar || self.facts != facts {
+        let id = session.map(|session| session.id.clone());
+        self.facts.update(cx, |facts, cx| facts.tell_of(id, cx));
+        if self.bar != bar {
             if !matches!(&bar, Some(Bar { head: Some(head), .. }) if head.who == Who::Fleet { all: None })
             {
                 self.peek = Peek::default();
             }
             self.bar = bar;
-            self.facts = facts;
             cx.notify();
         }
-    }
-
-    /// Asks git what changed in `folder`, again and again.
-    fn ask(
-        folder: Option<PathBuf>,
-        runtime: tokio::runtime::Handle,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let Some(folder) = folder else {
-            return Task::ready(());
-        };
-        cx.spawn(async move |this, cx| loop {
-            let asked = folder.clone();
-            let answer = runtime.spawn(async move { git::working_diff(&asked).await });
-            let Ok(answer) = answer.await else { return };
-            let told = this.update(cx, |this, cx| {
-                let changes = Changes {
-                    branch: answer["branch"].as_str().map(str::to_owned),
-                    plus: answer["plus"].as_i64().unwrap_or(0),
-                    minus: answer["minus"].as_i64().unwrap_or(0),
-                };
-                if this.changes != changes {
-                    this.changes = changes;
-                    cx.notify();
-                }
-            });
-            if told.is_err() {
-                return;
-            }
-            cx.background_executor().timer(ASKS).await;
-        })
     }
 }
 
@@ -351,13 +253,10 @@ impl Toolbar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let lead = match (&head.who, &self.facts) {
-            (Who::Fleet { .. }, _) => Some(mark(14.0, palette.high()).into_any_element()),
-            (Who::Picks, _) => None,
-            (Who::Session(NodeState::Done), Some(facts)) if !facts.tool.is_empty() => {
-                Some(sixteen(logo(facts.tool.clone(), 14.0)))
-            }
-            (Who::Session(state), _) => Some(sixteen(state_sign(*state, 13.0, palette, cx))),
+        let lead = match &head.who {
+            Who::Fleet { .. } => Some(mark(14.0, palette.high()).into_any_element()),
+            Who::Picks => None,
+            Who::Session(state) => Some(self.facts.read(cx).lead(*state, palette, cx)),
         };
         let title = if matches!(head.who, Who::Session(_)) {
             "Talk to Fleet again (Esc)"
@@ -411,86 +310,6 @@ impl Toolbar {
         }
     }
 
-    /// The branch, what changed, the model, the use and the context.
-    fn facts(&self, facts: &Facts, palette: Palette, window: &mut Window, cx: &mut App) -> Div {
-        let branch = self.changes.branch.as_ref().or(facts.branch.as_ref());
-        let branch = branch.map(|branch| {
-            titled(div().id("branch"), branch.clone())
-                .flex()
-                .min_w(px(96.0))
-                .max_w(px(300.0))
-                .items_center()
-                .gap(px(4.0))
-                .font_family(mono(cx))
-                .text_size(px(11.0))
-                .line_height(px(16.5))
-                .child(div().flex_none().child(icon(Icon::GitBranch, 11.0)))
-                .child(div().flex().min_w_0().child(label(branch.clone()).cut()))
-        });
-        let Changes { plus, minus, .. } = self.changes;
-        let changed = (plus > 0 || minus > 0).then(|| {
-            let count = |text: String, color| {
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colored(color))
-                    .child(label(text).tabular())
-            };
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(8.0))
-                .child(count(format!("+{plus}"), GREEN))
-                .child(count(format!("−{minus}"), RED))
-        });
-        let word = |text: String| div().flex_none().child(label(text));
-        let files = (facts.files > 0).then(|| {
-            let s = if facts.files == 1 { "" } else { "s" };
-            word(format!("{} file{s}", facts.files))
-        });
-        let model = (!facts.model.is_empty()).then(|| word(facts.model.clone()));
-        let live = facts.live.as_ref().map(|live| {
-            let color = match live.tone {
-                LiveTone::Info => palette.dim(),
-                LiveTone::Warning => colored(AMBER),
-                LiveTone::Error => error(palette),
-            };
-            titled(div().id("live"), live.text.clone())
-                .flex()
-                .min_w_0()
-                .text_color(color)
-                .child(label(live.text.clone()).cut())
-        });
-        let used = facts.used.as_ref().map(|used| {
-            let color = match used.status {
-                WindowStatus::Warning => colored(AMBER),
-                WindowStatus::Limited => error(palette),
-                WindowStatus::Ok => palette.ghost(),
-            };
-            titled(div().id("use"), used.title.clone())
-                .flex_none()
-                .text_color(color)
-                .child(label(used.text.clone()))
-        });
-        let context = facts.context.as_ref();
-        let context = context.map(|context| meter(context, palette, window, cx));
-        div()
-            .flex()
-            .min_w_0()
-            .overflow_hidden()
-            .items_center()
-            .gap(px(10.0))
-            .text_size(px(11.5))
-            .line_height(px(17.25))
-            .text_color(palette.ghost())
-            .children(branch)
-            .children(changed)
-            .children(files)
-            .children(model)
-            .children(live)
-            .children(used)
-            .children(context)
-    }
-
     /// Who the bar is about, and what is known of them.
     fn top(
         &self,
@@ -509,16 +328,14 @@ impl Toolbar {
         };
         let token = self.token(head, palette, window, cx).into_any_element();
         let sub = head.sub.clone().map(small);
-        let details = match (&head.who, &self.facts) {
-            (Who::Fleet { all: None }, _) => Some(self.line(palette, window, cx)),
-            (Who::Fleet { all: Some(count) }, _) => {
+        let details = match &head.who {
+            Who::Fleet { all: None } => Some(self.line(palette, window, cx)),
+            Who::Fleet { all: Some(count) } => {
                 let says = format!("Your message goes to every working agent ({count})");
                 Some(small(says).into_any_element())
             }
-            (Who::Session(_), Some(facts)) => {
-                Some(self.facts(facts, palette, window, cx).into_any_element())
-            }
-            _ => None,
+            Who::Session(_) => Some(self.facts.clone().into_any_element()),
+            Who::Picks => None,
         };
         let has_line = matches!(head.who, Who::Fleet { all: None });
         let gap = (!has_line).then(|| div().flex_1().min_w(px(8.0)));
@@ -710,59 +527,6 @@ impl Toolbar {
                 .children(keys),
         )
     }
-}
-
-/// Something in the middle of 16×16.
-fn sixteen(shown: impl IntoElement) -> AnyElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(16.0))
-        .child(shown)
-        .into_any_element()
-}
-
-/// How full the context is (`ContextMeter`).
-fn meter(
-    context: &control::Bar,
-    palette: Palette,
-    window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
-    const LONG: f32 = 26.0;
-    let calls = alarm(context.tone, palette);
-    let part = context.share as f32 / 100.0;
-    let part = transition("context", part, over(FILLS, easing::EASE), window, cx);
-    let color = calls.unwrap_or_else(|| palette.dim());
-    let fill = calls.unwrap_or_else(|| palette.low());
-    debug_assert!(context.tone != Tone::Active);
-    let meter = div().id("context");
-    let meter = match &context.title {
-        Some(title) => titled(meter, title.clone()),
-        None => meter,
-    };
-    meter
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.0))
-        .font_family(mono(cx))
-        .text_size(px(10.5))
-        .line_height(px(15.75))
-        .text_color(color)
-        .child(label("ctx"))
-        .child(
-            div()
-                .w(px(LONG))
-                .h(px(3.0))
-                .rounded(px(2.0))
-                .overflow_hidden()
-                .bg(filled(palette))
-                .child(div().h_full().w(px(LONG * part)).rounded(px(2.0)).bg(fill)),
-        )
-        .child(label(context.value.clone()))
 }
 
 impl Render for Toolbar {
