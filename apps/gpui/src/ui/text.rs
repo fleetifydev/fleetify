@@ -542,7 +542,12 @@ impl Element for Paragraph {
         let setting = Setting::here(self.spacing, false, window);
         let set = setting.set(&self.text, window);
         let baseline = setting.baseline(&set);
-        let is_centered = window.text_style().text_align == TextAlign::Center;
+        // How much of a line's free room is before it.
+        let before = match window.text_style().text_align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => 0.5,
+            TextAlign::Right => 1.0,
+        };
         let start_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
         let lines = wrapped(&self.text, &self.breaks, &set, bounds.size.width);
         let is_cut = lines.len() > self.most;
@@ -555,12 +560,12 @@ impl Element for Paragraph {
                 setting.paint_cut(&set, line.start, bounds.size.width, from, window);
                 continue;
             }
-            let aside = if is_centered {
+            let aside = if before > 0.0 {
                 // The space that a line ends with sticks out.
                 let is_space = |nth: usize| self.text[set.glyphs[nth].index..].starts_with(' ');
                 let end = line.clone().rev().find(|nth| !is_space(*nth));
                 let end = end.map_or(start, |nth| start_of(nth + 1));
-                ((bounds.size.width - (end - start)) / 2.0).max(px(0.0))
+                ((bounds.size.width - (end - start)) * before).max(px(0.0))
             } else {
                 px(0.0)
             };
