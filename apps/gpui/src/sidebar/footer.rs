@@ -245,7 +245,7 @@ impl AccountMenu {
             .child(separator(Kind::Icons, palette))
             .child(self.run(
                 of(Icon::LogOut, "Log out"),
-                |state, _, cx| state.update(cx, |state, cx| state.sign_out(cx)),
+                |state, _, cx| state.read(cx).sign_out(cx),
                 cx,
             ))
     }

@@ -1,7 +1,7 @@
 //! Fleetify's app for Windows and Linux, on GPUI (docs/native/README.md).
 //!
-//! It boots the core in this process. Its window has the title bar and the
-//! sidebar of today's app; the pages beside them aren't written yet.
+//! It boots the core in this process and opens at the splash, from which the
+//! user gets to the sign-in screen or to the app itself (`launch`).
 //!
 //! ```sh
 //! FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 \
@@ -20,6 +20,7 @@ mod draft;
 mod feedback;
 mod fleet;
 mod github;
+mod launch;
 mod library;
 mod mcp;
 mod overlays;
@@ -42,28 +43,17 @@ use std::sync::Arc;
 use anyhow::{ensure, Context as _};
 use fleetify_desktop::events::EventSink;
 use fleetify_desktop::ollama;
-use fleetify_host::agent_setup::AgentSetup;
+use fleetify_host::account::SignInEvent;
 use fleetify_host::backend::AppParts;
-use fleetify_host::github::GitHubSetup;
-use fleetify_host::routines::Routines;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::{environment, Host, HostOptions};
-use gpui::{
-    px, size, App, AppContext as _, Application, Bounds, WindowBounds, WindowDecorations,
-    WindowOptions,
-};
-use gpui_base::Root;
+use gpui::{App, AppContext as _, Application};
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::assets::Assets;
-use crate::overlays::Overlays;
-use crate::shell::Shell;
-use crate::state::{AppState, Core};
+use crate::launch::{Launch, Parts};
 use crate::theme::Picked;
-
-/// The size of the app's main window (`MAIN_SIZE` in `ui/src/App.tsx`).
-const MAIN_SIZE: (f32, f32) = (1500.0, 960.0);
 
 /// Runs the app with what the binary picked, until its last window closes.
 /// Call it from `main`, before anything starts a thread.
@@ -80,8 +70,10 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
         "set FLEETIFY_HOME to a folder of its own"
     );
     let pulls = broadcast::Sender::new(PULL_EVENTS);
+    let (sign_in_events, sign_ins) = mpsc::unbounded_channel();
     let events = AppEvents {
         pulls: pulls.clone(),
+        sign_ins: sign_in_events,
     };
     let mut options = HostOptions::new(parts, Arc::new(events));
     // The settings and the log too: by default they are the installed app's.
@@ -94,37 +86,11 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
     let host = Host::boot(options).context("couldn't start Fleetify's core")?;
 
     let remembered = UiStateStore::open(&data_dir, host.handle().clone());
-    let options = remembered.get().list_options();
-    let models = host.view_models("en-US", options);
-    let routines = Routines::new(
-        host.client().clone(),
-        &models,
-        remembered.clone(),
-        host.handle().clone(),
-    );
-    routines.start(host.started());
-    let core = Core {
-        sessions: models.sessions,
-        chats: models.chats,
-        agents: models.agents,
-        client: host.client().clone(),
-        services: host.services(),
-        setup: AgentSetup::new(
-            host.client().clone(),
-            host.services(),
-            host.handle().clone(),
-        ),
-        github: GitHubSetup::new(
-            host.client().clone(),
-            host.services(),
-            remembered.clone(),
-            host.handle().clone(),
-        ),
-        routines,
-        pulls,
-        started: host.started(),
-        runtime: host.handle().clone(),
+    let parts = Parts {
+        link: host.link().clone(),
         remembered,
+        pulls,
+        sign_ins,
     };
     app.run(move |cx: &mut App| {
         gpui_base::init(cx);
@@ -135,31 +101,10 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
             );
         }
         text_edges::follow_desktop(cx);
-        cx.set_global(Picked(core.remembered.get().theme));
+        cx.set_global(Picked(parts.remembered.get().theme));
         shell::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(MAIN_SIZE.0), px(MAIN_SIZE.1)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // The app draws its own.
-            titlebar: None,
-            window_decorations: Some(WindowDecorations::Client),
-            app_id: Some("com.fleetify.app".to_owned()),
-            ..WindowOptions::default()
-        };
-        let opened = cx.open_window(options, move |window, cx| {
-            window.set_window_title("Fleetify");
-            let overlays = cx.new(|_| Overlays::default());
-            let state = cx.new(|cx| AppState::new(core, overlays, cx));
-            let shell = cx.new(|cx| Shell::new(state, window, cx));
-            cx.new(|cx| Root::new(shell, window, cx))
-        });
-        cx.spawn(async move |cx| {
-            if let Err(error) = opened.await {
-                tracing::error!(error = format!("{error:#}"), "couldn't open the window");
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
+        // Its windows keep it.
+        cx.new(|cx| Launch::new(parts, cx));
         cx.activate(true);
     });
     // Not from `on_app_quit`, which gives up after 200 ms. On macOS, where the
@@ -187,6 +132,7 @@ const PULL_EVENTS: usize = 1024;
 /// what comes with an event may be the user's own.
 struct AppEvents {
     pulls: broadcast::Sender<Value>,
+    sign_ins: mpsc::UnboundedSender<SignInEvent>,
 }
 
 impl EventSink for AppEvents {
@@ -197,5 +143,11 @@ impl EventSink for AppEvents {
             return;
         }
         tracing::debug!(event, "app event");
+        if event == SignInEvent::NAME {
+            if let Some(event) = SignInEvent::read(&payload) {
+                // Nobody listens once the app has quit.
+                let _ = self.sign_ins.send(event);
+            }
+        }
     }
 }

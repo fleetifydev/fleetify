@@ -18,6 +18,7 @@ use gpui_base::motion::transition;
 use crate::chat::{self, ChatPage};
 use crate::command_palette;
 use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
+use crate::launch;
 use crate::library::LibraryPage;
 use crate::overlays::Overlays;
 use crate::plugins::PluginsPage;
@@ -118,6 +119,8 @@ pub struct Shell {
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let launch = state.read(cx).launch.clone();
+        cx.observe(&launch, |_, _, cx| cx.notify()).detach();
         cx.observe_window_appearance(window, |_, window, _| window.refresh())
             .detach();
         let focus = cx.focus_handle();
@@ -556,6 +559,10 @@ impl Render for Shell {
             let size = window.viewport_size();
             self.glow.layer(size, window.scale_factor(), palette)
         });
+        let warning = over.is_none().then(|| {
+            let launch = self.state.read(cx).launch.clone();
+            launch::warning(&launch, palette, window, cx)
+        });
         let title_bar = div().flex_none().w_full().h(px(title_bar::HEIGHT)).child(
             self.title_bar
                 .clone()
@@ -733,7 +740,14 @@ impl Render for Shell {
                 }),
             )
             .children(glow)
-            .child(nudged().flex().flex_col().child(title_bar).child(below))
+            .child(
+                nudged()
+                    .flex()
+                    .flex_col()
+                    .child(title_bar)
+                    .children(warning.flatten())
+                    .child(below),
+            )
             .child(self.overlays.clone())
             .children(edges(window))
     }
@@ -744,7 +758,7 @@ const GRIP: f32 = 5.0;
 const CORNER: f32 = 10.0;
 
 /// The window's edges, to resize it by, where the system draws no frame.
-fn edges(window: &Window) -> Vec<impl IntoElement> {
+pub fn edges(window: &Window) -> Vec<impl IntoElement> {
     let Decorations::Client { tiling } = window.window_decorations() else {
         return Vec::new();
     };
