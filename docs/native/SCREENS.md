@@ -336,6 +336,12 @@ menu. The map is dragged, scrolled and zoomed. The digits, the arrows, `J`, `K`,
 - **An answer that is being written** is plain text in an open card, and formatted once
   it is there.
 - **An answer picked with a digit** shows as picked in the card. Today it does in the bar.
+  A closed card doesn't show its question, so there the digits go to the other cards.
+- **A key that is held down** answers once. Today `A` and `D` go on with what the agent
+  asks for next. The second press of a double click on "Allow" doesn't answer either.
+- **"Always allow"** isn't there when it can't be kept, as in the chat.
+- **After an answer by key** the map stays on a card that asks for the next thing. Today
+  it goes on to another one, or says that nothing waits.
 - **A card's menu** fades in without growing, and buttons don't shrink while they are
   pressed: GPUI doesn't scale elements.
 - **The light around the selected hub** follows the letters' line, not each letter.
@@ -356,15 +362,16 @@ Fleet's features on.
 - **Light only:** a card and a station under the pointer.
 - **Without today's beside it:** dragging, the wheel, a double click, a click on the
   hub, Escape, opening a session and coming back; in open cards allowing and answering by
-  key, picking and typing an answer, an answer as it is written, "Continue", and from the
-  menu "Pin" and copying the path.
+  key, picking and typing an answer, "Skip", an answer as it is written, "Continue", a held
+  key and a double click on "Allow" with more to answer, a long changed line, opening a
+  card that is out of sight, and from the menu "Pin" and copying the path.
 - **At rest** the map draws nothing. While an agent works, the window's thread takes
   about a third more than it does for a chat whose agent works (43 % and 32 % of a
   core, in a debug build that draws without a graphics card).
 
 **Not checked:** a trackpad, what is said after a while out of sight, more than two
-columns of projects, a session that Fleet started for another one, and an open card with
-sub-agents.
+columns of projects, a session that Fleet started for another one, an open card with
+sub-agents, and one on a remote server.
 
 ## Settings
 
