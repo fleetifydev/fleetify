@@ -22,7 +22,7 @@ use crate::{clock, js};
 
 /// After this long without a word, out of a tool and not waiting for the user,
 /// an agent that works may be stuck. Milliseconds.
-const QUIET: f64 = 120_000.0;
+pub(super) const QUIET: f64 = 120_000.0;
 
 // ── How much fits ──
 
@@ -121,7 +121,7 @@ struct StepDone {
 
 /// A file it changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileRow {
+pub(super) struct FileRow {
     path: String,
     name: String,
     lines: Lines,
@@ -417,7 +417,7 @@ pub(super) fn target(input: &Value) -> String {
 }
 
 /// The files it changed, the latest first.
-fn files(calls: &[Call]) -> Vec<FileRow> {
+pub(super) fn files(calls: &[Call]) -> Vec<FileRow> {
     let mut files: Vec<FileRow> = Vec::new();
     for call in calls.iter().rev() {
         if kind(call.name) != Kind::Edit || call.status == StepStatus::Errored {
@@ -1113,7 +1113,7 @@ fn marked_server(session: &Session) -> Option<&str> {
 // ── Words ──
 
 /// An agent's name, as its logo's. Empty for one the app has none for.
-fn agent_name(tool: &str) -> &'static str {
+pub(super) fn agent_name(tool: &str) -> &'static str {
     match tool {
         "auto" => "Auto",
         "custom" => "Custom",
@@ -1168,7 +1168,7 @@ pub(super) fn age(ms: i64) -> String {
 }
 
 /// A time as short as it reads: "4.2s", "42s", "4:05", "1h 12m".
-fn span(ms: f64) -> String {
+pub(super) fn span(ms: f64) -> String {
     let seconds = ms.max(0.0) / 1000.0;
     let minutes = (seconds / 60.0).floor() as u64;
     if seconds < 10.0 {
