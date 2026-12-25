@@ -477,8 +477,8 @@ impl Scene {
         }
     }
 
-    /// The permission that a session's card asks for: by what an open one
-    /// shows, which may be a moment behind.
+    /// The permission that a session asks for: by what its open card shows, or
+    /// the bar on the composer, which both may be a moment behind.
     fn permission_of(&self, id: &str) -> Option<String> {
         let chat = self.chats.get(id)?;
         if self.is_open(id) {
@@ -488,6 +488,7 @@ impl Scene {
             };
         }
         let asked = chat.shown.snapshot.permission.as_ref();
+        let asked = asked.filter(|_| self.asks_as_told(id));
         asked.map(|request| request.id.clone())
     }
 
@@ -520,6 +521,10 @@ impl Scene {
         let Some((id, request)) = self.asked_here() else {
             return;
         };
+        // The next question may have the same answers as the one that shows.
+        if !self.is_open(id) && !self.asks_as_told(id) {
+            return;
+        }
         let keyed = Keyed {
             session: id.to_owned(),
             request: request.id.clone(),
@@ -571,7 +576,10 @@ impl Scene {
         let (Some(keyed), Some(answer)) = (self.keyed.take(), answer) else {
             return false;
         };
-        self.answer(&keyed.session, Some(vec![answer]));
+        // A closed card has no form to send.
+        if let Some(chat) = self.chat(&keyed.session) {
+            chat.answer_questions(&keyed.request, Some(vec![answer]));
+        }
         self.say(format!("Answered: {}", keyed.option), cx);
         self.advance_from(keyed.session, window, cx);
         true

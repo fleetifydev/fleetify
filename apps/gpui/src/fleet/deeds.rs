@@ -18,7 +18,8 @@ impl Scene {
     pub(super) fn asks_as_told(&self, id: &str) -> bool {
         self.chats.get(id).is_some_and(|chat| {
             let (told, is) = (chat.about(), About::of(&chat.shown.snapshot));
-            (&told.wants, &told.tool, &told.options) == (&is.wants, &is.tool, &is.options)
+            (&told.wants, &told.tool, &told.question, &told.options)
+                == (&is.wants, &is.tool, &is.question, &is.options)
         })
     }
 
