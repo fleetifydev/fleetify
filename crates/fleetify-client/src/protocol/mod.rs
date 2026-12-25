@@ -56,8 +56,8 @@ pub use session::{
     is_display_only, AgentMessage, Cloned, KeptConversation, Message, NewSession, RemoteBranches,
     Session, SessionChange, StatusChange, Stopped,
 };
-pub use settings::ElsewhereSwitch;
-pub(crate) use settings::{ElsewhereSwitches, Rules, Switched};
+pub use settings::{AgentMode, ElsewhereQuestion, ElsewhereSwitch};
+pub(crate) use settings::{ElsewhereSwitches, KeptAgentMode, Rules, Switched};
 pub(crate) use usage::AgentAccounts;
 pub use usage::{
     AccountPlan, AgentAccount, AgentSetup, Billing, ModelTokens, PlanWindow, SetupServer,

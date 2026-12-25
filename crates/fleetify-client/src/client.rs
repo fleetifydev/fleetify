@@ -9,12 +9,13 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, AgentAccount, AgentAccounts,
-    AgentMessage, AgentSignIn, Attachment, CatalogCheck, Cloned, ConfigHost, Deleted,
-    ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile, FoundOllama, KeptConversation,
-    KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle, McpProbe, McpServer, Message, Metrics,
-    NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand, ProviderScan, RemoteBranches,
-    RoutingModels, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
-    ServerTest, Session, SessionChange, Stopped, Switched, TestAnswer, TokenCheck,
+    AgentMessage, AgentMode, AgentSignIn, Attachment, CatalogCheck, Cloned, ConfigHost, Deleted,
+    ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FoundFile, FoundOllama,
+    KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle,
+    McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels,
+    PluginCommand, ProviderScan, RemoteBranches, RoutingModels, Rules, ScannedAgent, Server,
+    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped, Switched,
+    TestAnswer, TokenCheck,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -371,6 +372,13 @@ impl Client {
         self.switch(ELSEWHERE, Some(on)).await
     }
 
+    /// Whether the user is still to be asked if the sessions in other apps
+    /// should show, and how many are open there.
+    pub async fn asks_about_elsewhere(&self) -> Result<ElsewhereQuestion, ClientError> {
+        let path = "/api/cli-sessions/first-run".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
     /// Whether Fleet may read what the sessions in other apps are at.
     pub async fn fleet_sees_elsewhere(&self) -> Result<bool, ClientError> {
         self.switch(FLEET_SEES, None).await
@@ -415,6 +423,20 @@ impl Client {
         let body = json!({ "content": content });
         let rules: Rules = self.call(Method::Put, path, vec![], Some(body)).await?;
         Ok(rules.content)
+    }
+
+    /// How the agents run that Fleet starts.
+    pub async fn agent_mode(&self) -> Result<AgentMode, ClientError> {
+        let path = "/api/fleet/agent-mode".to_owned();
+        let kept: KeptAgentMode = self.call(Method::Get, path, vec![], None).await?;
+        Ok(kept.mode)
+    }
+
+    pub async fn set_agent_mode(&self, mode: AgentMode) -> Result<(), ClientError> {
+        let path = "/api/fleet/agent-mode".to_owned();
+        let body = json!({ "mode": mode });
+        let _: KeptAgentMode = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(())
     }
 
     /// How each provider answers with its saved key.
