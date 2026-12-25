@@ -2,8 +2,9 @@
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
-> GitHub, Routines, the command palette, feedback and the settings are written for
-> Windows and Linux. Next: the first-run tour.
+> GitHub, Routines, the command palette, feedback, the first launch's tour and the
+> settings are written for Windows and Linux. Next: the splash, signing in and the
+> first set-up.
 > The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
@@ -37,7 +38,8 @@ on its own.
 | Connecting GitHub | [written](#connecting-github) | to do |
 | Routines | [written](#routines) | to do |
 | Command palette, feedback | [written](#command-palette-and-feedback) | to do |
-| First-run tour | to do | to do |
+| The first launch's tour | [written](#the-first-launchs-tour) | to do |
+| Splash, signing in, the first set-up | to do | to do |
 
 ## Window layout and sidebar
 
@@ -62,8 +64,7 @@ and to pin, change its width, and pick the theme.
 - **In the sidebar:** the usage line and bars with their cost, the read-only
   sections (sessions of other backends, "On other devices"), Export, and the
   models' display names: the card shows the model's ID.
-- **At the window's bottom right:** the first-run tour, and the notice that an
-  agent waits.
+- **At the window's bottom right:** the notice that an agent waits.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
@@ -348,7 +349,8 @@ and four ways to start.
 - **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
 - **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
   says so.
-- **How the empty map builds itself up** after the first tour, which comes with the tour.
+- **How the empty map builds itself up** at the end of the first set-up, which it comes
+  with.
 - **In a project's head:** what its sessions cost.
 - **Blur** behind what lies over the map.
 
@@ -1020,6 +1022,43 @@ which was signed out; the thanks came from a stand-in for the answer.
 
 **Not checked:** feedback that reaches the server; the system's window to pick a picture;
 "Stop all agents"; reduced motion; Windows, Wayland, a real GPU.
+
+## The first launch's tour
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/tour.rs` | Its steps: which part of the window each shows, and what it says |
+| `apps/gpui/src/tour.rs` | The tour: the dimmed window, the ring around the part, and the card. The parts say where they are (`Spots::mark`) |
+| `apps/gpui/src/shell.rs` | Opens it once the sessions show |
+
+It comes once on a computer. That it was seen or skipped is kept in
+`fleet.config.json::tourComplete`, as today, so who saw it in the Tauri app doesn't see
+it again.
+
+### What differs on purpose
+
+- **The step on the settings** points at the account's row, whose menu leads there.
+  Today it looks for a button that no longer shows anywhere, so the tour ends after three
+  of its four steps.
+- **The card on the composer** is above it. Today it lies over it, since its place is
+  reckoned for a card of three lines.
+- **A part that isn't there** has no step, and the others are counted without it. One
+  that goes away meanwhile takes its step along. Today the step before stays for a
+  moment, and then the tour goes on by itself.
+- **While the settings, a menu or a dialog are open** the tour waits.
+
+The words are today's, also where they are off: the model and its effort are picked at
+the composer's bottom left, not at its right.
+
+### Checked
+
+Side by side with today's app, light and dark: the first three steps. Without today's
+beside it: the fourth, Enter, the arrows, Tab to the buttons, the mouse, Escape, another
+size of the window meanwhile, the next launch; the settings, a menu of the composer or
+nothing of the window showing as it is due; the sidebar closed before and meanwhile.
+
+**Not checked:** a build without Fleet, whose page has no composer; reduced motion;
+Windows, Wayland, a real GPU.
 
 ## Settings
 
