@@ -293,6 +293,11 @@ fn unquoted(text: &str) -> &str {
 
 /// What the button at the end of the field does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "ComposerDoes")
+)]
 pub enum Does {
     /// Nothing can go out now.
     Nothing,
@@ -339,6 +344,11 @@ impl Does {
 
 /// What the agent is at, for the mark next to the field.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "ComposerPresence")
+)]
 pub enum Presence {
     /// Nothing.
     #[default]

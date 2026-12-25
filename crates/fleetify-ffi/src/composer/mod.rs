@@ -1,0 +1,710 @@
+//! The composer of a session's chat: what is typed, what goes with it, and what
+//! the agent asks of the user.
+//!
+//! Swift calls all of it from its main thread. What comes from elsewhere, a
+//! found file say, waits until Swift looks, so nothing changes under a word that
+//! is being typed.
+
+use std::future::{poll_fn, Future as _};
+use std::path::PathBuf;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
+use fleetify_client::Client;
+use fleetify_host::branches;
+use fleetify_viewmodel::agents::{AgentsVm, Lineup};
+use fleetify_viewmodel::chat::asking::Answering;
+use fleetify_viewmodel::chat::branches::Git;
+use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
+use fleetify_viewmodel::chat::{ChatTranscriptVm, Draft, EnhanceError, Transcript};
+use fleetify_viewmodel::mentions::marked;
+use fleetify_viewmodel::observe::Snapshot;
+use fleetify_viewmodel::sessions::list::folder_name;
+use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
+use fleetify_viewmodel::steps::Names;
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, watch, Notify};
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
+
+use crate::updates::Updates;
+use asking::Asking;
+use choices::Choices;
+use files::Added;
+use picking::Picking;
+use sending::{Enhanced, Unsent};
+use state::{ComposerChoices, ComposerEffect, ComposerState, ComposerText};
+
+mod asking;
+mod choices;
+mod files;
+mod picking;
+mod sending;
+pub(crate) mod state;
+mod units;
+
+/// How long the field says how long a turn took.
+const SAYS_DONE: Duration = Duration::from_secs(5);
+/// How often git is asked for the branches.
+const ASKS_GIT: Duration = Duration::from_secs(5);
+
+/// The composer of a chat, for as long as a window shows it. A command takes
+/// effect at once: look at it afterwards.
+#[derive(uniffi::Object)]
+pub struct Composer {
+    now: Mutex<Now>,
+    links: Links,
+}
+
+/// What the composer talks to.
+#[derive(Clone)]
+pub(crate) struct Links {
+    pub chat: ChatTranscriptVm,
+    pub sessions: SessionListVm,
+    pub agents: AgentsVm,
+    /// The servers attached to the session, once they were asked for.
+    pub servers: watch::Receiver<Vec<Attachment>>,
+    pub client: Client,
+    pub runtime: Handle,
+}
+
+/// The composer as it is.
+struct Now {
+    links: Links,
+    door: Door,
+    came: mpsc::UnboundedReceiver<Came>,
+
+    /// The chat and the rest when this last looked at them.
+    seen: Transcript,
+    sessions: Sessions,
+    servers: Vec<Attachment>,
+    choices: Choices,
+    /// Counts how often what there is to pick from changed.
+    choices_number: u64,
+
+    text: String,
+    /// In bytes, as every place in here.
+    caret: usize,
+    /// The field doesn't hold `text` yet.
+    is_written: bool,
+    sent: Sent,
+    files: Vec<Added>,
+    /// How many files there ever were: each has a number.
+    files_seen: u64,
+    /// The files mentioned with the popup.
+    mentioned: Vec<String>,
+    /// It goes out when the turn that runs ends.
+    queued: Option<Unsent>,
+
+    /// When the turn that runs began.
+    began: Option<Instant>,
+    /// How long the one took that ended just now, in milliseconds, and until
+    /// when to say so.
+    done_in: Option<(i64, Instant)>,
+
+    answering: Option<Answering>,
+    asking: Option<Asking>,
+
+    picking: Option<Picking>,
+    /// Where the "@" is whose popup the user closed.
+    dismissed: Option<usize>,
+    plugins: Vec<PluginCommand>,
+
+    enhanced: Enhanced,
+    git: Git,
+    effects: Vec<ComposerEffect>,
+}
+
+/// What comes from elsewhere.
+enum Came {
+    Files(Vec<File>),
+    /// What was found for the words `typed` after an "@".
+    Found {
+        typed: String,
+        files: Vec<FoundFile>,
+    },
+    Plugins(Vec<PluginCommand>),
+    /// What became of the draft that was to be written better.
+    Enhanced {
+        draft: String,
+        written: Result<String, EnhanceError>,
+    },
+    Git(Git),
+}
+
+/// Where what comes is left, and whoever waits is told.
+#[derive(Clone)]
+struct Door {
+    came: mpsc::UnboundedSender<Came>,
+    changed: watch::Sender<()>,
+    /// Git is to be asked now.
+    asks_git: Arc<Notify>,
+}
+
+impl Door {
+    fn leave(&self, what: Came) {
+        // Nobody is there any more once the composer is gone.
+        let _ = self.came.send(what);
+        self.changed.send_replace(());
+    }
+
+    /// Has the composer looked at once more, after `wait`.
+    fn knock_after(&self, wait: Duration, runtime: &Handle) {
+        let changed = self.changed.clone();
+        runtime.spawn(async move {
+            sleep(wait).await;
+            changed.send_replace(());
+        });
+    }
+}
+
+impl Composer {
+    pub(crate) fn new(links: Links) -> Self {
+        let (tell, came) = mpsc::unbounded_channel();
+        let door = Door {
+            came: tell,
+            changed: watch::Sender::new(()),
+            asks_git: Arc::default(),
+        };
+        let now = Now {
+            links: links.clone(),
+            door,
+            came,
+            seen: Transcript::default(),
+            sessions: Sessions::default(),
+            servers: Vec::new(),
+            choices: Choices::default(),
+            choices_number: 0,
+            text: String::new(),
+            caret: 0,
+            is_written: false,
+            sent: Sent::default(),
+            files: Vec::new(),
+            files_seen: 0,
+            mentioned: Vec::new(),
+            queued: None,
+            began: None,
+            done_in: None,
+            answering: None,
+            asking: None,
+            picking: None,
+            dismissed: None,
+            plugins: Vec::new(),
+            enhanced: Enhanced::default(),
+            git: Git::default(),
+            effects: Vec::new(),
+        };
+        Self {
+            now: Mutex::new(now),
+            links,
+        }
+    }
+
+    fn now(&self) -> MutexGuard<'_, Now> {
+        // Whole between any two calls, whoever panicked with it.
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[uniffi::export]
+impl Composer {
+    /// Tells whenever there may be something new to look at.
+    pub fn subscribe(self: Arc<Self>) -> Arc<ComposerUpdates> {
+        let (changed, asks) = {
+            let now = self.now();
+            (now.door.changed.subscribe(), now.door.asks_git.clone())
+        };
+        let asked = Arc::downgrade(&self);
+        let asks_git = self.links.runtime.spawn(async move {
+            loop {
+                let Some(composer) = asked.upgrade() else {
+                    return;
+                };
+                let (folder, door) = {
+                    let now = composer.now();
+                    (now.folder(), now.door.clone())
+                };
+                drop(composer);
+                if let Some(folder) = folder {
+                    door.leave(Came::Git(branches::of(&folder).await));
+                }
+                tokio::select! {
+                    () = sleep(ASKS_GIT) => {}
+                    () = asks.notified() => {}
+                }
+            }
+        });
+        Arc::new(ComposerUpdates {
+            chat: Updates::of(self.links.chat.transcript()),
+            sessions: Updates::of(self.links.sessions.sessions()),
+            lineup: Updates::of(self.links.agents.lineup()),
+            others: Mutex::new((self.links.servers.clone(), changed)),
+            asks_git,
+        })
+    }
+
+    /// The composer as it is now. What it is told in `effects` and `written` it
+    /// is told once.
+    pub fn look(&self) -> ComposerState {
+        self.now().look()
+    }
+
+    /// What there is to pick from, when `ComposerState::choices_number` is
+    /// another.
+    pub fn choices(&self) -> ComposerChoices {
+        self.now().shown_choices()
+    }
+
+    /// The field holds `text`, with the caret at `caret`, in UTF-16 units.
+    pub fn typed(&self, text: String, caret: usize) {
+        self.now().typed(text, caret);
+    }
+
+    /// Enter: picks, answers, sends, queues or stops.
+    pub fn enter(&self) {
+        let mut now = self.now();
+        if !now.pick_here() {
+            now.submit();
+        }
+    }
+
+    /// The button: answers, sends, queues or stops.
+    pub fn submit(&self) {
+        let mut now = self.now();
+        if now.does() == Does::Stop {
+            now.links.chat.stop();
+        } else {
+            now.submit();
+        }
+    }
+
+    /// Tab, to pick. False when there is nothing to pick.
+    pub fn tab(&self) -> bool {
+        self.now().pick_here()
+    }
+
+    /// Shift and Tab: picks, or goes to the next mode. False when there is
+    /// neither.
+    pub fn back_tab(&self) -> bool {
+        let mut now = self.now();
+        now.pick_here() || now.next_mode()
+    }
+
+    /// The arrow up or down, with only a caret in the field: goes to another one
+    /// to pick, or to another message sent. False when it is the field's.
+    pub fn arrow(&self, up: bool) -> bool {
+        let mut now = self.now();
+        let by = if up { -1 } else { 1 };
+        now.pick_other(by) || if up { now.earlier() } else { now.later() }
+    }
+
+    /// Picks the row `row` of the popup.
+    pub fn pick(&self, row: usize) {
+        self.now().pick(row);
+    }
+
+    /// The pointer is on the row `row` of the popup.
+    pub fn point_at(&self, row: usize) {
+        if let Some(picking) = &mut self.now().picking {
+            picking.on = row;
+        }
+    }
+
+    /// Escape, to close the popup. False when none shows.
+    pub fn dismiss(&self) -> bool {
+        self.now().dismiss()
+    }
+
+    /// Escape, to stop the agent and say no to what it asks. False when there is
+    /// neither.
+    pub fn stop(&self) -> bool {
+        self.now().stop()
+    }
+
+    /// Starts to mention a file at the caret.
+    pub fn mention(&self) {
+        self.now().mention();
+    }
+
+    /// Starts a slash command.
+    pub fn command(&self) {
+        self.now().command();
+    }
+
+    /// Adds text that another part of the chat has.
+    pub fn take_in(&self, text: String) {
+        self.now().take_in(&text);
+    }
+
+    /// Has the agent write the draft better.
+    pub fn enhance(&self) {
+        self.now().enhance();
+    }
+
+    pub fn undo_enhance(&self) {
+        self.now().undo_enhance();
+    }
+
+    /// Has the agent make the conversation shorter.
+    pub fn compact(&self) {
+        self.now().compact();
+    }
+
+    /// Adds the files at `paths`.
+    pub fn attach(&self, paths: Vec<String>) {
+        self.now().attach(paths);
+    }
+
+    /// Adds an image that was in the clipboard.
+    pub fn attach_image(&self, media_type: String, bytes: Vec<u8>) {
+        self.now().attach_image(media_type, bytes);
+    }
+
+    /// The image `file`, as a `data:` URL.
+    pub fn picture(&self, file: u64) -> Option<String> {
+        let now = self.now();
+        let added = now.files.iter().find(|added| added.number == file)?;
+        added.file.content.preview.clone()
+    }
+
+    pub fn remove_file(&self, file: u64) {
+        self.now().files.retain(|added| added.number != file);
+    }
+
+    /// Puts the message that waits back into the field.
+    pub fn edit_queued(&self) {
+        self.now().edit_queued();
+    }
+
+    pub fn drop_queued(&self) {
+        self.now().queued = None;
+    }
+
+    /// The user picked an option of the question.
+    pub fn pick_option(&self, option: String) {
+        self.now().pick_option(&option);
+    }
+
+    /// The user wrote `words` as their own answer.
+    pub fn write_answer(&self, words: String) {
+        if let Some(answering) = &mut self.now().answering {
+            answering.write(&words);
+        }
+    }
+
+    /// Goes on with the answer that is there.
+    pub fn next_question(&self) {
+        self.now().next_question();
+    }
+
+    pub fn previous_question(&self) {
+        self.now().previous_question();
+    }
+
+    pub fn skip_questions(&self) {
+        self.now().skip_questions();
+    }
+
+    /// Lets the agent go on. False when that can't be done `always`.
+    pub fn allow(&self, always: bool) -> bool {
+        self.now().allow(always)
+    }
+
+    pub fn deny(&self) {
+        self.now().deny();
+    }
+
+    /// The run panel opened: there may be agents and models since the app
+    /// started.
+    pub fn refresh_models(&self) {
+        self.now().refresh_models();
+    }
+
+    pub fn set_model(&self, group: String, model: String) {
+        self.now().set_model(&group, &model);
+    }
+
+    pub fn set_mode(&self, mode: String) {
+        self.now().set_mode(&mode);
+    }
+
+    pub fn set_effort(&self, level: String) {
+        self.now().set_effort(&level);
+    }
+
+    /// Changes the effort a step.
+    pub fn turn_effort(&self, up: bool) {
+        self.now().turn_effort(up);
+    }
+}
+
+impl Now {
+    fn session(&self) -> Option<&Session> {
+        self.choices.session()
+    }
+
+    /// The folder whose branches show.
+    fn folder(&self) -> Option<PathBuf> {
+        branches::folder_of(self.session()?)
+    }
+
+    fn has_text(&self) -> bool {
+        !self.text.trim().is_empty()
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.has_text() && self.files.is_empty()
+    }
+
+    /// Whether the agent waits for a yes or no: nothing else goes out then.
+    fn is_locked(&self) -> bool {
+        self.seen.permission.is_some()
+    }
+
+    fn server_name(&self, slug: &str) -> String {
+        let server = self.servers.iter().find(|server| server.slug == slug);
+        server.map_or(slug, |server| &server.server.name).to_owned()
+    }
+
+    fn look(&mut self) -> ComposerState {
+        self.take_what_came();
+        let now = self.links.chat.transcript().snapshot();
+        let before = std::mem::replace(&mut self.seen, now);
+        self.look_at_choices();
+        self.look_at_chat(&before);
+        self.forget();
+        let (presence, says) = self.voice();
+        let context = self.context();
+        let percent = context.percent();
+        let running = self.seen.turn.running;
+        let is_written = std::mem::take(&mut self.is_written);
+        ComposerState {
+            written: is_written.then(|| ComposerText {
+                text: self.text.clone(),
+                caret: units::of(&self.text, self.caret),
+            }),
+            effects: std::mem::take(&mut self.effects),
+            presence,
+            says,
+            does: self.does(),
+            is_running: running,
+            is_locked: self.is_locked(),
+            marks: marked(&self.text, &self.mentioned)
+                .into_iter()
+                .map(|at| units::range(&self.text, at))
+                .collect(),
+            files: self.files.iter().map(Added::shown).collect(),
+            queued: self.queued.as_ref().map(Unsent::shown),
+            question: self.question(),
+            permission: self.asking.as_ref().map(Asking::shown),
+            picking: self.picking.as_ref().and_then(Picking::shown),
+            enhanced: self.enhanced.shown(),
+            can_enhance: self.can_enhance(),
+            context_percent: percent,
+            context: context.words(),
+            can_compact: percent >= COMPACTS_FROM
+                && !running
+                && self.answering.is_none()
+                && !self.is_locked(),
+            place: self.place(),
+            choices_number: self.choices_number,
+        }
+    }
+
+    fn take_what_came(&mut self) {
+        while let Ok(what) = self.came.try_recv() {
+            match what {
+                Came::Files(files) => self.add_files(files),
+                Came::Found { typed, files } => self.take_found(&typed, files),
+                Came::Plugins(plugins) => self.plugins = plugins,
+                Came::Enhanced { draft, written } => self.take_enhanced(draft, written),
+                Came::Git(git) => self.git = git,
+            }
+        }
+    }
+
+    /// Takes what changed in the chat.
+    fn look_at_chat(&mut self, before: &Transcript) {
+        let (ran, runs) = (before.turn.running, self.seen.turn.running);
+        if runs && !ran {
+            self.began = Some(Instant::now());
+            self.done_in = None;
+        }
+        if !runs {
+            if let Some(began) = self.began.take() {
+                let took = i64::try_from(began.elapsed().as_millis()).ok();
+                self.done_in = took.map(|took| (took, Instant::now() + SAYS_DONE));
+                self.door.knock_after(SAYS_DONE, &self.links.runtime);
+            }
+        }
+        self.look_at_questions();
+        self.look_at_permission();
+        // It stays there until the core has carried out `draft_taken`.
+        let refused = self.seen.draft.clone();
+        let is_new = !same(before.draft.as_ref(), refused.as_ref());
+        if let Some(draft) = refused.filter(|_| is_new) {
+            self.put_back_refused(&draft);
+            self.links.chat.draft_taken();
+        }
+        if !runs {
+            self.send_queued();
+        }
+    }
+
+    fn put_back_refused(&mut self, draft: &Draft) {
+        let files = draft.images.iter().map(|image| File {
+            name: image.name.clone().unwrap_or_else(|| "image".to_owned()),
+            content: image.clone(),
+        });
+        let files = files.collect();
+        self.put_files_first(files);
+        let text = match (&*draft.text, &*self.text) {
+            (text, "") => text.to_owned(),
+            ("", typed) => typed.to_owned(),
+            (text, typed) => format!("{text}\n{typed}"),
+        };
+        self.set_text(&text);
+    }
+
+    /// Lets go of what has said long enough what it says.
+    fn forget(&mut self) {
+        let now = Instant::now();
+        if self.done_in.is_some_and(|(_, until)| until <= now) {
+            self.done_in = None;
+        }
+        self.enhanced.forget(now);
+    }
+
+    /// The words for what the agent is at.
+    fn voice(&self) -> (Presence, String) {
+        let folder = self.session();
+        let folder = folder.map(|session| folder_name(&session.project_path));
+        let sessions = &self.sessions.0;
+        let agent = |id: &str| {
+            let session = sessions.iter().find(|session| session.id == id);
+            session.map(|session| session.title.clone())
+        };
+        let typing = Typing {
+            has_text: self.has_text(),
+            folder: folder.filter(|folder| !folder.is_empty()),
+            done_in: self.done_in.map(|(took, _)| took),
+            is_draft: false,
+        };
+        let names = Names {
+            server: &|slug| self.server_name(slug),
+            agent: &agent,
+        };
+        voice(&self.seen, typing, names)
+    }
+
+    fn does(&self) -> Does {
+        let answering = self.answering.as_ref();
+        Does::at(Moment {
+            runs: self.seen.turn.running,
+            is_locked: self.is_locked(),
+            is_empty: self.is_empty(),
+            answered: answering.map(|answering| answering.is_answered(&self.text)),
+        })
+    }
+}
+
+/// From how full a context on it offers to compact the chat.
+const COMPACTS_FROM: u64 = 20;
+
+/// Whether these are the same one.
+fn same<T>(one: Option<&Arc<T>>, other: Option<&Arc<T>>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+        (one, other) => one.is_none() && other.is_none(),
+    }
+}
+
+/// Tells one window when to look at a composer again.
+#[derive(uniffi::Object)]
+pub struct ComposerUpdates {
+    chat: Updates<Transcript>,
+    sessions: Updates<Sessions>,
+    lineup: Updates<Lineup>,
+    others: Mutex<Others>,
+    asks_git: JoinHandle<()>,
+}
+
+#[uniffi::export]
+impl ComposerUpdates {
+    /// Returns when there may be something new to look at: true, or false once
+    /// the core has ended or this is closed. One caller at a time.
+    pub async fn next(&self) -> bool {
+        let (mut servers, mut changed) = self.others().clone();
+        let goes_on = {
+            let (mut servers, mut changed) = (pin!(servers.changed()), pin!(changed.changed()));
+            // Once they are told, nobody is left to tell more.
+            let mut is_told = false;
+            poll_fn(|cx| {
+                let mut has_changed = false;
+                if !is_told {
+                    if let Poll::Ready(told) = servers.as_mut().poll(cx) {
+                        is_told = true;
+                        has_changed = told.is_ok();
+                    }
+                }
+                let polled = [
+                    drained(&self.chat, cx),
+                    drained(&self.sessions, cx),
+                    drained(&self.lineup, cx),
+                ];
+                if polled.contains(&None) {
+                    return Poll::Ready(false);
+                }
+                has_changed |= polled.contains(&Some(true));
+                match (has_changed, changed.as_mut().poll(cx)) {
+                    (_, Poll::Ready(told)) => Poll::Ready(told.is_ok()),
+                    (true, Poll::Pending) => Poll::Ready(true),
+                    (false, Poll::Pending) => Poll::Pending,
+                }
+            })
+            .await
+        };
+        // Whoever looks now sees all of it.
+        let mut others = self.others();
+        others.0.mark_unchanged();
+        others.1.mark_unchanged();
+        goes_on
+    }
+
+    /// Unsubscribes, and ends the wait of whoever waits.
+    pub fn close(&self) {
+        self.asks_git.abort();
+        self.chat.close();
+        self.sessions.close();
+        self.lineup.close();
+    }
+}
+
+type Others = (watch::Receiver<Vec<Attachment>>, watch::Receiver<()>);
+
+impl ComposerUpdates {
+    fn others(&self) -> MutexGuard<'_, Others> {
+        self.others.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for ComposerUpdates {
+    fn drop(&mut self) {
+        self.asks_git.abort();
+    }
+}
+
+/// Reads what waits, and says whether something did. `None` once it is over.
+fn drained<S: Snapshot>(updates: &Updates<S>, cx: &mut Context<'_>) -> Option<bool> {
+    let mut has_changed = false;
+    loop {
+        match updates.poll_next(cx) {
+            Poll::Ready(Some(_)) => has_changed = true,
+            Poll::Ready(None) => return None,
+            Poll::Pending => return Some(has_changed),
+        }
+    }
+}

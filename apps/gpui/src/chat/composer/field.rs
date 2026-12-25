@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::mentions::Mentions;
+use fleetify_viewmodel::mentions::marked;
 use gpui::{
     canvas, div, fill, point, prelude::*, px, rgba, size, Animation, AnimationExt as _, AnyElement,
     App, Bounds, Context, Div, Entity, Focusable as _, Font, Hsla, LineFragment, Pixels, Window,
@@ -174,14 +174,7 @@ impl Composer {
         if !self.text.contains('@') {
             return None;
         }
-        let all = self.known_names(cx);
-        let names = Mentions::new(all.iter().map(String::as_str));
-        let known = |at: &std::ops::Range<usize>| {
-            let name =
-                self.text[at.start + 1..at.end].trim_end_matches(['.', ',', '!', '?', ':', ';']);
-            all.iter().any(|known| known == name)
-        };
-        let marked: Vec<_> = names.of(&self.text).into_iter().filter(known).collect();
+        let marked = marked(&self.text, &self.known_names(cx));
         let field = self.field.clone();
         let marks = canvas(
             |_, _, _| (),
