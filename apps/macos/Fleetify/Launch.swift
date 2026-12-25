@@ -11,6 +11,10 @@ enum Launch {
         if let exitCode = prepareProcess() {
             exit(exitCode)
         }
+        // Letters as thin as today's, which the design's CSS asks for
+        // (`-webkit-font-smoothing: antialiased`): macOS draws them bolder. It is
+        // read from the app's own settings.
+        UserDefaults.standard.set(0, forKey: "AppleFontSmoothing")
         FleetifyApp.main()
     }
 }

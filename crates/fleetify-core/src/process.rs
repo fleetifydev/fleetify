@@ -56,6 +56,20 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
 }
 
+/// Has a write to a child that has ended, or to a closed connection, fail
+/// instead of ending this process. Rust's runtime does so before a Rust `main`.
+/// A program whose `main` is another language's has to ask for it, before it
+/// starts a child. Children start with the signal as it was: `Command` sees to
+/// that.
+pub fn survive_broken_pipes() {
+    // SAFETY: `SIG_IGN` is a valid disposition for `SIGPIPE`, and installing it
+    // runs no code of ours in a signal handler.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
+
 /// Set in every child's environment on Windows: cmd.exe, and the npm shims
 /// it runs, then look a bare program name (`node`, `git`) up on PATH only,
 /// not first in the working directory, which is often a project folder.
