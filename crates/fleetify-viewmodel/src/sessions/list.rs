@@ -215,6 +215,36 @@ pub fn folder_name(path: &str) -> &str {
     last.unwrap_or(path)
 }
 
+/// The last two parts of a path.
+pub fn folder_tail(path: &str) -> String {
+    let separator = if path.contains('\\') { "\\" } else { "/" };
+    let parts: Vec<_> = path
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts[parts.len().saturating_sub(2)..].join(separator)
+}
+
+impl Row {
+    /// What the agent is at, or what it said last, which the row's
+    /// [`line`](Self::line) has among other words. `None` when that has only
+    /// words that stand in for it.
+    pub fn detail(&self) -> Option<&str> {
+        let standing_in = [
+            "Waiting for you",
+            "Working…",
+            "Stopped with an error",
+            "Starting…",
+            "Ready",
+        ];
+        if self.state == RowState::Idle {
+            let (_, said) = self.line.split_once('“')?;
+            return Some(said.trim_end_matches('”'));
+        }
+        (!standing_in.contains(&&*self.line)).then_some(&*self.line)
+    }
+}
+
 /// The list, as it shows at a moment.
 pub struct Listing<'a> {
     /// Unix milliseconds.
