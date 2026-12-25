@@ -5,6 +5,7 @@ use gpui::{div, prelude::*, px, relative, Div};
 use crate::theme::Palette;
 
 pub mod actions;
+pub mod body;
 pub mod button;
 pub mod collapse;
 pub mod dashes;
@@ -19,6 +20,7 @@ pub mod logo;
 pub mod mark;
 pub mod menu;
 pub mod motion;
+pub mod page;
 pub mod picture;
 pub mod rich;
 pub mod scroll;
@@ -26,6 +28,7 @@ pub mod segments;
 pub mod selection;
 pub mod text;
 pub mod tooltip;
+pub mod trace;
 
 /// Of a view's size, how far everything in it is moved right and down: nothing
 /// to see, but what falls on half a pixel then goes to the next one, as in a

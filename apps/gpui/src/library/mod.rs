@@ -2,8 +2,7 @@
 //! what the installed plugins bring.
 
 mod agents;
-mod body;
-mod files;
+pub(crate) mod files;
 mod hook_dialog;
 mod item_dialog;
 mod kit;

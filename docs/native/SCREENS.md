@@ -2,7 +2,8 @@
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
-> GitHub and the settings are written for Windows and Linux. Next: Routines, then the rest.
+> GitHub, Routines and the settings are written for Windows and Linux. Next: the command
+> palette, feedback and the first-run tour.
 > The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
@@ -34,7 +35,7 @@ on its own.
 | Library | [written](#library) | to do |
 | Plugins | [written](#plugins) | to do |
 | Connecting GitHub | [written](#connecting-github) | to do |
-| Routines | to do | to do |
+| Routines | [written](#routines) | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
 ## Window layout and sidebar
@@ -859,6 +860,109 @@ Fleetify's server.
 
 **Not checked:** a sign-in at the real GitHub, GitHub's server answering the plugin,
 Windows, macOS, Wayland, and a real GPU.
+
+## Routines
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/routines/mod.rs`, `list.rs`, `card.rs`, `menus.rs` | The page: what it shows, its lists, and a routine's card with its menu |
+| `apps/gpui/src/routines/templates.rs` | What a routine can start from |
+| `apps/gpui/src/routines/detail.rs`, `runs.rs`, `run.rs` | The page of a routine, the rows of runs, and the page of one run, which follows its agent |
+| `apps/gpui/src/routines/form/` | The form: what to do (`instructions.rs`), where (`place.rs`), and when (`time.rs`) |
+| `crates/fleetify-host/src/routines.rs` | Runs the routines: it looks every 30 seconds which are due, makes the session, sends the instructions and notes what came of it |
+| `crates/fleetify-viewmodel/src/routines/` | What is kept of the routines and their runs, when each runs next, what is said of it, the templates, and what the form makes of what was typed |
+
+Routines run in the app itself, as today, and only while it is open. The page may be closed
+meanwhile. They are kept in `ui-state.json`, 200 runs at the most. The question before one
+is deleted lies over the page alone, as today: the sidebar stays in use beside it.
+
+### What it leaves out
+
+- **The routines of today's app.** They are kept in that app's web view.
+- **"Filter"** says that it isn't there yet. Today nothing happens.
+
+### What differs on purpose
+
+- **Pausing a routine** lasts. Today the page writes its own copy of the list back over
+  what the scheduler saved, so a pause, a new time or the session that a routine goes on in
+  can be lost. Changing a paused routine also starts it again.
+- **A run ends when its agent is done,** however long that takes. Today it counts as
+  completed after ten minutes, while the agent goes on.
+- **A run whose agent asks for something** says "Needs you", on the card, in the log and on
+  its page, and its session is in the sidebar and on Fleet's map until the user has
+  answered. Today nothing shows it, and the run counts as completed after ten minutes.
+- **Changing a routine** changes its next run. A new model, effort or permission mode is set
+  in the session it goes on in; a new agent, folder, worktree or ready-made agent gets a new
+  session. Today the old session goes on as it was.
+- **When a routine runs next** follows from when it ran last, also if that run was taken out
+  of the log. Today it then runs again at once.
+- **A run in a session that is busy** waits for that turn to end before it says anything, and
+  stopping such a run leaves the turn alone. Today the stop ends it.
+- **A run that loses its session's connection** goes on once it is back, and fails after two
+  minutes without it.
+- **A turn that fails,** or an agent that has to be signed in to, makes a failed run that
+  says why. Today it reads "Completed".
+- **A run that was under way when the app closed** is "Interrupted" at the next start.
+  Today it runs for good.
+- **Stopping a run** while its session is still being made keeps the instructions from
+  being sent. Today they are sent all the same.
+- **The page of a run** shows that run's messages, and each run keeps the last thing its
+  agent said. Today both show the whole session's.
+- **Deleting a routine** deletes its runs, as its question says, and shows the sessions it
+  made in the sidebar. Today the runs stay in the log as "(deleted routine)".
+- **What is typed while the instructions are improved** stays: "Text changed, try again".
+  Today the improved text replaces it.
+- **A routine that goes on in a session** shows that session's model, mode and agent. Today
+  it shows those of the form, which it doesn't use.
+- **A template that runs weekly** says "every week", as it runs on the weekday it is made
+  on. Today it says "every Monday". Its time has no "GMT+3" after it: it is the time here.
+- **"tomorrow 9:00"** stands only for tomorrow. Today it can be the day after.
+- **The empty list** says "Routines run on a schedule, or when you start them." Today it
+  says "on a schedule, by API, or webhook", which there isn't. The form leaves out that
+  "Scheduled tasks use a randomized delay of several minutes", as they don't.
+- **The menus** open at their buttons. Today a card's is about 32 px lower, and the one of
+  the permission modes ends outside the window.
+- **In the menu of permission modes,** Bypass permissions is locked until the settings allow
+  it, as in the chat. The numbers beside the modes pick them. Another agent gets a mode that
+  it has.
+- **The time** has a field of the app's own: digits, the arrow keys, and "a" or "p". It
+  has no menu of times, and can't be left empty.
+- **The model's button** shows an effort only for a model that has one.
+- **The folders suggested under the field** also close with Escape, and when the keyboard
+  leaves the field.
+- **A long reason** in the mark of a run is cut at the edge. Today it breaks into lines.
+- **Cards, runs and templates** can be reached with the keyboard.
+- **Some emoji** are black and white on Linux, in a chat too: ☀️, 🩺 and 📦 of the templates.
+  GPUI takes them from a font of symbols where the system has one, and there is no way to
+  name another font for them.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960, with the same routines and runs in both, and
+a stand-in for the agent.
+
+- **Dark:** the list, the log, all runs, the templates, a routine's page, a run with its
+  tools folded and open, the form, its choice of a model and of a session, a card's menu,
+  and the search.
+- **Light:** the same but for the choice of a model, and a routine and a run that are under
+  way, one that goes on in a session, the ready-made agents, the suggested folders, the menu
+  of permission modes, the question before one is deleted, a search that finds nothing, the
+  page without routines, without runs and without a log, and a window of 1000 by 700.
+- **Without today's beside it:** making a routine, which runs at once; one that comes due;
+  running one by hand, twice in the same session; a run that fails; stopping one; closing the
+  app during one; following one from before it has a session; going on in a session that was
+  there; changing a routine, its permission mode and effort; an agent that asks for a permission,
+  answered from the sidebar; a run that waits for the user's own turn, stopped and carried
+  out; a daily routine without a run in the log; a routine whose session is gone; deleting a
+  routine and a run; a run in the chat; improving the instructions, also while typing; the
+  keyboard.
+- **When routines run next** was compared with today's code for three time zones.
+
+What is left is at most a pixel.
+
+**Not checked:** "Browse", which opens the system's window for a folder; a real agent; a lost
+connection during a run; older messages that can't be read; a computer that sleeps past a
+routine's time; a trackpad; Windows, Wayland, and a real GPU.
 
 ## Settings
 

@@ -1,4 +1,5 @@
-//! Links, files and folders opened in the OS, editors and the clipboard.
+//! Links, files and folders opened in the OS, editors, the clipboard and the
+//! clock.
 
 // ── links and files ─────────────────────────────────────────────────────────
 /// What the renderer is told for a link `open_external` won't open:
@@ -210,4 +211,16 @@ pub async fn clipboard_write(text: String) -> serde_json::Value {
         Ok(_) => serde_json::json!({ "ok": true }),
         Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
     }
+}
+
+// ── the clock ───────────────────────────────────────────────────────────────
+
+/// How far the clock on the wall is ahead of UTC at `at`, both in
+/// milliseconds.
+pub fn local_offset(at: i64) -> i64 {
+    use chrono::Offset;
+    chrono::DateTime::from_timestamp_millis(at).map_or(0, |at| {
+        let local = at.with_timezone(&chrono::Local);
+        i64::from(local.offset().fix().local_minus_utc()) * 1000
+    })
 }

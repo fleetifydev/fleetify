@@ -296,6 +296,7 @@ impl Draft {
             permission_mode: Some(session.permission_mode.clone()),
             effort: session.effort.clone(),
             claude_session_id: session.claude_session_id.clone(),
+            agent_template: None,
         }
     }
 

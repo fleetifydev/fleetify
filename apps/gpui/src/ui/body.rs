@@ -1,21 +1,30 @@
 //! A field of several lines, which its corner makes higher or lower.
 
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, App, Bounds, Context, CursorStyle,
+    canvas, div, fill, point, prelude::*, px, size, App, Bounds, Context, CursorStyle, Div,
     DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, Pixels,
     Window,
 };
 use gpui_base::input::{InputEditorStyle, InputEvent, TextareaState};
 
-use super::kit::boxed;
-use crate::assets::mono;
-use crate::settings::parts::line;
-use crate::theme::palette;
+use crate::theme::{palette, Palette};
 use crate::ui::field::{area, show_area};
 use crate::ui::strut;
+use crate::ui::text::paragraph;
 
-/// How high a line is.
-const LINE: f32 = 19.5;
+/// How a field looks, and how high it is.
+#[derive(Clone, Copy)]
+pub struct Look {
+    /// What it is in, which also gives its words their size.
+    pub frame: fn(Palette, &App) -> Div,
+    /// What shows while nothing is written in it.
+    pub hint: Option<&'static str>,
+    /// How many lines it has room for at first, and how high one is.
+    pub lines: u8,
+    pub line: f32,
+    /// How high its lines are together at least.
+    pub least: f32,
+}
 
 /// The corner, while it is dragged.
 struct Corner;
@@ -25,6 +34,7 @@ pub struct Written;
 
 pub struct BodyField {
     area: Entity<TextareaState>,
+    look: Look,
     /// How high the text's part of it is.
     height: f32,
     /// Where the pointer was the last time while the corner is dragged.
@@ -34,7 +44,7 @@ pub struct BodyField {
 impl EventEmitter<Written> for BodyField {}
 
 impl BodyField {
-    pub fn new(lines: u8, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let area = cx.new(|cx| area(window, cx).rows(1));
         cx.subscribe(&area, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -44,7 +54,8 @@ impl BodyField {
         .detach();
         Self {
             area,
-            height: LINE * f32::from(lines),
+            height: look.line * f32::from(look.lines),
+            look,
             at: px(0.0),
         }
     }
@@ -62,7 +73,7 @@ impl BodyField {
     fn resize(&mut self, event: &DragMoveEvent<Corner>, _: &mut Window, cx: &mut Context<Self>) {
         let now = event.event.position.y;
         let more = f32::from(now - std::mem::replace(&mut self.at, now));
-        self.height = (self.height + more).max(LINE);
+        self.height = (self.height + more).max(self.look.least);
         cx.notify();
     }
 }
@@ -128,9 +139,18 @@ impl Render for BodyField {
             )
             .on_drag(Corner, |_, _, _, cx| cx.new(|_| Empty));
         let area = self.area.clone();
-        boxed(line(palette), palette)
+        let hint = self.look.hint;
+        let hint = hint.filter(|_| area.read(cx).value().is_empty());
+        let hint = hint.map(|hint| {
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .text_color(palette.dim())
+                .child(paragraph(hint))
+        });
+        (self.look.frame)(palette, cx)
             .relative()
-            .font_family(mono(cx))
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 // The room around the words is the field's too.
@@ -149,6 +169,7 @@ impl Render for BodyField {
                             .relative()
                             .flex_1()
                             .min_w_0()
+                            .children(hint)
                             .child(show_area(&self.area).absolute().size_full()),
                     ),
             )

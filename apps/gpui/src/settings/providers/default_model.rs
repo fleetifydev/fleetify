@@ -16,7 +16,7 @@ use gpui_base::motion::transition;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 use super::kit::words;
-use super::picker::{Chosen, ModelPicker};
+use super::picker::{Chosen, Hangs, ModelPicker, PicksModel};
 use crate::assets::Icon;
 use crate::settings::parts::{line, strong_line};
 use crate::state::AppState;
@@ -38,7 +38,7 @@ pub struct DefaultModel {
     picked: SessionDefault,
     /// Where the button is, and the card it is in.
     at: [Rc<Cell<Bounds<Pixels>>>; 2],
-    picker: Option<Entity<ModelPicker>>,
+    picker: Option<Entity<ModelPicker<Self>>>,
     /// Writes one after the other what is picked.
     saves: Option<UnboundedSender<SessionDefault>>,
 }
@@ -72,30 +72,6 @@ impl DefaultModel {
         }
     }
 
-    pub fn chosen(&self) -> Chosen {
-        let (agent, model) = self
-            .picked
-            .model
-            .clone()
-            .unwrap_or_else(|| (FIRST.to_owned(), String::new()));
-        let effort = self.picked.effort.as_deref().unwrap_or(EFFORT);
-        Chosen {
-            agent,
-            model,
-            effort: effort.to_owned(),
-        }
-    }
-
-    pub fn pick(&mut self, agent: String, model: String, cx: &mut Context<Self>) {
-        self.picked.model = Some((agent, model));
-        self.save(cx);
-    }
-
-    pub fn pick_effort(&mut self, effort: String, cx: &mut Context<Self>) {
-        self.picked.effort = Some(effort);
-        self.save(cx);
-    }
-
     fn save(&self, cx: &mut Context<Self>) {
         if let Some(saves) = &self.saves {
             let _ = saves.send(self.picked.clone());
@@ -121,7 +97,8 @@ impl DefaultModel {
             .spawn(async move { agents.discover("").await });
         let (state, of, at) = (self.state.clone(), cx.entity(), self.at.clone());
         let Chosen { agent, model, .. } = self.chosen();
-        let picker = cx.new(|cx| ModelPicker::new(state, &of, at, [&agent, &model], window, cx));
+        let of = (&of, Hangs::Under);
+        let picker = cx.new(|cx| ModelPicker::new(state, of, at, [&agent, &model], window, cx));
         cx.subscribe(&picker, |this, _, _: &DismissEvent, cx| {
             this.picker = None;
             cx.notify();
@@ -247,6 +224,32 @@ impl DefaultModel {
                 }));
             titled(button, NAME)
         })
+    }
+}
+
+impl PicksModel for DefaultModel {
+    fn chosen(&self) -> Chosen {
+        let (agent, model) = self
+            .picked
+            .model
+            .clone()
+            .unwrap_or_else(|| (FIRST.to_owned(), String::new()));
+        let effort = self.picked.effort.as_deref().unwrap_or(EFFORT);
+        Chosen {
+            agent,
+            model,
+            effort: effort.to_owned(),
+        }
+    }
+
+    fn pick(&mut self, agent: String, model: String, cx: &mut Context<Self>) {
+        self.picked.model = Some((agent, model));
+        self.save(cx);
+    }
+
+    fn pick_effort(&mut self, effort: String, cx: &mut Context<Self>) {
+        self.picked.effort = Some(effort);
+        self.save(cx);
     }
 }
 

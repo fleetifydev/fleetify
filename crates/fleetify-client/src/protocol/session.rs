@@ -151,6 +151,9 @@ pub struct NewSession {
     /// The agent's own conversation to go on with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_session_id: Option<String>,
+    /// The ready-made agent it starts as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_template: Option<String>,
 }
 
 /// A repository that was cloned to this computer.

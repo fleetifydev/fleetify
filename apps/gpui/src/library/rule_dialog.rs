@@ -9,9 +9,9 @@ use gpui::{
 use gpui_base::input::InputState;
 
 use super::agents::AgentSelect;
-use super::body::{BodyField, Written};
 use super::kit::{
-    dialog, high, leading, named, remark, show_field, text_field, Editor, Parts, Saver, KEEPS,
+    body_look, dialog, high, leading, named, remark, show_field, text_field, Editor, Parts, Saver,
+    KEEPS,
 };
 use super::names::NameFields;
 use super::scope::ScopeBar;
@@ -20,6 +20,7 @@ use crate::settings::parts::line;
 use crate::settings::tools::press;
 use crate::state::AppState;
 use crate::theme::{palette, Palette};
+use crate::ui::body::{BodyField, Written};
 use crate::ui::text::label;
 
 const FORMATS: [(RuleFormat, &str); 2] = [
@@ -90,7 +91,7 @@ impl RuleDialog {
             .new(|cx| NameFields::new("My rule".into(), &first.names, first.is_saved, window, cx));
         let offered = agents_for(LibraryKind::Rule);
         let agents = cx.new(|_| AgentSelect::new(state, offered, first.agents.clone()));
-        let body = cx.new(|cx| BodyField::new(LINES, window, cx));
+        let body = cx.new(|cx| BodyField::new(body_look(LINES), window, cx));
         cx.observe(&scope, |_, _, cx| cx.notify()).detach();
         cx.observe(&names, |_, _, cx| cx.notify()).detach();
         cx.observe(&agents, |_, _, cx| cx.notify()).detach();

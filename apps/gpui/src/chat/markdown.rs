@@ -5,7 +5,6 @@ use std::rc::Rc;
 use fleetify_content::diagram;
 use fleetify_content::links::{ImageSource, LinkTarget};
 use fleetify_content::markdown::{Content, Kind};
-use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::typography::{size as sizes, tracking, weight};
 use gpui::{
     div, img, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla,
@@ -125,7 +124,7 @@ impl Writer<'_> {
             Kind::Paragraph => {
                 let color = ink.palette.high();
                 let body = self.paragraph(&self.inside(at), width, color, window, cx);
-                Flow::new(0.0, ink.sized(clean::GAP), body)
+                Flow::new(0.0, ink.sized(ink.measure.gap), body)
             }
             Kind::Heading { level } => self.heading(at, *level, width),
             Kind::Quote => {
@@ -175,10 +174,11 @@ impl Writer<'_> {
     }
 
     fn heading(&self, at: usize, level: u8, width: f32) -> Flow {
+        let [first, second, third] = self.ink.measure.headings;
         let (size, weight, spacing, top, bottom) = match level {
-            1 => (clean::H1, 700.0, tracking::MINUS_25, 8.0, 12.0),
-            2 => (clean::H2, 650.0, -0.018, 24.0, 10.0),
-            3 => (clean::H3, 600.0, tracking::MINUS_10, 18.0, 8.0),
+            1 => (first, 700.0, tracking::MINUS_25, 8.0, 12.0),
+            2 => (second, 650.0, -0.018, 24.0, 10.0),
+            3 => (third, 600.0, tracking::MINUS_10, 18.0, 8.0),
             // The React UI gives these no look of their own.
             _ => (sizes::S13, 400.0, 0.0, 0.0, 0.0),
         };
@@ -240,7 +240,7 @@ impl Writer<'_> {
         let all = stacked(flows, scale);
         Flow::new(
             all.top,
-            all.bottom.max(self.ink.sized(clean::GAP)),
+            all.bottom.max(self.ink.sized(self.ink.measure.gap)),
             all.body,
         )
     }
@@ -264,13 +264,17 @@ impl Writer<'_> {
 
     /// An item's bullet, or its number, left of it.
     fn marker(&self, number: Option<u32>) -> AnyElement {
-        let dim = self.ink.palette.dim();
+        let color = if self.ink.measure.has_pale_marks {
+            self.ink.palette.dim()
+        } else {
+            self.ink.palette.high()
+        };
         let place = div()
             .absolute()
             .top_0()
-            .text_size(px(self.ink.sized(clean::SIZE)))
-            .line_height(relative(clean::LEADING))
-            .text_color(dim);
+            .text_size(px(self.ink.sized(self.ink.measure.size)))
+            .line_height(relative(self.ink.measure.leading))
+            .text_color(color);
         match number {
             Some(number) => place
                 .right_full()
@@ -282,13 +286,12 @@ impl Writer<'_> {
                 // Where and how large Chromium draws a disc beside this text.
                 const ACROSS: f32 = 5.0;
                 const LEFT: f32 = INDENT - 16.0;
-                const TOP: f32 = 11.0;
                 place
                     .left(px(self.ink.sized(LEFT)))
-                    .mt(px(self.ink.sized(TOP)))
+                    .mt(px(self.ink.sized(self.ink.measure.mark_top)))
                     .size(px(self.ink.sized(ACROSS)))
                     .rounded_full()
-                    .bg(dim)
+                    .bg(color)
                     .into_any_element()
             }
         }
@@ -355,8 +358,8 @@ impl Writer<'_> {
             .flex_col()
             .items_start()
             .w_full()
-            .text_size(px(self.ink.sized(clean::SIZE)))
-            .line_height(relative(clean::LEADING));
+            .text_size(px(self.ink.sized(self.ink.measure.size)))
+            .line_height(relative(self.ink.measure.leading));
         for piece in pieces {
             body = match piece {
                 Piece::Text(inline) if inline.parts.is_empty() => body,

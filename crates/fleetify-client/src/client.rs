@@ -9,16 +9,16 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
-    AgentMessage, AgentMode, AgentSignIn, Attachment, Attempted, CatalogCheck, CatalogPlugin,
-    Cloned, ConfigHost, Deleted, Dispatch, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches,
-    Features, FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FoundFile, FoundOllama,
-    KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels,
-    McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel,
-    OllamaModels, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail,
-    PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource,
-    ProviderScan, RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server,
-    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, SessionDetail,
-    Stopped, Switched, TestAnswer, TokenCheck, UserMemory,
+    AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment, Attempted, CatalogCheck,
+    CatalogPlugin, Cloned, ConfigHost, Deleted, Dispatch, ElsewhereQuestion, ElsewhereSwitch,
+    ElsewhereSwitches, Features, FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FoundFile,
+    FoundOllama, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem,
+    ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
+    OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict,
+    PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown,
+    PluginSource, ProviderScan, RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent,
+    Server, ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange,
+    SessionDetail, Stopped, Switched, TestAnswer, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -234,6 +234,21 @@ impl Client {
     pub async fn features(&self) -> Result<Features, ClientError> {
         let path = "/api/features".to_owned();
         self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// The agents to start from. Those that can't be read are left out.
+    pub async fn agent_templates(&self) -> Result<Vec<AgentTemplate>, ClientError> {
+        let path = "/api/runtime/templates".to_owned();
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// The ready-made agents of the backend's own, likewise. None for one that
+    /// has no such.
+    pub async fn personas(&self) -> Result<Vec<Persona>, ClientError> {
+        let path = "/api/personas".to_owned();
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
     }
 
     /// What the account has used.

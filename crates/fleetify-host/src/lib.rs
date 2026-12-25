@@ -17,6 +17,7 @@ mod models;
 pub mod paths;
 pub mod provider_health;
 pub mod providers_setup;
+pub mod routines;
 pub mod routing_setup;
 pub mod servers;
 pub mod session_removal;

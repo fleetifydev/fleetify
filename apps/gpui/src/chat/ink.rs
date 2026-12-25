@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use fleetify_content::links::ImagePolicy;
 use fleetify_content::markdown::Content;
 use fleetify_tokens::motion::easing;
+use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::CubicBezier;
 use gpui::{
     canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Bounds, ClipboardItem,
@@ -190,6 +191,40 @@ pub enum Pictured {
     As(Arc<Image>),
 }
 
+/// How large markdown is set (the React UI's `--md-*`).
+#[derive(Clone, Copy)]
+pub struct Measure {
+    pub size: f32,
+    pub leading: f32,
+    /// What is under a paragraph.
+    pub gap: f32,
+    pub headings: [f32; 3],
+    /// How far under the top of its line Chromium draws a bullet.
+    pub mark_top: f32,
+    /// Whether the bullets are paler than the text.
+    pub has_pale_marks: bool,
+}
+
+impl Measure {
+    const CHAT: Self = Self {
+        size: clean::SIZE,
+        leading: clean::LEADING,
+        gap: clean::GAP,
+        headings: [clean::H1, clean::H2, clean::H3],
+        mark_top: 11.0,
+        has_pale_marks: true,
+    };
+    /// Outside a chat.
+    pub const PLAIN: Self = Self {
+        size: 14.0,
+        leading: 1.65,
+        gap: 14.0,
+        headings: [18.0, 15.5, 14.0],
+        mark_top: 9.0,
+        has_pale_marks: false,
+    };
+}
+
 /// What the parts of one item of a transcript are drawn with.
 #[derive(Clone)]
 pub struct Ink {
@@ -207,6 +242,7 @@ pub struct Ink {
     next: Rc<Cell<u64>>,
     /// How many places a part has that isn't always there.
     room: u64,
+    pub measure: Measure,
     /// How large markdown is, of its usual size.
     zoom: f32,
 }
@@ -233,8 +269,14 @@ impl Ink {
             width,
             next: Rc::default(),
             room: 1 << 40,
+            measure: Measure::CHAT,
             zoom: 1.0,
         }
+    }
+
+    /// The same for markdown of another measure than a chat's.
+    pub fn measured(self, measure: Measure) -> Self {
+        Self { measure, ..self }
     }
 
     /// The same for markdown that is `zoom` as large as usual.
