@@ -1,9 +1,6 @@
-//! What the user wrote for the agents and keeps in the library, and the plugins
-//! that bring more of it.
+//! What the user wrote for the agents and keeps in the library.
 
 use serde::{Deserialize, Serialize};
-
-use super::chat::words;
 
 /// What an item of the library is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -181,37 +178,4 @@ pub struct HookDraft {
 pub struct HandlerFile {
     pub name: String,
     pub content_base64: String,
-}
-
-/// A plugin that is installed.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct PluginInstall {
-    pub id: String,
-    pub manifest: PluginManifest,
-}
-
-/// What a plugin says about itself.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct PluginManifest {
-    pub name: String,
-    #[serde(default, deserialize_with = "words")]
-    pub display_name: Option<String>,
-    #[serde(default)]
-    pub version: String,
-    #[serde(default, deserialize_with = "words")]
-    pub description: Option<String>,
-    /// An image as a `data:` address. Any other address is never asked for:
-    /// its server would learn who looks.
-    #[serde(default, deserialize_with = "words")]
-    pub icon: Option<String>,
-    #[serde(default)]
-    pub declares: Declares,
-}
-
-/// How much a plugin brings of what isn't listed as an item.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct Declares {
-    pub mcp_servers: usize,
-    pub workflows: usize,
 }

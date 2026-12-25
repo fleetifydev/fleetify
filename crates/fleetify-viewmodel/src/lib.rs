@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod mentions;
 pub mod navigation;
 pub mod observe;
+pub mod plugins;
 pub mod remote;
 pub mod sessions;
 pub mod settings;

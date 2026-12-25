@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use fleetify_client::protocol::{LibraryItem, PluginInstall};
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::library::{agent_title, origin, plugin_title, rule_place};
+use fleetify_viewmodel::library::{agent_title, origin, rule_place};
+use fleetify_viewmodel::plugins::title;
 use gpui::{
     div, img, prelude::*, px, relative, Context, Div, FontWeight, Hsla, Image, ObjectFit,
     SharedString, Stateful, Window,
@@ -290,7 +291,7 @@ impl LibraryPage {
                 div()
                     .flex()
                     .min_w_0()
-                    .child(label(plugin_title(about).to_owned()).cut()),
+                    .child(label(title(about).to_owned()).cut()),
             )
             .child(version);
         let says = about.description.clone().filter(|says| !says.is_empty());
