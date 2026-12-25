@@ -208,7 +208,7 @@ impl Row {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subject {
     Glance,
     /// Something to do with every agent.
@@ -226,7 +226,7 @@ pub enum Subject {
     Setting(Setting),
     Server(String),
     Key(String),
-    Command(String),
+    Command(Order),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -400,6 +400,19 @@ pub enum Deed {
 }
 
 impl Deed {
+    /// Whether two buttons of a row are the same one. What it is about can
+    /// change meanwhile, such as which agents are at work.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Stop(_), Self::Stop(_)) | (Self::Archive(_), Self::Archive(_)) => true,
+            (Self::Session { order, .. }, Self::Session { order: other, .. }) => {
+                let pins = |order: &SessionOrder| matches!(order, SessionOrder::Pin(_));
+                order == other || (pins(order) && pins(other))
+            }
+            _ => self == other,
+        }
+    }
+
     /// Whether the control centre closes first.
     pub fn closes(&self) -> bool {
         match self {
@@ -1411,7 +1424,7 @@ fn command_row(command: Command) -> Row {
         is_danger: command.is_danger,
         acts: vec![run],
         ..Row::new(
-            Subject::Command(command.label.clone()),
+            Subject::Command(command.order),
             Sign::Command,
             command.label,
         )

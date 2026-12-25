@@ -33,6 +33,7 @@ use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
+use crate::ui::held::Held;
 
 /// The sidebar's width, and how far a drag can take it.
 pub const SIDEBAR_WIDTH: f32 = 256.0;
@@ -137,6 +138,8 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// Whether the last key was held down.
+    pub held: Held,
     /// The session that isn't started yet, while its chat shows.
     pub(crate) composing: Option<Composing>,
     /// How many there were.
@@ -225,6 +228,7 @@ impl AppState {
             voice,
             remote,
             mcp,
+            held: Held::default(),
             composing: None,
             drafts: 0,
             handed_over: None,

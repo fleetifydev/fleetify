@@ -135,11 +135,11 @@ impl<'a> Fleet<'a> {
                 let check = self.keys.and_then(|keys| keys.get(provider));
                 check.map(|check| key_detail(provider, check))
             }
-            Subject::Command(label) => {
+            Subject::Command(_) => {
                 let key = Some(row.meta.clone()).filter(|key| !key.is_empty());
                 return vec![Block::Head {
                     sign: Sign::Command,
-                    title: label.clone(),
+                    title: row.title.clone(),
                     chip: None,
                     key,
                 }];

@@ -7,7 +7,7 @@ use fleetify_viewmodel::fleet::control::{Act, ActLook, Deed, Group, Row, Section
 use fleetify_viewmodel::fleet::map::{CameraMode, ZOOM_STEP};
 use gpui::{
     canvas, div, prelude::*, px, relative, AnyElement, Context, Div, Focusable as _, FontWeight,
-    Hsla, KeyDownEvent, MouseButton, Render, Role, Stateful, Window,
+    Hsla, KeyDownEvent, MouseButton, Render, Role, SharedString, Stateful, Window,
 };
 use gpui_base::input::{
     Enter, Escape, IndentInline, InputEditorStyle, MoveDown, MoveLeft, MoveRight, MoveUp,
@@ -558,10 +558,17 @@ impl Control {
         if acts.is_empty() {
             return None;
         }
+        let row = self.row().map(|row| format!("{:?}", row.about));
+        let row = row.unwrap_or_default();
         let acts: Vec<_> = acts
             .iter()
             .enumerate()
-            .map(|(nth, act)| self.action(nth, act, palette, cx))
+            .map(|(nth, act)| {
+                // Its own for each action, so that a press that ends on what
+                // came in its place meanwhile doesn't count.
+                let id = SharedString::from(format!("{row} {} {nth}", act.label));
+                self.action(nth, id, act, palette, cx)
+            })
             .collect();
         let bar = div()
             .flex()
@@ -579,12 +586,14 @@ impl Control {
     fn action(
         &self,
         nth: usize,
+        id: SharedString,
         act: &Act,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let is_on = self.act == Some(nth);
-        let asks = act.asks && self.asked.as_ref() == Some(&act.label);
+        let is_on = self.act_at() == Some(nth);
+        let asked = self.asked.as_ref();
+        let asks = act.asks && asked.is_some_and(|asked| act.does.is_same(asked));
         let strong = hsla(palette.theme.color.border.strong);
         let bad = error(palette);
         let (color, fill, edge) = match act.look {
@@ -615,7 +624,7 @@ impl Control {
         });
         let is_quiet = act.look != ActLook::Primary && !asks;
         div()
-            .id(("act", nth))
+            .id(id)
             .role(Role::Button)
             .aria_label(words.clone())
             .relative()
@@ -645,10 +654,7 @@ impl Control {
             .child(label(words))
             .children(key.map(|key| key_chip(key, palette, cx)))
             .when(self.act.is_some() && !is_on, |act| {
-                act.on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    this.act = Some(nth);
-                    cx.notify();
-                }))
+                act.on_mouse_move(cx.listener(move |this, _, _, cx| this.go_to_act(nth, cx)))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.press(nth, window, cx)))
     }

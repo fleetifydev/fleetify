@@ -21,7 +21,8 @@ use fleetify_desktop::git_host::host_get_pr_status;
 use fleetify_viewmodel::fleet::camera::Base;
 use fleetify_viewmodel::fleet::control::find::commands;
 use fleetify_viewmodel::fleet::control::{
-    About, Agent, Block, Checks, Controls, Deed, Fleet, Group, Pull, Row, Rules, Section, Subject,
+    About, Act, Agent, Block, Checks, Controls, Deed, Fleet, Group, Pull, Row, Rules, Section,
+    Subject,
 };
 use fleetify_viewmodel::fleet::map::CameraMode;
 use gpui::{
@@ -116,10 +117,11 @@ pub struct Control {
     query: String,
     /// The row that is picked. Without one it is the first.
     pick: Option<Subject>,
-    /// The actions have the keys, and which of them.
-    act: Option<usize>,
+    /// The actions have the keys, and which of them. It is one of the picked
+    /// row, as is `asked`.
+    act: Option<Deed>,
     /// The action that waits for a second press.
-    asked: Option<String>,
+    asked: Option<Deed>,
     shown: Shown,
     foot: Foot,
 
@@ -357,8 +359,7 @@ impl Control {
         }
         if self.shown != shown {
             self.shown = shown;
-            let last = self.acts().len().saturating_sub(1);
-            self.act = self.act.map(|act| act.min(last));
+            self.keep_acts();
             cx.notify();
         }
     }
@@ -372,8 +373,46 @@ impl Control {
         picked(&self.shown.groups, self.pick.as_ref())
     }
 
-    fn acts(&self) -> &[fleetify_viewmodel::fleet::control::Act] {
+    fn acts(&self) -> &[Act] {
         self.row().map_or(&[], |row| &row.acts)
+    }
+
+    /// Where the action is that has the keys.
+    fn act_at(&self) -> Option<usize> {
+        self.place_of(self.act.as_ref()?)
+    }
+
+    fn place_of(&self, deed: &Deed) -> Option<usize> {
+        self.acts().iter().position(|act| act.does.is_same(deed))
+    }
+
+    /// Lets go of the actions that aren't there any more: another one that
+    /// came in their place is not what the user means.
+    fn keep_acts(&mut self) {
+        let picked = self.row().map(|row| &row.about);
+        if picked != self.pick.as_ref() {
+            return self.leave_acts();
+        }
+        if self.act_at().is_none() {
+            self.act = None;
+        }
+        let asked = self.asked.as_ref();
+        if asked.and_then(|asked| self.place_of(asked)).is_none() {
+            self.asked = None;
+        }
+    }
+
+    /// Stays with the row that shows, whatever comes before it.
+    fn pin(&mut self) {
+        self.pick = self.row().map(|row| row.about.clone());
+    }
+
+    fn go_to_act(&mut self, nth: usize, cx: &mut Context<Self>) {
+        self.pin();
+        let last = self.acts().len().saturating_sub(1);
+        let act = self.acts().get(nth.min(last));
+        self.act = act.map(|act| act.does.clone());
+        cx.notify();
     }
 
     fn set_controls(
@@ -606,16 +645,14 @@ impl Control {
             return;
         }
         self.pick = Some(about);
-        self.asked = None;
+        self.leave_acts();
         self.changed(window, cx);
     }
 
     /// Picks the row that is this many further.
     fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(act) = self.act {
-            let last = self.acts().len().saturating_sub(1);
-            self.act = Some(act.saturating_add_signed(by).min(last));
-            return cx.notify();
+        if let Some(act) = self.act_at() {
+            return self.go_to_act(act.saturating_add_signed(by), cx);
         }
         let picked = self.row().map(|row| &row.about);
         let at = self.rows().position(|row| Some(&row.about) == picked);
@@ -629,26 +666,31 @@ impl Control {
 
     /// The right arrow key. False when it is for the field.
     fn further(&mut self, cx: &mut Context<Self>) -> bool {
-        let last = self.acts().len().saturating_sub(1);
-        if let Some(act) = self.act {
-            self.act = Some((act + 1).min(last));
-        } else {
-            let field = self.field.read(cx);
-            let (at, end) = (field.selected_range(), field.value().len());
-            if at != (end..end) || self.acts().is_empty() {
-                return false;
-            }
-            self.act = Some(0);
+        if let Some(act) = self.act_at() {
+            self.go_to_act(act + 1, cx);
+            return true;
         }
-        cx.notify();
+        let field = self.field.read(cx);
+        let (at, end) = (field.selected_range(), field.value().len());
+        if at != (end..end) || self.acts().is_empty() {
+            return false;
+        }
+        self.go_to_act(0, cx);
         true
     }
 
     /// The left arrow key. False when it is for the field.
     fn nearer(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(act) = self.act else { return false };
-        self.act = act.checked_sub(1);
-        cx.notify();
+        let Some(act) = self.act_at() else {
+            return false;
+        };
+        match act.checked_sub(1) {
+            Some(before) => self.go_to_act(before, cx),
+            None => {
+                self.act = None;
+                cx.notify();
+            }
+        }
         true
     }
 
@@ -666,11 +708,15 @@ impl Control {
     }
 
     fn enter(&mut self, dives: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A key that is held down answers once.
+        if self.state.read(cx).held.is_repeated() {
+            return;
+        }
         let Some(row) = self.row() else { return };
         if let Some(dive) = row.dive.clone().filter(|_| dives) {
             return self.carry_out(dive, window, cx);
         }
-        match (self.act, &row.primary) {
+        match (self.act_at(), &row.primary) {
             (Some(act), _) => self.press(act, window, cx),
             (None, Some(primary)) => self.carry_out(primary.clone(), window, cx),
             (None, None) => self.press(0, window, cx),
@@ -692,8 +738,10 @@ impl Control {
         let Some(act) = self.acts().get(nth).cloned() else {
             return;
         };
-        if act.asks && self.asked.as_ref() != Some(&act.label) {
-            self.asked = Some(act.label);
+        let is_asked = self.asked.as_ref().is_some_and(|of| act.does.is_same(of));
+        if act.asks && !is_asked {
+            self.pin();
+            self.asked = Some(act.does);
             return cx.notify();
         }
         self.asked = None;
