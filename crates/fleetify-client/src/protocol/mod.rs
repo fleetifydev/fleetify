@@ -8,6 +8,7 @@ mod agents;
 mod chat;
 mod command;
 mod frames;
+mod ledger;
 mod mcp;
 mod metrics;
 mod providers;
@@ -32,6 +33,11 @@ pub use command::{
 };
 pub use frames::{
     now_ms, Attach, Event, Frame, LogPos, RejectReason, RuntimeState, StreamFrame, TextDelta, Turn,
+};
+pub(crate) use ledger::FleetAnswer;
+pub use ledger::{
+    Activity, FleetSnapshot, FleetSnapshotSession, LastDeed, MemoryItem, NamedRouter,
+    RoutingDecision, RoutingSummary, RoutingTotals, SessionDetail, Todo, UserMemory,
 };
 pub(crate) use mcp::McpAnswer;
 pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};

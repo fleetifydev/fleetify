@@ -22,6 +22,7 @@ mod open;
 mod overlay;
 mod own;
 mod page;
+mod panel;
 mod peek;
 mod questions;
 mod scene;
@@ -35,6 +36,7 @@ pub(crate) use mention::mention_sign;
 pub(crate) use overlay::mark;
 pub(crate) use own::{Access, Own};
 pub use page::{bind_keys, FleetPage, NextWaiting, PreviousWaiting, CONTEXT};
+pub use panel::FleetPanel;
 pub(crate) use scene::Scene;
 pub use unavailable::unavailable;
 
@@ -49,6 +51,8 @@ use crate::ui::button::pressable;
 const AMBER: u32 = 0x00fb_923c;
 const RED: u32 = 0x00f8_7171;
 const GREEN: u32 = 0x004a_de80;
+/// What Fleet itself says and learns.
+const BLUE: u32 = 0x0060_a5fa;
 
 /// The key that finds a session or a command.
 const FIND: &str = if cfg!(target_os = "macos") {

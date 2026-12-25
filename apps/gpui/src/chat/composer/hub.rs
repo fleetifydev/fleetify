@@ -645,8 +645,9 @@ impl Composer {
             } else {
                 titled(button, "Scroll to change the effort")
             };
+            // Where there is too little room, its name gives way.
             ringed(button, "focus", 7.0, window, cx)
-                .flex_none()
+                .min_w_0()
                 .h(px(26.0))
                 .gap(px(6.0))
                 .pl(px(7.0))
@@ -664,10 +665,17 @@ impl Composer {
                 .child(
                     div()
                         .flex()
+                        .min_w_0()
                         .gap(px(5.0))
-                        .child(label(self.choices.model.clone()).spacing(-0.003))
                         .child(
                             div()
+                                .flex()
+                                .min_w_0()
+                                .child(label(self.choices.model.clone()).spacing(-0.003).cut()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
                                 .text_color(palette.dim())
                                 .child(label(effort).spacing(-0.003)),
                         ),
@@ -697,7 +705,8 @@ impl Composer {
         });
         div()
             .relative()
-            .flex_none()
+            .flex()
+            .min_w_0()
             .children(is_open.then(|| noted(&self.opener)))
             .children(self.hub.as_ref().map(|hub| noted(&hub.chip)))
             .child(button)

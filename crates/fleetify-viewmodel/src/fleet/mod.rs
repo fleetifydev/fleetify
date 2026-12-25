@@ -15,6 +15,7 @@ pub mod map;
 pub mod motion;
 pub mod nav;
 pub mod opened;
+pub mod panel;
 pub mod selection;
 pub mod text;
 pub mod turn;

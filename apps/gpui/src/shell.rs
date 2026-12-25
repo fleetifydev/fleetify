@@ -1,7 +1,10 @@
 //! The window's layout (`layout/app-shell.tsx`): the title bar over the
 //! sidebar and the page, and what opens over them.
 
+use std::time::Duration;
+
 use fleetify_host::backend_ready::BackendStart;
+use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
@@ -9,11 +12,13 @@ use gpui::{
     Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Window,
 };
+use gpui_base::motion::transition;
 
 use crate::chat::{self, ChatPage};
-use crate::fleet::{self, unavailable, FleetPage, NextWaiting, PreviousWaiting};
+use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
 use crate::overlays::Overlays;
 use crate::remote::Prompts;
+use crate::settings::parts::line;
 use crate::settings::{SettingsPage, Tab};
 use crate::sidebar::{self, Sidebar};
 use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
@@ -22,6 +27,7 @@ use crate::title_bar::{self, TitleBar};
 use crate::ui::glow::Glow;
 use crate::ui::held::Held;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
+use crate::ui::motion::over;
 use crate::ui::nudged;
 use crate::ui::text::{label, lettered, paragraph};
 use crate::ui::tooltip;
@@ -66,6 +72,15 @@ pub fn bind_keys(cx: &mut App) {
 /// The sidebar's edge, while it is dragged.
 struct SidebarEdge;
 
+/// The same of Fleet's panel.
+struct PanelEdge;
+
+/// How long the panel takes to open and to close, and to fade.
+const PANEL_MOVES: Duration = Duration::from_millis(300);
+const PANEL_FADES: Duration = Duration::from_millis(240);
+/// How far it slides within its place meanwhile.
+const PANEL_SLIDES: f32 = 14.0;
+
 pub struct Shell {
     state: Entity<AppState>,
     title_bar: Entity<TitleBar>,
@@ -78,11 +93,13 @@ pub struct Shell {
     chat: Option<Entity<ChatPage>>,
     /// Fleet's page, while it is open.
     fleet: Option<Entity<FleetPage>>,
+    /// The panel beside it, from when it is first open.
+    panel: Option<Entity<FleetPanel>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
     glow: Glow,
     focus: FocusHandle,
-    /// Where the pointer last was while it drags the sidebar's edge.
+    /// Where the pointer last was while it drags an edge.
     edge_at: Pixels,
 }
 
@@ -129,6 +146,7 @@ impl Shell {
             overlays,
             chat: None,
             fleet: None,
+            panel: None,
             settings: None,
             glow: Glow::default(),
             focus,
@@ -219,11 +237,95 @@ impl Shell {
         };
         if !is_shown {
             self.fleet = None;
+            self.panel = None;
         } else if self.fleet.is_none() {
             let state = self.state.clone();
             self.fleet = Some(cx.new(|cx| FleetPage::new(state, window, cx)));
         }
         self.fleet.clone()
+    }
+
+    /// The panel beside Fleet's page, as much of it as shows in this frame. It
+    /// keeps its width while it opens, against the window's edge.
+    fn panel(
+        &mut self,
+        page: &Entity<FleetPage>,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let (is_open, width) = {
+            let state = self.state.read(cx);
+            let whole = f32::from(window.viewport_size().width);
+            (state.panel_open, state.panel_in(whole))
+        };
+        let is_open = is_open && !page.read(cx).is_in_agent(cx);
+        let whole = if is_open { 1.0 } else { 0.0 };
+        let slid = transition(
+            "panel slid",
+            whole,
+            over(PANEL_MOVES, easing::SNAP),
+            window,
+            cx,
+        );
+        let shows = transition(
+            "panel shows",
+            whole,
+            over(PANEL_FADES, easing::EASE),
+            window,
+            cx,
+        );
+        // A new width holds at once: only opening and closing take their time.
+        let takes = slid * width;
+        self.state.update(cx, |state, _| state.panel_takes = takes);
+        if self.panel.is_none() && is_open {
+            // It comes in by itself if it was open before the page was.
+            let comes_in = takes > 0.0;
+            let state = self.state.clone();
+            self.panel = Some(cx.new(|cx| FleetPanel::new(state, comes_in, window, cx)));
+        }
+        let panel = self.panel.clone()?;
+        panel.update(cx, |panel, cx| panel.set_shown(is_open, width, cx));
+        if takes <= 0.0 {
+            return None;
+        }
+        let edge = is_open.then(|| {
+            div()
+                .id("panel-edge")
+                .absolute()
+                .top_0()
+                .left_0()
+                .bottom_0()
+                .w(px(6.0))
+                .cursor(CursorStyle::ResizeColumn)
+                .hover(|style| style.bg(line(palette)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        this.edge_at = event.position.x;
+                    }),
+                )
+                .on_drag(PanelEdge, |_, _, _, cx| cx.new(|_| Empty))
+        });
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(takes))
+                .h_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-PANEL_SLIDES * (1.0 - slid)))
+                        .w(px(width))
+                        .opacity(shows)
+                        .child(panel.cached(StyleRefinement::default().size_full())),
+                )
+                .children(edge),
+        )
     }
 
     /// Fleet's map, when a key that was pressed is for it: nothing is open over
@@ -358,10 +460,14 @@ impl Render for Shell {
                 let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
                 if let Some(chat) = self.chat(window, cx) {
                     self.fleet = None;
+                    self.panel = None;
                     return below.child(chat);
                 }
                 match self.fleet(window, cx) {
-                    Some(fleet) => below.child(fleet),
+                    Some(fleet) => {
+                        let panel = self.panel(&fleet, palette, window, cx);
+                        below.child(fleet).children(panel)
+                    }
                     None => below.child(self.page(palette, window, cx)),
                 }
             });
@@ -479,6 +585,16 @@ impl Render for Shell {
                     this.state.update(cx, |state, cx| {
                         state.sidebar_width = (state.sidebar_width + wider).clamp(least, most);
                         cx.notify();
+                    });
+                }),
+            )
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<PanelEdge>, window, cx| {
+                    let now = event.event.position.x;
+                    let narrower = f32::from(now - std::mem::replace(&mut this.edge_at, now));
+                    let whole = f32::from(window.viewport_size().width);
+                    this.state.update(cx, |state, cx| {
+                        state.widen_panel(-narrower, whole, cx);
                     });
                 }),
             )

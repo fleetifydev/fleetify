@@ -26,12 +26,13 @@ const out = join(root, "apps/gpui/assets");
 
 /** The Lucide icons the app draws, by their file names there. */
 const ICONS = [
-  "activity", "apple", "arrow-down-wide-narrow", "arrow-left", "arrow-right-left",
+  "activity", "apple", "arrow-down-wide-narrow", "arrow-left", "arrow-right",
+  "arrow-right-left",
   "arrow-up",
   "arrow-up-right", "at-sign", "beer", "book-open", "bookmark",
   "bookmark-check", "bot", "box", "braces", "brain", "bug", "chart-column",
   "chart-no-axes-column",
-  "check", "chevron-down", "chevron-left", "chevron-right", "chevrons-down-up",
+  "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "chevrons-down-up",
   "chevrons-up-down",
   "circle-check", "circle-check-big", "circle-exclamation-point", "circle-question-mark",
   "circle-slash", "circle-stop", "circle-x", "clipboard", "clock-3", "cloud", "code-xml", "coffee", "cog", "container",
@@ -49,7 +50,7 @@ const ICONS = [
   "package-open", "palette", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
   "pin-off", "play", "plug", "plus", "power", "radio", "refresh-cw", "repeat", "replace",
   "rotate-ccw", "rotate-ccw-clock", "rotate-cw", "route",
-  "scissors", "scroll-text", "search", "search-code", "server", "settings",
+  "scissors", "scroll-text", "search", "search-code", "send", "server", "settings",
   "settings-2", "share-2", "shield", "shield-check", "shield-exclamation-point",
   "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "square",
   "square-terminal", "store", "sun", "terminal", "text-search", "timer", "trash",

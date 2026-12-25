@@ -1,8 +1,8 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session, Fleet's map and chat, and the settings are written for Windows and Linux.
-> Next: Fleet's panel and planner, then the rest. The macOS app still has M5's placeholder window.
+> new session, Fleet's map, chat and panel, and the settings are written for Windows and
+> Linux. Next: Fleet's planner, then the rest. The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -28,7 +28,8 @@ on its own.
 | Settings | [written](#settings) | to do |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
-| Fleet's panel and planner | to do | to do |
+| Fleet's panel | [written](#fleets-panel) | to do |
+| Fleet's planner | to do | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
@@ -499,7 +500,6 @@ place of the empty map once something was said to Fleet.
 
 ### What it leaves out
 
-- **Fleet's panel** says that it isn't here yet.
 - **An agent's workspace:** `I` and a press on what the agent is doing say that it isn't
   here yet. The button for it at the top is left out.
 - **The transcript's outline,** as in the chat.
@@ -539,6 +539,68 @@ As for the map.
 
 **Not checked:** Stop, Restart and Reset carried out from an agent's page, one that
 fails, denying with `D`, adding files and dictating inside an agent, and a trackpad.
+
+## Fleet's panel
+
+| Where | What |
+|---|---|
+| `crates/fleetify-client/src/protocol/ledger.rs` | What a session did and used, what the routers picked, and what Fleet is asked and keeps about the user |
+| `crates/fleetify-viewmodel/src/fleet/panel.rs` | What the panel shows of it: the figures, the remarks, the sessions, the news and a session's page |
+| `apps/gpui/src/fleet/panel/mod.rs` | The panel in the window: what it reads and when, and what can be done from it |
+| `apps/gpui/src/fleet/panel/strip.rs`, `rows.rs` | The figures, the remarks and the router; the sessions and the news |
+| `apps/gpui/src/fleet/panel/ask.rs`, `memory.rs` | Asking Fleet, and what it knows about the user |
+| `apps/gpui/src/fleet/panel/detail.rs` | A session's page: its cost, tasks, tool calls, files, memory and activity |
+
+The button at the top right of Fleet's page opens it beside the map or the chat, and its
+left edge makes it wider or narrower. It has how many agents there are and what they
+used, what Fleet noticed, a question to Fleet, what Fleet knows about the user, the
+sessions and what they did last. A session opens its page, and a right click its menu. A
+running one can be stopped where it stands.
+
+### What it leaves out
+
+- **Decisions, reports and what Fleet itself spent:** they come from Fleet's own analysis,
+  which isn't here yet.
+- **An agent's workspace,** which stands in the panel's place inside an agent. The panel
+  goes away there and comes back afterwards.
+- **The panel's growing** from 98.5 % as it comes. GPUI can't scale an element.
+
+### What differs on purpose
+
+- **A session's menu** opens at the pointer. Today it opens outside the window.
+- **"Delete"** deletes, and asks as the sidebar does. Today it says that it can't be undone,
+  and only archives.
+- **"Review"** beside the sessions that nobody touched asks whether to archive them, as
+  "Archive idle" does. Today it does nothing.
+- **"Archive idle"** leaves out Fleet's own session and those that work, wait or failed.
+  Today it takes everything that nobody touched for a day.
+- **Fleet's own session** can't be renamed: the backend knows it by its name. Today's app
+  puts the name back.
+- **What Fleet knows about the user:** when it can't be read or changed, the panel says so.
+- **The panel's width** leaves the page beside it 360 px where the window allows it, not only
+  while its edge is dragged.
+- **It reads its figures** only while it is open and the window can be seen. Today it does
+  all the time.
+- **A session's page** starts at its top, and the list is where it was afterwards.
+- **The model's name** in the composer gives way when the panel leaves little room, as it
+  does today.
+
+### Checked
+
+As for the map.
+
+- **Side by side in both themes:** the whole list, with sessions that wait, failed or were
+  left alone, the router, asking Fleet, the form for what it knows, and a session's page
+  with its tasks and memory. In the light one alone: an answer of Fleet's, changing and
+  forgetting what it knows, a session that works, and an output opened on a page.
+- **Without today's beside it:** a session's menu, "Stop" on a running session, the
+  questions before stopping all, archiving the idle ones and deleting, "Open chat", the
+  widest and the narrowest panel, going into an agent and out again, and leaving Fleet's
+  page and coming back. Fleet's answer came from a stand-in.
+
+**Not checked:** stopping all, archiving and deleting carried out from the panel, a
+question that fails, the panel without a session, a session in a terminal or in the
+background, reduced motion, and a trackpad.
 
 ## Settings
 

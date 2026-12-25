@@ -112,7 +112,7 @@ pub fn is_in_roster(session: &Session) -> bool {
     !is_elsewhere(session) && !(is_found && session.adopted_at.is_none())
 }
 
-fn is_elsewhere(session: &Session) -> bool {
+pub(super) fn is_elsewhere(session: &Session) -> bool {
     let place = session.external_where.as_deref();
     place.is_some_and(|place| !place.is_empty())
 }
@@ -149,7 +149,7 @@ fn in_roster(session: &Session) -> RosterSession {
     }
 }
 
-fn elsewhere(session: &Session) -> SessionElsewhere {
+pub(super) fn elsewhere(session: &Session) -> SessionElsewhere {
     let state = match session.external_state.as_deref() {
         Some("needs_you") => "waiting",
         Some("working") => "working",

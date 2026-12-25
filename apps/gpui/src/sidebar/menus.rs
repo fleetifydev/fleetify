@@ -2,6 +2,7 @@
 //! (`layout/session-context-menu.tsx`, `ListMenu` in `layout/sidebar.tsx`).
 
 use fleetify_desktop::system;
+use fleetify_viewmodel::fleet::panel::is_running;
 use fleetify_viewmodel::sessions::list::{GroupBy, Row};
 use gpui::{
     div, prelude::*, px, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle,
@@ -62,7 +63,7 @@ impl Sidebar {
             nest: row.nest,
             nest_folded: row.nest_folded,
         };
-        open_menu(&self.state, of, at, None, window, cx);
+        open_menu(&self.state, of, at, Opener::List, window, cx);
     }
 }
 
@@ -77,12 +78,22 @@ pub struct FromHeader {
     pub clear: Option<Clear>,
 }
 
+/// Where a session's menu is opened from, which says what is in it.
+pub enum Opener {
+    /// The sidebar.
+    List,
+    /// The header of the session's chat.
+    Header(FromHeader),
+    /// Fleet's panel, which leaves out what the session has on the map.
+    Panel,
+}
+
 /// Opens the menu of a session, in the list or not.
 pub fn open_session_menu(
     state: &Entity<AppState>,
     session_id: &str,
     at: Point<Pixels>,
-    from: Option<FromHeader>,
+    from: Opener,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -102,7 +113,7 @@ fn open_menu(
     state: &Entity<AppState>,
     of: Of,
     at: Point<Pixels>,
-    from: Option<FromHeader>,
+    from: Opener,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -292,8 +303,7 @@ struct SessionMenu {
     page: SessionPage,
     /// The editors on this machine, each with its id and name, once known.
     editors: Option<Vec<(String, SharedString)>>,
-    /// Set when it is the menu in the chat's header.
-    from: Option<FromHeader>,
+    from: Opener,
     focus: FocusHandle,
 }
 
@@ -308,6 +318,7 @@ impl Focusable for SessionMenu {
 /// What a row or its letter does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    OpenChat,
     Pin,
     Rename,
     Fork,
@@ -327,6 +338,24 @@ impl SessionMenu {
         let session = self.state.read(cx).session(&self.of.id);
         session
             .is_some_and(|session| matches!(&*session.status, "running" | "waiting" | "starting"))
+    }
+
+    /// Whether it has a turn to stop. The panel only offers that for one that
+    /// goes on.
+    fn can_stop(&self, cx: &App) -> bool {
+        match self.from {
+            Opener::List | Opener::Header(_) => self.is_active(cx),
+            Opener::Panel => {
+                let session = self.state.read(cx).session(&self.of.id);
+                session.is_some_and(is_running)
+            }
+        }
+    }
+
+    /// Whether it can have another name. The backend knows Fleet's own session
+    /// by the one that it has.
+    fn can_rename(&self, cx: &App) -> bool {
+        !self.state.read(cx).is_fleets(&self.of.id)
     }
 
     /// The session's folder, if it is on this machine.
@@ -351,14 +380,20 @@ impl SessionMenu {
         };
         let id = &session.id;
         match action {
+            Action::OpenChat => state.update(cx, |state, cx| state.open_chat(id, cx)),
             // What the row said, whatever changed since.
             Action::Pin => state.read(cx).pin(id, !self.of.pinned),
             Action::Rename => match &self.from {
-                Some(from) => (from.rename)(window, cx),
-                None => session_actions::rename(&state, &session, window, cx),
+                Opener::Header(from) => (from.rename)(window, cx),
+                Opener::List | Opener::Panel => {
+                    session_actions::rename(&state, &session, window, cx)
+                }
             },
             Action::Clear => {
-                if let Some(clear) = self.from.as_ref().and_then(|from| from.clear.as_ref()) {
+                if let Opener::Header(FromHeader {
+                    clear: Some(clear), ..
+                }) = &self.from
+                {
                     clear(cx);
                 }
             }
@@ -379,13 +414,14 @@ impl SessionMenu {
         if self.page != SessionPage::Main || held.control || held.alt || held.platform {
             return;
         }
+        let has_all = !matches!(self.from, Opener::Panel);
         let action = match event.keystroke.key.as_str() {
-            "p" => Action::Pin,
-            "r" => Action::Rename,
-            "f" => Action::Fork,
-            "a" => Action::Archive,
+            "r" if self.can_rename(cx) => Action::Rename,
             "d" => Action::Delete,
-            "s" if self.is_active(cx) => Action::Stop,
+            "s" if self.can_stop(cx) => Action::Stop,
+            "p" if has_all => Action::Pin,
+            "f" if has_all => Action::Fork,
+            "a" if has_all => Action::Archive,
             _ => return,
         };
         cx.stop_propagation();
@@ -419,7 +455,35 @@ impl SessionMenu {
         .detach();
     }
 
+    /// The rows in Fleet's panel.
+    fn short(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let words = |name: &str| row(Kind::Words, name.to_owned());
+        let folder = self.folder(cx).is_some();
+        let (can_rename, can_stop) = (self.can_rename(cx), self.can_stop(cx));
+        div()
+            .child(self.row("Open chat", Action::OpenChat, cx))
+            .when(folder, |menu| {
+                menu.child(self.turn(words("Open in").more(), SessionPage::OpenIn, cx))
+            })
+            .child(separator(Kind::Words, palette))
+            .when(can_rename, |menu| {
+                menu.child(self.row("Rename", Action::Rename, cx).key("R"))
+            })
+            .child(self.turn(words("Export").more(), SessionPage::Export, cx))
+            .when(can_stop, |menu| {
+                menu.child(separator(Kind::Words, palette))
+                    .child(self.row("Stop agent", Action::Stop, cx).key("S"))
+            })
+            .child(separator(Kind::Words, palette))
+            .child(self.row("Delete", Action::Delete, cx).key("D").danger())
+    }
+
     fn main(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let from_header = match &self.from {
+            Opener::Panel => return self.short(palette, cx),
+            Opener::Header(from) => Some(from),
+            Opener::List => None,
+        };
         let words = |name: &str| row(Kind::Words, name.to_owned());
         let folder = self.folder(cx).is_some();
         let nest = if self.of.nest_folded {
@@ -428,7 +492,7 @@ impl SessionMenu {
             "Hide nested sessions"
         };
         let pin = if self.of.pinned { "Unpin" } else { "Pin" };
-        let can_clear = self.from.as_ref().is_some_and(|from| from.clear.is_some());
+        let can_clear = from_header.is_some_and(|from| from.clear.is_some());
         div()
             .when(folder, |menu| {
                 let open_in = self.turn(words("Open in").more(), SessionPage::OpenIn, cx);
@@ -442,14 +506,14 @@ impl SessionMenu {
                 menu.child(self.row(nest, Action::Nest, cx).note(count))
             })
             .child(self.turn(words("Export").more(), SessionPage::Export, cx))
-            .when(self.from.is_some(), |menu| {
+            .when(from_header.is_some(), |menu| {
                 menu.child(self.row("Send feedback", Action::Feedback, cx))
             })
             .child(separator(Kind::Words, palette))
             .when(can_clear, |menu| {
                 menu.child(self.row("Clear chat", Action::Clear, cx))
             })
-            .when(self.is_active(cx), |menu| {
+            .when(self.can_stop(cx), |menu| {
                 menu.child(self.row("Stop agent", Action::Stop, cx).key("S"))
             })
             .child(self.row("Restart agent", Action::Restart, cx))

@@ -36,7 +36,7 @@ use crate::chat::header::{cover, HEIGHT};
 use crate::chat::landing::{self, Landing, Place};
 use crate::chat::transcript::TranscriptView;
 use crate::chat::{Composer, Leaves, Unsent};
-use crate::state::{not_here_yet, AppState, PAGE_GAP};
+use crate::state::{AppState, PAGE_GAP};
 use crate::theme::{curve, hsla, palette, Palette};
 use crate::ui::button::{fading, is_ringed, Fades};
 use crate::ui::icon::icon;
@@ -568,18 +568,27 @@ impl FleetPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_open = self.state.read(cx).panel_open;
+        let title = if is_open {
+            "Hide Fleet panel"
+        } else {
+            "Show Fleet panel"
+        };
         let fades = Fades {
             rest: palette.dim(),
             hovered: palette.high(),
             background: palette.fg(0.07),
             duration: Duration::from_millis(120),
         };
-        fading("fleet panel", "Show Fleet panel", &fades, window, cx)
+        fading("fleet panel", title, &fades, window, cx)
             .size(px(28.0))
             .rounded(px(7.0))
+            .when(is_open, |button| {
+                button.bg(palette.fg(0.07)).text_color(palette.high())
+            })
             .child(icon(Icon::PanelRight, 16.0).stroke(1.75))
-            .on_click(cx.listener(|this, _, window, cx| {
-                not_here_yet(&this.state, "Fleet's panel", window, cx);
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |state, cx| state.toggle_panel(cx));
             }))
     }
 
@@ -801,6 +810,11 @@ impl FleetPage {
         )
     }
 
+    /// Whether the user is inside of an agent, whose page has no panel.
+    pub fn is_in_agent(&self, cx: &App) -> bool {
+        matches!(self.scene.read(cx).dived(), Some(Inside::Agent(_)))
+    }
+
     fn page_width(&self, window: &Window, cx: &App) -> f32 {
         let state = self.state.read(cx);
         let sidebar = if state.sidebar_open {
@@ -808,7 +822,7 @@ impl FleetPage {
         } else {
             0.0
         };
-        f32::from(window.viewport_size().width) - sidebar - PAGE_GAP
+        f32::from(window.viewport_size().width) - sidebar - PAGE_GAP - state.panel_takes
     }
 
     /// Fleet's composer where it belongs, with what is over and under it.
