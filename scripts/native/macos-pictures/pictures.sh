@@ -32,7 +32,7 @@ sleep 1
 
 if [ "$theme" = light ]; then
   picture light-window 8
-  hand key 3 cmd
+  hand key 1 cmd
   picture light-chat 3
   hand scroll 640 400 -500
   picture light-chat-up
@@ -40,7 +40,7 @@ if [ "$theme" = light ]; then
   exit
 fi
 
-# The last one made is the first in the list.
+# The first one made is the first in the list, and the one with the messages.
 sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
 for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
   curl -fsS "$sessions" -H "Content-Type: application/json" \
@@ -58,7 +58,7 @@ sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
   FROM json_each(readfile('$here/chat.json'));"
 
 picture window 8
-hand key 3 cmd
+hand key 1 cmd
 picture chat 3
 hand scroll 640 400 -500
 picture chat-up
