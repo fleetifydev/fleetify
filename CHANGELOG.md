@@ -1,5 +1,84 @@
 # Changelog
 
+## [0.5.0](https://github.com/fleetifydev/fleetify/compare/v0.4.0...v0.5.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* builds from this repository no longer include Fleet's orchestration, Auto routing, the prompt enhancer or the built-in personas, and they have no automatic updates. The renderer now lives in ui/.
+* **license:** new versions are no longer available under FSL-1.1-ALv2. Commercial use beyond the Terms' free-use grant requires a commercial licence.
+* **license:** versions after 0.4.0 are licensed under the Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2) instead of the Apache License 2.0. Versions up to and including 0.4.0 were released under the Apache License 2.0 and remain available under it, as does the code contributed under it before this change.
+
+### Features
+
+* **agentic:** API agents use the user's remote MCP servers ([#199](https://github.com/fleetifydev/fleetify/issues/199)) ([750983b](https://github.com/fleetifydev/fleetify/commit/750983bccddd18406c7afd34f6d6129e6676f9b1))
+* **analytics:** measure how Fleet and sessions are used ([#174](https://github.com/fleetifydev/fleetify/issues/174)) ([73cee49](https://github.com/fleetifydev/fleetify/commit/73cee4917691bfdc93b7d3712592f3937d2497c5))
+* **chat:** agents and Fleet ask you with a card, with room for your own answer ([#180](https://github.com/fleetifydev/fleetify/issues/180)) ([5ae9085](https://github.com/fleetifydev/fleetify/commit/5ae908558bb6f3af08141a80d90a9dd88d907ad0))
+* **chat:** show the agent's icon beside what it does in Fleet's chat ([#206](https://github.com/fleetifydev/fleetify/issues/206)) ([9790702](https://github.com/fleetifydev/fleetify/commit/979070201c7f6565839d081aa1d3a00b6373a9ea))
+* **chat:** show what Auto runs, gate Bypass permissions, and fix composer bugs ([#176](https://github.com/fleetifydev/fleetify/issues/176)) ([a89a439](https://github.com/fleetifydev/fleetify/commit/a89a4396507cc0e6deca87b7d1b0520e63758171))
+* **fleet:** a control center on a map of every session, with live usage ([#158](https://github.com/fleetifydev/fleetify/issues/158)) ([c5b9bd9](https://github.com/fleetifydev/fleetify/commit/c5b9bd9534f638456ec4627e600c82cef3dac387))
+* **fleet:** ask for approval on tasks the Fleet dispatches ([#160](https://github.com/fleetifydev/fleetify/issues/160)) ([66618ee](https://github.com/fleetifydev/fleetify/commit/66618ee4984fa9cf47410ed237e7d585430d5cfa))
+* **fleet:** cards that show how each agent is doing, and performance monitoring for every turn ([#162](https://github.com/fleetifydev/fleetify/issues/162)) ([0202df8](https://github.com/fleetifydev/fleetify/commit/0202df8abb25085172fde20dc5f222b25351e1a0))
+* **fleet:** coordinate the agents on each request and bring their reports back to Fleet ([#168](https://github.com/fleetifydev/fleetify/issues/168)) ([00bc58f](https://github.com/fleetifydev/fleetify/commit/00bc58f36be1dd72167e4ae964749d655580eb2b))
+* **fleet:** pick whether the agents Fleet starts ask first or run with full access ([#169](https://github.com/fleetifydev/fleetify/issues/169)) ([c822acd](https://github.com/fleetifydev/fleetify/commit/c822acd3d80478ab42e258435efb047814fd21c2))
+* **fleet:** show Fleet's early access beside it ([#187](https://github.com/fleetifydev/fleetify/issues/187)) ([9b0f97c](https://github.com/fleetifydev/fleetify/commit/9b0f97c7e1fff8dc9c9bd5ae4e74ab8aafb52d6c))
+* **fleet:** spawn agents in each provider's own permission mode ([#153](https://github.com/fleetifydev/fleetify/issues/153)) ([72c583c](https://github.com/fleetifydev/fleetify/commit/72c583c05ca980ea4820939b992de221a9233e21))
+* **marketplace:** install Claude Code plugins and list Claude plugin catalogs ([#202](https://github.com/fleetifydev/fleetify/issues/202)) ([ad78ca7](https://github.com/fleetifydev/fleetify/commit/ad78ca7496035d93c573d0ef5088194b6c2a9616))
+* **marketplace:** install plugins a catalog keeps in other repositories, pinned to a commit ([#203](https://github.com/fleetifydev/fleetify/issues/203)) ([deb8e73](https://github.com/fleetifydev/fleetify/commit/deb8e73f09b75f6e7bfb06b4c335434f3e3cbdd7))
+* **marketplace:** read the v2 catalog and refuse plugins that need a newer Fleetify ([#198](https://github.com/fleetifydev/fleetify/issues/198)) ([4acefea](https://github.com/fleetifydev/fleetify/commit/4acefea524efc764ed59519dc0264f7599e3944a))
+* **mcp:** connect Gmail, Google Calendar and Google Drive with one Google sign-in ([#196](https://github.com/fleetifydev/fleetify/issues/196)) ([047bf80](https://github.com/fleetifydev/fleetify/commit/047bf8090bfda3d098477b50e3fc3c0af5d26ecd))
+* **mcp:** connect Slack and Asana from Settings → Integrations ([#197](https://github.com/fleetifydev/fleetify/issues/197)) ([3fbeee8](https://github.com/fleetifydev/fleetify/commit/3fbeee85b29556b1570cb879622bbc2706b8fc25))
+* **mcp:** install MCP bundles (.mcpb) as local servers for every agent ([#205](https://github.com/fleetifydev/fleetify/issues/205)) ([66ebc7c](https://github.com/fleetifydev/fleetify/commit/66ebc7ce26879b9e62e1d0945eb88016c4c93cdc))
+* **mcp:** reach SSE and WebSocket MCP servers through the gateway ([#204](https://github.com/fleetifydev/fleetify/issues/204)) ([8f106a9](https://github.com/fleetifydev/fleetify/commit/8f106a9c229dd284cccc160d878090d6327bd42b))
+* **mcp:** route remote MCP servers through a local gateway ([#194](https://github.com/fleetifydev/fleetify/issues/194)) ([65773c7](https://github.com/fleetifydev/fleetify/commit/65773c7882acb499260326a6e5bb050ac481ab8f))
+* **mcp:** show remote MCP servers' questions as Fleet cards ([#195](https://github.com/fleetifydev/fleetify/issues/195)) ([fbf18ae](https://github.com/fleetifydev/fleetify/commit/fbf18ae6c7f403e95b8b402fc6d2d0e34914bee2))
+* **mcp:** turn servers off, auto-approve tools, env vars, headers helpers and your own OAuth client ([#200](https://github.com/fleetifydev/fleetify/issues/200)) ([2b99337](https://github.com/fleetifydev/fleetify/commit/2b993376199c070b956b401ed7fb7cce96dd2d55))
+* **plugins:** connect Gmail, Calendar, Drive, Asana and GitHub from their plugin pages ([#208](https://github.com/fleetifydev/fleetify/issues/208)) ([85eed3f](https://github.com/fleetifydev/fleetify/commit/85eed3f53d4f985b40cea955aecaad3e1d7d5197))
+* **providers:** add Kilo, Cline, Qwen Code, Goose, Kiro, oh-my-pi, Pi and OpenClaw agents ([#132](https://github.com/fleetifydev/fleetify/issues/132)) ([92c0ef2](https://github.com/fleetifydev/fleetify/commit/92c0ef2823cf3bdbe6904c051ec95a2b29974fd3))
+* **providers:** run Antigravity CLI over ACP, with approvals and model choice ([#151](https://github.com/fleetifydev/fleetify/issues/151)) ([14eac04](https://github.com/fleetifydev/fleetify/commit/14eac048f8939874d759cb554dd949885ee77f91))
+* **routing:** learn from the user's own turns, and route OpenRouter with Auto Code ([#177](https://github.com/fleetifydev/fleetify/issues/177)) ([00930ab](https://github.com/fleetifydev/fleetify/commit/00930ab7a96db93a4a537bb816c261618b4fed91))
+* **routing:** let the user's router pick Fleet's agents and models, and add OpenRouter, Requesty, LiteLLM, Portkey, Vercel and Cloudflare ([#172](https://github.com/fleetifydev/fleetify/issues/172)) ([84a9a9e](https://github.com/fleetifydev/fleetify/commit/84a9a9e3fa4e2bc283bb82b28fe9df9873b72df1))
+* **settings:** a simpler Routers page, with each router's icon ([#178](https://github.com/fleetifydev/fleetify/issues/178)) ([e8aef06](https://github.com/fleetifydev/fleetify/commit/e8aef06569f79cc52e57f757ca6fe2224ff44821))
+* **settings:** see every device and browser signed in to your account, and sign any of them out ([#191](https://github.com/fleetifydev/fleetify/issues/191)) ([903e867](https://github.com/fleetifydev/fleetify/commit/903e867dc63e3542a22e9462d658ed4d150f697b))
+* **sidebar:** list the sessions open on your other devices ([#201](https://github.com/fleetifydev/fleetify/issues/201)) ([4b149b8](https://github.com/fleetifydev/fleetify/commit/4b149b89573e2529b3fe1c5c4ebfa3ce2f558a26))
+* **telemetry:** send the app version and OS in dashboard-sync heartbeats ([#171](https://github.com/fleetifydev/fleetify/issues/171)) ([48cefcf](https://github.com/fleetifydev/fleetify/commit/48cefcf80d72fc5c53e9916e5ac9969eb2bf2e0c))
+
+
+### Bug Fixes
+
+* **backend:** return real token counts from the bulk session stats ([#166](https://github.com/fleetifydev/fleetify/issues/166)) ([fc92b7c](https://github.com/fleetifydev/fleetify/commit/fc92b7cf2c61ea8e00aa55a3c106cad352a4d46d))
+* **browser:** check certificates, confine the agent browser and its permissions ([#138](https://github.com/fleetifydev/fleetify/issues/138)) ([1329e9f](https://github.com/fleetifydev/fleetify/commit/1329e9fca8c3b88fdf3bd69bbce9a4fa0f47d165))
+* **chat:** render toolbar menus beside their chip, not inside its button ([#170](https://github.com/fleetifydev/fleetify/issues/170)) ([d751163](https://github.com/fleetifydev/fleetify/commit/d7511638ff3c80fbc060ca5eb1421b62c87d05bb))
+* **chat:** stop the auto-intro from renaming sessions that already have messages ([#193](https://github.com/fleetifydev/fleetify/issues/193)) ([f0c1b98](https://github.com/fleetifydev/fleetify/commit/f0c1b984796c685e8b7c1bca38b91a3f00bfeee7))
+* **fleet:** answer READ_AGENT history reads in the same exchange ([#167](https://github.com/fleetifydev/fleetify/issues/167)) ([12ca65d](https://github.com/fleetifydev/fleetify/commit/12ca65d090bdf9c49e1c190a9f4ef1da458dc901))
+* **fleet:** give Fleet its orchestrator prompt when it runs on OpenCode ([#163](https://github.com/fleetifydev/fleetify/issues/163)) ([0da9481](https://github.com/fleetifydev/fleetify/commit/0da94817f71e85e01a5d0596d3aba06f87f2bb00))
+* harden git calls, the GitHub token, helper CLIs, containers and file writes ([#144](https://github.com/fleetifydev/fleetify/issues/144)) ([022cb6f](https://github.com/fleetifydev/fleetify/commit/022cb6f208f07bd22a3b895b4258ccfb935aefcd))
+* harden sign-in, account scoping, outbound requests and process spawning ([83d603d](https://github.com/fleetifydev/fleetify/commit/83d603dd6bb4d465c647f498df7f0534ce8e2277))
+* keep internal credentials off command lines and child environments ([#135](https://github.com/fleetifydev/fleetify/issues/135)) ([569984b](https://github.com/fleetifydev/fleetify/commit/569984be838a8e1c3c7335adc1138ebb6f337a66))
+* **permissions:** clamp agent-to-agent actions and key approvals on what runs ([#139](https://github.com/fleetifydev/fleetify/issues/139)) ([72b4266](https://github.com/fleetifydev/fleetify/commit/72b426613f78417d1dc62ea2f569ced8bc1e2f32))
+* **permissions:** rank the Antigravity CLI's modes for the spawn clamps ([#157](https://github.com/fleetifydev/fleetify/issues/157)) ([4814373](https://github.com/fleetifydev/fleetify/commit/4814373cc64051afd57e607176a9376a2fdd512d))
+* **plugins:** check plugin contents, gate unattended updates and back up user files ([#137](https://github.com/fleetifydev/fleetify/issues/137)) ([69504db](https://github.com/fleetifydev/fleetify/commit/69504db048bc0a56f7adb0a6c2204c41ebb624c1))
+* **plugins:** development builds install plugins made for the next version ([#214](https://github.com/fleetifydev/fleetify/issues/214)) ([1c22952](https://github.com/fleetifydev/fleetify/commit/1c2295207346ffa8d9822e475488443d7f037562))
+* **providers:** send the model the user picked, not the first baked one ([#141](https://github.com/fleetifydev/fleetify/issues/141)) ([16c487b](https://github.com/fleetifydev/fleetify/commit/16c487b6aa277147aeb9a159e87864331198f8b7))
+* **sessions:** a turn keeps running when its connection drops ([#152](https://github.com/fleetifydev/fleetify/issues/152)) ([593a932](https://github.com/fleetifydev/fleetify/commit/593a932012d1b644b17d99c2cf89cc7d7766644b))
+* **telemetry:** keep the dashboard's sessions in step with the app ([#189](https://github.com/fleetifydev/fleetify/issues/189)) ([d9d29f0](https://github.com/fleetifydev/fleetify/commit/d9d29f0897f4fffcc2cdb6a978446392463b0187))
+
+
+### Dependencies
+
+* bump serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650) ([#209](https://github.com/fleetifydev/fleetify/issues/209)) ([1786423](https://github.com/fleetifydev/fleetify/commit/1786423d0535138db8b94a4c1626549b485cb4b0))
+
+
+### Miscellaneous Chores
+
+* **license:** license new versions under PolyForm Noncommercial ([#159](https://github.com/fleetifydev/fleetify/issues/159)) ([4709d2f](https://github.com/fleetifydev/fleetify/commit/4709d2fbf09a1797182adecd4045999dbd6bec93))
+* **license:** license new versions under the Functional Source License ([#131](https://github.com/fleetifydev/fleetify/issues/131)) ([b6cb957](https://github.com/fleetifydev/fleetify/commit/b6cb9577afca75c48b257a078696b7d03a41832c))
+
+
+### Code Refactoring
+
+* move Fleet's intelligence out of the open repository ([#181](https://github.com/fleetifydev/fleetify/issues/181)) ([4b13d40](https://github.com/fleetifydev/fleetify/commit/4b13d407f646c51ae43138e9a3e634ddaf28f265))
+
 ## [0.4.0](https://github.com/fleetifydev/fleetify/compare/v0.3.2...v0.4.0) (2026-11-30)
 
 
