@@ -15,6 +15,10 @@ enum Launch {
         // (`-webkit-font-smoothing: antialiased`): macOS draws them bolder. It is
         // read from the app's own settings.
         UserDefaults.standard.set(0, forKey: "AppleFontSmoothing")
+        // Nothing is kept of the windows of the last run, which this one doesn't
+        // bring back (`MainWindowView`). After a run that was killed, macOS would
+        // else take it that there were none, and open none.
+        UserDefaults.standard.set(true, forKey: "ApplePersistenceIgnoreState")
         FleetifyApp.main()
     }
 }
