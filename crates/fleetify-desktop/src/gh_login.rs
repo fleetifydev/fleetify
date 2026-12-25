@@ -117,6 +117,7 @@ pub async fn login_capture(events: Arc<dyn EventSink>) -> serde_json::Value {
     };
 
     let login = if ok {
+        let_git_sign_in(&gh_bin).await;
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         // Use the same resolved gh path so the post-login probe doesn't
         // diverge from the spawn (matters on macOS where the GUI app's
@@ -166,6 +167,60 @@ pub async fn login_capture(events: Arc<dyn EventSink>) -> serde_json::Value {
     } else {
         serde_json::json!({ "ok": false, "error": error })
     }
+}
+
+/// Lets git sign in to github.com with gh, for the app's own pushes and the
+/// agents', unless git can sign in there already. gh offers this during its
+/// sign-in, but not with its prompts off.
+async fn let_git_sign_in(gh: &Path) {
+    let home = fleetify_core::user_home();
+    match git_can_sign_in(&home).await {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(error) => {
+            tracing::warn!(%error, "couldn't tell whether git can sign in to github.com");
+            return;
+        }
+    }
+    let (rc, _, error) = git::run(
+        gh.to_str().unwrap_or("gh"),
+        &["auth", "setup-git", "--hostname", "github.com"],
+        &home,
+        Duration::from_secs(10),
+    )
+    .await;
+    if rc != 0 {
+        tracing::warn!(error = error.trim(), "couldn't let git sign in with gh");
+    }
+}
+
+/// Whether git has a sign-in for github.com, without asking the user for one.
+/// What git answers holds the password, so it goes nowhere.
+async fn git_can_sign_in(home: &Path) -> std::io::Result<bool> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let asked = async {
+        let mut git =
+            fleetify_core::git::tokio_command(Some(home), &["credential", "fill"]).await?;
+        let mut git = git
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            .env("GCM_INTERACTIVE", "never")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Some(mut stdin) = git.stdin.take() {
+            stdin
+                .write_all(b"protocol=https\nhost=github.com\n\n")
+                .await?;
+        }
+        git.wait().await
+    };
+    let answered = tokio::time::timeout(Duration::from_secs(5), asked).await;
+    Ok(answered.map_err(std::io::Error::from)??.success())
 }
 
 /// Runs gh's sign-in until it ends, and tells what it says. gh ends with it.
@@ -223,6 +278,10 @@ impl Hidden {
             "github.com",
             "--git-protocol",
             "https",
+            // gh adds this itself when it asks about git. Without it GitHub
+            // refuses a push that changes a workflow file.
+            "--scopes",
+            "workflow",
         ]);
         // Else it asks first how git should sign in, and nobody answers.
         cmd.env("GH_PROMPT_DISABLED", "1");
