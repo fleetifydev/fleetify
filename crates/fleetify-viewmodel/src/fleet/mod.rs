@@ -3,7 +3,9 @@
 pub mod camera;
 pub mod edges;
 pub mod face;
+pub mod feed;
 pub mod flight;
+pub mod island;
 pub mod layout;
 pub mod lines;
 pub mod map;

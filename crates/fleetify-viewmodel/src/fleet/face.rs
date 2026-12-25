@@ -161,7 +161,7 @@ pub(super) struct Call<'a> {
     pub name: &'a str,
     pub input: &'a Value,
     pub started_at: i64,
-    ended_at: Option<i64>,
+    pub ended_at: Option<i64>,
     pub status: StepStatus,
     pub output: Option<&'a str>,
 }
