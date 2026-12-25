@@ -36,6 +36,7 @@ use super::dive::{Dive, Inside};
 use super::open::{Keyed, Told as Tells, Unfold};
 use super::talk::Writes;
 use crate::assets::system_ui;
+use crate::launch::way_in::WayIn;
 use crate::state::{not_here_yet, AppState};
 use crate::ui::text::width_of;
 
@@ -349,6 +350,11 @@ impl Scene {
         // Another account may be the main one since the map was last open.
         scene.state.update(cx, |state, _| state.read_accounts());
         scene
+    }
+
+    /// The way in from the first set-up.
+    pub fn way_in(&self, cx: &App) -> Option<WayIn> {
+        self.state.read(cx).way_in.clone()
     }
 
     /// Milliseconds of the map's own clock.

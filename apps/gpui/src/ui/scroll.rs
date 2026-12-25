@@ -73,6 +73,17 @@ impl SmoothScroll {
     /// The `area` with its thumb, which lies over the content and takes no room
     /// beside it. `name` is what no other area has.
     pub fn with_thumb(&self, name: &'static str, area: Stateful<Div>, palette: Palette) -> Div {
+        self.with_thumb_like(name, area, palette, |thumb| thumb)
+    }
+
+    /// The same with a thumb that looks as `like` has it.
+    pub fn with_thumb_like(
+        &self,
+        name: &'static str,
+        area: Stateful<Div>,
+        palette: Palette,
+        like: impl FnOnce(Div) -> Div,
+    ) -> Div {
         let page = self.handle.bounds().size.height;
         let more = self.handle.max_offset().y;
         let above = -self.handle.offset().y;
@@ -80,7 +91,7 @@ impl SmoothScroll {
             .relative()
             .group(name)
             .child(area.size_full())
-            .children(thumb(name, page, more, above, palette))
+            .children(thumb(name, page, more, above, palette).map(like))
     }
 
     /// Goes to where the middle of `part`, which is drawn there now, is in the
@@ -92,6 +103,15 @@ impl SmoothScroll {
             to: to.clamp(-self.handle.max_offset().y, px(0.0)),
             since: Instant::now(),
         }));
+    }
+
+    /// Goes to the end of what was drawn last. The caller has its view drawn.
+    pub fn to_end(&self) {
+        let to = -self.handle.max_offset().y;
+        if to != self.handle.offset().y {
+            let since = self.way.get().map_or_else(Instant::now, |way| way.since);
+            self.way.set(Some(Way { to, since }));
+        }
     }
 
     /// Has all of `part`, which is drawn there now, be in the area at once: as

@@ -1,18 +1,24 @@
 //! Which screen the app is at (`App.tsx`): the splash until it is known who is
-//! signed in, the sign-in screen, or the app itself for the user who is.
+//! signed in, the sign-in screen, the first set-up, or the app itself for the
+//! user who is signed in.
 //!
 //! What the app shows of a user is made as they sign in, and gone once they are
 //! signed out.
 
 mod backdrop;
+mod drag;
 mod not_kept;
+mod setup;
 mod spring;
 mod stage;
+pub mod sync_notice;
+pub mod way_in;
 mod welcome;
 
 use std::time::{Duration, Instant};
 
 use fleetify_desktop::auth::is_no_auth;
+use fleetify_desktop::config::{is_intro_done, load_config_from};
 use fleetify_host::account::{SignInEvent, Standing};
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
@@ -32,6 +38,7 @@ use tokio::task::JoinHandle;
 
 pub use self::not_kept::warning;
 use self::stage::Stage;
+use self::way_in::CENTRES;
 use crate::state::Core;
 
 /// The window's size at the screens before the app (`ONBOARDING_SIZE` in
@@ -56,6 +63,8 @@ pub enum Screen {
     Welcome {
         is_launch: bool,
     },
+    /// The first set-up, for who hasn't been through it on this computer.
+    SetUp,
     Main,
 }
 
@@ -96,6 +105,11 @@ pub struct Launch {
     error: Option<SharedString>,
     /// The sign-in screen goes.
     is_leaving: bool,
+    /// The user goes into the app from the set-up.
+    is_on_way_in: bool,
+    /// The user answered whether their dashboard is kept up to date. It holds
+    /// for as long as the app runs, also if it couldn't be saved.
+    is_sync_answered: bool,
     /// The system's keychain didn't take the sign-in, and the user hasn't put
     /// that aside.
     is_not_kept: bool,
@@ -110,6 +124,12 @@ pub struct Launch {
     _sign_ins: Task<()>,
 }
 
+/// Whether somebody went through the first set-up on this computer.
+fn is_set_up(link: &Link) -> bool {
+    let dir = link.services().data_dir();
+    dir.is_some_and(|dir| is_intro_done(&load_config_from(&dir)))
+}
+
 impl Launch {
     /// Opens the window, and finds out who is signed in.
     pub fn new(parts: Parts, cx: &mut Context<Self>) -> Self {
@@ -121,6 +141,7 @@ impl Launch {
         } = parts;
         // Somebody was signed in, so they most likely are.
         let is_known = is_no_auth() || remembered.get().account != Account::default();
+        let is_next = is_known && is_set_up(&link);
         let sign_ins = cx.spawn(async move |this, cx| {
             while let Some(event) = sign_ins.recv().await {
                 let told = this.update(cx, |this, cx| match event {
@@ -140,13 +161,15 @@ impl Launch {
             remembered,
             pulls,
             screen: Screen::Splash,
-            size: if is_known { MAIN } else { SMALL },
+            size: if is_next { MAIN } else { SMALL },
             window: 0,
             ready: None,
             routines: None,
             is_busy: false,
             error: None,
             is_leaving: false,
+            is_on_way_in: false,
+            is_sync_answered: false,
             is_not_kept: false,
             since: Instant::now(),
             starting: Task::ready(()),
@@ -274,6 +297,9 @@ impl Launch {
             runtime,
             remembered: remembered.clone(),
         });
+        if !is_set_up(&self.link) {
+            return self.begin_set_up(cx);
+        }
         self.entering = cx.spawn(async move |this, cx| {
             let cap = cx.background_executor().timer(PREPARES);
             tokio::select! {
@@ -295,6 +321,32 @@ impl Launch {
         cx.notify();
     }
 
+    /// Shows the first set-up, which comes in while the sign-in screen goes.
+    fn begin_set_up(&mut self, cx: &mut Context<Self>) {
+        self.is_leaving = matches!(self.screen, Screen::Welcome { .. }) && !cx.reduce_motion();
+        self.entering = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVES).await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_leaving = false;
+                cx.notify();
+            });
+        });
+        self.show(Screen::SetUp, SMALL, cx);
+    }
+
+    /// The user went through the set-up: opens the app once that is out of view.
+    fn set_up(&mut self, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            return self.show(Screen::Main, MAIN, cx);
+        }
+        self.is_on_way_in = true;
+        self.entering = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CENTRES).await;
+            let _ = this.update(cx, |this, cx| this.show(Screen::Main, MAIN, cx));
+        });
+        cx.notify();
+    }
+
     /// The user is signed out: nothing of theirs stays.
     fn signed_out(&mut self, cx: &mut Context<Self>) {
         self.is_not_kept = false;
@@ -308,6 +360,7 @@ impl Launch {
         self.routines = None;
         self.is_busy = false;
         self.is_leaving = false;
+        self.is_on_way_in = false;
         self.error = None;
         self.forget_account();
         self.welcome(false, cx);
