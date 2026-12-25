@@ -4,10 +4,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use fleetify_client::protocol::Answer;
+use fleetify_client::protocol::{Answer, Question};
 use fleetify_tokens::CubicBezier;
 use fleetify_viewmodel::chat::asking::{choice, one_choice, Form};
-use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, Transcript};
+use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, QuestionRequest, Transcript};
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::work::{Asks, Work};
@@ -397,13 +397,13 @@ impl Scene {
         self.chats.get(id).map(|chat| &chat.chat)
     }
 
-    pub fn send(&self, id: &str, text: &str) {
-        if let Some(chat) = self.chat(id) {
-            chat.send(Outgoing {
-                text: text.to_owned(),
-                ..Outgoing::default()
-            });
+    /// Sends a message to a session. False when it isn't on the map.
+    pub fn send(&self, id: &str, message: Outgoing) -> bool {
+        let chat = self.chat(id);
+        if let Some(chat) = chat {
+            chat.send(message);
         }
+        chat.is_some()
     }
 
     /// Answers the permission `request` of a session if that is still what it
@@ -502,42 +502,75 @@ impl Scene {
     /// Picks an answer of the selected card by its number. False when it
     /// doesn't ask for just one.
     pub(super) fn pick_answer(&mut self, number: usize, cx: &mut Context<Self>) -> bool {
-        let Some((id, form)) = self.asked_openly() else {
+        let Some((_, request)) = self.asked_here() else {
             return false;
         };
-        let Some(question) = one_choice(form.request()) else {
+        let Some(question) = one_choice(request) else {
             return false;
         };
-        let Some(option) = question.options.get(number - 1) else {
-            return true;
+        let option = question.options.get(number - 1);
+        if let Some(option) = option.map(|option| option.label.clone()) {
+            self.pick(option, cx);
+        }
+        true
+    }
+
+    /// Picks an answer to what the selected session asks. It isn't sent yet.
+    pub(super) fn pick(&mut self, option: String, cx: &mut Context<Self>) {
+        let Some((id, request)) = self.asked_here() else {
+            return;
         };
         let keyed = Keyed {
             session: id.to_owned(),
-            request: form.id().to_owned(),
-            option: option.label.clone(),
+            request: request.id.clone(),
+            option,
         };
-        if let Some(form) = self.form_mut(&keyed.session) {
-            form.pick(0, &keyed.option);
+        if self.is_open(&keyed.session) {
+            if let Some(form) = self.form_mut(&keyed.session) {
+                form.pick(0, &keyed.option);
+            }
         }
         self.keyed = Some(keyed);
         cx.notify();
-        true
+    }
+
+    /// What the selected session asks: by what its card shows if that is open.
+    fn asked_here(&self) -> Option<(&str, &QuestionRequest)> {
+        let id = self.selection.session()?;
+        if self.is_open(id) {
+            return self.asked_openly().map(|(id, form)| (id, form.request()));
+        }
+        let asked = &self.chats.get(id)?.shown.snapshot.questions;
+        Some((id, asked.as_ref()?))
+    }
+
+    /// The question that the picked answer is for, while that is still so:
+    /// another card may be selected by now, another question have come, or
+    /// another answer been pressed.
+    fn keyed_question(&self) -> Option<(&Keyed, &Question)> {
+        let keyed = self.keyed.as_ref()?;
+        let (id, request) = self.asked_here()?;
+        let is_picked = || {
+            let form = self.form(id).filter(|_| self.is_open(id));
+            form.is_none_or(|form| form.is_picked(0, &keyed.option))
+        };
+        let is_it = id == keyed.session && request.id == keyed.request && is_picked();
+        let question = one_choice(request).filter(|_| is_it)?;
+        Some((keyed, question))
+    }
+
+    /// The answer that is picked and not sent yet.
+    pub(super) fn picked_answer(&self) -> Option<&str> {
+        self.keyed_question().map(|(keyed, _)| &*keyed.option)
     }
 
     /// Sends the answer that was picked by its number. False when none was.
     pub(super) fn send_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(keyed) = self.keyed.take() else {
+        let answer = self.keyed_question();
+        let answer = answer.map(|(keyed, question)| choice(question, &keyed.option));
+        let (Some(keyed), Some(answer)) = (self.keyed.take(), answer) else {
             return false;
         };
-        // Another card may be selected by now, another question have come, or
-        // another answer been pressed.
-        let asked = self.asked_openly().filter(|(id, form)| {
-            *id == keyed.session && form.id() == keyed.request && form.is_picked(0, &keyed.option)
-        });
-        let Some(question) = asked.and_then(|(_, form)| one_choice(form.request())) else {
-            return false;
-        };
-        let answer = choice(question, &keyed.option);
         self.answer(&keyed.session, Some(vec![answer]));
         self.say(format!("Answered: {}", keyed.option), cx);
         self.advance_from(keyed.session, window, cx);

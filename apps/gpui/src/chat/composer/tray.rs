@@ -71,8 +71,10 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let runs_with = self.runs_with(palette, window, cx);
+        // What the agents selected on the map run with is on their cards.
+        let runs_with = (!self.has_target()).then(|| self.runs_with(palette, window, cx));
         let session = self.choices.session();
+        let session = session.filter(|_| self.hub.is_none());
         let place = session.and_then(|session| place(session, &self.git));
         let is_worktree = session.is_some_and(|session| {
             let folder = session.worktree_path.as_deref();
@@ -85,13 +87,13 @@ impl Composer {
             .gap(px(10.0))
             .pl(px(12.0))
             .pr(px(10.0))
-            .child(runs_with)
+            .children(runs_with)
             .children(place);
         div()
             .relative()
             .h(px(32.0))
             .border_t_1()
-            .border_color(hsla(palette.theme.color.border.subtle))
+            .border_color(hsla(palette.theme.color.border.control))
             .child(line)
     }
 
@@ -102,7 +104,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let percent = self.context().percent();
+        let is_here = self.hub.is_none();
+        let percent = if is_here { self.context().percent() } else { 0 };
         let is_open = self.is_run_panel_open();
         window.with_id("runs-with", |window| {
             let quick = Duration::from_millis(150);
@@ -115,7 +118,8 @@ impl Composer {
             let wash = palette.fg(if on { 0.04 } else { 0.0 });
             let wash = faded("wash", wash, quick, window, cx);
             let dot = || div().opacity(0.5).child(label("·"));
-            let mode = self.choices.mode().map(|mode| mode.word().into_owned());
+            let mode = self.choices.mode().filter(|_| is_here);
+            let mode = mode.map(|mode| mode.word().into_owned());
             let effort = effort_label(self.choices.effort()).to_owned();
             let title = "Model, effort, permissions and usage";
             let button = pressable("runs-with", title);
@@ -165,7 +169,7 @@ impl Composer {
             div()
                 .relative()
                 .flex_none()
-                .children(is_open.then(|| noted(&self.opener)))
+                .children((is_open && is_here).then(|| noted(&self.opener)))
                 .child(button)
         })
     }

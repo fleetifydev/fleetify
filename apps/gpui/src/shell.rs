@@ -209,7 +209,7 @@ impl Shell {
         self.chat.clone()
     }
 
-    /// Fleet's map, if that is what is open and there are agents to show.
+    /// Fleet's map, if that is what is open.
     fn fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FleetPage>> {
         let is_shown = {
             let state = self.state.read(cx);
@@ -217,7 +217,7 @@ impl Shell {
                 && matches!(state.page(), None | Some(Page::Fleet))
                 && state.lineup().features.fleet
                 && state.fleet_view() == FleetView::Map
-                && state.agents().next().is_some()
+                && state.list().loaded
         };
         if !is_shown {
             self.fleet = None;
@@ -236,7 +236,7 @@ impl Shell {
             around.iter().any(|context| context.contains("Input"))
         };
         let fleet = self.fleet.as_ref().filter(|_| !self.is_busy(cx))?;
-        (!is_typing()).then(|| fleet.clone())
+        (fleet.read(cx).has_map() && !is_typing()).then(|| fleet.clone())
     }
 
     /// Goes on to the next session that waits for the user on Fleet's map.
@@ -286,6 +286,10 @@ impl Shell {
                 .pt(px(44.0))
                 .child(unavailable(palette, window, cx));
         }
+        // The map comes with the sessions, which takes a moment.
+        if is_up && is_fleet && state.fleet_view() == FleetView::Map {
+            return div().flex_1();
+        }
         let (title, message) = match (&state.start, state.open(), state.page()) {
             (BackendStart::Failed(why), _, _) => (
                 "Fleetify's core didn't start".to_owned(),
@@ -296,7 +300,6 @@ impl Shell {
                 let name = match page {
                     Some(Page::Routines) => "Routines",
                     Some(Page::Plugins) => "Plugins",
-                    _ if state.fleet_view() == FleetView::Map => "Fleet's map",
                     _ => "Fleet's chat",
                 };
                 (name.to_owned(), "This page isn't here yet.".to_owned())
@@ -455,7 +458,7 @@ impl Render for Shell {
                     return;
                 }
                 // On the map everything is found from the island.
-                match &this.fleet {
+                match this.fleet.as_ref().filter(|fleet| fleet.read(cx).has_map()) {
                     Some(fleet) => fleet.update(cx, |fleet, cx| fleet.search(window, cx)),
                     None => not_here_yet(&this.state, "The command palette", window, cx),
                 }

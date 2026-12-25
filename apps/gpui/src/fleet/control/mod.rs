@@ -5,7 +5,7 @@
 //! `fleetify_viewmodel::fleet::control`; it is drawn anew when that changes.
 
 mod blocks;
-mod parts;
+pub(super) mod parts;
 mod show;
 mod tiles;
 

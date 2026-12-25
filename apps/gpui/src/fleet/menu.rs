@@ -33,6 +33,8 @@ pub struct CardMenu {
     scene: Entity<Scene>,
     id: String,
     at: Point<Pixels>,
+    /// Whether it grows up and to the left from there.
+    up: bool,
     focus: FocusHandle,
 }
 
@@ -52,6 +54,27 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_as(scene, id, (at, false), window, cx);
+}
+
+/// The same from a button on the composer, over which it grows from `at`.
+pub fn open_up(
+    scene: &Entity<Scene>,
+    id: String,
+    at: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_as(scene, id, (at, true), window, cx);
+}
+
+fn open_as(
+    scene: &Entity<Scene>,
+    id: String,
+    (at, up): (Point<Pixels>, bool),
+    window: &mut Window,
+    cx: &mut App,
+) {
     let menu = cx.new(|cx| {
         cx.observe_window_activation(window, |_, window, cx| {
             if !window.is_window_active() {
@@ -63,6 +86,7 @@ pub fn open(
             scene: scene.clone(),
             id,
             at,
+            up,
             focus: cx.focus_handle(),
         }
     });
@@ -298,7 +322,7 @@ pub(super) fn branch(session: &Session) -> Option<String> {
     branch.filter(|branch| !branch.is_empty())
 }
 
-fn folder(session: &Session) -> Option<String> {
+pub(super) fn folder(session: &Session) -> Option<String> {
     let folder = session.worktree_path.as_ref();
     let folder = folder.unwrap_or(&session.project_path);
     (!folder.is_empty()).then(|| folder.clone())
@@ -332,8 +356,15 @@ impl Render for CardMenu {
         let content = div()
             .id("card-menu")
             .absolute()
-            .left(origin.x + left)
-            .top(origin.y + top)
+            .map(|menu| {
+                if self.up {
+                    let page = window.viewport_size();
+                    menu.right(page.width - self.at.x)
+                        .bottom(page.height - self.at.y)
+                } else {
+                    menu.left(origin.x + left).top(origin.y + top)
+                }
+            })
             .occlude()
             .track_focus(&self.focus)
             .min_w(px(WIDTH))

@@ -50,7 +50,7 @@ impl Help {
         (scene.has_open_card(), scene.is_feed_open)
     }
 
-    fn rows(&self) -> [(&'static str, &'static str); 19] {
+    fn rows(&self) -> [(&'static str, &'static str); 20] {
         let (has_card, has_feed) = self.open;
         let cards = if has_card {
             "Close every card"
@@ -77,6 +77,7 @@ impl Help {
             ("?", "Keyboard shortcuts"),
             ("← ↑ → ↓ j k", "Move; left and right cross over the hub"),
             ("↵", "Dive into the selected agent (Esc comes back)"),
+            ("R", "Talk to it from here"),
             ("⇧O", "Go to its own page"),
             ("A D", "Allow or deny its request"),
             ("1–9", "Pick an answer, or jump to a numbered card"),

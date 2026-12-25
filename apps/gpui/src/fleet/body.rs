@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::Color;
-use fleetify_viewmodel::chat::StepStatus;
+use fleetify_viewmodel::chat::{Outgoing, StepStatus};
 use fleetify_viewmodel::fleet::face::{Kind, Lines};
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::work::{
@@ -1572,7 +1572,11 @@ impl Cards {
     ) -> OnClick {
         let id = id.to_owned();
         Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.scene.read(cx).send(&id, text);
+            let message = Outgoing {
+                text: text.to_owned(),
+                ..Outgoing::default()
+            };
+            this.scene.read(cx).send(&id, message);
             this.look(&id).sent = Some(name);
             cx.notify();
             let id = id.clone();

@@ -1,28 +1,36 @@
 //! Fleet's page: its header, and the map under it.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use fleetify_viewmodel::fleet::layout::Size;
 use gpui::{
     actions, canvas, div, prelude::*, px, App, Context, CursorStyle, DispatchPhase, Entity,
     FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, ScrollEvent, StyleRefinement, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollEvent, StyleRefinement, Window,
 };
 
 use super::cards::Cards;
 use super::dock::{self, Dock};
+use super::empty::{Begins, Empty};
 use super::feed::{self, Feed};
 use super::help::{self, Help};
 use super::menu;
+use super::notes::{plan_badge, plan_notice, Elsewhere};
 use super::overlay::Overlay;
 use super::scene::{Scene, Spot};
+use super::talk::Writes;
 use super::wires::Wires;
 use crate::assets::{system_ui, Icon};
 use crate::chat::header::HEIGHT;
+use crate::chat::transcript::TranscriptView;
+use crate::chat::{Composer, Leaves, Unsent};
 use crate::state::{not_here_yet, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::button::{fading, is_ringed, Fades};
 use crate::ui::icon::icon;
+use crate::ui::strut;
 use crate::ui::text::label;
 
 actions!(
@@ -33,6 +41,13 @@ actions!(
         PreviousWaiting
     ]
 );
+
+/// The most room the composer gets, with what stays free beside it.
+const SLOT: f32 = 720.0;
+const BESIDE: f32 = 24.0;
+/// How far the cards keep from it, and it from the window's end before there
+/// are any.
+const UNDER: f64 = 14.0;
 
 /// Where the map's keys work: in the whole window, while it is open.
 pub const CONTEXT: &str = "FleetMap";
@@ -53,6 +68,15 @@ pub struct FleetPage {
     dock: Entity<Dock>,
     feed: Option<Entity<Feed>>,
     help: Option<Entity<Help>>,
+    /// What is there instead of the map before there is an agent.
+    empty: Option<Entity<Empty>>,
+    elsewhere: Option<Entity<Elsewhere>>,
+    composer: Entity<Composer>,
+    /// Whose chat it writes to: Fleet's, or the draft of one.
+    fleet: String,
+    /// How high the composer is, as it was measured last.
+    composer_height: Rc<Cell<Pixels>>,
+    is_measured: bool,
     focus: FocusHandle,
 }
 
@@ -66,27 +90,133 @@ impl FleetPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scene = cx.new(|cx| Scene::new(state.clone(), window, cx));
         cx.observe(&scene, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&scene, window, |this, _, _: &Writes, window, cx| {
+            this.composer
+                .update(cx, |composer, cx| composer.focus(window, cx));
+        })
+        .detach();
+        cx.observe_in(&state, window, |this, _, window, cx| {
+            this.look_at_fleet(window, cx);
+            this.look_at_agents(window, cx);
+        })
+        .detach();
+        let composer = Self::new_composer(&state, &scene, None, window, cx);
         let focus = cx.focus_handle();
         // Its keys work at once, unless something is open over it.
         if !state.read(cx).overlays.read(cx).is_busy() {
             focus.focus(window, cx);
         }
-        Self {
+        let mut this = Self {
             wires: cx.new(|cx| Wires::new(scene.clone(), cx)),
             cards: cx.new(|cx| Cards::new(scene.clone(), cx)),
             overlay: cx.new(|cx| Overlay::new(scene.clone(), cx)),
             dock: cx.new(|cx| Dock::new(scene.clone(), window, cx)),
             feed: None,
             help: None,
+            empty: None,
+            elsewhere: None,
+            composer,
+            fleet: state.read(cx).fleet_id().to_owned(),
+            composer_height: Rc::default(),
+            is_measured: false,
             state,
             scene,
             focus,
+        };
+        this.look_at_agents(window, cx);
+        this
+    }
+
+    /// Whether there are agents, and so a map.
+    pub fn has_map(&self) -> bool {
+        self.empty.is_none()
+    }
+
+    /// Goes over to the map once there is an agent, or back when none is left.
+    fn look_at_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_agents = self.state.read(cx).agents().next().is_some();
+        if has_agents {
+            if self.empty.take().is_some() {
+                cx.notify();
+            }
+            if self.elsewhere.is_none() {
+                let state = self.state.clone();
+                self.elsewhere = Some(cx.new(|cx| Elsewhere::new(state, cx)));
+            }
+        } else if self.empty.is_none() {
+            let state = self.state.clone();
+            let empty = cx.new(|cx| Empty::new(state, cx));
+            cx.subscribe_in(&empty, window, |this, _, Begins(text), window, cx| {
+                this.composer
+                    .update(cx, |composer, cx| composer.begin(text, window, cx));
+            })
+            .detach();
+            self.empty = Some(empty);
+            self.elsewhere = None;
+            cx.notify();
         }
+    }
+
+    fn new_composer(
+        state: &Entity<AppState>,
+        scene: &Entity<Scene>,
+        unsent: Option<Unsent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Composer> {
+        let (chat, kept) = state.update(cx, |state, cx| {
+            state.need_fleet();
+            (state.fleet_chat(cx), state.take_for_fleet())
+        });
+        let id = state.read(cx).fleet_id().to_owned();
+        let transcript = cx.new(|cx| TranscriptView::new(state.clone(), &id, chat.clone(), cx));
+        let composer = cx.new(|cx| {
+            let (state, scene) = (state.clone(), scene.clone());
+            let mut composer = Composer::on_map(state, chat, transcript, scene, window, cx);
+            for unsent in [unsent, kept].into_iter().flatten() {
+                composer.put_back(unsent, window, cx);
+            }
+            composer
+        });
+        cx.observe(&composer, |this, _, cx| {
+            this.is_measured = false;
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&composer, window, |this, _, _: &Leaves, window, cx| {
+            this.focus.focus(window, cx);
+            this.scene.update(cx, |scene, cx| {
+                scene.keyboard = true;
+                cx.notify();
+            });
+        })
+        .detach();
+        composer
+    }
+
+    /// Goes over to Fleet's own session once there is one, or to a new draft
+    /// when it is gone.
+    fn look_at_fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.state.read(cx).fleet_id();
+        if self.fleet == now {
+            return;
+        }
+        self.fleet = now.to_owned();
+        let before = self.composer.read(cx);
+        let (unsent, is_focused) = (before.unsent(), before.is_focused(window, cx));
+        self.composer = Self::new_composer(&self.state, &self.scene, Some(unsent), window, cx);
+        self.is_measured = false;
+        if is_focused {
+            self.composer
+                .update(cx, |composer, cx| composer.focus(window, cx));
+        }
+        cx.notify();
     }
 
     /// Escape was pressed. False when the map has nothing to let go of.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.dock.update(cx, |dock, cx| dock.escape(cx))
+            || self.composer.update(cx, |composer, cx| composer.close(cx))
             || self.scene.update(cx, |scene, cx| scene.escape(window, cx))
     }
 
@@ -143,6 +273,8 @@ impl FleetPage {
             .on_click(cx.listener(|this, _, window, cx| {
                 not_here_yet(&this.state, "Fleet's panel", window, cx);
             }));
+        let is_free = self.state.read(cx).lineup().features.early_access;
+        let badge = is_free.then(|| div().ml(px(14.0)).child(plan_badge(palette)));
         div()
             .absolute()
             .top_0()
@@ -160,15 +292,16 @@ impl FleetPage {
                     .text_color(palette.high())
                     .child(label("Fleet").spacing(-0.01)),
             )
-            .child(
+            .children(badge)
+            .children(self.has_map().then(|| {
                 div()
                     .ml(px(16.0))
                     .font_family(system_ui(cx))
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.high())
-                    .child(label("Fleet").spacing(-0.01)),
-            )
+                    .child(label("Fleet").spacing(-0.01))
+            }))
             .child(div().flex_1())
             .child(panel)
     }
@@ -205,7 +338,7 @@ impl FleetPage {
             let whole = StyleRefinement::default().size_full();
             place()
                 .right_0()
-                .bottom(px(142.0))
+                .bottom(self.composer_height.get().max(px(130.0)) + px(12.0))
                 .w(px(feed::ROOM))
                 .child(panel.cached(whole))
         });
@@ -261,6 +394,84 @@ impl FleetPage {
             .child(layer().child(self.cards.clone().cached(whole())))
             .child(layer().child(self.overlay.clone().cached(whole())))
             .children(panels.into_iter().flatten())
+    }
+
+    /// What is there before there is a map.
+    fn before(&self, empty: Entity<Empty>, cx: &Context<Self>) -> impl IntoElement {
+        let whole = StyleRefinement::default().size_full();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(self.watch(cx))
+            .child(div().absolute().inset_0().child(empty.cached(whole)))
+    }
+
+    /// The composer, over the lower end of the map.
+    fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.scene.read(cx).view().1.w as f32;
+        let slot = width.min(SLOT) - 2.0 * BESIDE;
+        self.composer
+            .update(cx, |composer, cx| composer.set_width(slot, cx));
+        let height = self.composer_height.clone();
+        let scale = window.scale_factor();
+        let place = div()
+            .absolute()
+            .bottom(px(if self.has_map() { 0.0 } else { UNDER as f32 }))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center();
+        if std::mem::replace(&mut self.is_measured, true) {
+            let whole = StyleRefinement::default().size_full();
+            // As on a chat's page: a cached view starts on a whole pixel.
+            let whole_height = (f32::from(height.get()) * scale).ceil() / scale;
+            return place.child(
+                div()
+                    .relative()
+                    .flex()
+                    .w(px(slot))
+                    .child(strut(f32::from(height.get()), scale))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(whole_height))
+                            .child(self.composer.clone().cached(whole)),
+                    ),
+            );
+        }
+        let page = cx.entity();
+        let measured = canvas(
+            move |bounds, window, cx| {
+                if height.replace(bounds.size.height) != bounds.size.height {
+                    let page = page.clone();
+                    window.defer(cx, move |window, cx| {
+                        page.update(cx, |page, cx| page.composer_changed(window, cx));
+                    });
+                }
+            },
+            |_, (), _, _| (),
+        );
+        place.child(
+            div()
+                .relative()
+                .w(px(slot))
+                .child(measured.absolute().inset_0())
+                .child(self.composer.clone()),
+        )
+    }
+
+    /// The map keeps what it shows clear of the composer.
+    fn composer_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = f64::from(f32::from(self.composer_height.get())) + UNDER;
+        self.scene
+            .update(cx, |scene, cx| scene.set_covered(covered, window, cx));
+        cx.notify();
     }
 
     /// The right button was pressed: on a card, for what can be done with it.
@@ -338,6 +549,24 @@ impl Render for FleetPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
         let header = self.header(palette, window, cx);
+        let composer = self.composer.read(cx);
+        let (mark, wave) = (composer.mark(), composer.wave());
+        let state = self.state.read(cx);
+        let says_free = state.lineup().features.early_access && !state.remembered.get().knows_plan;
+        let notice = says_free.then(|| {
+            let room = self.scene.read(cx).view().1.w as f32;
+            plan_notice(&self.state, room, palette, window, cx)
+        });
+        let elsewhere = self.elsewhere.clone().map(|asks| {
+            div()
+                .absolute()
+                .bottom(self.composer_height.get() + px(UNDER as f32))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(asks)
+        });
         div()
             .relative()
             .flex_1()
@@ -347,8 +576,16 @@ impl Render for FleetPage {
             .flex_col()
             .pt(px(HEIGHT))
             .track_focus(&self.focus)
-            .child(self.map(cx))
+            .map(|page| match self.empty.clone() {
+                Some(empty) => page.child(self.before(empty, cx)),
+                None => page.child(self.map(cx)),
+            })
+            .child(self.composer(window, cx))
+            .child(mark)
+            .child(wave)
+            .children(elsewhere)
             .child(header)
-            .child(self.dock())
+            .children(self.has_map().then(|| self.dock()))
+            .children(notice)
     }
 }
