@@ -14,7 +14,7 @@ mod ollama_models;
 pub mod picker;
 mod provider_card;
 pub mod select;
-mod sign_in;
+pub mod sign_in;
 
 use std::time::Duration;
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use fleetify_host::ui_state::ThemeMode;
 use gpui::{
-    div, prelude::*, px, relative, Context, Div, Entity, FontWeight, Hsla, Role, SharedString,
+    div, prelude::*, px, relative, App, Context, Div, Entity, FontWeight, Hsla, Role, SharedString,
     Toggled, Window,
 };
 
@@ -62,55 +62,6 @@ pub struct Appearance {
 impl Appearance {
     pub fn new(state: Entity<AppState>) -> Self {
         Self { state }
-    }
-
-    fn modes(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let picked = self.state.read(cx).remembered.get().theme;
-        let cards = MODES.map(|(mode, name)| {
-            let on = mode == picked;
-            let secondary = hsla(palette.theme.color.surface.secondary);
-            let fill = secondary.opacity(if on { 1.0 } else { 0.0 });
-            let edge = if on { palette.high() } else { line(palette) };
-            let (fill, edge) = window.with_id(name, |window| {
-                (
-                    faded("fill", fill, FADES, window, cx),
-                    faded("edge", edge, FADES, window, cx),
-                )
-            });
-            let state = self.state.clone();
-            ringed(pressable(name, name), name, 12.0, window, cx)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .flex_1()
-                .flex_col()
-                .items_stretch()
-                .gap(px(8.0))
-                .p(px(8.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(edge)
-                .bg(fill)
-                .child(mode_preview(mode))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0))
-                        .text_size(px(12.5))
-                        .font_weight(if on {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if on { palette.high() } else { palette.med() })
-                        .children(on.then(|| icon(Icon::Check, 12.0).stroke(2.6)))
-                        .child(label(name)),
-                )
-                .on_click(move |_, window, cx| {
-                    state.update(cx, |state, cx| state.set_theme(mode, window, cx));
-                })
-        });
-        div().flex().gap(px(10.0)).children(cards)
     }
 
     fn styles(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -180,6 +131,61 @@ impl Appearance {
             .max_w(px(640.0))
             .children(cards)
     }
+}
+
+/// The themes to pick from. `pick` is told of the one that the user picks.
+pub fn modes(
+    picked: ThemeMode,
+    pick: impl Fn(ThemeMode, &mut Window, &mut App) + Clone + 'static,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let cards = MODES.map(|(mode, name)| {
+        let on = mode == picked;
+        let secondary = hsla(palette.theme.color.surface.secondary);
+        let fill = secondary.opacity(if on { 1.0 } else { 0.0 });
+        let edge = if on { palette.high() } else { line(palette) };
+        let (fill, edge) = window.with_id(name, |window| {
+            (
+                faded("fill", fill, FADES, window, cx),
+                faded("edge", edge, FADES, window, cx),
+            )
+        });
+        let pick = pick.clone();
+        ringed(pressable(name, name), name, 12.0, window, cx)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .flex_1()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.0))
+            .p(px(8.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(edge)
+            .bg(fill)
+            .child(mode_preview(mode))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0))
+                    .text_size(px(12.5))
+                    .font_weight(if on {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if on { palette.high() } else { palette.med() })
+                    .children(on.then(|| icon(Icon::Check, 12.0).stroke(2.6)))
+                    .child(label(name)),
+            )
+            .on_click(move |_, window, cx| {
+                pick(mode, window, cx);
+            })
+    });
+    div().flex().gap(px(10.0)).children(cards)
 }
 
 /// A line of what a preview shows.
@@ -296,6 +302,11 @@ fn style_preview(style: ChatStyle, palette: Palette) -> Div {
 impl Render for Appearance {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
+        let picked = self.state.read(cx).remembered.get().theme;
+        let state = self.state.clone();
+        let pick = move |mode, window: &mut Window, cx: &mut App| {
+            state.update(cx, |state, cx| state.set_theme(mode, window, cx));
+        };
         let said = |text: &'static str| (SharedString::new_static(text), Look::default());
         let bold = |text: &'static str| (SharedString::new_static(text), strong(palette));
         let appearance = intro(
@@ -317,7 +328,7 @@ impl Render for Appearance {
         div()
             .child(heading("Appearance", palette))
             .child(appearance.max_w(px(INTRO)))
-            .child(self.modes(palette, window, cx))
+            .child(modes(picked, pick, palette, window, cx))
             .child(div().h(px(36.0)))
             .child(heading("Chat style", palette))
             .child(chat.max_w(px(INTRO)))

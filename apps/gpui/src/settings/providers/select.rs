@@ -11,9 +11,9 @@ use gpui::{
 };
 
 use crate::assets::{mono, Icon};
+use crate::overlays::Overlays;
 use crate::settings::parts::{line, strong_line};
 use crate::shell::Cancel;
-use crate::state::AppState;
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::{is_ringed, own_focus, own_ring, pressable, ringed};
 use crate::ui::icon::icon;
@@ -39,7 +39,8 @@ pub struct Shape {
 }
 
 pub struct Select {
-    state: Entity<AppState>,
+    /// Where its list opens.
+    overlays: Entity<Overlays>,
     name: &'static str,
     shape: Shape,
     /// Each as it is kept, and as it is shown.
@@ -59,13 +60,13 @@ pub struct Select {
 
 impl Select {
     pub fn new(
-        state: Entity<AppState>,
+        overlays: Entity<Overlays>,
         name: &'static str,
         shape: Shape,
         options: Vec<(String, SharedString)>,
     ) -> Self {
         Self {
-            state,
+            overlays,
             name,
             shape,
             options,
@@ -154,8 +155,9 @@ impl Select {
         })
         .detach();
         self.list = Some(list.clone());
-        let overlays = self.state.read(cx).overlays.clone();
-        overlays.update(cx, |overlays, cx| overlays.open_menu(&list, window, cx));
+        self.overlays
+            .clone()
+            .update(cx, |overlays, cx| overlays.open_menu(&list, window, cx));
         cx.notify();
     }
 

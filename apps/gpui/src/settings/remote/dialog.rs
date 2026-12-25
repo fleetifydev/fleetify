@@ -111,11 +111,14 @@ impl ServerDialog {
             .then(|| form.alias.clone())
             .into_iter()
             .collect();
-        let servers = state.read(cx).remote.clone();
+        let (servers, overlays) = {
+            let state = state.read(cx);
+            (state.remote.clone(), state.overlays.clone())
+        };
         let picked = form.alias.clone();
         let options = to_pick(&given, &[]);
         let alias = cx.new(|_| {
-            Select::new(state, "Host", HOSTS, options)
+            Select::new(overlays, "Host", HOSTS, options)
                 .hinted()
                 .lit()
                 .picked(&picked)

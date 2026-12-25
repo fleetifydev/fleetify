@@ -135,8 +135,8 @@ impl OllamaModels {
                 known.update(cx, |known, cx| known.offer(sizes, cx));
                 continue;
             }
-            let state = self.state.clone();
-            let size = cx.new(|_| Select::new(state, "Size", SHAPE, sizes));
+            let overlays = self.state.read(cx).overlays.clone();
+            let size = cx.new(|_| Select::new(overlays, "Size", SHAPE, sizes));
             cx.observe(&size, |_, _, cx| cx.notify()).detach();
             self.sizes.insert(model.name.clone(), size);
         }

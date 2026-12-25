@@ -124,8 +124,9 @@ impl HookDialog {
             .new(|cx| NameFields::new("My hook".into(), &first.names, first.is_saved, window, cx));
         let scope =
             cx.new(|_| ScopeBar::new(state.clone(), first.scope, first.folder.clone(), None));
+        let overlays = state.read(cx).overlays.clone();
         let triggers = cx.new(|_| {
-            Select::new(state.clone(), "Trigger", TRIGGERS, options(&first))
+            Select::new(overlays, "Trigger", TRIGGERS, options(&first))
                 .hinted()
                 .plain()
                 .picked(&first.trigger)
