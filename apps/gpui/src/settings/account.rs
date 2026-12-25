@@ -78,7 +78,7 @@ impl AccountPage {
         let name = account.own_name.clone();
         let name = name.unwrap_or_else(|| NONE.to_owned());
         let id = account.id.clone().filter(|id| !id.is_empty());
-        let shown = id.as_deref().map_or_else(|| NONE.to_owned(), shortened);
+        let shown = account.short_id().unwrap_or_else(|| NONE.to_owned());
         let tones = Tones {
             rest: Tone {
                 text: palette.low(),
@@ -136,42 +136,9 @@ impl AccountPage {
     }
 }
 
-/// The start and the end of an ID.
-fn shortened(id: &str) -> String {
-    let letters: Vec<char> = id.chars().collect();
-    let start: String = letters.iter().take(8).collect();
-    let end: String = letters
-        .iter()
-        .skip(letters.len().saturating_sub(4))
-        .collect();
-    format!("{start}…{end}")
-}
-
-/// The first letters of the name, or of what else there is.
-fn initials(account: &Account) -> String {
-    let words = account.own_name.as_deref().unwrap_or_default();
-    let letters: String = words
-        .split_whitespace()
-        .take(2)
-        .filter_map(|word| word.chars().next())
-        .collect();
-    let email = account.email.as_deref().unwrap_or_default();
-    let letter = || email.chars().next().unwrap_or('?').to_string();
-    let letters = if letters.is_empty() {
-        letter()
-    } else {
-        letters
-    };
-    letters.to_uppercase()
-}
-
 fn head(account: &Account, palette: Palette) -> Div {
     let email = account.email.clone().unwrap_or_default();
-    let name = account
-        .own_name
-        .clone()
-        .or_else(|| account.email.clone())
-        .unwrap_or_else(|| "Anonymous".to_owned());
+    let name = account.full_name().to_owned();
     let picture = div()
         .flex()
         .flex_none()
@@ -185,7 +152,7 @@ fn head(account: &Account, palette: Palette) -> Div {
         .text_size(px(19.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(palette.high())
-        .child(label(initials(account)).spacing(0.02));
+        .child(label(account.full_initials()).spacing(0.02));
     let named = div()
         .flex()
         .text_size(px(17.0))

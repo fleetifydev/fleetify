@@ -2,13 +2,11 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
-use fleetify_desktop::{diagnostics, logging, system};
+use fleetify_desktop::{diagnostics, system};
 use gpui::{
     div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, Div, Entity, FontWeight,
     Hsla, SharedString, Stateful, Task, Window,
 };
-use serde_json::Value;
 
 use super::parts::{line, GREEN, RED};
 use crate::assets::Icon;
@@ -60,16 +58,15 @@ impl Diagnostics {
     /// Asks where to, and saves the logs there.
     fn export(&mut self, cx: &mut Context<Self>) {
         self.outcome = None;
-        let Some(logs) = logging::logs_dir() else {
-            self.outcome = Some(Err("logging not initialised".into()));
-            return cx.notify();
+        let logs = match diagnostics::logs_to_save() {
+            Ok(logs) => logs,
+            Err(why) => {
+                self.outcome = Some(Err(why.into()));
+                return cx.notify();
+            }
         };
         self.is_exporting = true;
-        let name = format!(
-            "fleetify-diagnostics-{}.zip",
-            Utc::now().format("%Y%m%d-%H%M%S")
-        );
-        let folder = diagnostics::default_downloads_dir().unwrap_or_else(fleetify_core::user_home);
+        let (folder, name) = diagnostics::suggested_zip();
         let picked = cx.prompt_for_new_path(&folder, Some(&name));
         let runtime = self.state.read(cx).runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -77,18 +74,12 @@ impl Diagnostics {
                 Ok(Ok(Some(path))) => {
                     let saved = runtime.spawn_blocking({
                         let path = path.clone();
-                        move || {
-                            let about = diagnostics::build_system_info(VERSION);
-                            diagnostics::write_diagnostics_zip(logs, &path, about)
-                        }
+                        move || diagnostics::save_zip(logs, &path, VERSION)
                     });
                     let saved = saved.await.unwrap_or_else(|why| Err(why.to_string()));
-                    Some(saved.map(|bytes| {
+                    Some(saved.inspect(|_| {
                         let path = path.display().to_string();
-                        runtime.spawn(system::show_item_in_folder(path.clone()));
-                        #[expect(clippy::cast_precision_loss, reason = "shown with two decimals")]
-                        let size = bytes as f64 / (1024.0 * 1024.0);
-                        format!("Saved diagnostics bundle ({size:.2} MB) — {path}")
+                        runtime.spawn(system::show_item_in_folder(path));
                     }))
                 }
                 // Closed without a pick.
@@ -128,9 +119,8 @@ impl Diagnostics {
 
     fn copy(&mut self, cx: &mut Context<Self>) {
         self.outcome = None;
-        let mut about = diagnostics::build_system_info(VERSION);
-        about["language"] = sys_locale::get_locale().map_or(Value::Null, Value::from);
-        cx.write_to_clipboard(ClipboardItem::new_string(format!("{about:#}")));
+        let info = diagnostics::info_to_copy(VERSION, sys_locale::get_locale());
+        cx.write_to_clipboard(ClipboardItem::new_string(info));
         self.is_copied = true;
         self.uncopied = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAID).await;
