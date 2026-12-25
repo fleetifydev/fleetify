@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Takes pictures of the running macOS app: most who change it have no Mac. CI
+# runs this (.github/workflows/macos-app.yml).
+#
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light <folder for the pictures>
+#
+# `dark` fills the app's home with sample sessions, so give it a throwaway one;
+# `light` takes a few of the same pictures of a later start in the light theme.
+# The places it presses are those in a window on a display of 1024 × 768 points.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+theme=$1
+out=$2
+mkdir -p "$out"
+swiftc -O -o "$out/hand" "$here/hand.swift"
+hand() { "$out/hand" "$@"; }
+
+picture() {
+  sleep "${2:-1}"
+  screencapture -x "$out/$1.png" || echo "::warning::No picture of $1."
+}
+
+if [ "$theme" = light ]; then
+  picture light-window 8
+  hand key 3 cmd
+  picture light-chat 3
+  hand scroll 640 400 -500
+  picture light-chat-up
+  rm "$out/hand"
+  exit
+fi
+
+# The last one made is the first in the list.
+sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
+for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
+  curl -fsS "$sessions" -H "Content-Type: application/json" \
+    -d "{\"title\":\"$title\",\"project_path\":\"/tmp\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
+done
+sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
+  INSERT INTO messages (id, session_id, role, content, model, timestamp)
+  SELECT
+    'sample-' || key,
+    (SELECT id FROM sessions WHERE title = 'Fix the flaky test'),
+    value ->> 'role',
+    value -> 'content',
+    CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
+    strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
+  FROM json_each(readfile('$here/chat.json'));"
+
+picture window 8
+hand key 3 cmd
+picture chat 3
+hand scroll 640 400 -500
+picture chat-up
+hand double 640 400
+picture selected
+hand right 640 400
+picture selection-menu
+hand key escape
+hand click 330 53
+picture renaming
+hand key escape
+rm "$out/hand"
