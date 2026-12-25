@@ -5,9 +5,12 @@
 //! the plan's windows (five hours, a week). They are the account's, so every
 //! session on one account shares them. An agent tells them as it runs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-use fleetify_client::protocol::{AgentAccount, Billing, PlanWindow, Session, WindowStatus};
+use fleetify_client::protocol::{
+    AgentAccount, AgentSetup, Billing, PlanWindow, Session, SetupServer, TurnReport, WindowStatus,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::js;
@@ -25,6 +28,41 @@ pub struct Usage {
     sessions: HashMap<String, Told>,
     /// What each agent's own program says of its accounts.
     listed: Vec<AgentAccount>,
+    /// How each session's agent runs, by the session's ID.
+    runs: Runs,
+}
+
+/// Of many sessions, so it is shared.
+pub type Runs = Arc<BTreeMap<String, Run>>;
+
+/// How many of a session's turns are kept.
+const TURNS: usize = 10;
+
+/// What a session's agent said of how it runs. It is kept from one launch to
+/// the next.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Run {
+    pub setup: Option<Setup>,
+    /// How its last turns went, the latest last.
+    pub turns: Vec<TurnReport>,
+}
+
+/// What an agent started with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    /// When it did, in Unix milliseconds.
+    pub at: i64,
+    /// Of its program.
+    pub version: Option<String>,
+    pub permission_mode: Option<String>,
+    pub servers: Vec<SetupServer>,
+    /// How many of each it has.
+    pub tools: usize,
+    pub skills: usize,
+    pub plugins: usize,
+    pub agents: usize,
 }
 
 /// How much of an account's plan is used. It is kept from one launch to the
@@ -44,12 +82,12 @@ pub struct AccountUse {
 struct Told {
     billing: Option<Billing>,
     /// Its agent and account at that time.
-    account: Account,
+    account: Key,
     /// It wasn't known yet which account is the agent's default one.
     is_assumed: bool,
 }
 
-type Account = (String, String);
+type Key = (String, String);
 
 /// What an agent tells of its account.
 pub(crate) struct Report {
@@ -65,7 +103,29 @@ pub(crate) struct Report {
 pub struct Plan {
     pub provider: String,
     pub account: String,
+    /// What the plan is called.
+    pub plan: Option<String>,
     pub windows: Vec<PlanWindow>,
+}
+
+impl Plan {
+    /// The window that says most: one that ran out, else the most used.
+    pub fn tightest(&self) -> Option<&PlanWindow> {
+        tightest(&self.windows)
+    }
+}
+
+/// An agent's account and the sessions that run on it.
+pub struct Account<'a> {
+    pub provider: String,
+    pub account: String,
+    /// What the agent's program says of it. `None` until it is asked.
+    pub listed: Option<&'a AgentAccount>,
+    pub billing: Option<&'a Billing>,
+    pub plan: Option<String>,
+    /// As they are now, the shortest first.
+    pub windows: Vec<PlanWindow>,
+    pub sessions: Vec<&'a Session>,
 }
 
 /// It changes seldom, so it changes whole.
@@ -101,6 +161,58 @@ impl Usage {
                 self.accounts.push(account);
             }
         }
+    }
+
+    pub fn runs(&self) -> &Runs {
+        &self.runs
+    }
+
+    pub fn run(&self, session: &str) -> Option<&Run> {
+        self.runs.get(session)
+    }
+
+    /// Takes back what was kept, but for sessions whose agent said something
+    /// since.
+    pub(crate) fn restore_runs(&mut self, kept: Runs) {
+        let said = std::mem::replace(&mut self.runs, kept);
+        if !said.is_empty() {
+            let runs = Arc::make_mut(&mut self.runs);
+            runs.extend(said.iter().map(|(id, run)| (id.clone(), run.clone())));
+        }
+    }
+
+    /// Forgets the runs of sessions that aren't there any more. Whether there
+    /// were any.
+    pub(crate) fn keep_runs(&mut self, is_there: impl Fn(&str) -> bool) -> bool {
+        let is_stale = self.runs.keys().any(|id| !is_there(id));
+        if is_stale {
+            Arc::make_mut(&mut self.runs).retain(|id, _| is_there(id));
+        }
+        is_stale
+    }
+
+    /// Takes in what the agent of `session` started with, at `now`.
+    pub(crate) fn set_up(&mut self, session: &str, setup: AgentSetup, now: i64) {
+        let runs = Arc::make_mut(&mut self.runs);
+        runs.entry(session.to_owned()).or_default().setup = Some(Setup {
+            at: now,
+            version: setup.version,
+            permission_mode: setup.permission_mode,
+            servers: setup.mcp,
+            tools: setup.tools.len(),
+            skills: setup.skills.len(),
+            plugins: setup.plugins.len(),
+            agents: setup.agents.len(),
+        });
+    }
+
+    /// Takes in how a turn of `session` went.
+    pub(crate) fn add_turn(&mut self, session: &str, turn: TurnReport) {
+        let runs = Arc::make_mut(&mut self.runs);
+        let turns = &mut runs.entry(session.to_owned()).or_default().turns;
+        turns.push(turn);
+        let old = turns.len().saturating_sub(TURNS);
+        turns.drain(..old);
     }
 
     /// The accounts as the agents' programs describe them.
@@ -156,7 +268,7 @@ impl Usage {
         own.unwrap_or_else(|| default_of(&self.listed, provider))
     }
 
-    fn key_of(&self, session: &Session) -> Account {
+    fn key_of(&self, session: &Session) -> Key {
         if let Some(told) = self.sessions.get(&session.id) {
             return told.account.clone();
         }
@@ -169,11 +281,92 @@ impl Usage {
     pub fn billing(&self, session: &Session) -> Option<&Billing> {
         let told = self.sessions.get(&session.id);
         told.and_then(|told| told.billing.as_ref()).or_else(|| {
-            let (provider, account) = self.key_of(session);
-            let mut listed = self.listed.iter();
-            let listed = listed.find(|a| a.provider == provider && a.account == account)?;
+            let listed = self.listed_as(&self.key_of(session))?;
             listed.auth.as_ref()?.billing.as_ref()
         })
+    }
+
+    fn listed_as(&self, (provider, account): &Key) -> Option<&AgentAccount> {
+        let mut listed = self.listed.iter();
+        listed.find(|a| a.provider == *provider && a.account == *account)
+    }
+
+    /// An account's plan and its windows at `now`, the shortest first.
+    fn plan_of(&self, key: &Key, now: i64) -> (Option<String>, Vec<PlanWindow>) {
+        let (provider, account) = key;
+        let mut told = self.assumed.iter().chain(&self.accounts);
+        let told = told.find(|a| a.provider == *provider && a.account == *account);
+        let listed = self.listed_as(key).and_then(|listed| listed.auth.as_ref());
+        let plan = told.and_then(|told| told.plan.clone());
+        let plan = plan.or_else(|| listed.and_then(|auth| auth.plan.clone()));
+        let windows = told.map_or(&[][..], |told| &told.windows);
+        let mut windows: Vec<_> = windows.iter().map(|w| as_of(w, now)).collect();
+        windows.sort_by_key(|window| window.minutes.unwrap_or(0));
+        (plan, windows)
+    }
+
+    /// What `sessions` cost of those that are paid for by use, in dollars.
+    pub fn paid<'a>(&self, sessions: impl IntoIterator<Item = &'a Session>) -> f64 {
+        let is_paid = |session: &&Session| self.billing(session) == Some(&Billing::Api);
+        let paid = sessions.into_iter().filter(is_paid);
+        paid.map(|session| session.budget_used).sum()
+    }
+
+    /// The agents' accounts: those that their programs list, then what others
+    /// `sessions` run on.
+    pub fn accounts_of<'a>(&'a self, sessions: &[&'a Session], now: i64) -> Vec<Account<'a>> {
+        let listed = self.listed.iter();
+        let mut keys: Vec<Key> = listed
+            .map(|listed| (listed.provider.clone(), listed.account.clone()))
+            .collect();
+        for session in sessions {
+            let key = self.key_of(session);
+            if matches!(key.0.as_str(), "claude" | "codex") && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        let accounts = keys.into_iter().map(|key| {
+            let its = sessions.iter().copied();
+            let its: Vec<_> = its.filter(|s| self.key_of(s) == key).collect();
+            let listed = self.listed_as(&key);
+            let billing = listed.and_then(|listed| listed.auth.as_ref()?.billing.as_ref());
+            let billing = billing.or_else(|| its.iter().find_map(|s| self.billing(s)));
+            let (plan, windows) = self.plan_of(&key, now);
+            Account {
+                provider: key.0,
+                account: key.1,
+                listed,
+                billing,
+                plan,
+                windows,
+                sessions: its,
+            }
+        });
+        accounts.collect()
+    }
+
+    /// What a session's use reads as, in a word: the tightest window of its
+    /// plan, or what it cost. Empty while there is nothing to say.
+    pub fn line(&self, session: &Session, now: i64) -> String {
+        let cost = session.budget_used;
+        match self.billing(session) {
+            Some(Billing::Subscription) => {
+                let (plan, windows) = self.plan_of(&self.key_of(session), now);
+                let Some(window) = tightest(&windows) else {
+                    return plan.map_or_else(|| "Subscription".to_owned(), |plan| plan_name(&plan));
+                };
+                let name = window_name(window);
+                match (&window.status, window.used) {
+                    (WindowStatus::Limited, _) => format!("{name} limit reached"),
+                    (_, None) => format!("{name} ok"),
+                    (_, Some(used)) => format!("{name} {}%", percent(used)),
+                }
+            }
+            _ if cost <= 0.0 => String::new(),
+            Some(Billing::Api) => format!("${cost:.2}"),
+            // At the API's prices, as it isn't known what the user pays.
+            _ => format!("≈${cost:.2} API value"),
+        }
     }
 
     /// The subscriptions that `sessions` run on, at `now` in Unix milliseconds.
@@ -192,15 +385,12 @@ impl Usage {
             if !seen.insert(key.clone()) {
                 continue;
             }
+            let (plan, windows) = self.plan_of(&key, now);
             let (provider, account) = key;
-            let mut told = self.assumed.iter().chain(&self.accounts);
-            let told = told.find(|a| a.provider == provider && a.account == account);
-            let windows = told.map_or(&[][..], |account| &account.windows);
-            let mut windows: Vec<_> = windows.iter().map(|w| as_of(w, now)).collect();
-            windows.sort_by_key(|window| window.minutes.unwrap_or(0));
             plans.push(Plan {
                 provider,
                 account,
+                plan,
                 windows,
             });
         }
@@ -258,6 +448,28 @@ fn as_of(window: &PlanWindow, now: i64) -> PlanWindow {
         window.resets_at = None;
     }
     window
+}
+
+fn tightest(windows: &[PlanWindow]) -> Option<&PlanWindow> {
+    let rank = |window: &PlanWindow| {
+        let status = match window.status {
+            WindowStatus::Limited => 30.0,
+            WindowStatus::Warning => 20.0,
+            WindowStatus::Ok => 10.0,
+        };
+        status + window.used.unwrap_or(0.0)
+    };
+    let windows = windows.iter().filter(|window| window.id != "overage");
+    // The first of those that are equal.
+    windows.reduce(|most, window| match rank(window) > rank(most) {
+        true => window,
+        false => most,
+    })
+}
+
+/// A plan as people say it: "Max".
+pub(crate) fn plan_name(plan: &str) -> String {
+    js::capitalised(plan).replace('_', " ")
 }
 
 /// The agent behind `tool`, as its events name it.

@@ -1,7 +1,7 @@
 //! The chats as they live: the board of them, joined to the backend, to the
 //! session list and to the windows that show them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -27,7 +27,7 @@ use crate::clock;
 use crate::draft;
 use crate::observe::{Observable, Pace, Publisher, Subscription};
 use crate::sessions::{CommandError, SessionListVm, Sessions};
-use crate::usage::{AccountUse, Report, Usage};
+use crate::usage::{AccountUse, Report, Runs, Usage};
 use crate::work::{Asks, Calls, Closed, Step};
 
 /// Every chat of the app. Cheap to clone; it ends once every clone and every
@@ -159,10 +159,11 @@ impl ChatsVm {
         &self.usage
     }
 
-    /// Takes back what was kept of [`Usage::accounts`].
-    pub fn restore_usage(&self, kept: Vec<AccountUse>) {
+    /// Takes back what was kept of [`Usage::accounts`] and [`Usage::runs`].
+    pub fn restore_usage(&self, accounts: Vec<AccountUse>, runs: Runs) {
         self.asks.tell(move |core| {
-            core.usage.restore(kept);
+            core.usage.restore(accounts);
+            core.usage.restore_runs(runs);
             core.told.publish(core.usage.clone());
         });
     }
@@ -548,22 +549,31 @@ impl Core {
                 let Some(id) = &frame.session_id else {
                     return;
                 };
-                if let Event::Usage {
-                    provider,
-                    billing,
-                    plan,
-                    windows,
-                } = frame.event
-                {
-                    let report = Report {
+                match frame.event {
+                    Event::Usage {
                         provider,
                         billing,
                         plan,
                         windows,
-                    };
-                    return self.note_usage(id, report);
+                    } => {
+                        let report = Report {
+                            provider,
+                            billing,
+                            plan,
+                            windows,
+                        };
+                        self.note_usage(id, report);
+                    }
+                    Event::Env { env } => {
+                        self.usage.set_up(id, env, now());
+                        self.told.publish(self.usage.clone());
+                    }
+                    Event::TurnStats(turn) => {
+                        self.usage.add_turn(id, turn);
+                        self.told.publish(self.usage.clone());
+                    }
+                    event => self.board.event(id, event, now()),
                 }
-                self.board.event(id, frame.event, now());
             }
         }
     }
@@ -596,6 +606,11 @@ impl Core {
             (session.id.clone(), known)
         });
         self.board.know(known.collect(), now());
+        let there: HashSet<&str> = sessions.0.iter().map(|s| s.id.as_str()).collect();
+        // Before the first answer there are none.
+        if !there.is_empty() && self.usage.keep_runs(|id| there.contains(id)) {
+            self.told.publish(self.usage.clone());
+        }
     }
 
     fn publish(&mut self) {
