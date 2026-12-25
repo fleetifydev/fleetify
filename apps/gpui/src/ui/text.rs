@@ -1,6 +1,7 @@
 //! Text as Chromium sets it: with letter-spacing, and on the same baseline
 //! (docs/native/adr/0009-design-and-motion-tokens.md).
 
+use std::cell::OnceCell;
 use std::panic::Location;
 use std::sync::Arc;
 
@@ -368,8 +369,7 @@ impl Paragraph {
         self
     }
 
-    /// Shows this many lines at most, the last of which then ends in "…". It
-    /// needs its width ([`within`](Self::within)).
+    /// Shows this many lines at most, the last of which then ends in "…".
     pub fn most(mut self, lines: usize) -> Self {
         self.most = lines;
         self
@@ -403,29 +403,67 @@ pub fn width_of(text: &str, font: Font, size: f32, window: &Window) -> f32 {
     line.width.into()
 }
 
-/// The glyphs of each line when `set` has `width`: broken after a space, or
-/// within a word that is too long for a line of its own. A line also ends at
+/// Whether a line of ASCII may end between `one` and `next`, as Chromium has
+/// it: not at a slash, so an address stays whole.
+fn ends_between(before: Option<char>, one: char, next: char) -> bool {
+    match one {
+        ' ' | '\t' => next != ' ' && next != '\t',
+        '-' if next.is_ascii_digit() => before.is_some_and(|c| c.is_ascii_alphanumeric()),
+        '-' => next.is_ascii_alphabetic(),
+        '?' => next.is_ascii_alphanumeric(),
+        _ => false,
+    }
+}
+
+/// Where a line of `text` may end: the bytes a next one may start with.
+pub(super) fn ends_of(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut others = if text.is_ascii() {
+        None
+    } else {
+        Some(unicode_linebreak::linebreaks(text).peekable())
+    };
+    let mut before = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((_, one)) = chars.next() {
+        let Some(&(at, next)) = chars.peek() else {
+            break;
+        };
+        let may = if one.is_ascii() && next.is_ascii() {
+            ends_between(before, one, next)
+        } else {
+            others.as_mut().is_some_and(|others| {
+                while others.next_if(|(end, _)| *end < at).is_some() {}
+                others.peek().is_some_and(|(end, _)| *end == at)
+            })
+        };
+        if may {
+            found.push(at);
+        }
+        before = Some(one);
+    }
+    found
+}
+
+/// The glyphs of each line when `set` has `width`: broken where a line may end,
+/// or within a word that is too long for a line of its own. A line also ends at
 /// each of `breaks`.
 fn wrapped(text: &str, breaks: &[usize], set: &Set, width: Pixels) -> Vec<std::ops::Range<usize>> {
     let end_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
     let is_space = |nth: usize| text[set.glyphs[nth].index..].starts_with(' ');
+    // Most texts fit, and need none.
+    let ends = OnceCell::new();
     let mut lines = Vec::new();
     let mut start = 0;
-    let mut after_space = 0;
     for (nth, glyph) in set.glyphs.iter().enumerate() {
         // A space at the end of a line may stick out.
         let too_wide = end_of(nth + 1) - end_of(start) > width + SLACK && !is_space(nth);
         if too_wide && nth > start {
-            let break_at = if after_space > start {
-                after_space
-            } else {
-                nth
-            };
+            let ends = ends.get_or_init(|| ends_of(text));
+            let may_start = |nth: &usize| ends.binary_search(&set.glyphs[*nth].index).is_ok();
+            let break_at = (start + 1..=nth).rev().find(may_start).unwrap_or(nth);
             lines.push(start..break_at);
             start = break_at;
-        }
-        if is_space(nth) {
-            after_space = nth + 1;
         }
         if breaks.binary_search(&glyph.index).is_ok() {
             lines.push(start..nth + 1);
@@ -467,14 +505,14 @@ impl Element for Paragraph {
             style.size.width = width.into();
             return (window.request_layout(style, [lines], cx), ());
         }
-        let (text, breaks) = (self.text.clone(), self.breaks.clone());
+        let (text, breaks, most) = (self.text.clone(), self.breaks.clone(), self.most);
         let layout = window.request_measured_layout(Style::default(), move |known, room, _, _| {
             let width = known.width.or(match room.width {
                 gpui::AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
             let width = width.unwrap_or(set.width);
-            let lines = wrapped(&text, &breaks, &set, width).len();
+            let lines = wrapped(&text, &breaks, &set, width).len().min(most);
             size(set.width.min(width), setting.line_height * lines as f32)
         });
         (layout, ())
