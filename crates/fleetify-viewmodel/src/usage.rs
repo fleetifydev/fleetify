@@ -115,6 +115,16 @@ impl Plan {
     }
 }
 
+/// What a session's use reads as.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UseLine {
+    pub text: String,
+    /// What it means, for its tooltip.
+    pub title: String,
+    /// How near its plan's window is to its end.
+    pub status: WindowStatus,
+}
+
 /// An agent's account and the sessions that run on it.
 pub struct Account<'a> {
     pub provider: String,
@@ -367,6 +377,60 @@ impl Usage {
             // At the API's prices, as it isn't known what the user pays.
             _ => format!("≈${cost:.2} API value"),
         }
+    }
+
+    /// The same with what it means, for a session whose payment is known.
+    /// `clock` writes a time as the user's clock has it.
+    pub fn use_of(
+        &self,
+        session: &Session,
+        now: i64,
+        clock: &dyn Fn(i64) -> String,
+    ) -> Option<UseLine> {
+        let billing = self.billing(session)?;
+        let text = self.line(session, now);
+        if text.is_empty() {
+            return None;
+        }
+        match billing {
+            Billing::Subscription => {}
+            Billing::Api => {
+                return Some(UseLine {
+                    text,
+                    title: "Paid per use, on an API key".to_owned(),
+                    status: WindowStatus::Ok,
+                })
+            }
+            Billing::Other(_) => return None,
+        }
+        let (plan, windows) = self.plan_of(&self.key_of(session), now);
+        let Some(window) = tightest(&windows) else {
+            let plan = plan.map(|plan| format!(" ({})", plan_name(&plan)));
+            let plan = plan.unwrap_or_default();
+            return Some(UseLine {
+                text,
+                title: format!(
+                    "Runs on a subscription{plan}: no per-use cost. Its plan's limits show here \
+                     once the agent reports them, as it runs."
+                ),
+                status: WindowStatus::Ok,
+            });
+        };
+        let used = window.used.map(|used| format!(": {}% used", percent(used)));
+        let starts_over = window.resets_at;
+        let starts_over = starts_over.map(|at| format!(", resets {}", resets(at, now, clock)));
+        let plan = plan.map(|plan| format!(" · {plan} plan"));
+        Some(UseLine {
+            text,
+            title: format!(
+                "{} window{}{}{}. Subscription: no per-use cost.",
+                window_name(window),
+                used.unwrap_or_default(),
+                starts_over.unwrap_or_default(),
+                plan.unwrap_or_default()
+            ),
+            status: window.status,
+        })
     }
 
     /// The subscriptions that `sessions` run on, at `now` in Unix milliseconds.

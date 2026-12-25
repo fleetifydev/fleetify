@@ -23,6 +23,8 @@ pub const FLEET_ID: &str = "__fleet__";
 /// The title of a chat nobody named.
 const UNNAMED: &str = "New chat";
 const USUAL_EFFORT: &str = "high";
+/// What Fleet runs on until it is known which agents can be used.
+const FLEETS_AGENT: &str = "claude-code";
 
 /// What a new session starts with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -117,10 +119,14 @@ impl Draft {
     }
 
     /// The session behind Fleet's own chat, which starts with what the user
-    /// writes to Fleet first.
-    pub fn of_fleet<'a>(defaults: Defaults, sessions: impl Iterator<Item = &'a Session>) -> Self {
-        let mut draft = Self::new(defaults, sessions);
+    /// writes to Fleet first. It goes by the providers' page alone, not by what
+    /// new sessions are to have or the last one had.
+    pub fn of_fleet(defaults: Defaults) -> Self {
+        let mut draft = Self::new(Defaults::default(), std::iter::empty());
+        let model = defaults.first_model.map(|(_, model)| model);
         let session = draft.session_mut();
+        FLEETS_AGENT.clone_into(&mut session.tool);
+        session.model_name = model.filter(|model| !model.is_empty());
         FLEET_ID.clone_into(&mut session.id);
         FLEET_TITLE.clone_into(&mut session.title);
         session.project_path.clear();
@@ -184,7 +190,8 @@ impl Draft {
             return false;
         }
         let connected = || lineup.agents.iter().filter(|agent| agent.connected);
-        let is = |agent: &&Agent| agent.spec.id == self.session.tool;
+        let is_fleets = self.session.id == FLEET_ID;
+        let is = |agent: &&Agent| !is_fleets && agent.spec.id == self.session.tool;
         let agent = connected()
             .find(is)
             .or_else(|| connected().find(|agent| agent.is_default))
@@ -213,6 +220,11 @@ impl Draft {
         session.tool = tool;
         session.model_name = model;
         true
+    }
+
+    /// Whether the user chose its agent or its model.
+    pub fn is_chosen(&self) -> bool {
+        self.is_chosen
     }
 
     /// Takes what the user chose for it.

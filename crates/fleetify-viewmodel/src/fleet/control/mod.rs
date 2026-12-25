@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use fleetify_client::protocol::{KeyCheck, McpServer, McpStatus, Metrics, Session, WindowStatus};
 
 pub use self::about::{About, Now, Progress};
-pub use self::detail::Controls;
+pub use self::detail::{context_bar, Controls};
 use self::find::{Command, Findable, Order, SessionOrder};
 pub use self::perf::Since;
 use super::face::agent_name;
