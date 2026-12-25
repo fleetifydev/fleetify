@@ -43,7 +43,7 @@ actions!(
 /// Opens the session with this place in the list, from 1.
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = fleetify, no_json)]
-struct OpenNth(u8);
+pub struct OpenNth(pub u8);
 
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
@@ -435,8 +435,13 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
-                if !this.is_busy(cx) {
-                    not_here_yet(&this.state, "The command palette", window, cx);
+                if this.is_busy(cx) {
+                    return;
+                }
+                // On the map everything is found from the island.
+                match &this.fleet {
+                    Some(fleet) => fleet.update(cx, |fleet, cx| fleet.search(window, cx)),
+                    None => not_here_yet(&this.state, "The command palette", window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {

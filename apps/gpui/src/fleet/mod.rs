@@ -3,6 +3,9 @@
 mod body;
 mod card;
 mod cards;
+mod control;
+mod deeds;
+mod dock;
 mod feed;
 mod gauge;
 mod help;

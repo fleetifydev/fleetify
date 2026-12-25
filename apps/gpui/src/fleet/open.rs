@@ -445,17 +445,33 @@ impl Scene {
     pub(super) fn permit_selected(
         &mut self,
         allow: bool,
+        always: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.selection.session().map(str::to_owned) else {
-            return;
-        };
+        if let Some(id) = self.selection.session().map(str::to_owned) {
+            self.permit_waiting(id, allow, always, window, cx);
+        }
+    }
+
+    /// Answers the permission that a session waits for, and goes on.
+    pub(super) fn permit_waiting(
+        &mut self,
+        id: String,
+        allow: bool,
+        always: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(request) = self.permission_of(&id) else {
             return;
         };
-        if let Some(tool) = self.permit(&id, &request, allow, false) {
-            let did = if allow { "Allowed" } else { "Denied" };
+        if let Some(tool) = self.permit(&id, &request, allow, always) {
+            let did = match (allow, always) {
+                (true, true) => "Always allowed",
+                (true, false) => "Allowed",
+                (false, _) => "Denied",
+            };
             self.say(format!("{did} {tool}"), cx);
             self.advance_from(id, window, cx);
         }
@@ -530,7 +546,7 @@ impl Scene {
 
     /// Goes from a card that was answered to the next that waits, after a
     /// moment and unless the user went on themself.
-    fn advance_from(&self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn advance_from(&self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AFTER_ANSWER).await;
             let _ = this.update_in(cx, |this, window, cx| {

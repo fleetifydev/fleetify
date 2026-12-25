@@ -1,5 +1,6 @@
 //! The island at the top of the map: how the fleet stands, and in turn what
-//! the user should know now (`fleet/fleet-island.tsx`, while it is closed).
+//! the user should know now (`fleet/fleet-island.tsx`, while it is closed). Its
+//! frame is the dock's.
 //!
 //! The map calls for a new look at it with every frame it moves by. It is drawn
 //! anew only when what it shows is another.
@@ -16,7 +17,8 @@ use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::map::CameraMode;
 use gpui::{
     canvas, div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, Context, Div,
-    Entity, FontWeight, Hsla, Render, SharedString, Stateful, Task, TransformationMatrix, Window,
+    Entity, EventEmitter, FontWeight, Hsla, Render, SharedString, Stateful, Task,
+    TransformationMatrix, Window,
 };
 use gpui_base::motion::transition;
 
@@ -26,7 +28,6 @@ use super::scene::{unix_now, Said, Scene};
 use super::{colored, small_button, FIND};
 use crate::assets::{system_ui, Icon};
 use crate::settings::parts::filled;
-use crate::state::not_here_yet;
 use crate::theme::{curve, hsla, palette, Palette};
 use crate::ui::button::{fading, pressable, Fades};
 use crate::ui::icon::{icon, paint_svg};
@@ -119,6 +120,16 @@ pub struct Island {
     is_armed: bool,
 }
 
+/// What a press on it asks for.
+pub enum Wants {
+    /// The control centre.
+    Open,
+    /// To stay closed while the pointer is on it.
+    Quiet,
+}
+
+impl EventEmitter<Wants> for Island {}
+
 impl Island {
     pub fn new(scene: Entity<Scene>, cx: &mut Context<Self>) -> Self {
         cx.observe(&scene, |this, _, cx| this.look(cx)).detach();
@@ -159,6 +170,13 @@ impl Island {
         } else {
             WIDTH
         }
+    }
+
+    /// It shows again, after the control centre.
+    pub fn come_back(&mut self, cx: &mut Context<Self>) {
+        self.rows += 1;
+        self.is_armed = false;
+        cx.notify();
     }
 
     /// Whether Fleetify's mark breathes in the rings: that is drawn over the
@@ -324,7 +342,7 @@ impl Island {
                     window.prevent_default();
                     this.scene.update(cx, Scene::toggle_feed);
                 }));
-            titled(badge, says)
+            titled(reached(badge), says)
         });
         let rings = Rings::of(self.glance.counts, window, cx);
         let still = (!self.breathes()).then(|| fleetify(palette.high()));
@@ -354,7 +372,7 @@ impl Island {
                 this.scene
                     .update(cx, |scene, cx| scene.filter_by(state, window, cx));
             }));
-        titled(button, title)
+        titled(reached(button), title)
     }
 
     fn headline(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -526,8 +544,7 @@ impl Island {
         let (least, most) = SLOT;
         let island = cx.weak_entity();
         let listens = hover.listen();
-        div()
-            .id("slot")
+        reached(div().id("slot"))
             .relative()
             .flex_none()
             .h_full()
@@ -603,7 +620,7 @@ impl Island {
             .child(icon(Icon::Search, 14.0))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.prevent_default();
-                this.scene.update(cx, |scene, cx| scene.search(window, cx));
+                this.scene.update(cx, |scene, cx| scene.search(cx));
             }));
         let buttons = [Some(new), stop, Some(activity), Some(search)];
         div()
@@ -671,14 +688,20 @@ impl Island {
             .child(icon(Icon::Crosshair, 13.0))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.prevent_default();
+                cx.emit(Wants::Quiet);
                 this.scene
                     .update(cx, |scene, cx| scene.recenter(window, cx));
             }));
         titled(
-            button,
+            reached(button),
             "Re-center: you are steering the camera; let it follow again",
         )
     }
+}
+
+/// A button that the pointer reaches before the island opens under it.
+fn reached(button: Stateful<Div>) -> Stateful<Div> {
+    button.on_mouse_move(|_, window, _| window.prevent_default())
 }
 
 /// Lucide's square, filled, in the colour of the text around it.
@@ -699,7 +722,7 @@ fn filled_square() -> impl IntoElement {
 }
 
 /// A time as the user's clock has it.
-fn on_the_clock(at: i64) -> String {
+pub(super) fn on_the_clock(at: i64) -> String {
     let at = Local.timestamp_millis_opt(at).single();
     at.map_or_else(String::new, |at| at.format("%a %H:%M").to_string())
 }
@@ -731,7 +754,6 @@ impl Render for Breath {
 impl Render for Island {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
-        let colors = &palette.theme.color;
         let row = match &self.note {
             Some(note) => self.passing(note, palette),
             None => self.fleet(palette, window, cx),
@@ -748,29 +770,16 @@ impl Render for Island {
         };
         div()
             .id("island")
-            .occlude()
             .size_full()
             .flex()
             .items_center()
-            .rounded(px(12.0))
-            .bg(hsla(colors.surface.sidebar))
             .text_color(palette.high())
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|_, _, window, cx| {
                 // One of its buttons took it.
-                if window.default_prevented() {
-                    return;
+                if !window.default_prevented() {
+                    cx.emit(Wants::Open);
                 }
-                let state = this.scene.read(cx).state.clone();
-                not_here_yet(&state, "Fleet's control centre", window, cx);
             }))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(hsla(colors.border.subtle)),
-            )
             .child(row)
             .children(recenter)
     }

@@ -72,7 +72,7 @@ pub fn open(
 
 impl Scene {
     /// Does something with a session, and says how it went.
-    fn carry_out<T: Send + 'static>(
+    pub(super) fn carry_out<T: Send + 'static>(
         &self,
         name: &'static str,
         does: impl Future<Output = Result<T, CommandError>> + Send + 'static,
@@ -96,7 +96,7 @@ impl Scene {
         .detach();
     }
 
-    fn copy(&mut self, name: &str, text: String, cx: &mut Context<Self>) {
+    pub(super) fn copy(&mut self, name: &str, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say(format!("{name} copied"), cx);
     }
@@ -293,7 +293,7 @@ impl CardMenu {
     }
 }
 
-fn branch(session: &Session) -> Option<String> {
+pub(super) fn branch(session: &Session) -> Option<String> {
     let branch = session.worktree_branch.clone();
     branch.filter(|branch| !branch.is_empty())
 }
