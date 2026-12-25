@@ -14,7 +14,7 @@ use gpui::{
 use crate::assets::FAMILY;
 use crate::theme::Palette;
 
-const ELLIPSIS: &str = "…";
+pub(super) const ELLIPSIS: &str = "…";
 
 /// The app's own lettering, for the window and for what GPUI draws apart from
 /// the element that it is in (`deferred`, tooltips): that doesn't inherit it.
@@ -179,7 +179,7 @@ impl Setting {
         self.paint(&dots.glyphs, from + point(start_of(end), px(0.0)), window);
     }
 
-    fn paint(&self, glyphs: &[Glyph], from: Point<Pixels>, window: &mut Window) {
+    pub fn paint(&self, glyphs: &[Glyph], from: Point<Pixels>, window: &mut Window) {
         for glyph in glyphs {
             let at = from + glyph.at;
             // It was shaped with this font, so the only failure is a full

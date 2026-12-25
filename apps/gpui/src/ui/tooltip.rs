@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, font, prelude::*, px, relative, App, Context, Div, Global, Pixels, SharedString, Stateful,
-    TextRun, Window,
+    div, font, prelude::*, px, relative, App, Context, Div, Global, Pixels, Point, SharedString,
+    Stateful, TextRun, Window,
 };
 
 use crate::assets::FAMILY;
@@ -22,16 +22,16 @@ const WIDEST: f32 = 460.0;
 /// How long the pointer rests on an element before GPUI shows its tooltip.
 const RESTS: Duration = Duration::from_millis(500);
 
-/// When the pointer was last pressed.
-struct Pressed(Instant);
+/// When and where the pointer was last pressed.
+struct Pressed(Instant, Point<Pixels>);
 
 impl Global for Pressed {}
 
 /// Notes that the pointer was pressed. A tooltip that was about to come then
-/// stays away, as a browser's does: GPUI would show it over the menu that the
-/// press opened.
-pub fn pressed(cx: &mut App) {
-    cx.set_global(Pressed(Instant::now()));
+/// stays away until the pointer moves on, as a browser's does: GPUI would show
+/// it over the menu that the press opened.
+pub fn pressed(at: Point<Pixels>, cx: &mut App) {
+    cx.set_global(Pressed(Instant::now(), at));
 }
 
 /// The lines of what it says.
@@ -48,9 +48,11 @@ pub fn titled_by(
     element: Stateful<Div>,
     title: impl Fn(&App) -> SharedString + 'static,
 ) -> Stateful<Div> {
-    element.tooltip(move |_, cx| {
+    element.tooltip(move |window, cx| {
+        let at = window.mouse_position();
         let pressed = cx.try_global::<Pressed>();
-        let is_late = pressed.is_some_and(|pressed| pressed.0.elapsed() < RESTS);
+        let is_late =
+            pressed.is_some_and(|Pressed(when, there)| when.elapsed() < RESTS || at == *there);
         let lines = if is_late {
             Vec::new()
         } else {
