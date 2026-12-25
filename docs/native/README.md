@@ -777,8 +777,6 @@ on Windows and everything on a Mac.
   routines, Fleet modes, theme and look, sidebar order, voice preferences…)
   migrate. Where they live natively is settled: in `ui-state.json`, next to the
   app's settings (`crates/fleetify-host/src/ui_state.rs`), each with its screen.
-- Whether routines keep a scheduler in the UI layer (the renderer runs one
-  today) or move to the backend first.
 - Whether the backend's pure helpers that the renderer mirrors in TypeScript
   (URL policy, directive neutralising, terminal-session rules, branch names)
   move into a shared crate the view models can link, instead of being ported.
