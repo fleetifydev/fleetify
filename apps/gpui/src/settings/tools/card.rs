@@ -1,51 +1,77 @@
 //! A saved MCP server (`settings/mcp-card.tsx`).
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use fleetify_client::protocol::{McpProbe, McpServer, McpStatus};
+use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::mcp::{standing, summary, takes_sign_in};
 use fleetify_viewmodel::settings::providers::Tone;
-use gpui::{
-    canvas, div, prelude::*, px, Bounds, Context, DismissEvent, Div, Entity, FontWeight, Hsla,
-    Pixels, SharedString, Window,
-};
+use gpui::{div, prelude::*, px, Context, Div, FontWeight, Hsla, SharedString, Window};
 
-use super::kit::press;
-use super::menu::{Pick, ServerMenu};
+use super::kit::{self, press};
 use super::Tools;
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{filled, RED};
 use crate::settings::providers::kit::{card, dot_drawing, prose, waving_dot, words, AMBER, GREEN};
 use crate::theme::{hsla, palette, Palette};
+use crate::ui::actions::{Act, Item, Look};
 use crate::ui::button::faded;
 use crate::ui::icon::icon;
 use crate::ui::motion::Hover;
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
 
-/// The menu of a server's card.
-#[derive(Default)]
-pub struct CardMenu {
-    at: Rc<Cell<Bounds<Pixels>>>,
-    open: Option<Entity<ServerMenu>>,
+/// How the menu of a server's card looks.
+const LOOK: Look = Look {
+    width: 180.0,
+    size: 12.0,
+    gap: 8.0,
+    y: 6.0,
+    x: 8.0,
+    radius: 5.0,
+    mark: [12.0, 14.0],
+    red: kit::RED,
+    shadows: [0.5, 0.3],
+    from: 4.0,
+    along: easing::STANDARD,
+};
+
+/// What can be done with a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Edit,
+    Probe,
+    SignIn,
+    SignOut,
+    Delete,
+}
+
+impl Pick {
+    fn item(self) -> Item<Self> {
+        let (name, mark) = match self {
+            Self::Edit => ("Edit", Icon::Pencil),
+            Self::Probe => ("Test connection", Icon::RefreshCw),
+            Self::SignIn => ("Authenticate", Icon::LogIn),
+            Self::SignOut => ("Sign out", Icon::LogOut),
+            Self::Delete => ("Delete", Icon::Trash2),
+        };
+        Item::Act(Act {
+            what: self,
+            name,
+            mark,
+            is_dangerous: self == Self::Delete,
+        })
+    }
 }
 
 impl Tools {
     fn turn_menu(&mut self, server: &McpServer, window: &mut Window, cx: &mut Context<Self>) {
         let name = server.name.clone();
-        let menu = self.menus.entry(name.clone()).or_default();
-        if let Some(menu) = menu.open.take() {
-            menu.update(cx, |_, cx| cx.emit(DismissEvent));
-            return;
-        }
-        let at = menu.at.clone();
         let does_sign_in = takes_sign_in(server);
         let status = server.status.status;
         let mut items = vec![Pick::Edit, Pick::Probe];
         items.extend((does_sign_in && status == McpStatus::AuthNeeded).then_some(Pick::SignIn));
         items.extend((does_sign_in && status == McpStatus::Connected).then_some(Pick::SignOut));
         items.push(Pick::Delete);
+        let items = items.into_iter().map(Pick::item).collect();
         let this = cx.weak_entity();
         let of = name.clone();
         let run = move |pick, window: &mut Window, cx: &mut gpui::App| {
@@ -57,19 +83,10 @@ impl Tools {
                 Pick::Delete => this.ask_to_delete(&of, window, cx),
             });
         };
-        let menu = cx.new(|cx| ServerMenu::new(items, at, run, cx));
-        let of = name.clone();
-        cx.subscribe(&menu, move |this, closed, _: &DismissEvent, cx| {
-            if let Some(menu) = this.menus.get_mut(&of) {
-                menu.open.take_if(|open| *open == closed);
-            }
-            cx.notify();
-        })
-        .detach();
-        let overlays = self.state.read(cx).overlays.clone();
-        overlays.update(cx, |overlays, cx| overlays.open_menu(&menu, window, cx));
-        self.menus.entry(name).or_default().open = Some(menu);
-        cx.notify();
+        let state = self.state.clone();
+        let kept: (fn(&mut Self) -> &mut _, _) = (|this| &mut this.menus, name.clone());
+        let menu = self.menus.entry(name).or_default();
+        menu.turn((&state, LOOK), items, kept, run, window, cx);
     }
 
     fn menu_button(
@@ -80,8 +97,7 @@ impl Tools {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let menu = self.menus.entry(server.name.clone()).or_default();
-        let (at, is_open) = (menu.at.clone(), menu.open.is_some());
-        let places = canvas(move |bounds, _, _| at.set(bounds), |_, (), _, _| ());
+        let (place, is_open) = (menu.place(), menu.is_open());
         let server = server.clone();
         press("actions", [6.0, 0.0], true, window, cx)
             .aria_label(format!("Actions for {}", server.name))
@@ -90,7 +106,7 @@ impl Tools {
             .when(is_open, |button| button.bg(filled(palette)))
             .text_color(palette.dim())
             .child(icon(Icon::Ellipsis, 15.0))
-            .child(places.absolute().inset_0())
+            .child(place)
             .on_click(cx.listener(move |this, _, window, cx| this.turn_menu(&server, window, cx)))
     }
 

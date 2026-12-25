@@ -17,6 +17,7 @@ mod assets;
 mod chat;
 mod draft;
 mod fleet;
+mod library;
 mod mcp;
 mod overlays;
 mod remote;

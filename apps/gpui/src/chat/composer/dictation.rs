@@ -227,7 +227,7 @@ impl Composer {
         let (text, caret) = put_in(&self.text, caret, words);
         self.set_text_at(&text, caret, window, cx);
         let state = self.state.read(cx);
-        let is_covered = state.settings.is_some() || state.overlays.read(cx).is_busy();
+        let is_covered = state.is_covered() || state.overlays.read(cx).is_busy();
         // The keyboard stays with what the user went on to.
         if !is_covered && !self.is_locked() {
             self.focus(window, cx);

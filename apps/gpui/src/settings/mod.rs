@@ -13,10 +13,10 @@ mod providers;
 mod remote;
 mod routers;
 mod rules;
-mod tools;
+pub mod tools;
 mod voice;
 
-use gpui::{div, prelude::*, px, relative, AnyView, App, Context, Entity, FontWeight, Window};
+use gpui::{div, prelude::*, px, relative, AnyView, Context, Div, Entity, FontWeight, Window};
 
 use self::account::AccountPage;
 use self::appearance::Appearance;
@@ -33,8 +33,7 @@ use self::tools::Tools;
 use self::voice::Voice;
 pub use self::voice::VoiceModels;
 use crate::assets::Icon;
-use crate::sidebar::footer::{ask_for_feedback, footer, open_docs, AccountRow};
-use crate::sidebar::{panel, SideRow};
+use crate::sidebar::{PageSidebar, SideRow};
 use crate::state::AppState;
 use crate::theme::{palette, Palette};
 use crate::ui::icon::icon;
@@ -96,9 +95,8 @@ pub struct SettingsPage {
     shows: Tab,
     /// What is under the page's name.
     section: Option<AnyView>,
-    names: SmoothScroll,
+    sidebar: PageSidebar,
     scroll: SmoothScroll,
-    account: Entity<AccountRow>,
 }
 
 impl SettingsPage {
@@ -106,11 +104,10 @@ impl SettingsPage {
         cx.observe_in(&state, window, Self::follow).detach();
         let shows = state.read(cx).settings.unwrap_or(Tab::General);
         let mut page = Self {
-            account: cx.new(|_| AccountRow::new(state.clone(), true)),
+            sidebar: PageSidebar::new(state.clone(), "Settings", true, cx),
             state,
             shows,
             section: None,
-            names: SmoothScroll::default(),
             scroll: SmoothScroll::default(),
         };
         page.section = Some(page.section(window, cx));
@@ -148,12 +145,7 @@ impl SettingsPage {
         }
     }
 
-    fn sidebar(
-        &self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn sidebar(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let tabs = Tab::ALL.map(|tab| {
             let (name, shown) = tab.look();
             let state = self.state.clone();
@@ -164,45 +156,7 @@ impl SettingsPage {
                     state.update(cx, |state, cx| state.open_settings(tab, cx));
                 })
         });
-        type Leads = fn(&Entity<AppState>, &mut Window, &mut App);
-        let help: [(&'static str, Icon, Leads); 2] = [
-            ("Get Help", Icon::Help, open_docs),
-            ("Give Feedback", Icon::MessageCircle, ask_for_feedback),
-        ];
-        let help = help.map(|(name, shown, leads)| {
-            let state = self.state.clone();
-            SideRow::new(name, icon(shown, 16.0).into_any_element())
-                .show(palette, window, cx)
-                .on_click(move |_, window, cx| leads(&state, window, cx))
-                .into_any_element()
-        });
-        let width = self.state.read(cx).sidebar_width;
-        let names = self
-            .names
-            .area("names", window, cx)
-            .child(div().px(px(6.0)).children(tabs));
-        let title = div()
-            .flex_none()
-            .flex()
-            .pt(px(12.0 + 6.0))
-            .px(px(16.0))
-            .pb(px(10.0))
-            .text_size(px(15.0))
-            .line_height(relative(1.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(palette.high())
-            .child(label("Settings").spacing(-0.01));
-        let names = self.names.with_thumb("names", names, palette);
-        let account = footer(help.into(), self.account.clone(), palette);
-        panel(width, palette).child(
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(title)
-                .child(names.flex_1().min_h_0().w_full())
-                .child(account),
-        )
+        self.sidebar.show(tabs.into(), palette, window, cx)
     }
 
     fn page(

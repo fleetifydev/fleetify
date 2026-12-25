@@ -1,6 +1,6 @@
 //! Text fields with none of a look of their own.
 
-use gpui::{div, prelude::*, px, Context, Entity, Hsla, SharedString, Window};
+use gpui::{div, prelude::*, px, Context, Div, Entity, Hsla, SharedString, Window};
 use gpui_base::input::{
     IndentInline, Input, InputEditorStyle, InputState, OutdentInline, Textarea, TextareaState,
     WrappingIndent,
@@ -35,7 +35,7 @@ pub fn area(window: &mut Window, cx: &mut Context<TextareaState>) -> TextareaSta
 
 /// The field of several lines itself. Its lines are as long as what it is in.
 /// Tab leaves it, as it does in a browser.
-pub fn show_area(area: &Entity<TextareaState>) -> impl IntoElement {
+pub fn show_area(area: &Entity<TextareaState>) -> Div {
     div()
         .mr(px(-FREE))
         .capture_action(|_: &IndentInline, window, cx| {

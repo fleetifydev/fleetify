@@ -110,7 +110,7 @@ fn back(
 ) -> impl IntoElement {
     let arrow = icon(Icon::ArrowLeft, 12.0);
     icon_button("back", "Back to workspace", arrow, palette, window, cx)
-        .on_click(move |_, _, cx| state.update(cx, |state, cx| state.close_settings(cx)))
+        .on_click(move |_, _, cx| state.update(cx, |state, cx| state.uncover(cx)))
 }
 
 impl Render for TitleBar {
@@ -165,7 +165,7 @@ impl Render for TitleBar {
         )
         .on_click(|_, window, _| window.remove_window());
 
-        let controls = if self.state.read(cx).settings.is_some() {
+        let controls = if self.state.read(cx).is_covered() {
             back(self.state.clone(), palette, window, cx).into_any_element()
         } else {
             self.sidebar_controls(palette, window, cx)

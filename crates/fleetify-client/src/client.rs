@@ -12,11 +12,11 @@ use crate::protocol::{
     AgentMessage, AgentMode, AgentSignIn, Attachment, CatalogCheck, Cloned, ConfigHost, Deleted,
     Dispatch, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer,
     FleetBatch, FleetPlan, FleetSnapshot, FoundFile, FoundOllama, KeptAgentMode, KeptConversation,
-    KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle, McpProbe, McpServer, Message, Metrics,
-    NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand, ProviderScan, RemoteBranches,
-    RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved,
-    ServerSetup, ServerTest, Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer,
-    TokenCheck, UserMemory,
+    KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels, McpAnswer, McpBundle, McpProbe,
+    McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand,
+    PluginInstall, ProviderScan, RemoteBranches, RoutingModels, RoutingSummary, Rules,
+    ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session,
+    SessionChange, SessionDetail, Stopped, Switched, TestAnswer, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -33,6 +33,7 @@ const FLEET_SEES: &str = "/api/cli-sessions/fleet-aware";
 const SERVERS: &str = "/api/remote/connections";
 const MCP_SERVERS: &str = "/api/mcp/servers";
 const USER_MEMORY: &str = "/api/user/memory";
+const LIBRARY: &str = "/api/library/items";
 
 /// Why a call didn't give its answer.
 #[derive(Debug, thiserror::Error)]
@@ -865,6 +866,46 @@ impl Client {
             .await
     }
 
+    /// What is in the library: the user's own, and what plugins bring that the
+    /// backend can list. Rows that can't be read are left out.
+    pub async fn library_items(&self) -> Result<Vec<LibraryItem>, ClientError> {
+        let path = LIBRARY.to_owned();
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// Saves a new item, and writes it to where its agents look for it.
+    pub async fn add_library_item(&self, item: &LibraryDraft) -> Result<LibraryItem, ClientError> {
+        let body = serde_json::to_value(item)?;
+        self.call(Method::Post, LIBRARY.to_owned(), vec![], Some(body))
+            .await
+    }
+
+    /// Changes one that the user wrote, where its agents look for it too.
+    pub async fn set_library_item(
+        &self,
+        id: &str,
+        item: &LibraryDraft,
+    ) -> Result<LibraryItem, ClientError> {
+        let body = serde_json::to_value(item)?;
+        self.call(Method::Put, library_path(id), vec![], Some(body))
+            .await
+    }
+
+    /// Removes one that the user wrote, and what was written to its agents.
+    pub async fn remove_library_item(&self, id: &str) -> Result<(), ClientError> {
+        self.call(Method::Delete, library_path(id), vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// The plugins that are installed. Rows that can't be read are left out.
+    pub async fn plugins(&self) -> Result<Vec<PluginInstall>, ClientError> {
+        let path = "/api/plugins".to_owned();
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
+    }
+
     /// Calls a route that says in its answer whether it worked out, and gives
     /// what it has under `name`.
     async fn call_mcp<T: DeserializeOwned>(
@@ -993,6 +1034,11 @@ fn server_path(id: &str) -> String {
 fn mcp_path(name: &str) -> String {
     let name = utf8_percent_encode(name, PATH_PART);
     format!("{MCP_SERVERS}/{name}")
+}
+
+fn library_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("{LIBRARY}/{id}")
 }
 
 /// Has a scan look again, where its last answer won't do.

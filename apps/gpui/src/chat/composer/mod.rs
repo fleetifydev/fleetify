@@ -199,7 +199,7 @@ impl Composer {
         .detach();
         cx.observe(&state, |this, state, cx| {
             // The settings take the window's place, and what is open here goes.
-            if state.read(cx).settings.is_some() {
+            if state.read(cx).is_covered() {
                 this.open = None;
             }
             this.look_at_choices(cx);

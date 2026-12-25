@@ -2,8 +2,10 @@
 
 use gpui::{div, prelude::*, px, relative, Div};
 
+pub mod actions;
 pub mod button;
 pub mod collapse;
+pub mod dashes;
 pub mod dialog;
 pub mod field;
 pub mod glow;
@@ -13,6 +15,7 @@ pub mod logo;
 pub mod mark;
 pub mod menu;
 pub mod motion;
+pub mod picture;
 pub mod rich;
 pub mod scroll;
 pub mod segments;

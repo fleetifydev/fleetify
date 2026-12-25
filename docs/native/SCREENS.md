@@ -1,8 +1,8 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session, Fleet's map, chat, panel and planner, and the settings are written for
-> Windows and Linux. Next: Routines, Plugins and Library, then the rest. The macOS app
+> new session, Fleet's map, chat, panel and planner, the Library and the settings are
+> written for Windows and Linux. Next: Plugins and Routines, then the rest. The macOS app
 > still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
@@ -31,7 +31,8 @@ on its own.
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
 | Fleet's planner | [written](#fleets-planner) | to do |
-| Routines, Plugins, Library | to do | to do |
+| Library | [written](#library) | to do |
+| Plugins, Routines | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
 ## Window layout and sidebar
@@ -591,15 +592,16 @@ As for the map.
 - **Side by side in both themes:** the whole list, with sessions that wait, failed or were
   left alone, the router, asking Fleet, the form for what it knows, and a session's page
   with its tasks and memory. In the light one alone: an answer of Fleet's, changing and
-  forgetting what it knows, a session that works, and an output opened on a page.
+  forgetting what it knows, a session that works, an output opened on a page, and the
+  panel without a session.
 - **Without today's beside it:** a session's menu, "Stop" on a running session, the
   questions before stopping all, archiving the idle ones and deleting, "Open chat", the
   widest and the narrowest panel, going into an agent and out again, and leaving Fleet's
   page and coming back. Fleet's answer came from a stand-in.
 
 **Not checked:** stopping all, archiving and deleting carried out from the panel, a
-question that fails, the panel without a session, a session in a terminal or in the
-background, reduced motion, and a trackpad.
+question that fails, a session in a terminal or in the background, reduced motion, and a
+trackpad.
 
 ## Fleet's planner
 
@@ -653,6 +655,73 @@ Side by side with today's app, with a stand-in for the planner.
 for it, also with an error), a goal with something attached, the box in Fleet's chat and on
 the empty map, reduced motion, and a trackpad.
 
+## Library
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/library/mod.rs`, `row.rs` | The page with its own sidebar, its lists, and a row with its menu |
+| `apps/gpui/src/library/store.rs` | The items and the plugins as the whole app knows them |
+| `apps/gpui/src/library/item_dialog.rs`, `rule_dialog.rs`, `hook_dialog.rs` | The forms: for a prompt, skill, subagent or template, for a rule, and for a hook |
+| `apps/gpui/src/library/agents.rs`, `names.rs`, `scope.rs`, `body.rs`, `kit.rs`, `files.rs` | What the forms are made of: the agents to write for, the name with its slug, everywhere or one folder, the text with its corner, and picking a file or folder |
+| `crates/fleetify-viewmodel/src/library/` | What each list holds, what the forms make of what was typed, and the triggers of each agent's hooks |
+| `crates/fleetify-client/src/protocol/library.rs` | The library's part of the protocol |
+
+The library opens from the sidebar and takes the whole window, like the settings. The back
+button and Escape leave it. It holds what the user wrote for the agents and what the
+installed plugins bring; what a plugin brings can only be read. "Manage in Settings" opens
+Tools & MCPs over it.
+
+### What it leaves out
+
+Nothing that today's page has.
+
+### What differs on purpose
+
+- **Escape** closes the topmost thing alone: a list, a menu, a form, then the library.
+  Today it closes the whole library with whatever is open in it.
+- **Deleting** asks first, and says when it fails. Today it does neither.
+- **When the list can't be read,** the page says why. Today it looks empty.
+- **The numbers** beside Prompts and Hooks count what is listed. Today they also count
+  what plugins bring, which these two lists don't show.
+- **Changing a prompt, skill, subagent or template** ends with "Save". Today with "Create".
+- **A press beside a form** closes it only while nothing was changed. Today what was typed
+  is lost.
+- **A hook with a file** asks for that file again when it is changed, and says so. The
+  backend drops the file otherwise, which today happens unseen.
+- **A hook that runs `${file}`** needs a file, and one with a file but no command runs it as
+  its kind usually is. Today the first is saved with a command that can't work, and the
+  second never runs.
+- **A slug that doesn't do** is explained in the form of a hook too.
+- **When a file can't be opened, shown or read,** a dialog says why. A picked file can have
+  1 MB, as the backend takes little more.
+- **The list of agents** lies over the form, and opens upwards when there is no room below.
+  Today the form cuts it off. It has the keyboard's ring.
+- **The triggers of a hook** are in a list of the app's own, not in the system's.
+- **A press on the name of a field** that has no text to type in does nothing. Today
+  "Body" opens the window that picks a file, and "Providers" the list.
+- **The icon of a plugin** that only names a file is the package mark, as in the settings.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960.
+
+- **Dark:** every list, with rows of plugins, the menu of a row, the forms for a prompt,
+  a skill, a rule and a hook, a form filled in, and the list of agents.
+- **Light:** the skills with a menu, workflows, a search that finds something and one that
+  doesn't, the forms for a skill, a template, a rule (everywhere and in a folder, also for
+  Copilot), a hook for OpenCode and one for Hermes, a name that is taken, and the
+  keyboard's ring.
+- **Without today's beside it:** making, changing and deleting an item of each form, with
+  its files looked at, deleting that fails, also after the library is closed, a list that
+  is slow or can't be read, a text and a hook's file from a file (a stand-in answered for
+  the system's window), a file that is too large, a folder, the text made higher by its
+  corner, choosing agents and triggers by keyboard, opening and showing a file (a stand-in
+  took the command), Escape, a press beside a form, and a window of 1000 by 560, where a
+  form follows the keyboard.
+
+**Not checked:** the system's window to pick a file or folder, a real editor or file
+manager, a trackpad, Windows, Wayland, and a real GPU.
+
 ## Settings
 
 | Where | What |
@@ -666,7 +735,7 @@ the empty map, reduced motion, and a trackpad.
 | `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models with their downloads, which go on while the page is closed (`models.rs`) |
 | `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
 | `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
-| `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`, `menu.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
+| `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
 | `apps/gpui/src/mcp.rs` | The MCP servers as the whole app knows them |
 | `crates/fleetify-viewmodel/src/mcp/` | How each MCP server stands, what the form makes of what was typed, and the settings of a bundle |
 | `crates/fleetify-client/src/servers.rs` | The socket that says how each server stands and carries the answers to ssh |

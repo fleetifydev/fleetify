@@ -9,16 +9,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
 use fleetify_content::links::ImagePolicy;
 use fleetify_content::markdown::Content;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::CubicBezier;
 use gpui::{
     canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Bounds, ClipboardItem,
-    ContentMask, Div, Element, ElementId, Entity, GlobalElementId, Hsla, Image, ImageFormat,
-    InspectorElementId, LayoutId, MouseButton, Pixels, SharedString, Stateful, Style, Window,
+    ContentMask, Div, Element, ElementId, Entity, GlobalElementId, Hsla, Image, InspectorElementId,
+    LayoutId, MouseButton, Pixels, SharedString, Stateful, Style, Window,
 };
 use gpui_base::motion::transition;
 
@@ -29,6 +27,7 @@ use crate::theme::{curve, hsla, Palette};
 use crate::ui::button::{fading, Fades};
 use crate::ui::icon::icon;
 use crate::ui::motion::over;
+use crate::ui::picture::picture;
 use crate::ui::rich::{rich, Look, Rich};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::selection::{TextKey, Texts};
@@ -151,7 +150,7 @@ impl Kept {
         let picture = pictures
             .entry(hasher.finish())
             .or_insert_with(|| match url() {
-                Some(url) => decoded(&url).map_or(Pictured::Unreadable, Pictured::As),
+                Some(url) => picture(&url).map_or(Pictured::Unreadable, Pictured::As),
                 None => Pictured::Not,
             });
         picture.clone()
@@ -189,23 +188,6 @@ pub enum Pictured {
     /// An image that this app can't show.
     Unreadable,
     As(Arc<Image>),
-}
-
-/// The image in a `data:` URL. Not an SVG: GPUI would read the files that one
-/// names, and what an agent writes must not make the app open any.
-fn decoded(url: &str) -> Option<Arc<Image>> {
-    let (kind, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-    let format = match kind {
-        "image/png" => ImageFormat::Png,
-        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
-        "image/webp" => ImageFormat::Webp,
-        "image/gif" => ImageFormat::Gif,
-        "image/bmp" => ImageFormat::Bmp,
-        "image/tiff" => ImageFormat::Tiff,
-        _ => return None,
-    };
-    let bytes = BASE64.decode(data).ok()?;
-    Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
 /// What the parts of one item of a transcript are drawn with.

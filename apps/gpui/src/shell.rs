@@ -8,14 +8,15 @@ use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
-    actions, div, prelude::*, px, App, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
-    Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
+    actions, div, prelude::*, px, AnyView, App, Context, CursorStyle, Decorations, DragMoveEvent,
+    Empty, Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Window,
 };
 use gpui_base::motion::transition;
 
 use crate::chat::{self, ChatPage};
 use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
+use crate::library::LibraryPage;
 use crate::overlays::Overlays;
 use crate::remote::Prompts;
 use crate::settings::parts::line;
@@ -97,6 +98,8 @@ pub struct Shell {
     panel: Option<Entity<FleetPanel>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
+    /// The library, while it is. The settings may be over it.
+    library: Option<Entity<LibraryPage>>,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags an edge.
@@ -148,6 +151,7 @@ impl Shell {
             fleet: None,
             panel: None,
             settings: None,
+            library: None,
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -155,10 +159,10 @@ impl Shell {
         }
     }
 
-    /// Whether a menu, a dialog or the settings are open. The shortcuts wait
-    /// then.
+    /// Whether a menu, a dialog, the settings or the library are open. The
+    /// shortcuts wait then.
     fn is_busy(&self, cx: &App) -> bool {
-        self.overlays.read(cx).is_busy() || self.state.read(cx).settings.is_some()
+        self.overlays.read(cx).is_busy() || self.state.read(cx).is_covered()
     }
 
     fn open_nth(&mut self, nth: u8, cx: &mut Context<Self>) {
@@ -363,6 +367,21 @@ impl Shell {
         self.settings.clone()
     }
 
+    /// The library, if it is open.
+    fn library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<LibraryPage>> {
+        if !self.state.read(cx).library_open {
+            self.library = None;
+        } else if self.library.is_none() {
+            let state = self.state.clone();
+            self.library = Some(cx.new(|cx| LibraryPage::new(state, window, cx)));
+        }
+        self.library.clone()
+    }
+
     /// What the page area says until its screens are written.
     fn page(
         &self,
@@ -437,7 +456,12 @@ impl Render for Shell {
             (state.sidebar_width, state.sidebar_open)
         };
         let settings = self.settings(window, cx);
-        let glow = settings.is_none().then(|| {
+        let library = self.library(window, cx);
+        let over: Option<AnyView> = match settings {
+            Some(settings) => Some(settings.into()),
+            None => library.map(Into::into),
+        };
+        let glow = over.is_none().then(|| {
             let size = window.viewport_size();
             self.glow.layer(size, window.scale_factor(), palette)
         });
@@ -454,8 +478,8 @@ impl Render for Shell {
             .w_full()
             .pr(px(PAGE_GAP))
             .map(|below| {
-                if let Some(settings) = settings {
-                    return below.child(settings);
+                if let Some(over) = over {
+                    return below.child(over);
                 }
                 let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
                 if let Some(chat) = self.chat(window, cx) {
@@ -505,8 +529,8 @@ impl Render for Shell {
                         .update(cx, |overlays, cx| overlays.close_top(cx));
                     return;
                 }
-                if this.settings.is_some() {
-                    this.state.update(cx, |state, cx| state.close_settings(cx));
+                if this.state.read(cx).is_covered() {
+                    this.state.update(cx, |state, cx| state.uncover(cx));
                     return;
                 }
                 if this
