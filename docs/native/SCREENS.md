@@ -359,6 +359,8 @@ it. `L` opens the activity and `?` the sheet of keys.
   say ⌘K everywhere.
 - **Showing only the agents in one state** ends when none is in it any more. Today the
   whole map stays dim.
+- **"Retry 2/10"** goes from the island once the model answers, and a switch to another
+  model isn't called a retry. Today both stand there.
 - **The sheet of keys** fades in without growing.
 - **The light around the selected hub** follows the letters' line, not each letter.
 - **Texts of several lines** stand up to a pixel off, as GPUI places each line on a
