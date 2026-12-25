@@ -35,6 +35,20 @@ targets:
       - path: ../../src-tauri/icons/icon.icns
         group: Bundle
         buildPhase: resources
+      # What the native apps share: the type, the icons and the agents' logos.
+      # The app reads them by their names (UI/Icon.swift, Info.plist).
+      - path: ../gpui/assets/fonts
+        type: folder
+        group: Bundle
+        buildPhase: resources
+      - path: ../gpui/assets/icons
+        type: folder
+        group: Bundle
+        buildPhase: resources
+      - path: ../gpui/assets/logos
+        type: folder
+        group: Bundle
+        buildPhase: resources
       # The MCP servers, which the backend looks for next to the app's program.
       - path: build/sidecars
         group: Bundle
