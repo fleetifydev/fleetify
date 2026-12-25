@@ -6,7 +6,7 @@ use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, AUTO};
 use fleetify_viewmodel::agents::modes::{self, is_allowed, permission_of, Mode};
 use fleetify_viewmodel::agents::{Group, Lineup, Model};
-use fleetify_viewmodel::chat::branches::{cut_in_the_middle, place, Branch, Place};
+use fleetify_viewmodel::chat::branches::{cut_in_the_middle, place, Branch, Git, Place};
 
 use super::state::{
     ComposerChoices, EffortChoice, ModeChoice, ModelChoice, ModelGroup, WorkBranch, WorkPlace,
@@ -107,10 +107,15 @@ impl Now {
         let links = &self.links;
         self.servers.clone_from(&links.servers.borrow());
         self.sessions = links.sessions.sessions().snapshot();
-        let id = links.chat.session_id();
-        let mut sessions = self.sessions.0.iter();
-        let session = sessions.find(|session| session.id == id).cloned();
         let lineup = links.agents.lineup().snapshot();
+        let session = match &links.draft {
+            Some(draft) => Some(draft.session(&lineup)),
+            None => {
+                let id = links.chat.session_id();
+                let mut sessions = self.sessions.0.iter();
+                sessions.find(|session| session.id == id).cloned()
+            }
+        };
         let models = self.seen.models.iter().flat_map(|listed| &listed.models);
         let listed: Vec<_> = models
             .map(|model| (model.id.clone(), model.label.clone()))
@@ -163,13 +168,19 @@ impl Now {
             self.ask_for_plugins();
         }
         if self.folder() != had_folder {
+            if self.links.draft.is_some() {
+                // What git said was of the folder before.
+                self.git = Git::default();
+            }
             self.door.asks_git.notify_one();
         }
     }
 
     /// The commands of the plugins that the session's agent has.
     fn ask_for_plugins(&self) {
-        let Some(session) = self.session() else {
+        // One that isn't started has only the app's own commands.
+        let session = self.session();
+        let Some(session) = session.filter(|_| self.links.draft.is_none()) else {
             return;
         };
         let (id, folder, tool) = (
@@ -194,6 +205,9 @@ impl Now {
         change.apply(&mut changed);
         if changed == *session {
             return;
+        }
+        if let Some(draft) = &self.links.draft {
+            return draft.change(&change);
         }
         let done = self.links.chat.set_up(change);
         self.links.runtime.spawn(async move {

@@ -40,6 +40,18 @@ impl<S: Snapshot> Updates<S> {
         }
     }
 
+    /// Reads what waits, and says whether something did. `None` once it is over.
+    pub fn drain(&self, cx: &mut Context<'_>) -> Option<bool> {
+        let mut has_changed = false;
+        loop {
+            match self.poll_next(cx) {
+                Poll::Ready(Some(_)) => has_changed = true,
+                Poll::Ready(None) => return None,
+                Poll::Pending => return Some(has_changed),
+            }
+        }
+    }
+
     /// Unsubscribes, and ends the wait of whoever waits. UniFFI doesn't pass
     /// the cancellation of a Swift task on to the future it awaits, so the task
     /// does it with this.

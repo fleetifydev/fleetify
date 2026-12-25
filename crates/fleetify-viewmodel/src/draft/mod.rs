@@ -61,6 +61,7 @@ pub struct Clone {
 
 /// Where a session can work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "DraftSource"))]
 pub enum Source {
     /// In a folder of this computer's.
     Local,
