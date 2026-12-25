@@ -26,12 +26,14 @@ pub enum CoreError {
 }
 
 /// Readies the process for the core. Call it first in `main`, before anything
-/// starts a thread: it sets environment variables.
+/// starts a thread: it sets environment variables. It also has the process
+/// ignore `SIGPIPE`, which would end the app when an agent ends too early.
 ///
 /// A number is the exit code to end with at once: ssh had started the program
 /// to ask for a password, and the running app has answered.
 #[uniffi::export]
 pub fn prepare_process() -> Option<i32> {
+    fleetify_core::process::survive_broken_pipes();
     let answered = fleetify_backend::services::remote::askpass::run_if_requested();
     if answered.is_none() {
         #[cfg(debug_assertions)]
