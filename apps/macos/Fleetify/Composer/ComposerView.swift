@@ -8,8 +8,11 @@ import SwiftUI
 struct ComposerView: View {
     let app: AppModel
     let composer: ComposerModel
-    /// How large the page is.
+    /// What the session is going to be, while it isn't started yet.
+    var draft: DraftModel?
+    /// How large the page is, and how much of its width there is for this.
     let page: CGSize
+    let room: CGFloat
 
     /// The widest that it is.
     private static let most: CGFloat = 780
@@ -19,9 +22,24 @@ struct ComposerView: View {
     @Environment(\.look) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var width: CGFloat { max(0, min(page.width - 2 * Self.side, Self.most)) }
+    private var width: CGFloat { max(0, min(room - 2 * Self.side, Self.most)) }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let draft {
+                SetupRow(app: app, composer: composer, draft: draft, window: page.height)
+                    .frame(width: width, alignment: .leading)
+                    .padding(.bottom, 8)
+            }
+            unit
+        }
+        .padding(.bottom, Self.side)
+        .frame(maxWidth: .infinity)
+        // Its texts aren't the page's.
+        .environment(\.pageTexts, nil)
+    }
+
+    private var unit: some View {
         VStack(alignment: .leading, spacing: 0) {
             Chips(composer: composer, width: width)
             if composer.isDropping { DropHint() }
@@ -61,10 +79,6 @@ struct ComposerView: View {
                     OverComposer(composer: composer, width: width)
                 }
         }
-        .padding(.bottom, Self.side)
-        .frame(maxWidth: .infinity)
-        // Its texts aren't the page's.
-        .environment(\.pageTexts, nil)
     }
 
     private var row: some View {
@@ -279,7 +293,7 @@ extension View {
 
 /// Things in a row that goes on below when it is full, each in the middle of its
 /// row's height.
-private struct Wrapped: Layout {
+struct Wrapped: Layout {
     let gap: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {

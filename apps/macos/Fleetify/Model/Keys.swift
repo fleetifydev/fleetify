@@ -72,6 +72,10 @@ extension AppModel {
 
     /// Goes back to Fleet from a chat. A turn that goes on is Escape's to stop.
     private func leaveChat() -> Bool {
+        if chat?.draft != nil {
+            show(.fleet)
+            return true
+        }
         guard let id = here.session, sessions.facts(sessionId: id)?.isActive != true else { return false }
         show(.fleet)
         return true
@@ -95,7 +99,7 @@ extension AppModel {
         case ",": notHereYet("Settings")
         case "w":
             // Held, it must not go on to close the window.
-            if isRepeat { return true }
+            if isRepeat || chat?.draft != nil { return true }
             guard let id = here.session else { return false }
             closeMenu()
             archive(id)
