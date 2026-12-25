@@ -272,6 +272,7 @@ impl GitHubSetup {
         self.kept.shown.send_modify(|shown| {
             shown.attempt = None;
             shown.error = None;
+            shown.sign_ins += 1;
             shown.choice.method = Some(match found {
                 Found::Link(link) => {
                     shown.link = Some(Some(link));
@@ -364,6 +365,21 @@ impl GitHubSetup {
             }
             this.changed().await;
         });
+    }
+
+    /// Uses no sign-in until the user picks one. The account stays linked.
+    pub fn put_off(&self) {
+        let runs = lock(&self.kept.runs);
+        let was = self.choice().method;
+        if runs.now.is_some() || was.is_none() {
+            return;
+        }
+        self.kept
+            .shown
+            .send_modify(|shown| shown.choice.method = None);
+        self.remember();
+        drop(runs);
+        self.changed_later();
     }
 
     /// Removes the link, and has nobody use it any more.

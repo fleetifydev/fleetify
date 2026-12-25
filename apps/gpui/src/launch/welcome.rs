@@ -16,12 +16,13 @@ use fleetify_viewmodel::account::{
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, relative, size, svg, App, Bounds,
     BoxShadow, Context, Div, Entity, FontWeight, Hsla, MouseButton, MouseUpEvent, RenderImage,
-    Rgba, Stateful, Window, WindowControlArea,
+    Rgba, Stateful, Window,
 };
 use gpui_base::motion::transition;
 use image::{Frame, GrayImage, RgbaImage};
 
 use super::backdrop::{light, paint, painted};
+use super::drag::Drag;
 use super::spring::Spring;
 use super::{Launch, LEAVES};
 use crate::assets::{system_ui, Icon, FAMILY};
@@ -63,8 +64,7 @@ pub struct Welcome {
     since: Option<Instant>,
     /// When it began to go.
     leaves: Option<Instant>,
-    /// The mouse went down beside what can be pressed: a move drags the window.
-    is_held: bool,
+    drag: Drag,
     /// The button is held down.
     is_pressed: bool,
 }
@@ -93,7 +93,7 @@ impl Welcome {
             // Without motion it is there at once.
             since: Some(if moves { now } else { now - WAITS - COMES }),
             leaves: None,
-            is_held: false,
+            drag: Drag::default(),
             is_pressed: false,
         }
     }
@@ -315,7 +315,11 @@ impl Render for Welcome {
             .w_full()
             .max_w(px(HERO))
             .pb(px(36.0))
-            .child(self::lockup(palette).mb(px(22.0)).opacity(lockup))
+            .child(
+                self::lockup(Lockup::LARGE, palette)
+                    .mb(px(22.0))
+                    .opacity(lockup),
+            )
             .child(
                 div()
                     .opacity(promise)
@@ -345,8 +349,8 @@ impl Render for Welcome {
                     .child(self.button(is_busy, palette, window, cx))
                     .children(self.error(cx)),
             );
-        div()
-            .id("welcome")
+        self.drag
+            .by(div().id("welcome"))
             .absolute()
             .top(px(below))
             .left_0()
@@ -358,24 +362,6 @@ impl Render for Welcome {
             .px(px(40.0))
             .pb(px(24.0))
             .font_family(font)
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, _| this.is_held = !window.default_prevented()),
-            )
-            .on_mouse_move(cx.listener(|this, _, window, _| {
-                if std::mem::take(&mut this.is_held) {
-                    window.start_window_move();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.is_held = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.is_held = false),
-            )
             .children(mark)
             .child(hero)
             .child(self::foot(palette, window, cx).opacity(foot))
@@ -388,20 +374,74 @@ const BARS: [(f32, f32, f32); 3] = [(4.0, 18.0, 1.0), (10.5, 11.0, 0.85), (17.0,
 const LEFT: f32 = 3.0;
 const RADIUS: f32 = 1.5;
 
+/// How large the parts of the lockup are.
+#[derive(Clone, Copy)]
+pub struct Lockup {
+    pub mark: f32,
+    name: f32,
+    gap: f32,
+    /// How much lower a browser puts the name than GPUI.
+    lower: f32,
+}
+
+impl Lockup {
+    /// The sign-in screen's.
+    const LARGE: Self = Self {
+        mark: 26.0,
+        name: 22.0,
+        gap: 9.0,
+        lower: 0.0,
+    };
+    /// The set-up's.
+    pub const SMALL: Self = Self {
+        mark: 18.0,
+        name: 15.0,
+        gap: 9.0,
+        lower: 2.0,
+    };
+
+    /// The one of Fleet's map (`fleet/wires.rs`).
+    pub const MAP: Self = Self {
+        mark: 30.0,
+        name: 21.0,
+        gap: 9.0,
+        lower: 0.0,
+    };
+
+    /// This one, `along` the way to be `other`.
+    pub fn towards(self, other: Self, along: f32) -> Self {
+        let mix = |from: f32, to: f32| from + (to - from) * along;
+        Self {
+            mark: mix(self.mark, other.mark),
+            name: mix(self.name, other.name),
+            gap: mix(self.gap, other.gap),
+            lower: mix(self.lower, other.lower),
+        }
+    }
+
+    pub fn times(self, scale: f32) -> Self {
+        Self {
+            mark: self.mark * scale,
+            name: self.name * scale,
+            gap: self.gap * scale,
+            lower: self.lower * scale,
+        }
+    }
+}
+
 /// Fleetify's mark and name (`onboarding/launch-lockup.tsx`).
-fn lockup(palette: Palette) -> Div {
-    const MARK: f32 = 26.0;
+pub fn lockup(size: Lockup, palette: Palette) -> Div {
     let color = hsla(palette.theme.color.text.page);
     div()
         .flex()
         .items_center()
-        .gap(px(9.0))
+        .gap(px(size.gap))
         .text_color(color)
         .child(
             div()
                 .relative()
                 .flex_none()
-                .size(px(MARK))
+                .size(px(size.mark))
                 .children(BARS.map(|(top, width, strength)| {
                     // The strength is the colour's: GPUI would draw what the
                     // picture itself has too strong.
@@ -411,16 +451,18 @@ fn lockup(palette: Palette) -> Div {
                     svg()
                         .absolute()
                         .inset_0()
-                        .size(px(MARK))
+                        .size(px(size.mark))
                         .data(bar.as_bytes())
                         .text_color(color.opacity(strength))
                 })),
         )
         .child(
             div()
+                .relative()
+                .top(px(size.lower))
                 .font_family(FAMILY)
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(22.0))
+                .text_size(px(size.name))
                 .line_height(relative(1.0))
                 .child(label("Fleetify").spacing(-0.025)),
         )

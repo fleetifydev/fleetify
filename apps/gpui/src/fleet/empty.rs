@@ -10,13 +10,14 @@ use fleetify_viewmodel::agents::Kind;
 use fleetify_viewmodel::draft::Source;
 use fleetify_viewmodel::settings::providers::Scan;
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, relative, size, Bounds, Context, Div, Entity,
-    EventEmitter, FontWeight, Pixels, Render, Task, Window,
+    canvas, div, fill, point, prelude::*, px, relative, size, AnyElement, Bounds, ContentMask,
+    Context, Entity, EventEmitter, FontWeight, Pixels, Render, Task, Window,
 };
 use tokio::sync::watch;
 
 use super::overlay::mark;
 use crate::assets::{system_ui, Icon};
+use crate::launch::way_in::{shows, Page, Part as Built, WayIn};
 use crate::settings::redrawn_by;
 use crate::state::AppState;
 use crate::theme::{hsla, mixed, palette, Palette};
@@ -35,6 +36,8 @@ const CLEAR: f32 = 14.0;
 /// How long the lines are that go to each item.
 const BRANCH: f32 = 28.0;
 const QUICK: Duration = Duration::from_millis(150);
+/// How far from its place an item is on the way in.
+const COMES_FROM: f32 = 10.0;
 
 /// A way to start.
 pub(super) struct Start {
@@ -157,7 +160,7 @@ impl Empty {
     }
 
     /// The programs that were found.
-    fn agents(&self, palette: Palette, cx: &Context<Self>) -> Vec<Div> {
+    fn agents(&self, palette: Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let scan = self.scan.borrow();
         if scan.agents.is_none() {
             return Vec::new();
@@ -185,7 +188,6 @@ impl Empty {
                 .text_size(px(12.5))
                 .line_height(px(18.75))
                 .font_weight(FontWeight::MEDIUM)
-                .child(self.noted(Part::Left))
         };
         let colors = &palette.theme.color;
         let shown: Vec<_> = found
@@ -203,6 +205,7 @@ impl Empty {
                     .child(div().opacity(0.85).child(logo(agent.id, 16.0).grey()))
                     .child(label(agent.name))
                     .child(small(says))
+                    .into_any_element()
             })
             .collect();
         if !shown.is_empty() {
@@ -217,7 +220,7 @@ impl Empty {
             .text_color(palette.dim())
             .child(label("No agent installed yet"))
             .child(small("Settings → Agents"));
-        vec![none]
+        vec![none.into_any_element()]
     }
 
     fn start(
@@ -251,7 +254,6 @@ impl Empty {
                 .line_height(px(12.5))
                 .text_color(color)
                 .on_hover(hover.listen())
-                .child(self.noted(Part::Right))
                 .child(
                     div()
                         .text_color(palette.dim())
@@ -265,44 +267,50 @@ impl Empty {
         })
     }
 
-    /// The lines from the name to what is on either side.
-    fn wires(&self, palette: Palette) -> impl IntoElement {
+    /// The lines from the name to what is on either side, as far as they are
+    /// `drawn`.
+    fn wires(&self, drawn: f32, palette: Palette) -> impl IntoElement {
         let places = self.places.clone();
         canvas(
             |_, _, _| (),
-            move |_, (), window, _| {
+            move |bounds, (), window, _| {
                 let places = places.take();
-                let line = Line {
-                    pixel: px(1.0 / window.scale_factor()),
-                    color: palette.fg(0.14),
-                    is_dashed: false,
-                };
-                let middle = places.name.center().y;
-                let edges = places.left.iter().map(|item| item.right());
-                if let Some(edge) = edges.reduce(Pixels::max) {
-                    let spine = edge + px(BRANCH);
-                    let from = places.name.left() - px(CLEAR);
-                    line.across(from, spine + px(1.0), middle, window);
-                    line.down(spine, middle, &places.left, window);
-                    for item in &places.left {
-                        line.across(spine, item.right(), item.center().y, window);
+                let wide = bounds.size.width * drawn;
+                let bounds = Bounds::centered_at(bounds.center(), size(wide, bounds.size.height));
+                let paint = |window: &mut Window| {
+                    let line = Line {
+                        pixel: px(1.0 / window.scale_factor()),
+                        color: palette.fg(0.14),
+                        is_dashed: false,
+                    };
+                    let middle = places.name.center().y;
+                    let edges = places.left.iter().map(|item| item.right());
+                    if let Some(edge) = edges.reduce(Pixels::max) {
+                        let spine = edge + px(BRANCH);
+                        let from = places.name.left() - px(CLEAR);
+                        line.across(from, spine + px(1.0), middle, window);
+                        line.down(spine, middle, &places.left, window);
+                        for item in &places.left {
+                            line.across(spine, item.right(), item.center().y, window);
+                        }
                     }
-                }
-                let line = Line {
-                    color: palette.fg(0.17),
-                    is_dashed: true,
-                    ..line
-                };
-                let edges = places.right.iter().map(|item| item.left());
-                if let Some(edge) = edges.reduce(Pixels::min) {
-                    let spine = edge - px(BRANCH);
-                    let from = places.name.right() + px(CLEAR);
-                    line.across(from, spine, middle, window);
-                    line.down(spine, middle, &places.right, window);
-                    for item in &places.right {
-                        line.across(spine + px(1.0), item.left(), item.center().y, window);
+                    let line = Line {
+                        color: palette.fg(0.17),
+                        is_dashed: true,
+                        ..line
+                    };
+                    let edges = places.right.iter().map(|item| item.left());
+                    if let Some(edge) = edges.reduce(Pixels::min) {
+                        let spine = edge - px(BRANCH);
+                        let from = places.name.right() + px(CLEAR);
+                        line.across(from, spine, middle, window);
+                        line.down(spine, middle, &places.right, window);
+                        for item in &places.right {
+                            line.across(spine + px(1.0), item.left(), item.center().y, window);
+                        }
                     }
-                }
+                };
+                window.with_content_mask(Some(ContentMask { bounds }), paint);
             },
         )
         .absolute()
@@ -372,24 +380,52 @@ impl Line {
 impl Render for Empty {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
+        let starts = STARTS.iter();
+        let starts: Vec<_> = starts
+            .map(|start| self.start(start, palette, window, cx).into_any_element())
+            .collect();
+        let way = self.state.read(cx).way_in.clone();
+        // Each comes in when its line is there.
+        let coming = |items: Vec<AnyElement>, part: Part| {
+            let from = if matches!(part, Part::Left) {
+                1.0
+            } else {
+                -1.0
+            };
+            let items = items.into_iter().enumerate().map(|(nth, item)| {
+                let shown = shows(way.as_ref(), Built::Item(nth), window);
+                let along = shows(way.as_ref(), Built::ItemMove(nth), window);
+                let moved = div().relative().left(px(COMES_FROM * from * (1.0 - along)));
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(self.noted(part))
+                    .child(moved.opacity(shown).child(item))
+            });
+            items.collect::<Vec<_>>()
+        };
         let title = div()
             .mb(px(2.0))
             .text_size(px(11.0))
             .line_height(px(16.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.dim())
+            .opacity(shows(way.as_ref(), Built::Title, window))
             .child(label("Your agents"));
         let side = || div().flex_1().flex().flex_col().gap(px(14.0));
         let left = side()
             .items_end()
             .child(title)
-            .children(self.agents(palette, cx));
+            .children(coming(self.agents(palette, cx), Part::Left));
+        let has_landed = way.as_ref().is_none_or(WayIn::has_landed);
         let name = div()
             .relative()
             .flex()
             .items_center()
             .gap(px(10.0))
             .child(self.noted(Part::Name))
+            .children(way.as_ref().map(|way| way.lands_on(Page::Empty)))
+            .opacity(if has_landed { 1.0 } else { 0.0 })
             .child(mark(30.0, hsla(palette.theme.color.text.primary)))
             .child(
                 div()
@@ -411,6 +447,7 @@ impl Render for Empty {
             .pt(px(12.0))
             .flex()
             .justify_center()
+            .opacity(shows(way.as_ref(), Built::Words, window))
             .child(
                 div()
                     .flex_none()
@@ -427,11 +464,8 @@ impl Render for Empty {
             .mx(px(APART))
             .child(name)
             .child(says);
-        let starts = STARTS.iter();
-        let starts: Vec<_> = starts
-            .map(|start| self.start(start, palette, window, cx).into_any_element())
-            .collect();
-        let right = side().items_start().children(starts);
+        let right = side().items_start().children(coming(starts, Part::Right));
+        let drawn = shows(way.as_ref(), Built::Wires, window);
         div().size_full().relative().child(
             div()
                 .absolute()
@@ -445,7 +479,7 @@ impl Render for Empty {
                 .child(left)
                 .child(core)
                 .child(right)
-                .child(self.wires(palette)),
+                .child(self.wires(drawn, palette)),
         )
     }
 }

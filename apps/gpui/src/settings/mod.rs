@@ -2,7 +2,7 @@
 //! pages' names beside the page that shows.
 
 mod account;
-mod appearance;
+pub mod appearance;
 mod bypass;
 mod devices;
 mod diagnostics;

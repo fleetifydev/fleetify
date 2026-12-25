@@ -36,6 +36,7 @@ use crate::chat::header::{cover, HEIGHT};
 use crate::chat::landing::{self, Landing, Place};
 use crate::chat::transcript::TranscriptView;
 use crate::chat::{Composer, Leaves, Unsent};
+use crate::launch::way_in::{self, Part};
 use crate::state::{AppState, PAGE_GAP};
 use crate::theme::{curve, hsla, palette, Palette};
 use crate::ui::button::{fading, is_ringed, Fades};
@@ -55,6 +56,8 @@ actions!(
 /// How far the cards keep from it, and it from the window's end before there
 /// are any.
 const UNDER: f64 = 14.0;
+/// How far under its place the composer is on the way in.
+const COMES_FROM: f32 = 6.0;
 
 /// Where the map's keys work: in the whole window, while it is open.
 pub const CONTEXT: &str = "FleetMap";
@@ -210,6 +213,9 @@ impl FleetPage {
             FleetView::Map if is_silent => Kind::Empty,
             FleetView::Map | FleetView::Chat => Kind::Talk,
         };
+        if let Some(way) = state.way_in.as_ref().filter(|_| kind == Kind::Talk) {
+            way.lands_nowhere();
+        }
         if kind != self.kind {
             self.kind = kind;
             cx.notify();
@@ -534,6 +540,7 @@ impl FleetPage {
             };
             return header.gap(px(12.0)).child(who).child(acts);
         }
+        let way = self.state.read(cx).way_in.clone();
         let is_free = self.state.read(cx).lineup().features.early_access;
         let badge = is_free.then(|| div().ml(px(14.0)).child(plan_badge(palette)));
         // Fleet's messages are scrolled under it.
@@ -549,6 +556,7 @@ impl FleetPage {
                     .child(label("Fleet").spacing(-0.01)),
             )
             .children(badge)
+            .opacity(way_in::shows(way.as_ref(), Part::Header, window))
             .children(self.has_map().then(|| {
                 div()
                     .ml(px(16.0))
@@ -875,10 +883,17 @@ impl FleetPage {
             .child(composer)
             .children(welcome)
             .children(landing.below());
+        let way = self.state.read(cx).way_in.clone();
+        let comes = way_in::shows(way.as_ref(), Part::Composer, window);
+        let rise = way_in::shows(way.as_ref(), Part::ComposerRise, window);
+        let below = px(COMES_FROM * (1.0 - rise));
         let shown = div()
             .absolute()
-            .inset_0()
-            .opacity(shows)
+            .left_0()
+            .right_0()
+            .top(below)
+            .bottom(-below)
+            .opacity(shows * comes)
             .child(column)
             .child(mark)
             .child(wave);

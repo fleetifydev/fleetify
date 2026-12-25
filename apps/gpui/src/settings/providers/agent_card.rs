@@ -21,7 +21,7 @@ use super::kit::{
     card, change, clear, command, default_row, ghost, link, primary, prose, redrawn_by, secret,
     title, typed, why, words, wrong, Boxed, Copied, Header, HeaderSwitch, KEY_STORE, LINK,
 };
-use super::sign_in::{CommandSignIn, KeyForm, SignInPanel};
+use super::sign_in::{CommandSignIn, KeyForm, KeyFormNeeds, SignInPanel};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{button, line, Tone, Tones, RED};
 use crate::state::AppState;
@@ -92,13 +92,13 @@ impl AgentCard {
         .detach();
         let of = SignInKey::new(&agent.spec.id, None);
         let name = SharedString::from(agent.spec.display_name.clone());
-        let its = state.clone();
+        let setup = state.read(cx).setup.clone();
         Self {
             _redrawn: [
                 redrawn_by(scan.clone(), cx),
                 redrawn_by(sign_ins.clone(), cx),
             ],
-            panel: cx.new(|cx| SignInPanel::new(its, of, name, window, cx)),
+            panel: cx.new(|cx| SignInPanel::new(setup, of, name, window, cx)),
             state,
             id: agent.spec.id.clone(),
             is_open: false,
@@ -257,15 +257,15 @@ impl AgentCard {
                 if let Some(form) = &self.key_form {
                     form.update(cx, |form, cx| form.offer(providers, cx));
                 } else {
-                    let (state, of) = (self.state.clone(), self.key());
-                    let form = cx.new(|cx| KeyForm::new(state, of, name, providers, window, cx));
+                    let (needs, of) = (KeyFormNeeds::of(&self.state, cx), self.key());
+                    let form = cx.new(|cx| KeyForm::new(needs, of, name, providers, window, cx));
                     self.key_form = Some(form);
                 }
             }
             Some(LoginKind::Command) if self.in_terminal.is_none() => {
                 let hint = login_hint(agent, Some(found)).unwrap_or_default();
-                let (state, id) = (self.state.clone(), self.id.clone());
-                self.in_terminal = Some(cx.new(|_| CommandSignIn::new(state, id, name, hint)));
+                let (setup, id) = (self.state.read(cx).setup.clone(), self.id.clone());
+                self.in_terminal = Some(cx.new(|_| CommandSignIn::new(setup, id, name, hint)));
             }
             _ => {}
         }

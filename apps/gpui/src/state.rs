@@ -32,6 +32,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
 use crate::fleet::{Access, Own, Planner};
+use crate::launch::way_in::WayIn;
 use crate::launch::Launch;
 use crate::library::LibraryStore;
 use crate::mcp::McpStore;
@@ -57,6 +58,7 @@ pub const PAGE_GAP: f32 = 8.0;
 const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// What the window is made from: the core's side of it.
+#[derive(Clone)]
 pub struct Core {
     pub account: Account,
     pub sessions: SessionListVm,
@@ -98,6 +100,8 @@ pub struct AppState {
     pub runtime: Handle,
     pub remembered: UiStateStore,
     pub overlays: Entity<Overlays>,
+    /// The way in from the first set-up, if the user came by that.
+    pub way_in: Option<WayIn>,
     pub start: BackendStart,
     pub history: History,
     pub sidebar_open: bool,
@@ -250,6 +254,7 @@ impl AppState {
             runtime,
             remembered,
             overlays,
+            way_in: None,
             start,
             history: History::new(Location::default()),
             sidebar_open: true,
@@ -637,9 +642,7 @@ impl AppState {
     }
 
     pub fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.remembered.update(|state| state.theme = mode);
-        cx.set_global(Picked(mode));
-        window.refresh();
+        pick_theme(&self.remembered, mode, window, cx);
     }
 
     pub fn sign_out(&self, cx: &App) {
@@ -712,6 +715,13 @@ pub fn not_here_yet(state: &Entity<AppState>, what: &str, window: &mut Window, c
             cx,
         );
     });
+}
+
+/// Has the app look as `mode` says from now on.
+pub fn pick_theme(remembered: &UiStateStore, mode: ThemeMode, window: &mut Window, cx: &mut App) {
+    remembered.update(|state| state.theme = mode);
+    cx.set_global(Picked(mode));
+    window.refresh();
 }
 
 /// Goes where a link in a text leads.

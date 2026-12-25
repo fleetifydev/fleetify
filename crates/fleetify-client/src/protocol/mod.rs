@@ -62,11 +62,11 @@ pub use plugins::{
 };
 pub(crate) use plugins::{PluginConflict, PluginSecrets};
 pub use providers::{
-    Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
-    OllamaModel, ScannedAgent, TokenCheck,
+    Account, AccountKind, AgentSignIn, Deleted, FoundOllama, FoundProviders, KeyCheck, KeyProvider,
+    Modalities, OllamaModel, ScannedAgent, TokenCheck,
 };
 pub(crate) use providers::{
-    AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, ProviderScan, RoutingModels,
+    AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, RoutingModels,
 };
 pub use remote::{
     ConfigHost, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server, ServerEvent, ServerFailure,

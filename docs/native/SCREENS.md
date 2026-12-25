@@ -3,8 +3,7 @@
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
-> launch's tour and the settings are written for Windows and Linux. Next: the first
-> set-up.
+> set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
@@ -40,7 +39,7 @@ on its own.
 | Command palette, feedback | [written](#command-palette-and-feedback) | to do |
 | The first launch's tour | [written](#the-first-launchs-tour) | to do |
 | Splash and signing in | [written](#splash-and-signing-in) | to do |
-| The first set-up | to do | to do |
+| The first set-up | [written](#the-first-set-up) | to do |
 
 ## Window layout and sidebar
 
@@ -350,8 +349,6 @@ and four ways to start.
 - **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
 - **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
   says so.
-- **How the empty map builds itself up** at the end of the first set-up, which it comes
-  with.
 - **In a project's head:** what its sessions cost.
 - **Blur** behind what lies over the map.
 
@@ -1047,8 +1044,6 @@ window's state are made at the sign-in and dropped at the sign-out.
 
 ### What it leaves out
 
-- **The first set-up:** whoever signs in goes straight to the app, and isn't asked
-  about dashboard sync. Without an answer nothing is sent, as today.
 - **Growing and blurring:** GPUI can do neither to an element. The mark of the launch's
   motion does both, since it is a picture; the parts of the page after it only fade in,
   each in its turn. The pressed button gets smaller, but not its words.
@@ -1072,6 +1067,62 @@ a keychain that refuses; reduced motion.
 
 **Not checked:** a sign-in at the real server; a sign-out from another device; Windows,
 Wayland, a real GPU, two displays.
+
+## The first set-up
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/first_setup/` | What is said and asked (`words.rs`), what can be picked (`providers.rs`), and how each row stands (`mod.rs`) |
+| `crates/fleetify-host/src/first_setup.rs` | Runs it: writes, waits for the answers and does what they ask for |
+| `apps/gpui/src/launch/setup/` | The chat: the frame (`mod.rs`), the texts (`said.rs`), what to work with (`picker.rs`), how that stands (`check.rs`), what Fleet drives first (`first.rs`), GitHub (`github.rs`), the look and the two questions about data (`consent.rs`) |
+| `apps/gpui/src/launch/way_in.rs` | The way from there into the app |
+| `apps/gpui/src/launch/sync_notice.rs` | The question about dashboard sync for those who were never asked |
+
+It comes once on a computer, after the first sign-in. That it was finished is kept in
+`fleet.config.json::onboardingComplete`, as today. A right click has the message that is
+being written there at once. Keys, account IDs and codes are only in their fields until
+they are sent, and are never logged.
+
+At the end the lockup goes to the middle, the window of the app opens, and the empty map
+builds itself up around it: the lines, the agents and the ways to start, the words, the
+composer, the sidebar. Over any other page the lockup fades where it is.
+
+Whoever finished the set-up without ever being asked about dashboard sync is asked over
+the app. That question can only be answered, not closed.
+
+### What it leaves out
+
+- **Growing and blurring,** as on the sign-in screen: a card comes in without growing,
+  and the words of the empty map without a blur.
+
+### What differs on purpose
+
+- **The way into the app** goes through two windows, as after a sign-in. The lockup
+  stands in the middle of both.
+- **On a map with agents** the lockup settles at the size that the map's own has. Today
+  it grows larger and then jumps.
+- **Fleet's chat and other pages** have the lockup fade. Today its mark moves to the
+  page's own.
+- **The tour** waits until the page has built itself up.
+- **The question about GitHub,** when an account is there already, offers "or connect
+  another one". Today it offers to paste a different token, which nothing takes.
+- **Ollama's download** shows how far it is, and what came of it.
+
+### Checked
+
+With stand-ins for the sign-in server, GitHub, its CLI and the agents. Side by side with
+today's app, in both themes: what to work with, the rows once they were checked, what
+Fleet drives first, GitHub's question with the CLI's code, the look, and the way onto the
+empty map. In the dark theme only: a sign-in to an agent that works, the fields for keys,
+waiting for GitHub in the browser, the questions about data, the notice about dashboard
+sync. In the light theme only: Ollama's address with one that doesn't answer, a sign-in
+that fails, stopping to wait for the CLI, and going on without GitHub. Without today's
+beside it: a later launch, which goes straight to the app; the way onto a map with agents
+and into Fleet's chat; reduced motion, which leaves the way in out.
+
+**Not checked:** installing an agent or Ollama; a key that is saved, since that asks its
+provider; an agent that signs in by a command or with another provider's key; signing out
+meanwhile; Windows, Wayland, a real GPU.
 
 ## The first launch's tour
 

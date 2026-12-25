@@ -12,13 +12,14 @@ use crate::protocol::{
     AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment, Attempted, CatalogCheck,
     CatalogPlugin, Cloned, ConfigHost, Deleted, Dispatch, ElsewhereQuestion, ElsewhereSwitch,
     ElsewhereSwitches, Features, FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FoundFile,
-    FoundOllama, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem,
-    ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
-    OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict,
-    PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown,
-    PluginSource, ProviderScan, RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent,
-    Server, ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange,
-    SessionDetail, Stopped, Switched, TestAnswer, TokenCheck, UserMemory,
+    FoundOllama, FoundProviders, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks,
+    LibraryDraft, LibraryItem, ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics,
+    NewAccount, NewSession, OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange,
+    PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall, PluginOrder,
+    PluginSecret, PluginSecrets, PluginShown, PluginSource, RemoteBranches, RoutingModels,
+    RoutingSummary, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
+    ServerTest, Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer, TokenCheck,
+    UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -596,9 +597,25 @@ impl Client {
     /// The Ollama of this computer. `anew` as for
     /// [`scan_agents`](Self::scan_agents).
     pub async fn find_ollama(&self, anew: bool) -> Result<FoundOllama, ClientError> {
+        let found = self.find_providers(anew).await?;
+        Ok(found.ollama)
+    }
+
+    /// The Ollama of this computer, and the keys in the environment. `anew` as
+    /// for [`scan_agents`](Self::scan_agents).
+    pub async fn find_providers(&self, anew: bool) -> Result<FoundProviders, ClientError> {
         let path = "/api/providers/scan".to_owned();
-        let scan: ProviderScan = self.call(Method::Get, path, refreshed(anew), None).await?;
-        Ok(scan.ollama)
+        self.call(Method::Get, path, refreshed(anew), None).await
+    }
+
+    /// Has `agent` list its models anew, for which it has to be signed in. The
+    /// scans know better afterwards whether it is.
+    pub async fn try_agent(&self, agent: &str) -> Result<(), ClientError> {
+        let agent = utf8_percent_encode(agent, PATH_PART);
+        let path = format!("/api/agents/{agent}/models");
+        self.call(Method::Get, path, refreshed(true), None)
+            .await
+            .map(done)
     }
 
     /// Whether `agent` is signed in to `account`, or to its own login.

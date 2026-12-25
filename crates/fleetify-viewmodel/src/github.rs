@@ -179,6 +179,8 @@ pub struct GitHub {
     pub error: Option<String>,
     /// How often the choice was changed, and the backend told of it.
     pub told: usize,
+    /// How often a sign-in went through.
+    pub sign_ins: usize,
 }
 
 /// Who is signed in.

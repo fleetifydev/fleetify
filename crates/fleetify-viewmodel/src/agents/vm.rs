@@ -51,6 +51,20 @@ impl Lineup {
         models::groups(&self.agents, &found, routed)
     }
 
+    /// The models of `agent` alone, whether or not it is in use yet.
+    pub fn models_of(&self, agent: &str) -> Vec<Model> {
+        match self.found.get(agent) {
+            Some(found) if !found.is_empty() => {
+                let usable = found.iter().filter(|model| !model.is_retired);
+                usable.cloned().collect()
+            }
+            _ => {
+                let agent = self.agents.iter().find(|one| one.spec.id == agent);
+                agent.map(models::before_asking).unwrap_or_default()
+            }
+        }
+    }
+
     /// The model that takes the place of `model`, a session's with `agent`, if
     /// that one is gone.
     pub fn instead_of(&self, agent: &str, model: Option<&str>) -> Option<&str> {

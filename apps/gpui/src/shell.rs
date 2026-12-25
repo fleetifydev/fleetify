@@ -18,7 +18,8 @@ use gpui_base::motion::transition;
 use crate::chat::{self, ChatPage};
 use crate::command_palette;
 use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
-use crate::launch;
+use crate::launch::way_in::{shows, Part, WayIn};
+use crate::launch::{self, sync_notice};
 use crate::library::LibraryPage;
 use crate::overlays::Overlays;
 use crate::plugins::PluginsPage;
@@ -154,6 +155,7 @@ impl Shell {
             let state = state.read(cx);
             (state.overlays.clone(), state.remote.clone())
         };
+        sync_notice::ask(&state, window, cx);
         Self {
             _keys: keys,
             _tour: Self::wait_for_tour(&state, window, cx),
@@ -191,7 +193,9 @@ impl Shell {
             loop {
                 cx.background_executor().timer(tour::RESTS).await;
                 let is_open = this.update_in(cx, |this, window, cx| {
-                    let is_clear = this.state.read(cx).list().loaded && !this.is_busy(cx);
+                    let state = this.state.read(cx);
+                    let is_there = state.way_in.as_ref().is_none_or(WayIn::is_over);
+                    let is_clear = is_there && state.list().loaded && !this.is_busy(cx);
                     // The sessions get a moment to show first.
                     let is_due = std::mem::replace(&mut was_clear, is_clear) && is_clear;
                     is_due && tour::open(&this.state, window, cx)
@@ -242,11 +246,19 @@ impl Shell {
     }
 
     /// The sidebar, and the strip on its edge to make it wider by.
-    fn sidebar(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(
+        &self,
+        width: f32,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let line = sidebar::line(palette);
         let whole = StyleRefinement::default().size_full();
         let is_working = self.state.read(cx).is_fleet_working();
+        let way = self.state.read(cx).way_in.clone();
         sidebar::panel(width, palette)
+            .opacity(shows(way.as_ref(), Part::Sidebar, window))
             .child(self.sidebar.clone().cached(whole))
             .child(self.state.read(cx).spots.mark(Spot::Sidebar))
             .children(is_working.then(|| self.fleet_underway.clone()))
@@ -579,7 +591,8 @@ impl Render for Shell {
                 if let Some(over) = over {
                     return below.child(over);
                 }
-                let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
+                let below =
+                    below.children(is_open.then(|| self.sidebar(width, palette, window, cx)));
                 let plugins = self.plugins(window, cx);
                 let routines = self.routines(window, cx);
                 if let Some(chat) = self.chat(window, cx) {
@@ -602,7 +615,15 @@ impl Render for Shell {
                         let panel = self.panel(&fleet, palette, window, cx);
                         below.child(fleet).children(panel)
                     }
-                    None => below.child(self.page(palette, window, cx)),
+                    None => {
+                        let state = self.state.read(cx);
+                        let is_there =
+                            state.list().loaded || matches!(state.start, BackendStart::Failed(_));
+                        if let Some(way) = state.way_in.as_ref().filter(|_| is_there) {
+                            way.lands_nowhere();
+                        }
+                        below.child(self.page(palette, window, cx))
+                    }
                 }
             });
         let mut context = KeyContext::default();

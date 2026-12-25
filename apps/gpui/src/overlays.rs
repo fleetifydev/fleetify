@@ -16,6 +16,8 @@ type Before = Option<(FocusHandle, bool)>;
 struct Opened {
     view: AnyView,
     is_menu: bool,
+    /// Only the view itself closes it.
+    stays: bool,
     /// Gets the keyboard back.
     before: Before,
     focus: FocusHandle,
@@ -111,6 +113,18 @@ impl Overlays {
         self.open.push(opened);
     }
 
+    /// Opens a dialog that stays until the user answered it.
+    pub fn insist<M: ManagedView>(
+        &mut self,
+        dialog: &Entity<M>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut opened = self.opened(dialog, window, cx);
+        opened.stays = true;
+        self.open.push(opened);
+    }
+
     /// Tells the user something, with nothing to choose.
     pub fn tell(
         &mut self,
@@ -147,6 +161,7 @@ impl Overlays {
         Opened {
             view: view.clone().into(),
             is_menu: false,
+            stays: false,
             before,
             focus,
             around: cx.focus_handle(),
@@ -160,9 +175,10 @@ impl Overlays {
         }
     }
 
-    /// Closes what is on top, wherever the keyboard is.
+    /// Closes what is on top, wherever the keyboard is, unless it waits for an
+    /// answer.
     pub fn close_top(&self, cx: &mut App) {
-        if let Some(top) = self.open.last() {
+        if let Some(top) = self.open.last().filter(|top| !top.stays) {
             (top.dismiss)(cx);
         }
     }

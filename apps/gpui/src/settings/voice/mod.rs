@@ -63,9 +63,9 @@ impl Voice {
 
         let options = LANGUAGES.map(|(code, name)| (code.to_owned(), name.into()));
         let language = {
-            let state = state.clone();
+            let overlays = state.read(cx).overlays.clone();
             cx.new(|_| {
-                Select::new(state, "Language", LANGUAGE, options.into()).picked(&prefs.language)
+                Select::new(overlays, "Language", LANGUAGE, options.into()).picked(&prefs.language)
             })
         };
         cx.observe(&language, |this, language, cx| {

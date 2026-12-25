@@ -292,6 +292,16 @@ fn known_of(agent: &str) -> &'static [Known] {
     list.map_or(&[], |(_, _, models)| models)
 }
 
+/// The models of `agent` as the catalogue has them, or else as the app does.
+pub(super) fn before_asking(agent: &Agent) -> Vec<Model> {
+    let known: Vec<_> = agent.known_models().collect();
+    if known.is_empty() {
+        known_models(&agent.spec.id)
+    } else {
+        known
+    }
+}
+
 fn known_models(agent: &str) -> Vec<Model> {
     let models = known_of(agent).iter().map(|model| Model {
         id: model.id.to_owned(),
