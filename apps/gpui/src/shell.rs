@@ -18,6 +18,7 @@ use crate::chat::{self, ChatPage};
 use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
 use crate::library::LibraryPage;
 use crate::overlays::Overlays;
+use crate::plugins::PluginsPage;
 use crate::remote::Prompts;
 use crate::settings::parts::line;
 use crate::settings::{SettingsPage, Tab};
@@ -100,6 +101,7 @@ pub struct Shell {
     settings: Option<Entity<SettingsPage>>,
     /// The library, while it is. The settings may be over it.
     library: Option<Entity<LibraryPage>>,
+    plugins: Option<Entity<PluginsPage>>,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags an edge.
@@ -115,7 +117,9 @@ impl Shell {
         focus.focus(window, cx);
         // The shortcuts reach the window's views only along the focused one.
         cx.on_focus_lost(window, |this, window, cx| {
-            let open = this.overlays.read(cx).focus().cloned();
+            let open = this
+                .busy(cx)
+                .and_then(|over| over.read(cx).focus().cloned());
             let map = this.fleet.as_ref().filter(|_| !this.is_busy(cx));
             let map = map.map(|fleet| fleet.focus_handle(cx));
             let next = open.or(map).unwrap_or_else(|| this.focus.clone());
@@ -152,6 +156,7 @@ impl Shell {
             panel: None,
             settings: None,
             library: None,
+            plugins: None,
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -162,7 +167,20 @@ impl Shell {
     /// Whether a menu, a dialog, the settings or the library are open. The
     /// shortcuts wait then.
     fn is_busy(&self, cx: &App) -> bool {
-        self.overlays.read(cx).is_busy() || self.state.read(cx).is_covered()
+        self.busy(cx).is_some() || self.state.read(cx).is_covered()
+    }
+
+    /// Where a menu or a dialog is open: over the window, or else over the page,
+    /// if that shows.
+    fn busy(&self, cx: &App) -> Option<Entity<Overlays>> {
+        let on_page = || {
+            let page = self.plugins.as_ref()?;
+            (!self.state.read(cx).is_covered()).then(|| page.read(cx).over().clone())
+        };
+        if self.overlays.read(cx).is_busy() {
+            return Some(self.overlays.clone());
+        }
+        on_page().filter(|over| over.read(cx).is_busy())
     }
 
     fn open_nth(&mut self, nth: u8, cx: &mut Context<Self>) {
@@ -382,6 +400,26 @@ impl Shell {
         self.library.clone()
     }
 
+    /// The plugins, if they are what is open.
+    fn plugins(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PluginsPage>> {
+        let is_shown = {
+            let state = self.state.read(cx);
+            !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending)
+                && state.page() == Some(Page::Plugins)
+        };
+        if !is_shown {
+            self.plugins = None;
+        } else if self.plugins.is_none() {
+            let state = self.state.clone();
+            self.plugins = Some(cx.new(|cx| PluginsPage::new(state, window, cx)));
+        }
+        self.plugins.clone()
+    }
+
     /// What the page area says until its screens are written.
     fn page(
         &self,
@@ -409,19 +447,16 @@ impl Shell {
         if is_up && is_fleet {
             return div().flex_1();
         }
-        let (title, message) = match (&state.start, state.open(), state.page()) {
-            (BackendStart::Failed(why), _, _) => (
+        let (title, message) = match &state.start {
+            BackendStart::Failed(why) => (
                 "Fleetify's core didn't start".to_owned(),
                 format!("{why:?}"),
             ),
-            (BackendStart::Pending, _, _) => ("Starting…".to_owned(), String::new()),
-            (_, _, page) => {
-                let name = match page {
-                    Some(Page::Routines) => "Routines",
-                    _ => "Plugins",
-                };
-                (name.to_owned(), "This page isn't here yet.".to_owned())
-            }
+            BackendStart::Pending => ("Starting…".to_owned(), String::new()),
+            _ => (
+                "Routines".to_owned(),
+                "This page isn't here yet.".to_owned(),
+            ),
         };
         div()
             .flex_1()
@@ -482,10 +517,16 @@ impl Render for Shell {
                     return below.child(over);
                 }
                 let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
+                let plugins = self.plugins(window, cx);
                 if let Some(chat) = self.chat(window, cx) {
                     self.fleet = None;
                     self.panel = None;
                     return below.child(chat);
+                }
+                if let Some(plugins) = plugins {
+                    self.fleet = None;
+                    self.panel = None;
+                    return below.child(plugins);
                 }
                 match self.fleet(window, cx) {
                     Some(fleet) => {
@@ -524,9 +565,8 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
-                if this.overlays.read(cx).is_busy() {
-                    this.overlays
-                        .update(cx, |overlays, cx| overlays.close_top(cx));
+                if let Some(over) = this.busy(cx) {
+                    over.update(cx, |over, cx| over.close_top(cx));
                     return;
                 }
                 if this.state.read(cx).is_covered() {
@@ -583,6 +623,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 if this.is_busy(cx) {
                     return;
+                }
+                if let Some(plugins) = &this.plugins {
+                    if plugins.update(cx, |plugins, cx| plugins.search(window, cx)) {
+                        return;
+                    }
                 }
                 // On the map everything is found from the island.
                 match this.fleet.as_ref().filter(|fleet| fleet.read(cx).has_map()) {

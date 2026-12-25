@@ -17,6 +17,7 @@ use crate::assets::Icon;
 use crate::theme::Palette;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
+use crate::ui::picture::image;
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
 
@@ -36,7 +37,7 @@ impl Added {
         let is_picture = content.preview.is_some();
         let picture = format.filter(|_| is_picture).and_then(|format| {
             let bytes = BASE64_STANDARD.decode(&content.data).ok()?;
-            Some(Arc::new(gpui::Image::from_bytes(format, bytes)))
+            image(format, bytes)
         });
         Self { file, picture }
     }

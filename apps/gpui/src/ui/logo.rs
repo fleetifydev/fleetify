@@ -173,6 +173,16 @@ pub struct Logo {
     is_grey: bool,
 }
 
+/// How high the logo of `tool` is that is `size` px across, for a row that
+/// makes room for all of it.
+pub fn logo_height(tool: &str, size: f32) -> f32 {
+    if tool == "opencode" {
+        1.25 * size
+    } else {
+        size
+    }
+}
+
 /// The logo of the agent named `tool` (`claude-code`), `size` px across.
 pub fn logo(tool: impl Into<SharedString>, size: f32) -> Logo {
     Logo {

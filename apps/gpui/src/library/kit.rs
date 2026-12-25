@@ -4,8 +4,7 @@
 use fleetify_client::protocol::{LibraryDraft, LibraryScope};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, DismissEvent, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Hsla, MouseButton, ScrollHandle, SharedString, Stateful,
-    Toggled, Window,
+    FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful, Toggled, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 
@@ -17,8 +16,9 @@ use crate::shell::Cancel;
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::dialog::scrim;
 use crate::ui::field::{field, hinted};
+use crate::ui::follow::Follower;
+pub use crate::ui::high;
 use crate::ui::icon::icon;
-use crate::ui::strut;
 use crate::ui::text::{label, paragraph};
 
 /// `--c-danger`, which no theme says and is `#d44` then.
@@ -51,42 +51,6 @@ impl Saver {
             is_saving: false,
             follower: Follower::default(),
         }
-    }
-}
-
-/// Keeps the part of a dialog in sight that has the keyboard.
-#[derive(Default)]
-struct Follower {
-    scroll: ScrollHandle,
-    /// One around each part, to know which has it.
-    around: Vec<FocusHandle>,
-    /// What had it the last time.
-    last: Option<FocusHandle>,
-}
-
-impl Follower {
-    /// Scrolls to the part that the keyboard has just gone to. Not after a
-    /// press: what is under the pointer stays there.
-    fn follow(&mut self, window: &Window, cx: &App) {
-        let now = window.focused(cx);
-        if now == self.last {
-            return;
-        }
-        self.last = now;
-        let mut parts = self.around.iter();
-        let at = parts.position(|part| part.contains_focused(window, cx));
-        if let Some(at) = at.filter(|_| window.last_input_was_keyboard()) {
-            self.scroll.scroll_to_item(at);
-        }
-    }
-
-    /// The parts, each with what is around it.
-    fn parts(&mut self, parts: Vec<AnyElement>, cx: &App) -> Vec<Div> {
-        let more = parts.len().saturating_sub(self.around.len());
-        self.around.extend((0..more).map(|_| cx.focus_handle()));
-        let parts = parts.into_iter().zip(&self.around);
-        let around = |(part, focus)| div().flex_none().track_focus(focus).child(part);
-        parts.map(around).collect()
     }
 }
 
@@ -239,7 +203,7 @@ pub fn dialog<V: Editor>(
         .max_w_full()
         .max_h(window.viewport_size().height * 0.9)
         .overflow_y_scroll()
-        .track_scroll(&follower.scroll)
+        .track_scroll(follower.scroll())
         .py(px(20.0))
         .px(px(22.0))
         .rounded(px(12.0))
@@ -320,17 +284,6 @@ pub fn leading(part: Div, field: FocusHandle) -> Div {
             window.prevent_default();
         }
     })
-}
-
-/// A line that is as high as a browser makes it, to parts of a pixel. GPUI
-/// rounds the height of a text up, which would add up from row to row.
-pub fn high(height: f32, line: impl IntoElement, palette: Palette) -> Div {
-    div()
-        .flex()
-        .min_w_0()
-        .items_center()
-        .child(strut(height, palette.scale))
-        .child(div().flex_1().min_w_0().my(px(-2.0)).child(line))
 }
 
 /// What is said under a field, in small letters.

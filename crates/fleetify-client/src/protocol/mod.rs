@@ -13,6 +13,7 @@ mod library;
 mod mcp;
 mod metrics;
 mod planning;
+mod plugins;
 mod providers;
 mod remote;
 mod session;
@@ -42,16 +43,23 @@ pub use ledger::{
     RoutingDecision, RoutingSummary, RoutingTotals, SessionDetail, Todo, UserMemory,
 };
 pub use library::{
-    Declares, HandlerFile, HookDraft, HookMode, HookSpec, LibraryDraft, LibraryItem, LibraryKind,
-    LibraryScope, PluginInstall, PluginManifest, RuleDraft, RuleFormat, RuleSpec,
+    HandlerFile, HookDraft, HookMode, HookSpec, LibraryDraft, LibraryItem, LibraryKind,
+    LibraryScope, RuleDraft, RuleFormat, RuleSpec,
 };
-pub(crate) use mcp::McpAnswer;
+pub(crate) use mcp::Attempted;
 pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};
 pub use metrics::{
     LiveTurn, Metrics, Outcomes, Pace, PaceBasis, Rate, RecentTurn, SessionMetrics, Spread,
     TokenCount, TurnGroup, TurnSummary,
 };
 pub use planning::{BatchDispatch, Dispatch, FleetBatch, FleetPlan};
+pub use plugins::{
+    CatalogPlugin, Declares, PluginAuthor, PluginBackup, PluginChange, PluginDetail, PluginDone,
+    PluginExcess, PluginInstall, PluginInventory, PluginManifest, PluginOrder, PluginReview,
+    PluginScope, PluginScopeKind, PluginSecret, PluginServer, PluginShown, PluginSource,
+    ProviderDeclares,
+};
+pub(crate) use plugins::{PluginConflict, PluginSecrets};
 pub use providers::{
     Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
     OllamaModel, ScannedAgent, TokenCheck,

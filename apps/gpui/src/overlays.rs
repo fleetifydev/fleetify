@@ -1,8 +1,8 @@
 //! What opens over the window: a session's card, a menu, a dialog.
 
 use gpui::{
-    div, prelude::*, AnyView, App, Context, DismissEvent, Entity, EntityId, FocusHandle,
-    ManagedView, SharedString, Subscription, Window,
+    div, prelude::*, AnyView, App, AsyncWindowContext, Context, DismissEvent, Entity, EntityId,
+    FocusHandle, ManagedView, SharedString, Subscription, Window,
 };
 use gpui_base::FocusTrapElement as _;
 
@@ -32,9 +32,21 @@ pub struct Overlays {
     card: Option<AnyView>,
     /// Of the menus, one at the most.
     open: Vec<Opened>,
+    /// Whether these are over one page only, which they fill, and not over the
+    /// window.
+    is_on_page: bool,
 }
 
 impl Overlays {
+    /// For a page's own dialogs. What is beside the page can still be used while
+    /// one is open, and they go with the page.
+    pub fn on_page() -> Self {
+        Self {
+            is_on_page: true,
+            ..Self::default()
+        }
+    }
+
     /// Shows a card, or no longer.
     pub fn set_card(&mut self, card: Option<AnyView>, cx: &mut Context<Self>) {
         if card.is_some() || self.card.is_some() {
@@ -180,9 +192,22 @@ impl Overlays {
     }
 }
 
+/// Says that something went wrong, also once the page that began it is closed.
+pub fn tell(
+    overlays: &Entity<Overlays>,
+    title: impl Into<SharedString>,
+    why: String,
+    cx: &mut AsyncWindowContext,
+) {
+    // It fails only without the window, and then nobody can be told.
+    let _ = cx.update(|window, cx| {
+        overlays.update(cx, |overlays, cx| overlays.tell(title, why, window, cx));
+    });
+}
+
 impl Render for Overlays {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let page = window.viewport_size();
+        let whole = (!self.is_on_page).then(|| window.viewport_size());
         nudged()
             .children(self.card.clone())
             .children(self.open.iter().map(|opened| {
@@ -193,12 +218,15 @@ impl Render for Overlays {
                     .absolute()
                     .top_0()
                     .left_0()
+                    .when(whole.is_none(), |trap| trap.size_full())
                     .focus_trap(id, &opened.around)
                     .child(
                         div()
                             .absolute()
-                            .w(page.width)
-                            .h(page.height)
+                            .map(|over| match whole {
+                                Some(whole) => over.w(whole.width).h(whole.height),
+                                None => over.size_full(),
+                            })
                             .child(opened.view.clone()),
                     )
             }))

@@ -1,6 +1,6 @@
 //! The REST calls.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -9,14 +9,16 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
-    AgentMessage, AgentMode, AgentSignIn, Attachment, CatalogCheck, Cloned, ConfigHost, Deleted,
-    Dispatch, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer,
-    FleetBatch, FleetPlan, FleetSnapshot, FoundFile, FoundOllama, KeptAgentMode, KeptConversation,
-    KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels, McpAnswer, McpBundle, McpProbe,
-    McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand,
-    PluginInstall, ProviderScan, RemoteBranches, RoutingModels, RoutingSummary, Rules,
-    ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session,
-    SessionChange, SessionDetail, Stopped, Switched, TestAnswer, TokenCheck, UserMemory,
+    AgentMessage, AgentMode, AgentSignIn, Attachment, Attempted, CatalogCheck, CatalogPlugin,
+    Cloned, ConfigHost, Deleted, Dispatch, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches,
+    Features, FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FoundFile, FoundOllama,
+    KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels,
+    McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel,
+    OllamaModels, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail,
+    PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource,
+    ProviderScan, RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server,
+    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, SessionDetail,
+    Stopped, Switched, TestAnswer, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -34,6 +36,9 @@ const SERVERS: &str = "/api/remote/connections";
 const MCP_SERVERS: &str = "/api/mcp/servers";
 const USER_MEMORY: &str = "/api/user/memory";
 const LIBRARY: &str = "/api/library/items";
+const PLUGINS: &str = "/api/plugins";
+const PLUGIN_SOURCES: &str = "/api/marketplace/sources";
+const CATALOG: &str = "/api/marketplace/plugins";
 
 /// Why a call didn't give its answer.
 #[derive(Debug, thiserror::Error)]
@@ -829,7 +834,7 @@ impl Client {
     /// Opens that file in what the system opens it with.
     pub async fn open_mcp_file(&self) -> Result<(), ClientError> {
         let path = "/api/mcp/open-config".to_owned();
-        self.try_mcp(Method::Post, path, None).await.map(|_| ())
+        self.attempt(Method::Post, path, None).await.map(|_| ())
     }
 
     /// Begins a sign-in to one. Gives the page where the user goes on with it.
@@ -841,7 +846,7 @@ impl Client {
 
     pub async fn sign_out_of_mcp_server(&self, name: &str) -> Result<(), ClientError> {
         let path = format!("{}/auth/signout", mcp_path(name));
-        self.try_mcp(Method::Post, path, None).await.map(|_| ())
+        self.attempt(Method::Post, path, None).await.map(|_| ())
     }
 
     /// Reads an MCP bundle, and keeps it for [`install_mcp_bundle`].
@@ -901,9 +906,174 @@ impl Client {
 
     /// The plugins that are installed. Rows that can't be read are left out.
     pub async fn plugins(&self) -> Result<Vec<PluginInstall>, ClientError> {
-        let path = "/api/plugins".to_owned();
+        let path = PLUGINS.to_owned();
         let rows: Value = self.call(Method::Get, path, vec![], None).await?;
         Ok(readable(rows)?)
+    }
+
+    /// Installs a plugin for every project.
+    pub async fn install_plugin(&self, order: &PluginOrder) -> Result<PluginChange, ClientError> {
+        let mut body = serde_json::to_value(order)?;
+        body["scope"] = json!({ "scope_type": "user", "scope_id": null });
+        self.change_plugin(format!("{PLUGINS}/install"), body).await
+    }
+
+    /// Updates one to what its source has. `is_asked` where the user asked for
+    /// it: else the backend holds back what they should look at first.
+    pub async fn update_plugin(
+        &self,
+        id: &str,
+        shown: &PluginShown,
+        is_asked: bool,
+    ) -> Result<PluginChange, ClientError> {
+        let mut body = serde_json::to_value(shown)?;
+        body["attended"] = is_asked.into();
+        self.change_plugin(format!("{}/update", plugin_path(id)), body)
+            .await
+    }
+
+    async fn change_plugin(&self, path: String, body: Value) -> Result<PluginChange, ClientError> {
+        match self.call_slowly(path, Some(body)).await {
+            Err(ClientError::Refused {
+                status: 409,
+                message,
+            }) => match serde_json::from_str(&message) {
+                Ok(PluginConflict::InventoryExceedsDeclared(review)) => {
+                    Ok(PluginChange::Exceeds(review))
+                }
+                Ok(PluginConflict::UpdateNeedsReview { reasons }) => {
+                    Ok(PluginChange::Held(reasons))
+                }
+                Err(_) => Err(ClientError::Refused {
+                    status: 409,
+                    message,
+                }),
+            },
+            changed => changed.map(PluginChange::Done),
+        }
+    }
+
+    /// Removes one, with all that it brought. Gives where the user's own changes
+    /// to its files are now, if there were any.
+    pub async fn uninstall_plugin(&self, id: &str) -> Result<Option<String>, ClientError> {
+        let path = format!("{}/uninstall", plugin_path(id));
+        self.move_plugin(path, json!({})).await
+    }
+
+    /// Gives the agents what one brings, or takes it back. Gives what
+    /// [`uninstall_plugin`](Self::uninstall_plugin) does.
+    pub async fn enable_plugin(&self, id: &str, on: bool) -> Result<Option<String>, ClientError> {
+        let path = format!("{}/enabled", plugin_path(id));
+        self.move_plugin(path, json!({ "enabled": on })).await
+    }
+
+    async fn move_plugin(&self, path: String, body: Value) -> Result<Option<String>, ClientError> {
+        let body = Some(Body::Json(body));
+        let answer = self.attempt(Method::Post, path, body).await?;
+        let done: PluginDone = serde_json::from_value(Value::Object(answer))?;
+        Ok(done.backup)
+    }
+
+    /// Whether one is updated without asking while that is safe.
+    pub async fn set_plugin_updates(&self, id: &str, on: bool) -> Result<(), ClientError> {
+        let body = Some(Body::Json(json!({ "auto_update": on })));
+        self.attempt(Method::Patch, plugin_path(id), body)
+            .await
+            .map(|_| ())
+    }
+
+    /// The secrets that an installed plugin wants, and which of them it has.
+    pub async fn plugin_secrets(&self, id: &str) -> Result<Vec<PluginSecret>, ClientError> {
+        let path = format!("{}/secrets", plugin_path(id));
+        let answer: PluginSecrets = self.call(Method::Get, path, vec![], None).await?;
+        Ok(answer.secrets)
+    }
+
+    /// Saves some of them, by key. An empty one takes back what was saved.
+    pub async fn set_plugin_secrets(
+        &self,
+        id: &str,
+        secrets: &BTreeMap<String, String>,
+    ) -> Result<Vec<PluginSecret>, ClientError> {
+        let path = format!("{}/secrets", plugin_path(id));
+        let body = Some(json!({ "secrets": secrets }));
+        let answer: PluginSecrets = self.call(Method::Put, path, vec![], body).await?;
+        Ok(answer.secrets)
+    }
+
+    /// The folders that the user's own changes to plugins were moved to, the
+    /// newest first.
+    pub async fn plugin_backups(&self) -> Result<Vec<PluginBackup>, ClientError> {
+        let path = format!("{PLUGINS}/backups");
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// Where the plugins are from. Rows that can't be read are left out.
+    pub async fn plugin_sources(&self) -> Result<Vec<PluginSource>, ClientError> {
+        let path = PLUGIN_SOURCES.to_owned();
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
+    }
+
+    pub async fn add_plugin_source(&self, repo_url: &str, name: &str) -> Result<(), ClientError> {
+        let body = Some(json!({ "repo_url": repo_url, "name": name }));
+        self.call(Method::Post, PLUGIN_SOURCES.to_owned(), vec![], body)
+            .await
+            .map(done)
+    }
+
+    pub async fn remove_plugin_source(&self, id: &str) -> Result<(), ClientError> {
+        self.call(Method::Delete, plugin_source_path(id), vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// Lists a source's plugins in the catalog, or leaves them out.
+    pub async fn enable_plugin_source(&self, id: &str, on: bool) -> Result<(), ClientError> {
+        let body = Some(json!({ "enabled": on }));
+        self.call(Method::Patch, plugin_source_path(id), vec![], body)
+            .await
+            .map(done)
+    }
+
+    /// Has the backend read a source again.
+    pub async fn refresh_plugin_source(&self, id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/refresh", plugin_source_path(id));
+        let answer: Attempted = self.call_slowly(path, None).await?;
+        attempted(answer).map(|_| ())
+    }
+
+    /// What the sources list. `anew` has the backend read all of them again.
+    /// Rows that can't be read are left out.
+    pub async fn plugin_catalog(&self, anew: bool) -> Result<Vec<CatalogPlugin>, ClientError> {
+        let refresh = anew.then(|| ("refresh", "true".to_owned()));
+        let request = Request {
+            method: Method::Get,
+            path: CATALOG.to_owned(),
+            query: refresh.into_iter().collect(),
+            body: None,
+            // It asks every source's server.
+            is_slow: true,
+        };
+        let rows: Value = self.ask(request).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// All about the plugin at `path` in a source.
+    pub async fn plugin_detail(
+        &self,
+        source_id: &str,
+        path: &str,
+    ) -> Result<PluginDetail, ClientError> {
+        // A path can't be empty in an address.
+        let path = if path.is_empty() { "_root" } else { path };
+        let parts = [source_id].into_iter().chain(path.split('/'));
+        let parts: Vec<_> = parts
+            .map(|part| utf8_percent_encode(part, PATH_PART).to_string())
+            .collect();
+        let path = format!("{CATALOG}/{}", parts.join("/"));
+        self.call(Method::Get, path, vec![], None).await
     }
 
     /// Calls a route that says in its answer whether it worked out, and gives
@@ -915,12 +1085,12 @@ impl Client {
         body: Option<Body>,
         name: &str,
     ) -> Result<T, ClientError> {
-        let mut answer = self.try_mcp(method, path, body).await?;
+        let mut answer = self.attempt(method, path, body).await?;
         let given = answer.remove(name).unwrap_or_default();
         Ok(serde_json::from_value(given)?)
     }
 
-    async fn try_mcp(
+    async fn attempt(
         &self,
         method: Method,
         path: String,
@@ -933,13 +1103,7 @@ impl Client {
             body,
             is_slow: false,
         };
-        let answer: McpAnswer = self.ask(request).await?;
-        if answer.ok == Some(false) {
-            let why = answer.error.filter(|why| !why.is_empty());
-            let why = why.unwrap_or_else(|| "It didn't work.".to_owned());
-            return Err(ClientError::Failed(why));
-        }
-        Ok(answer.rest)
+        attempted(self.ask(request).await?)
     }
 
     /// Reads the switch at `path`, or turns it `to` on or off.
@@ -1039,6 +1203,26 @@ fn mcp_path(name: &str) -> String {
 fn library_path(id: &str) -> String {
     let id = utf8_percent_encode(id, PATH_PART);
     format!("{LIBRARY}/{id}")
+}
+
+fn plugin_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("{PLUGINS}/{id}")
+}
+
+fn plugin_source_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("{PLUGIN_SOURCES}/{id}")
+}
+
+/// What an answer has that says whether it worked out.
+fn attempted(answer: Attempted) -> Result<Map<String, Value>, ClientError> {
+    if answer.ok == Some(false) {
+        let why = answer.error.filter(|why| !why.is_empty());
+        let why = why.unwrap_or_else(|| "It didn't work.".to_owned());
+        return Err(ClientError::Failed(why));
+    }
+    Ok(answer.rest)
 }
 
 /// Has a scan look again, where its last answer won't do.

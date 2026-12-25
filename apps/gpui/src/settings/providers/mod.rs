@@ -7,7 +7,7 @@ mod agents;
 mod checklist;
 mod cloudflare;
 mod default_model;
-pub(super) mod kit;
+pub mod kit;
 mod models;
 mod ollama;
 mod ollama_models;

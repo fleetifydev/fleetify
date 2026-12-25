@@ -15,15 +15,14 @@ mod store;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
 
 use fleetify_client::protocol::{LibraryItem, LibraryKind};
 use fleetify_desktop::system;
 use fleetify_viewmodel::library::{is_found, kind_name, Section};
 use fleetify_viewmodel::navigation::Page;
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, AsyncWindowContext, ClipboardItem, Context, Div,
-    Entity, FontWeight, Image, ManagedView, Pixels, SharedString, Window,
+    div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, Div, Entity, FontWeight,
+    ManagedView, Pixels, SharedString, Window,
 };
 use gpui_base::input::InputState;
 
@@ -34,7 +33,7 @@ use self::row::{Pick, LOOK};
 use self::rule_dialog::RuleDialog;
 pub use self::store::LibraryStore;
 use crate::assets::{mono, Icon};
-use crate::overlays::Overlays;
+use crate::overlays::tell;
 use crate::settings::parts::{line, small_text};
 use crate::settings::tools::press;
 use crate::settings::Tab;
@@ -46,7 +45,7 @@ use crate::ui::dashes::dashed;
 use crate::ui::dialog::Question;
 use crate::ui::field::hinted;
 use crate::ui::icon::icon;
-use crate::ui::picture::plugin_icon;
+use crate::ui::picture::PluginIcon;
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::{label, paragraph};
 use crate::ui::{in_turn, nudged};
@@ -74,7 +73,7 @@ pub struct LibraryPage {
     /// The menus of the items, by their ids.
     menus: HashMap<String, Actions<Pick>>,
     /// The icons of the plugins, by their ids.
-    icons: HashMap<String, Arc<Image>>,
+    icons: HashMap<String, PluginIcon>,
     sidebar: PageSidebar,
     scroll: SmoothScroll,
 }
@@ -106,7 +105,7 @@ impl LibraryPage {
         self.menus.retain(|id, _| known.item(id).is_some());
         let plugins = known.contributors(Section::Workflows).into_iter();
         let icons = plugins.filter_map(|(plugin, _)| {
-            let icon = plugin_icon(plugin.manifest.icon.as_deref()?)?;
+            let icon = PluginIcon::read(plugin.manifest.icon.as_deref()?)?;
             Some((plugin.id.clone(), icon))
         });
         self.icons = icons.collect();
@@ -473,19 +472,6 @@ impl LibraryPage {
             palette,
         )
     }
-}
-
-/// Says that something went wrong, also once the library is closed.
-fn tell(
-    overlays: &Entity<Overlays>,
-    title: impl Into<SharedString>,
-    why: String,
-    cx: &mut AsyncWindowContext,
-) {
-    // It fails only without the window, and then nobody can be told.
-    let _ = cx.update(|window, cx| {
-        overlays.update(cx, |overlays, cx| overlays.tell(title, why, window, cx));
-    });
 }
 
 /// What went wrong the last time that something was read.

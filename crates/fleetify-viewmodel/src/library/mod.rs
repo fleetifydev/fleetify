@@ -7,7 +7,7 @@ mod hooks;
 use std::cmp::Reverse;
 
 use fleetify_client::protocol::{
-    LibraryItem, LibraryKind, LibraryScope, PluginInstall, PluginManifest, RuleFormat, RuleSpec,
+    LibraryItem, LibraryKind, LibraryScope, PluginInstall, RuleFormat, RuleSpec,
 };
 use fleetify_client::ClientError;
 use serde_json::Value;
@@ -217,14 +217,6 @@ pub fn rule_place(rule: &RuleSpec) -> (&'static str, String) {
         }
     };
     (format, place)
-}
-
-/// What a plugin is called.
-pub fn plugin_title(plugin: &PluginManifest) -> &str {
-    let title = plugin.display_name.as_deref();
-    title
-        .filter(|title| !trim(title).is_empty())
-        .unwrap_or(&plugin.name)
 }
 
 /// What to say of a call about the library that didn't work.
