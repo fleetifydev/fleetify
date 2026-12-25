@@ -1,9 +1,9 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session, Fleet's map, chat, panel and planner, the Library and the settings are
-> written for Windows and Linux. Next: Plugins and Routines, then the rest. The macOS app
-> still has M5's placeholder window.
+> new session, Fleet's map, chat, panel and planner, the Library, Plugins and the settings
+> are written for Windows and Linux. Next: Routines, then the rest. The macOS app still has
+> M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -32,7 +32,8 @@ on its own.
 | Fleet's panel | [written](#fleets-panel) | to do |
 | Fleet's planner | [written](#fleets-planner) | to do |
 | Library | [written](#library) | to do |
-| Plugins, Routines | to do | to do |
+| Plugins | [written](#plugins) | to do |
+| Routines | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
 ## Window layout and sidebar
@@ -394,7 +395,6 @@ and four ways to start.
 - **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
   like an empty file, which saving would then put in its place.
 - **The providers' keys** stand in the order of their names.
-- **A long folder** breaks at the edge, not after a hyphen.
 - **The sheet of keys** fades in without growing.
 - **The light around the selected hub** follows the letters' line, not each letter.
 - **A message to agents** goes at once. Today it waits while Fleet's own turn runs, and
@@ -721,6 +721,94 @@ Side by side with today's app, at 1500 by 960.
 
 **Not checked:** the system's window to pick a file or folder, a real editor or file
 manager, a trackpad, Windows, Wayland, and a real GPU.
+
+## Plugins
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/plugins/mod.rs`, `store.rs` | The page, and the plugins as the whole app knows them: at launch it reads what the sources have, and puts in the updates that need no asking |
+| `apps/gpui/src/plugins/browse.rs`, `card.rs` | Discover: the search, the kinds, the sections and their cards |
+| `apps/gpui/src/plugins/installed.rs`, `sources.rs` | What is installed, and where plugins come from |
+| `apps/gpui/src/plugins/detail.rs`, `info.rs`, `connections.rs`, `secrets.rs` | The page of one plugin with its tabs, the card beside them, the sign-ins of its servers, and its secrets |
+| `apps/gpui/src/plugins/prose.rs`, `changelog.rs` | A README and a changelog, which whoever makes the plugin writes |
+| `apps/gpui/src/plugins/install_dialog.rs`, `review.rs`, `uninstall_dialog.rs`, `source_dialog.rs`, `kit.rs` | The dialogs: installing, what a plugin brings beyond its listing, uninstalling, and adding a source |
+| `crates/fleetify-viewmodel/src/plugins/` | What is found and in which section, which updates there are and which need asking, a changelog's versions, how a server's sign-in stands, and what a plugin has in it |
+| `crates/fleetify-desktop/src/pictures.rs` | Fetches a picture of a README: over https only, without saying where from, and never from the user's own network |
+| `crates/fleetify-client/src/protocol/plugins.rs` | The plugins' part of the protocol |
+
+A dialog of this page lies over the page alone, as today: the sidebar stays in use beside
+it. What is typed as a secret is in its field until it is sent, and nowhere else. A
+picture of a README loads by itself only from the hosts that today's app trusts; any other
+waits for a press.
+
+### What it leaves out
+
+- **Connecting GitHub:** the dialog for its sign-in, and setting its plugin up at launch.
+  "Connect" says so. They come as a part of their own.
+- **Selecting text** in a README or a changelog.
+
+### What differs on purpose
+
+- **Switching a source on or off** works. Today's request has no body, which the backend
+  refuses, and nothing is said.
+- **A source without a display name** is called after its repository, and its field says so.
+  Today the field promises the catalog's own name, and the backend refuses the source.
+- **When something fails,** the app says why: switching a plugin or a source, reading a
+  source again, removing one, and changing how a plugin updates. Today it says nothing. It
+  also says so when the dialog or the page that began it is gone by then.
+- **Why an install or an update failed** is what the backend says. Today it is often only
+  "Internal Server Error".
+- **When the sources can't be read,** the page says why. Today it says that there are none.
+- **The page of a plugin** isn't read anew when what is installed changes, so secrets that
+  are typed stay. Today they are gone.
+- **A press beside a dialog** closes it only while nothing is typed and nothing is under
+  way. The keyboard stays in the dialog. Today Tab goes on behind it.
+- **Removing a source** is asked in the app's own dialog, not in the system's.
+- **"Save" under the secrets** can be read in the light theme. Today it is black on black.
+- **With nothing installed,** the hint names Discover. Today it names a "Browse tab", which
+  isn't there.
+- **Back and forward** lead to Discover, not to the tab or the plugin that was open.
+- **In a README,** a long line of code scrolls inside the card, while today it runs out
+  under the card beside it. A button that loads a picture has a line of its own, a picture
+  in a table shows its description, math shows as it is written, and a link leads only to
+  the web. *Emphasis* is upright, as the app's font has no slanted face.
+- **A GIF or a WebP** that would take more than 128 MB of memory stands still, or isn't
+  shown if its first frame alone would. So it is in the chat too.
+- **An update, a switch and an uninstall** of the same plugin wait for each other. Today an
+  update that is under way puts back a plugin that was uninstalled meanwhile.
+- **"Repository"** is left out for a plugin that no source tells of. Today the word stands
+  there alone.
+- **The mark after a long homepage** keeps its size, so the address breaks a letter earlier.
+- **The texts of the editor's picks** end after two lines. Today the top of a third shows.
+- **The arrow in "View details →"** is Geist's own.
+
+A README and a changelog look as today: all of one size, without marks before the items
+of a list, and with no space between the parts. That is a slip of today's page, which
+has no styles for them. It is to be settled in both apps at once.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960, with the real catalog and with plugins made
+for this.
+
+- **Dark:** Discover from top to end, a search that finds something and one that doesn't, a
+  kind that is picked, no catalog at all, what is installed, with updates and without, the
+  sources, also one that was added, the page of a plugin with each tab, a README with every
+  kind of markdown, a changelog, the secrets before and after saving, the four dialogs, an
+  install that fails, and the keyboard's ring.
+- **Light:** the top and the end of Discover, what is installed, the sources, the page of a
+  plugin with its overview, secrets and changelog, the four dialogs, an update that fails, a
+  sign-in that is refused, and a window of 900 by 640.
+- **Without today's beside it:** installing, updating, updating all, switching and
+  uninstalling plugins from a repository on this computer, also with more in them than their
+  listing says; adding, switching, reading again and removing a source; adding one twice; a
+  dialog with the sidebar, the library and Escape; a link and a picture that doesn't load;
+  uninstalling a plugin, and turning automatic updates off, while an update is under way;
+  leaving the page before its secrets turn out not to be saved.
+
+**Not checked:** a sign-in at a plugin's server that goes through (the backend takes only
+https, so nothing on this computer could stand in for one), a picture that loads from
+another host, a trackpad, Windows, Wayland, and a real GPU.
 
 ## Settings
 
