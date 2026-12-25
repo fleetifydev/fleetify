@@ -125,22 +125,23 @@ impl Writer<'_> {
             Kind::Paragraph => {
                 let color = ink.palette.high();
                 let body = self.paragraph(&self.inside(at), width, color, window, cx);
-                Flow::new(0.0, clean::GAP, body)
+                Flow::new(0.0, ink.sized(clean::GAP), body)
             }
             Kind::Heading { level } => self.heading(at, *level, width),
             Kind::Quote => {
                 const LINE: f32 = 2.0;
                 const IN: f32 = 16.0;
-                let width = width - LINE - IN;
+                let width = width - LINE - ink.sized(IN);
                 let flows = self.blocks(&self.inside(at), width, Around::Quote, window, cx);
                 let inside = stacked(flows, ink.palette.scale);
                 let body = div()
                     .w_full()
-                    .pl(px(IN))
+                    .pl(px(ink.sized(IN)))
                     .border_l_2()
                     .border_color(hsla(ink.palette.theme.color.border.strong))
                     .child(inside.body);
-                Flow::new(inside.top.max(14.0), inside.bottom.max(14.0), body)
+                let beside = ink.sized(14.0);
+                Flow::new(inside.top.max(beside), inside.bottom.max(beside), body)
             }
             Kind::List { start } => self.list(at, *start, width, window, cx),
             Kind::CodeBlock {
@@ -154,15 +155,19 @@ impl Writer<'_> {
                 } else {
                     code_block(language, text, ink, window, cx)
                 };
-                Flow::new(12.0, 12.0, body)
+                Flow::new(ink.sized(12.0), ink.sized(12.0), body)
             }
             Kind::Math { tex, .. } => {
-                Flow::new(12.0, 12.0, code_block("tex", tex.into(), ink, window, cx))
+                let body = code_block("tex", tex.into(), ink, window, cx);
+                Flow::new(ink.sized(12.0), ink.sized(12.0), body)
             }
-            Kind::Table => Flow::new(12.0, 12.0, self.table(at, width, window, cx)),
+            Kind::Table => {
+                let body = self.table(at, width, window, cx);
+                Flow::new(ink.sized(12.0), ink.sized(12.0), body)
+            }
             Kind::Rule => {
                 let line = div().w_full().h(px(1.0)).bg(ink.card_line());
-                Flow::new(16.0, 16.0, line)
+                Flow::new(ink.sized(16.0), ink.sized(16.0), line)
             }
             _ => return None,
         };
@@ -188,10 +193,10 @@ impl Writer<'_> {
         }
         let text = self.text(inline, false).spacing(spacing).within(px(width));
         let body = div()
-            .text_size(px(size))
+            .text_size(px(self.ink.sized(size)))
             .line_height(relative(1.5))
             .child(text);
-        Flow::new(top, bottom, body)
+        Flow::new(self.ink.sized(top), self.ink.sized(bottom), body)
     }
 
     fn list(
@@ -203,6 +208,7 @@ impl Writer<'_> {
         cx: &mut App,
     ) -> Flow {
         let scale = self.ink.palette.scale;
+        let indent = self.ink.sized(INDENT);
         let mut flows = Vec::new();
         for (nth, item) in (0..).zip(self.inside(at)) {
             let checked = match self.content.nodes[item].kind {
@@ -211,7 +217,7 @@ impl Writer<'_> {
             };
             let mut nodes = self.inside(item);
             let boxed = checked.map(|on| (on, self.leading_text(&mut nodes)));
-            let room = width - INDENT;
+            let room = width - indent;
             let mut inside = Vec::new();
             if let Some((on, text)) = boxed {
                 inside.push(Flow::new(0.0, 0.0, self.task(on, &text, room, window, cx)));
@@ -222,13 +228,21 @@ impl Writer<'_> {
             let body = div()
                 .relative()
                 .w_full()
-                .pl(px(INDENT))
+                .pl(px(indent))
                 .child(marker)
                 .child(inside.body);
-            flows.push(Flow::new(inside.top, inside.bottom.max(5.0), body));
+            flows.push(Flow::new(
+                inside.top,
+                inside.bottom.max(self.ink.sized(5.0)),
+                body,
+            ));
         }
         let all = stacked(flows, scale);
-        Flow::new(all.top, all.bottom.max(clean::GAP), all.body)
+        Flow::new(
+            all.top,
+            all.bottom.max(self.ink.sized(clean::GAP)),
+            all.body,
+        )
     }
 
     /// Takes the text that an item starts with, in a paragraph or not.
@@ -254,13 +268,13 @@ impl Writer<'_> {
         let place = div()
             .absolute()
             .top_0()
-            .text_size(px(clean::SIZE))
+            .text_size(px(self.ink.sized(clean::SIZE)))
             .line_height(relative(clean::LEADING))
             .text_color(dim);
         match number {
             Some(number) => place
                 .right_full()
-                .mr(px(-INDENT))
+                .mr(px(-self.ink.sized(INDENT)))
                 .flex()
                 .child(label(format!("{number}. ")).tabular())
                 .into_any_element(),
@@ -270,9 +284,9 @@ impl Writer<'_> {
                 const LEFT: f32 = INDENT - 16.0;
                 const TOP: f32 = 11.0;
                 place
-                    .left(px(LEFT))
-                    .mt(px(TOP))
-                    .size(px(ACROSS))
+                    .left(px(self.ink.sized(LEFT)))
+                    .mt(px(self.ink.sized(TOP)))
+                    .size(px(self.ink.sized(ACROSS)))
                     .rounded_full()
                     .bg(dim)
                     .into_any_element()
@@ -368,7 +382,7 @@ impl Writer<'_> {
             .flex_col()
             .items_start()
             .w_full()
-            .text_size(px(clean::SIZE))
+            .text_size(px(self.ink.sized(clean::SIZE)))
             .line_height(relative(clean::LEADING));
         for piece in pieces {
             body = match piece {
@@ -533,9 +547,11 @@ impl Writer<'_> {
         };
         let in_style = |header: bool, row: Div| {
             if header {
-                row.text_size(px(sizes::S10_5)).line_height(relative(1.5))
+                row.text_size(px(ink.sized(sizes::S10_5)))
+                    .line_height(relative(1.5))
             } else {
-                row.text_size(px(sizes::S13)).line_height(relative(1.45))
+                row.text_size(px(ink.sized(sizes::S13)))
+                    .line_height(relative(1.45))
             }
         };
         let rows: Vec<_> = self
@@ -557,7 +573,7 @@ impl Writer<'_> {
             let size = if *header { sizes::S10_5 } else { sizes::S13 };
             for (nth, text) in cells.iter().enumerate() {
                 let style = gpui::TextStyleRefinement {
-                    font_size: Some(px(size).into()),
+                    font_size: Some(px(ink.sized(size)).into()),
                     ..Default::default()
                 };
                 let (least, most) =
@@ -704,7 +720,7 @@ pub fn code_block(
         .px(px(12.0))
         .pt(px(8.0))
         .pb(px(2.0))
-        .text_size(px(sizes::S10_5))
+        .text_size(px(ink.sized(sizes::S10_5)))
         .text_color(ink.palette.dim())
         .child(label(name.to_owned()))
         .child(ink.copy_button(text.clone(), window, cx));
@@ -725,7 +741,7 @@ pub fn code_block(
                 .px(px(12.0))
                 .pt(px(4.0))
                 .pb(px(12.0))
-                .text_size(px(sizes::S12_5))
+                .text_size(px(ink.sized(sizes::S12_5)))
                 .line_height(relative(1.6)),
         )
         .into_any_element()

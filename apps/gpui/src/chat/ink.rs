@@ -225,6 +225,8 @@ pub struct Ink {
     next: Rc<Cell<u64>>,
     /// How many places a part has that isn't always there.
     room: u64,
+    /// How large markdown is, of its usual size.
+    zoom: f32,
 }
 
 impl Ink {
@@ -249,7 +251,18 @@ impl Ink {
             width,
             next: Rc::default(),
             room: 1 << 40,
+            zoom: 1.0,
         }
+    }
+
+    /// The same for markdown that is `zoom` as large as usual.
+    pub fn zoomed(self, zoom: f32) -> Self {
+        Self { zoom, ..self }
+    }
+
+    /// A length of markdown.
+    pub fn sized(&self, length: f32) -> f32 {
+        length * self.zoom
     }
 
     /// The same for the item in the place `item`, which arrived under the name
