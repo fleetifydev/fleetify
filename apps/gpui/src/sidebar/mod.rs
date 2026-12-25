@@ -35,7 +35,7 @@ use crate::ui::text::label;
 use crate::ui::tooltip::titled;
 use crate::ui::{in_turn, nudged, strut};
 
-use self::footer::AccountRow;
+use self::footer::{ask_for_feedback, open_docs, AccountRow};
 
 /// `transition: … .12s`
 const QUICK: Duration = Duration::from_millis(120);
@@ -69,7 +69,7 @@ impl Sidebar {
     ) -> Self {
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.follow_search(window, cx);
-            if this.state.read(cx).settings.is_some() {
+            if this.state.read(cx).is_covered() {
                 this.leave_row(cx);
             }
             this.drop_stale_card(cx);
@@ -336,8 +336,8 @@ impl Sidebar {
             SideRow::new("Fleet", glyph)
                 .active(page == Some(Page::Fleet))
                 .count(count)
+                .watched(fleet)
                 .show(palette, window, cx)
-                .on_hover(fleet.listen())
                 .on_click(go(Page::Fleet))
                 .into_any_element(),
             SideRow::new("Routines", icon_of(Icon::Repeat))
@@ -352,7 +352,10 @@ impl Sidebar {
                 .into_any_element(),
             SideRow::new("Library", icon_of(Icon::Library))
                 .show(palette, window, cx)
-                .on_click(later("The library"))
+                .on_click({
+                    let state = self.state.clone();
+                    move |_, _, cx| state.update(cx, |state, cx| state.open_library(cx))
+                })
                 .into_any_element(),
         ]
     }
@@ -422,6 +425,80 @@ pub fn line(palette: Palette) -> Hsla {
     palette.fg(palette.pick(0.1, 0.11))
 }
 
+/// The sidebar of what takes the whole window (`PageSidebar` in
+/// `layout/sidebar-shell.tsx`): its name, its parts, and the account.
+pub struct PageSidebar {
+    state: Entity<AppState>,
+    title: &'static str,
+    parts: SmoothScroll,
+    account: Entity<AccountRow>,
+}
+
+impl PageSidebar {
+    pub fn new(
+        state: Entity<AppState>,
+        title: &'static str,
+        in_settings: bool,
+        cx: &mut App,
+    ) -> Self {
+        Self {
+            account: cx.new(|_| AccountRow::new(state.clone(), in_settings)),
+            state,
+            title,
+            parts: SmoothScroll::default(),
+        }
+    }
+
+    /// The sidebar with these `rows` for the parts.
+    pub fn show(
+        &self,
+        rows: Vec<Stateful<Div>>,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        type Leads = fn(&Entity<AppState>, &mut Window, &mut App);
+        let help: [(&'static str, Icon, Leads); 2] = [
+            ("Get Help", Icon::Help, open_docs),
+            ("Give Feedback", Icon::MessageCircle, ask_for_feedback),
+        ];
+        let help = help.map(|(name, shown, leads)| {
+            let state = self.state.clone();
+            SideRow::new(name, icon(shown, 16.0).into_any_element())
+                .show(palette, window, cx)
+                .on_click(move |_, window, cx| leads(&state, window, cx))
+                .into_any_element()
+        });
+        let width = self.state.read(cx).sidebar_width;
+        let title = div()
+            .flex_none()
+            .flex()
+            .pt(px(12.0 + 6.0))
+            .px(px(16.0))
+            .pb(px(10.0))
+            .text_size(px(15.0))
+            .line_height(relative(1.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(palette.high())
+            .child(label(self.title).spacing(-0.01));
+        let parts = self
+            .parts
+            .area("names", window, cx)
+            .child(div().px(px(6.0)).children(rows));
+        let parts = self.parts.with_thumb("names", parts, palette);
+        let account = footer::footer(help.into(), self.account.clone(), palette);
+        panel(width, palette).child(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(title)
+                .child(parts.flex_1().min_h_0().w_full())
+                .child(account),
+        )
+    }
+}
+
 /// A row of the sidebar's top part (`layout/sidebar-shell.tsx`).
 pub struct SideRow {
     name: &'static str,
@@ -429,6 +506,7 @@ pub struct SideRow {
     is_active: bool,
     count: usize,
     hint: Option<SharedString>,
+    hover: Option<Hover>,
 }
 
 impl SideRow {
@@ -439,6 +517,7 @@ impl SideRow {
             is_active: false,
             count: 0,
             hint: None,
+            hover: None,
         }
     }
 
@@ -447,7 +526,7 @@ impl SideRow {
         self
     }
 
-    fn count(mut self, count: usize) -> Self {
+    pub fn count(mut self, count: usize) -> Self {
         self.count = count;
         self
     }
@@ -457,8 +536,20 @@ impl SideRow {
         self
     }
 
+    /// Has `hover` say whether the pointer is on it.
+    fn watched(mut self, hover: Hover) -> Self {
+        self.hover = Some(hover);
+        self
+    }
+
     pub fn show(self, palette: Palette, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         let active = self.is_active;
+        // GPUI's own hover stays on a row that came up under the pointer, as those
+        // of the page that a row opens do, once the pointer goes.
+        let hover = self
+            .hover
+            .unwrap_or_else(|| Hover::of(self.name, window, cx));
+        let is_under = hover.is_on(cx);
         ringed(pressable(self.name, self.name), self.name, 8.0, window, cx)
             .w_full()
             .h(px(32.0))
@@ -471,11 +562,13 @@ impl SideRow {
                     row.font_weight(FontWeight::MEDIUM)
                         .text_color(palette.high())
                         .bg(palette.fg(0.085))
+                } else if is_under {
+                    row.text_color(palette.high()).bg(palette.fg(0.05))
                 } else {
                     row.text_color(palette.med())
-                        .hover(|style| style.bg(palette.fg(0.05)).text_color(palette.high()))
                 }
             })
+            .on_hover(hover.listen())
             .child(
                 div()
                     .flex_none()

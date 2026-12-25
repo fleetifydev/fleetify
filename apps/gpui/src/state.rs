@@ -29,6 +29,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
 use crate::fleet::{Access, Own, Planner};
+use crate::library::LibraryStore;
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
@@ -133,6 +134,11 @@ pub struct AppState {
     pub search_open: bool,
     /// The settings are over the window, at this page of theirs.
     pub settings: Option<Tab>,
+    /// The library is over the window, and the settings over that while they
+    /// are open too.
+    pub library_open: bool,
+    /// What the user wrote for the agents.
+    pub library: Entity<LibraryStore>,
     /// They are to point the user at the switch for the modes that never ask.
     pub points_at_bypass: bool,
     pub account: Account,
@@ -223,6 +229,7 @@ impl AppState {
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
         let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
         let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
+        let library = cx.new(|_| LibraryStore::new(runtime.clone(), client.clone()));
         let planner = cx.new(|_| {
             let (runtime, client) = (runtime.clone(), client.clone());
             Planner::new(runtime, client, vm.clone(), overlays.clone())
@@ -247,6 +254,8 @@ impl AppState {
             panel_takes: 0.0,
             search_open: false,
             settings: None,
+            library_open: false,
+            library,
             points_at_bypass: false,
             account: Account::default(),
             routers: None,
@@ -568,10 +577,38 @@ impl AppState {
         self.open_settings(Tab::General, cx);
     }
 
-    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
         self.points_at_bypass = false;
         cx.notify();
+    }
+
+    pub fn open_library(&mut self, cx: &mut Context<Self>) {
+        self.library_open = true;
+        cx.notify();
+    }
+
+    /// Whether something takes the whole window: the settings or the library.
+    pub fn is_covered(&self) -> bool {
+        self.settings.is_some() || self.library_open
+    }
+
+    /// Leaves it for a page of the window.
+    pub fn lead_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        self.library_open = false;
+        self.show(page, cx);
+    }
+
+    /// Leaves it. The settings lead back to the library where they were opened
+    /// from it.
+    pub fn uncover(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.close_settings(cx);
+        } else {
+            self.library_open = false;
+            cx.notify();
+        }
     }
 
     pub fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {

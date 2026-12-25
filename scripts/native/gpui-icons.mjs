@@ -30,7 +30,7 @@ const ICONS = [
   "arrow-right-left",
   "arrow-up",
   "arrow-up-right", "at-sign", "beer", "book-open", "bookmark",
-  "bookmark-check", "bot", "box", "braces", "brain", "bug", "chart-column",
+  "bookmark-check", "bot", "box", "braces", "brain", "bug", "cable", "chart-column",
   "chart-no-axes-column",
   "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "chevrons-down-up",
   "chevrons-up-down",
@@ -43,7 +43,7 @@ const ICONS = [
   "folder-input", "folder-open", "folder-plus", "folder-search", "folder-tree",
   "gauge", "gem", "git-branch", "git-fork", "git-pull-request", "globe",
   "hammer", "hard-drive", "hash", "hexagon", "image", "inbox", "key-round",
-  "layers", "library", "link", "list", "list-checks", "list-plus",
+  "layers", "layout-template", "library", "link", "list", "list-checks", "list-plus",
   "loader-circle", "locate", "lock", "log-in", "log-out", "message-circle",
   "message-square", "message-square-text", "messages-square", "mic", "minus",
   "monitor", "moon", "network", "notebook-pen", "octagon-x", "package",
@@ -54,7 +54,7 @@ const ICONS = [
   "settings-2", "share-2", "shield", "shield-check", "shield-exclamation-point",
   "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "square",
   "square-terminal", "store", "sun", "terminal", "text-search", "timer", "trash",
-  "triangle-exclamation-point", "undo-2", "user", "user-round", "variable", "volume-2",
+  "triangle-exclamation-point", "undo-2", "upload", "user", "user-round", "variable", "volume-2",
   "wand-sparkles", "webhook", "workflow", "wrench", "x", "zap",
 ];
 
