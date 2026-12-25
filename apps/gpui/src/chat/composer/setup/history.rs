@@ -188,14 +188,16 @@ impl Setup {
         ));
         let open = is_open.then(|| {
             let content = self.history_menu(draft, palette, window, cx);
-            menu(
+            let menu = menu(
                 "history-menu",
                 440.0,
                 content,
                 &self.menu_at,
                 palette,
                 window,
-            )
+            );
+            // Over the card with the last folder.
+            self.over_page(menu, 1, cx)
         });
         div().relative().flex_none().child(chip).children(open)
     }

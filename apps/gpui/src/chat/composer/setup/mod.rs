@@ -12,7 +12,7 @@ use std::rc::Rc;
 use fleetify_viewmodel::draft::{self, Draft, Source};
 use fleetify_viewmodel::sessions::list::folder_name;
 use gpui::{
-    deferred, div, prelude::*, px, relative, App, Bounds, Context, Entity, FontWeight,
+    deferred, div, prelude::*, px, relative, AnyElement, App, Bounds, Context, Entity, FontWeight,
     MouseDownEvent, PathPromptOptions, Pixels, Window,
 };
 
@@ -56,6 +56,9 @@ impl Setup {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |this, _, cx| this.look_at_draft(cx))
             .detach();
+        // What lies over the page then goes under them.
+        let overlays = state.read(cx).overlays.clone();
+        cx.observe(&overlays, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             draft: None,
             open: None,
@@ -186,14 +189,16 @@ impl Setup {
         ));
         let menu = is_open.then(|| {
             let content = self.source_menu(palette, window, cx);
-            menu(
+            let menu = menu(
                 "source-menu",
                 340.0,
                 content,
                 &self.menu_at,
                 palette,
                 window,
-            )
+            );
+            // Over the card with the last folder.
+            self.over_page(menu, 1, cx)
         });
         div().relative().flex_none().child(chip).children(menu)
     }
@@ -255,7 +260,7 @@ impl Setup {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
+    ) -> Option<AnyElement> {
         let folder = draft::last_folder(self.state.read(cx).agents_sessions())?.to_owned();
         let card = window.with_id("last-folder", |window| {
             let hover = Hover::of("hover", window, cx);
@@ -314,12 +319,28 @@ impl Setup {
                 .on_click(cx.listener(move |this, _, _, cx| this.work_in(&folder, cx)))
         });
         let place = div().absolute().left_0().bottom(relative(1.0)).pb(px(6.0));
-        Some(deferred(lettered(place, palette).child(card)))
+        let place = lettered(place, palette).child(card);
+        Some(self.over_page(place, 0, cx))
     }
 
-    /// Closes the menu, unless the press was in it.
+    /// Has `part` lie over the rest of the page, the more so the higher its
+    /// `priority`, but under a dialog that is over the page.
+    fn over_page(&self, part: impl IntoElement, priority: usize, cx: &App) -> AnyElement {
+        if self.is_covered(cx) {
+            part.into_any_element()
+        } else {
+            deferred(part).with_priority(priority).into_any_element()
+        }
+    }
+
+    fn is_covered(&self, cx: &App) -> bool {
+        self.state.read(cx).overlays.read(cx).is_busy()
+    }
+
+    /// Closes the menu, unless the press was in it or in a dialog over it.
     fn pressed_elsewhere(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if self.open.is_some() && !self.menu_at.get().contains(&event.position) {
+        let is_in_it = self.menu_at.get().contains(&event.position);
+        if self.open.is_some() && !is_in_it && !self.is_covered(cx) {
             self.close(cx);
         }
     }
