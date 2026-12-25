@@ -10,9 +10,10 @@ use gpui::{
 
 use super::{line, shortcut, QUICK};
 use crate::assets::Icon;
+use crate::feedback;
 use crate::settings::Tab;
 use crate::shell::Cancel;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::theme::{cast, mixed, palette, Palette};
 use crate::ui::button::{faded, pressable, ringed};
 use crate::ui::icon::icon;
@@ -152,7 +153,7 @@ pub fn open_docs(state: &Entity<AppState>, _: &mut Window, cx: &mut App) {
 }
 
 pub fn ask_for_feedback(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
-    not_here_yet(state, "Feedback", window, cx);
+    feedback::open(state, window, cx);
 }
 
 fn open_settings(state: &Entity<AppState>, tab: Tab, cx: &mut App) {

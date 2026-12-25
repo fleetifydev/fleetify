@@ -22,8 +22,9 @@ use gpui_base::input::{InputEvent, InputState};
 use gpui_base::motion::transition;
 
 use crate::assets::Icon;
+use crate::command_palette;
 use crate::shell::Cancel;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::theme::{cast, mixed, palette, Palette};
 use crate::ui::button::{faded, focus_ring, is_ringed, own_focus, pressable, ringed};
 use crate::ui::field;
@@ -312,12 +313,6 @@ impl Sidebar {
                 state.update(cx, |state, cx| state.show(to, cx));
             }
         };
-        let later = |what: &'static str| {
-            let state = self.state.clone();
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                not_here_yet(&state, what, window, cx);
-            }
-        };
         let icon_of = |which| icon(which, 16.0).into_any_element();
         let plus = icon(Icon::Plus, 16.0).stroke(2.2).into_any_element();
         [
@@ -331,7 +326,10 @@ impl Sidebar {
             SideRow::new("Search", icon_of(Icon::Search))
                 .hint(&shortcut("K"))
                 .show(palette, window, cx)
-                .on_click(later("The command palette"))
+                .on_click({
+                    let state = self.state.clone();
+                    move |_, window, cx| command_palette::open(&state, window, cx)
+                })
                 .into_any_element(),
             SideRow::new("Fleet", glyph)
                 .active(page == Some(Page::Fleet))

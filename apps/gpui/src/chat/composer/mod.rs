@@ -51,6 +51,7 @@ use presence::{Mark, Place};
 use run_panel::RunPanel;
 use setup::Setup;
 
+pub(crate) use self::files::media_type;
 pub use hub::Leaves;
 pub use sending::enhanced_text;
 
