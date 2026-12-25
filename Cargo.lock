@@ -2983,6 +2983,7 @@ name = "fleetify-macos"
 version = "0.4.0"
 dependencies = [
  "fleetify-backend",
+ "fleetify-desktop",
  "fleetify-ffi",
  "fleetify-host",
  "uniffi",
