@@ -10,13 +10,13 @@ use serde_json::{json, Map, Value};
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
     AgentMessage, AgentMode, AgentSignIn, Attachment, CatalogCheck, Cloned, ConfigHost, Deleted,
-    ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetSnapshot,
-    FoundFile, FoundOllama, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, ListedModels,
-    McpAnswer, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
-    OllamaModel, OllamaModels, PluginCommand, ProviderScan, RemoteBranches, RoutingModels,
-    RoutingSummary, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
-    ServerTest, Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer, TokenCheck,
-    UserMemory,
+    Dispatch, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer,
+    FleetBatch, FleetPlan, FleetSnapshot, FoundFile, FoundOllama, KeptAgentMode, KeptConversation,
+    KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle, McpProbe, McpServer, Message, Metrics,
+    NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand, ProviderScan, RemoteBranches,
+    RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved,
+    ServerSetup, ServerTest, Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer,
+    TokenCheck, UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -330,6 +330,33 @@ impl Client {
             .call_slowly("/api/fleet/chat".into(), Some(body))
             .await?;
         Ok(answer.text)
+    }
+
+    /// Asks Fleet which agents could do what for `goal`. Nothing is given out
+    /// yet. The call takes as long as its model does.
+    pub async fn plan_fleet(&self, goal: &str) -> Result<FleetPlan, ClientError> {
+        let body = json!({ "goal": goal });
+        self.call_slowly("/api/fleet/plan".into(), Some(body)).await
+    }
+
+    /// Gives out `dispatches`, which are to reach `goal`. Unless the user has
+    /// `approved` them, the backend holds them to what Fleet's own agent may do.
+    pub async fn delegate_fleet(
+        &self,
+        dispatches: &[Dispatch],
+        goal: &str,
+        approved: bool,
+    ) -> Result<FleetBatch, ClientError> {
+        let body = json!({ "dispatches": dispatches, "approved": approved, "goal": goal });
+        self.call_slowly("/api/fleet/delegate".into(), Some(body))
+            .await
+    }
+
+    /// How far the agents of `batch_id` are.
+    pub async fn fleet_batch(&self, batch_id: &str) -> Result<FleetBatch, ClientError> {
+        let id = utf8_percent_encode(batch_id, PATH_PART);
+        let path = format!("/api/fleet/delegate/{id}");
+        self.call(Method::Get, path, vec![], None).await
     }
 
     /// The servers attached to `session_id`.

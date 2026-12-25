@@ -11,6 +11,7 @@ mod frames;
 mod ledger;
 mod mcp;
 mod metrics;
+mod planning;
 mod providers;
 mod remote;
 mod session;
@@ -45,6 +46,7 @@ pub use metrics::{
     LiveTurn, Metrics, Outcomes, Pace, PaceBasis, Rate, RecentTurn, SessionMetrics, Spread,
     TokenCount, TurnGroup, TurnSummary,
 };
+pub use planning::{BatchDispatch, Dispatch, FleetBatch, FleetPlan};
 pub use providers::{
     Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
     OllamaModel, ScannedAgent, TokenCheck,
