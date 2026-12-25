@@ -1,9 +1,9 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session, Fleet's map, chat, panel and planner, the Library, Plugins and the settings
-> are written for Windows and Linux. Next: Routines, then the rest. The macOS app still has
-> M5's placeholder window.
+> new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
+> GitHub and the settings are written for Windows and Linux. Next: Routines, then the rest.
+> The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -33,6 +33,7 @@ on its own.
 | Fleet's planner | [written](#fleets-planner) | to do |
 | Library | [written](#library) | to do |
 | Plugins | [written](#plugins) | to do |
+| Connecting GitHub | [written](#connecting-github) | to do |
 | Routines | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
@@ -243,11 +244,8 @@ Claude Code, and dictation with a real microphone or a real service.
 
 ### What it leaves out
 
-These say that they aren't here yet.
-
-- **The Remote and Container tabs** of the source's menu.
-- **Connecting GitHub.** With the GitHub CLI signed in, or an account that is
-  connected already, the user's repositories are listed.
+- **The Remote and Container tabs** of the source's menu. They say that they aren't here
+  yet.
 
 Also missing is the row over the composer of a session that was started but holds no
 message. Today it shows there too, and changes the folder of a session.
@@ -285,7 +283,7 @@ As for the chat, with repositories and conversations made for the purpose.
   there, a clone that fails, also after going on to another session, searching a
   repository's branches, and switching a folder's branch, also where git refuses.
 
-**Not checked:** the list of repositories, and picking a folder in the system's own
+**Not checked:** a long list of repositories, and picking a folder in the system's own
 dialog.
 
 ## Fleet's map
@@ -743,8 +741,6 @@ waits for a press.
 
 ### What it leaves out
 
-- **Connecting GitHub:** the dialog for its sign-in, and setting its plugin up at launch.
-  "Connect" says so. They come as a part of their own.
 - **Selecting text** in a README or a changelog.
 
 ### What differs on purpose
@@ -809,6 +805,60 @@ for this.
 **Not checked:** a sign-in at a plugin's server that goes through (the backend takes only
 https, so nothing on this computer could stand in for one), a picture that loads from
 another host, a trackpad, Windows, Wayland, and a real GPU.
+
+## Connecting GitHub
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/github/` | The dialog, with who is signed in, the two ways to sign in and the organizations |
+| `crates/fleetify-host/src/github.rs` | The sign-in as the whole app knows it: it goes on when the dialog closes, and the backend hears of every change |
+| `crates/fleetify-viewmodel/src/github.rs` | What the user chose, who that is, and how a sign-in stands |
+| `crates/fleetify-desktop/src/gh_login.rs`, `github_link.rs` | Signing in to GitHub's CLI, and Fleetify's own link. Its tokens stay there |
+| `apps/gpui/src/plugins/store.rs` | Installs the plugin for GitHub, at launch and after each change |
+
+"Connect" and "Manage" at GitHub's plugin open it, and so does "Connect GitHub" in the
+source's menu of a new session. Fleetify brings the plugin for GitHub itself: its page says
+"Setting up…" meanwhile, and why it didn't work.
+
+### What it leaves out
+
+- **What was chosen in today's app.** It is kept in that app's web view, so the user
+  chooses once more.
+
+### What differs on purpose
+
+- **A sign-in that waits goes on** when the dialog closes, and shows again when it opens.
+  Today it goes on unseen, and the dialog offers to begin another.
+- **When no browser can be opened,** the dialog says so and has the link to copy. Today it
+  is put on the clipboard and nothing is said.
+- **GitHub's CLI** is looked at each time the dialog opens, so a sign-in in a terminal is
+  noticed. Today it shows what was found at first.
+- **The keyboard** goes to what is out of sight, and stays in the dialog.
+
+The CLI's sign-in used to hang with a current `gh`, which asks out of sight how git should
+sign in before it shows a code. The shared core now tells it to ask nothing, in both apps.
+It also reads the code where `gh` could copy it to the clipboard and words the line
+differently.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960, with stand-ins for GitHub's CLI and for
+Fleetify's server.
+
+- **Dark:** nobody signed in, with the keyboard's ring, an account with three
+  organizations, GitHub's plugin once connected, and a set-up that fails.
+- **Light:** nobody signed in, a CLI that is signed in already, one that is missing, both
+  sign-ins while they wait, the one-time code, an account of the CLI, one with three
+  organizations and one with none, one more organization being added, and an error.
+- **Without today's beside it:** signing in both ways from start to end, stopping, one that
+  is refused, one that goes through after the dialog was closed, cancelling before the CLI
+  was looked at, disconnecting, pausing, no browser, the link after a new start, a launch
+  without GitHub's plugin, trying its set-up again, the repositories of a new session once
+  connected, and a window of 1000 by 480.
+- **`gh` 2.108.0 itself,** cut off from the network, with a stand-in for GitHub.
+
+**Not checked:** a sign-in at the real GitHub, GitHub's server answering the plugin,
+Windows, macOS, Wayland, and a real GPU.
 
 ## Settings
 

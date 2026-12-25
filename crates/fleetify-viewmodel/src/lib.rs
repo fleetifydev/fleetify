@@ -6,6 +6,7 @@ mod clock;
 mod collation;
 pub mod draft;
 pub mod fleet;
+pub mod github;
 mod js;
 pub mod library;
 pub mod mcp;

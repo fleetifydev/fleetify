@@ -12,10 +12,11 @@ use gpui::{
 };
 
 use super::kit::{button, ground, surface, words, Skin};
+use crate::github;
 use crate::mcp::McpStore;
 use crate::settings::parts::{line, small_text, RED};
 use crate::settings::providers::kit::pill;
-use crate::state::{not_here_yet, open_page, AppState};
+use crate::state::{open_page, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::tooltip::titled;
 
@@ -351,7 +352,7 @@ fn control(
         };
         return line_of()
             .children(standing)
-            .child(does.on_click(connect_github(state)))
+            .child(does.on_click(connect_github(state, name)))
             .into_any_element();
     }
     if is_signing && !is_busy {
@@ -386,13 +387,31 @@ fn control(
     .into_any_element()
 }
 
-/// Says that this part isn't in the app yet.
-pub fn connect_github(state: &Entity<AppState>) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
-    let state = state.clone();
+/// Has the user sign in to GitHub, and looks at the `server` that uses it once
+/// they are done.
+fn connect_github(
+    state: &Entity<AppState>,
+    server: &str,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    let (state, server) = (state.clone(), server.to_owned());
     move |_, window, cx| {
         cx.stop_propagation();
-        not_here_yet(&state, "Connecting GitHub", window, cx);
+        let (at, server) = (state.clone(), server.clone());
+        let closed = move |cx: &mut App| look_at_github(&at, server.clone(), cx);
+        github::open(&state, closed, window, cx);
     }
+}
+
+fn look_at_github(state: &Entity<AppState>, server: String, cx: &mut App) {
+    let state = state.read(cx);
+    let (github, mcp) = (state.github.clone(), state.mcp.clone());
+    // It answers for the sign-in that the backend knows of.
+    let told = state.runtime.spawn(async move { github.tell().await });
+    cx.spawn(async move |cx| {
+        let _ = told.await;
+        mcp.update(cx, |mcp, cx| mcp.probe(&server, cx)).await;
+    })
+    .detach();
 }
 
 /// Says that the user is at it, in the browser.
@@ -440,7 +459,8 @@ pub fn row_button(
     let title = error.unwrap_or_else(|| format!("Connect {name}").into());
     let connect = show("Connect", title, cx);
     if first.is_github {
-        return Some(connect.on_click(connect_github(state)).into_any_element());
+        let connect = connect.on_click(connect_github(state, &name));
+        return Some(connect.into_any_element());
     }
     let connections = connections.clone();
     let connect = connect.on_click(move |_, _, cx| {

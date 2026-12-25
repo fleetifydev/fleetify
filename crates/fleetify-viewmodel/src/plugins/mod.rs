@@ -57,6 +57,16 @@ pub struct Review {
     pub found: PluginReview,
 }
 
+/// How the plugin for GitHub stands, which Fleetify installs itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitHubPlugin<'a> {
+    Installed,
+    /// This one is to be installed.
+    Missing(&'a CatalogPlugin),
+    /// It can't be: why.
+    Refused(&'static str),
+}
+
 /// Where the user's own changes to a plugin's files have just gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -157,6 +167,37 @@ impl Plugins {
     fn is_official(&self, source_id: &str) -> bool {
         let source = self.source(source_id);
         source.is_some_and(|source| source.is_official)
+    }
+
+    /// How the plugin for GitHub stands, once the installs and the catalog are
+    /// read (`lib/github-connection.ts`).
+    pub fn github(&self) -> GitHubPlugin<'_> {
+        const NOT_YET: &str = "GitHub isn't in the official plugin catalog yet.";
+        const TAKEN: &str = "Another plugin named github is installed. Remove it in Plugins → \
+                             Installed so Fleetify can set up GitHub.";
+        const NAME: &str = "github";
+        // Two while the source's row under its old name exists beside the new.
+        let official = self
+            .catalog()
+            .iter()
+            .filter(|entry| entry.source_is_official && entry.manifest.name == NAME);
+        let Some(entry) = official.clone().next() else {
+            return GitHubPlugin::Refused(NOT_YET);
+        };
+        if official
+            .clone()
+            .any(|entry| self.install_of(entry).is_some())
+        {
+            return GitHubPlugin::Installed;
+        }
+        if self.installs().iter().any(|one| one.plugin_name == NAME) {
+            return GitHubPlugin::Refused(TAKEN);
+        }
+        // An older one wants a token that the user would have to paste.
+        if !entry.manifest.requires_secrets.is_empty() {
+            return GitHubPlugin::Refused(NOT_YET);
+        }
+        GitHubPlugin::Missing(entry)
     }
 
     /// The update there is for an install, if its source lists a newer version.

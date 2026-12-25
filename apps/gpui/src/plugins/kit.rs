@@ -168,6 +168,7 @@ pub fn button(
         };
         let text = faded("text", tone.text, skin.fades, window, cx);
         let fill = faded("fill", tone.fill, skin.fades, window, cx);
+        let edge = faded("edge", tone.edge, skin.fades, window, cx);
         let focus = own_focus("focus", window, cx).tab_stop(is_enabled);
         let border = if skin.has_border { 1.0 } else { 0.0 };
         let ring = own_ring(is_ringed(&focus, window, cx), skin.radius, border);
@@ -178,7 +179,7 @@ pub fn button(
             .justify_center()
             .rounded(px(skin.radius))
             .when(skin.has_border, |button| {
-                button.border_1().border_color(tone.edge)
+                button.border_1().border_color(edge)
             })
             .bg(fill)
             .text_color(text)
