@@ -38,6 +38,7 @@ use crate::plugins::PluginStore;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
+use crate::tour::Spots;
 use crate::ui::held::Held;
 
 /// The sidebar's width, and how far a drag can take it.
@@ -173,6 +174,8 @@ pub struct AppState {
     pub rules_draft: Option<String>,
     /// Whether the last key was held down.
     pub held: Held,
+    /// Where the parts are that the first launch's tour shows.
+    pub spots: Spots,
     /// The session that isn't started yet, while its chat shows.
     pub(crate) composing: Option<Composing>,
     /// How many there were.
@@ -295,6 +298,7 @@ impl AppState {
             planner,
             rules_draft: None,
             held: Held::default(),
+            spots: Spots::default(),
             composing: None,
             drafts: 0,
             handed_over: None,

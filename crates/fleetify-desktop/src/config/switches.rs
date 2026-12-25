@@ -55,6 +55,18 @@ pub fn save_switch(dir: &Path, switch: Switch, on: bool) -> Result<(), String> {
     save_key(dir, switch.key(), json!(on))
 }
 
+const TOUR_SEEN: &str = "tourComplete";
+
+/// Whether the user went through the tour of the first launch, or skipped it.
+pub fn is_tour_seen(cfg: &Value) -> bool {
+    cfg.get(TOUR_SEEN).and_then(Value::as_bool) == Some(true)
+}
+
+/// Keeps the tour from coming again.
+pub fn save_tour_seen(dir: &Path) -> Result<(), String> {
+    save_key(dir, TOUR_SEEN, json!(true))
+}
+
 const DEFAULT_FOLDER: &str = "defaultFolder";
 
 /// The folder new agents start in, if the user picked one.

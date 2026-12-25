@@ -34,6 +34,7 @@ mod state;
 mod text_edges;
 mod theme;
 mod title_bar;
+mod tour;
 mod ui;
 
 use std::sync::Arc;

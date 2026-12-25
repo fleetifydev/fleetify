@@ -28,6 +28,7 @@ use fleetify_viewmodel::chat::composer::{voice, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::steps::Names;
+use fleetify_viewmodel::tour::Spot;
 use gpui::{
     canvas, div, prelude::*, px, relative, App, Bounds, Context, Entity, ExternalPaths,
     FocusHandle, Focusable, KeyBinding, Pixels, Subscription, Task, Window,
@@ -606,6 +607,7 @@ impl Render for Composer {
                 div()
                     .relative()
                     .w(px(self.width))
+                    .child(self.state.read(cx).spots.mark(Spot::Composer))
                     .children(self.hub.as_ref().map(|hub| hub.placed(cx)))
                     .children(self.setup.clone())
                     .child(unit)
