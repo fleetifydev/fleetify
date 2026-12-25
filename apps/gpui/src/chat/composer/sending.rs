@@ -171,14 +171,27 @@ impl Composer {
         }
     }
 
-    /// Sends the answers to what Fleet asked in a message.
-    pub(super) fn answer_fleet(
-        &mut self,
-        answers: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.send(answers, Vec::new(), true, window, cx);
+    /// Sends the answers to what Fleet asked in a message: to Fleet alone, and
+    /// as they are. False when they didn't go out.
+    pub(super) fn answer_fleet(&self, answers: &str, cx: &mut Context<Self>) -> bool {
+        let model_name = match self.model_now(cx) {
+            Ok(gone) => gone,
+            Err(why) => {
+                self.chat.note_error(&why);
+                return false;
+            }
+        };
+        let change = SessionChange {
+            model_name,
+            ..SessionChange::default()
+        };
+        self.change(change, cx);
+        let message = Outgoing {
+            text: answers.to_owned(),
+            ..Outgoing::default()
+        };
+        self.chat.send(self.with_roster(message, cx));
+        true
     }
 
     /// Sends the message that waited for the turn to end.
@@ -276,11 +289,9 @@ impl Composer {
             self.with_roster(message, cx)
         };
         if self.is_new_fleet() {
-            let told = message.clone();
             if !self.start_fleet(message, files, change, window, cx) {
                 return false;
             }
-            self.tell_everyone(&told, cx);
         } else if is_draft {
             if !self.start(message, files, change, window, cx) {
                 return false;

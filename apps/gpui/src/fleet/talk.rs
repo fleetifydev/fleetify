@@ -54,17 +54,22 @@ impl Scene {
         self.selection.current() == Some(&Node::Hub)
     }
 
-    /// Selects a session to write to it.
+    /// Selects a session to write to it, and no longer to those picked.
     pub(super) fn reply_to(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.picked.clear();
         if self.selection.session() != Some(id) {
             self.choose(Some(Node::Card(id.to_owned())), window, cx);
         }
         cx.emit(Writes);
+        cx.notify();
     }
 
     /// Writes to every agent that works, or to Fleet again.
     pub(super) fn write_to_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.writes_to_all = !self.is_to_all();
+        // While cards are picked, it is them that a message goes to.
+        let had_picks = !self.picked.is_empty();
+        self.picked.clear();
+        self.writes_to_all = had_picks || !self.is_to_all();
         self.choose(Some(Node::Hub), window, cx);
         cx.emit(Writes);
         cx.notify();

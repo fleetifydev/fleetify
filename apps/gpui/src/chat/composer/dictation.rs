@@ -127,6 +127,11 @@ impl Mic {
 }
 
 impl Composer {
+    /// Whether the user dictates, or waits for what they said.
+    pub fn is_dictating(&self) -> bool {
+        !matches!(self.dictation.stage, Stage::Rests)
+    }
+
     /// Finds out whether dictation could work. The models on this computer are
     /// looked for when `again` or when the engine that needs them was picked.
     pub(super) fn look_at_voice(&mut self, again: bool, cx: &mut Context<Self>) {

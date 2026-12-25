@@ -29,7 +29,7 @@ mod wires;
 pub(crate) use bar::Toolbar;
 pub(crate) use mention::mention_sign;
 pub(crate) use overlay::mark;
-pub(crate) use own::Own;
+pub(crate) use own::{Access, Own};
 pub use page::{bind_keys, FleetPage, NextWaiting, PreviousWaiting, CONTEXT};
 pub(crate) use scene::Scene;
 pub use unavailable::unavailable;

@@ -28,7 +28,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
-use crate::fleet::Own;
+use crate::fleet::{Access, Own};
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
@@ -154,6 +154,7 @@ pub struct AppState {
     pub(crate) fleet_own: Option<Own>,
     /// The chat of the one that was started, until the map shows it.
     pub(crate) fleet_started: Option<ChatTranscriptVm>,
+    pub(crate) fleet_access: Access,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
@@ -242,6 +243,7 @@ impl AppState {
             handed_over: None,
             fleet_own: None,
             fleet_started: None,
+            fleet_access: Access::default(),
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),

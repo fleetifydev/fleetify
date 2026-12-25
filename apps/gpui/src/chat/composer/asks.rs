@@ -233,12 +233,16 @@ impl Composer {
         };
         if let Some(answers) = answers {
             let id = answering.id().to_owned();
-            self.set_text("", window, cx);
-            if self.is_done_with(&id, window, cx) {
-                self.answer_fleet(&ask::answer(&answers), window, cx);
+            if ask::is_of_message(&id) {
+                // Without having gone out they stay, to be sent again.
+                if !self.answer_fleet(&ask::answer(&answers), cx) {
+                    return cx.notify();
+                }
+                self.is_done_with(&id, window, cx);
             } else {
                 self.chat.answer_questions(&id, Some(answers));
             }
+            self.set_text("", window, cx);
         } else if answering.step() != from {
             self.set_text("", window, cx);
             self.new_own(window, cx);

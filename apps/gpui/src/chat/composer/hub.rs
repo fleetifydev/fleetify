@@ -64,7 +64,6 @@ pub(super) struct Hub {
     is_docked: bool,
     /// How the agents run that Fleet starts, once that was read.
     access: Option<AgentMode>,
-    _asks_access: Task<()>,
     /// The questions in a message of Fleet's that are done with.
     pub done_with: Option<String>,
     /// How far the wheel went over the model's button.
@@ -124,14 +123,22 @@ impl Composer {
         cx.observe(&bar, |_, _, cx| cx.notify()).detach();
         cx.observe(&scene, |this, _, cx| this.look_at_map(cx))
             .detach();
+        let state = this.state.clone();
+        cx.observe(&state, |this, state, cx| {
+            let access = state.read(cx).fleet_access.shown();
+            if let Some(hub) = this.hub.as_mut().filter(|hub| hub.access != access) {
+                hub.access = access;
+                cx.notify();
+            }
+        })
+        .detach();
         this.hub = Some(Hub {
             scene,
             bar,
             target: None,
             is_hub_selected: false,
             is_docked: false,
-            access: None,
-            _asks_access: Task::ready(()),
+            access: state.read(cx).fleet_access.shown(),
             done_with: None,
             wheeled: 0.0,
             place: Rc::default(),
@@ -307,29 +314,14 @@ impl Composer {
 
     /// Tells every agent what a message to Fleet says to all of them as well.
     pub(super) fn tell_everyone(&self, message: &Outgoing, cx: &Context<Self>) {
-        let Some(hub) = &self.hub else { return };
-        let Some(text) = to_everyone(&message.text).filter(|text| !text.is_empty()) else {
-            return;
-        };
-        let scene = hub.scene.read(cx);
-        let state = self.state.read(cx);
-        let agents = state.agents_sessions();
-        for session in agents.filter(|one| one.archived_at.is_none() && is_in_roster(one)) {
-            let told = Outgoing {
-                text: text.to_owned(),
-                images: message.images.clone(),
-                quiet: true,
-                ..Outgoing::default()
-            };
-            // One that wasn't given a task yet isn't on the map.
-            if !scene.send(&session.id, told.clone()) {
-                state.chats().open(&session.id).send(told);
-            }
+        if let Some(hub) = &self.hub {
+            tell_everyone(message, Some(hub.scene.read(cx)), self.state.read(cx));
         }
     }
 
-    /// Starts Fleet's own session with its first message. False while one is
-    /// being started.
+    /// Starts Fleet's own session with its first message, and then tells every
+    /// agent if it is for all of them. False while one is being started, or when
+    /// it is there and this composer is about to go.
     pub(super) fn start_fleet(
         &mut self,
         message: Outgoing,
@@ -338,7 +330,8 @@ impl Composer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.state.read(cx).is_fleet_starting() {
+        let state = self.state.read(cx);
+        if state.is_fleet_starting() || state.fleet_draft().is_none() {
             return false;
         }
         self.change(change, cx);
@@ -346,65 +339,53 @@ impl Composer {
         self.chat
             .note(Role::User, Block::Text { text: text.clone() });
         let unsent = Unsent { text, files };
+        let told = message.clone();
+        let scene = self.hub.as_ref().map(|hub| hub.scene.downgrade());
         let (this, window) = (cx.weak_entity(), window.window_handle());
         let state = self.state.clone();
-        let failed = move |why: String, cx: &mut AsyncApp| {
+        let done = move |started: Result<(), String>, cx: &mut AsyncApp| {
+            let Err(why) = started else {
+                return cx.update(|cx| {
+                    let scene = scene.and_then(|scene| scene.upgrade());
+                    let scene = scene.as_ref().map(|scene| scene.read(cx));
+                    tell_everyone(&told, scene, state.read(cx));
+                });
+            };
             let _ = window.update(cx, |_, window, cx| match this.upgrade() {
-                Some(this) => this.update(cx, |this, cx| {
-                    let text = draft::not_started(&why);
-                    this.chat.note(Role::Assistant, Block::Text { text });
-                    this.put_back(unsent, window, cx);
-                }),
-                None => state.update(cx, |state, _| state.keep_for_fleet(unsent)),
+                Some(this) => {
+                    this.update(cx, |this, cx| this.not_started(unsent, &why, window, cx));
+                }
+                None => state.update(cx, |state, cx| state.keep_for_fleet(unsent, why, cx)),
             });
         };
         self.state
-            .update(cx, |state, cx| state.start_fleet(message, failed, cx));
+            .update(cx, |state, cx| state.start_fleet(message, done, cx));
         true
+    }
+
+    /// Fleet's session couldn't be started: says why, and has the message in
+    /// the field again.
+    pub fn not_started(
+        &mut self,
+        unsent: Unsent,
+        why: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = draft::not_started(why);
+        self.chat.note(Role::Assistant, Block::Text { text });
+        self.put_back(unsent, window, cx);
     }
 
     // ── What Fleet does with a message, and how its agents run ──
 
-    fn ask_for_access(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let client = state.client.clone();
-        let asked = state
-            .runtime
-            .spawn(async move { client.agent_mode().await });
-        let asks = cx.spawn(async move |this, cx| {
-            let Ok(Ok(access)) = asked.await else { return };
-            let _ = this.update(cx, |this, cx| this.show_access(Some(access), cx));
-        });
-        if let Some(hub) = &mut self.hub {
-            hub._asks_access = asks;
-        }
+    fn ask_for_access(&self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.read_access(cx));
     }
 
-    fn show_access(&mut self, access: Option<AgentMode>, cx: &mut Context<Self>) {
-        if let Some(hub) = &mut self.hub {
-            hub.access = access;
-            cx.notify();
-        }
-    }
-
-    fn set_access(&mut self, access: AgentMode, cx: &mut Context<Self>) {
-        let before = self.hub.as_ref().and_then(|hub| hub.access);
-        if before == Some(access) {
-            return;
-        }
-        self.show_access(Some(access), cx);
-        let state = self.state.read(cx);
-        let client = state.client.clone();
-        let asked = async move { client.set_agent_mode(access).await };
-        let asked = state.runtime.spawn(asked);
-        let sets = cx.spawn(async move |this, cx| {
-            if !matches!(asked.await, Ok(Ok(()))) {
-                let _ = this.update(cx, |this, cx| this.show_access(before, cx));
-            }
-        });
-        if let Some(hub) = &mut self.hub {
-            hub._asks_access = sets;
-        }
+    fn set_access(&self, access: AgentMode, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_access(access, cx));
     }
 
     fn set_fleet_mode(&mut self, mode: FleetMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1014,5 +995,25 @@ impl Choice {
                 }))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         })
+    }
+}
+
+/// Tells every agent what a `message` to Fleet says to all of them as well.
+fn tell_everyone(message: &Outgoing, scene: Option<&Scene>, state: &AppState) {
+    let Some(text) = to_everyone(&message.text).filter(|text| !text.is_empty()) else {
+        return;
+    };
+    let agents = state.agents_sessions();
+    for session in agents.filter(|one| one.archived_at.is_none() && is_in_roster(one)) {
+        let told = Outgoing {
+            text: text.to_owned(),
+            images: message.images.clone(),
+            quiet: true,
+            ..Outgoing::default()
+        };
+        // One that wasn't given a task yet isn't on the map.
+        if !scene.is_some_and(|scene| scene.send(&session.id, told.clone())) {
+            state.chats().open(&session.id).send(told);
+        }
     }
 }

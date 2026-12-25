@@ -1,7 +1,7 @@
 //! The session behind Fleet's own chat, as the window has it: until the user
 //! first writes to Fleet there is only a draft of it.
 
-use fleetify_client::protocol::{Session, SessionChange};
+use fleetify_client::protocol::{AgentMode, Session, SessionChange};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing};
 use fleetify_viewmodel::draft::{Draft, FLEET_ID};
 use gpui::{AsyncApp, Context};
@@ -15,8 +15,26 @@ pub(crate) struct Own {
     draft: Draft,
     /// It is being started.
     is_starting: bool,
-    /// The message it couldn't be started with, for the composer.
-    unsent: Option<Unsent>,
+    /// The message it couldn't be started with, for the composer, and why.
+    unsent: Option<(Unsent, String)>,
+}
+
+/// How the agents run that Fleet starts.
+#[derive(Default)]
+pub(crate) struct Access {
+    /// What the backend said last.
+    said: Option<AgentMode>,
+    /// What the user picked since.
+    wanted: Option<AgentMode>,
+    /// The backend is being asked or told.
+    is_under_way: bool,
+}
+
+impl Access {
+    /// `None` until it was read.
+    pub fn shown(&self) -> Option<AgentMode> {
+        self.wanted.or(self.said)
+    }
 }
 
 impl AppState {
@@ -89,24 +107,25 @@ impl AppState {
         self.fleet_own.as_ref().is_some_and(|own| own.is_starting)
     }
 
-    /// Keeps the message that Fleet's session couldn't be started with until its
-    /// composer is there again.
-    pub(crate) fn keep_for_fleet(&mut self, unsent: Unsent) {
+    /// Keeps the message that Fleet's session couldn't be started with, and
+    /// `why`, until its composer takes them.
+    pub(crate) fn keep_for_fleet(&mut self, unsent: Unsent, why: String, cx: &mut Context<Self>) {
         if let Some(own) = &mut self.fleet_own {
-            own.unsent = Some(unsent);
+            own.unsent = Some((unsent, why));
+            cx.notify();
         }
     }
 
-    pub(crate) fn take_for_fleet(&mut self) -> Option<Unsent> {
+    pub(crate) fn take_for_fleet(&mut self) -> Option<(Unsent, String)> {
         self.fleet_own.as_mut()?.unsent.take()
     }
 
-    /// Starts Fleet's own session with this message. `failed` is called when
-    /// that doesn't work, with the reason.
+    /// Starts Fleet's own session with this message. `done` is called once it
+    /// is there, or with the reason why it isn't.
     pub fn start_fleet(
         &mut self,
         message: Outgoing,
-        failed: impl FnOnce(String, &mut AsyncApp) + 'static,
+        done: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(own) = self.fleet_own.as_mut().filter(|own| !own.is_starting) else {
@@ -124,6 +143,7 @@ impl AppState {
             match started {
                 Ok(session) => {
                     let _ = this.update(cx, |this, cx| this.fleet_started(session, message, cx));
+                    done(Ok(()), cx);
                 }
                 Err(why) => {
                     let _ = this.update(cx, |this, cx| {
@@ -132,7 +152,7 @@ impl AppState {
                         }
                         cx.notify();
                     });
-                    failed(why, cx);
+                    done(Err(why), cx);
                 }
             }
         })
@@ -148,5 +168,58 @@ impl AppState {
         chat.send(message);
         self.fleet_started = Some(chat);
         cx.notify();
+    }
+
+    /// Reads how the agents run that Fleet starts.
+    pub(crate) fn read_access(&mut self, cx: &mut Context<Self>) {
+        if !self.fleet_access.is_under_way {
+            self.bring_access(cx);
+        }
+    }
+
+    pub(crate) fn set_access(&mut self, access: AgentMode, cx: &mut Context<Self>) {
+        if self.fleet_access.shown() == Some(access) {
+            return;
+        }
+        self.fleet_access.wanted = Some(access);
+        cx.notify();
+        if !self.fleet_access.is_under_way {
+            self.bring_access(cx);
+        }
+    }
+
+    /// Tells the backend what is wanted, or asks what it has. One goes out after
+    /// the other, so that it ends with what the user picked last.
+    fn bring_access(&mut self, cx: &mut Context<Self>) {
+        self.fleet_access.is_under_way = true;
+        let wanted = self.fleet_access.wanted;
+        let client = self.client.clone();
+        let asked = self.runtime.spawn(async move {
+            match wanted {
+                Some(mode) => client.set_agent_mode(mode).await.map(|()| mode),
+                None => client.agent_mode().await,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let said = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                let access = &mut this.fleet_access;
+                access.is_under_way = false;
+                let is_said = matches!(said, Ok(Ok(_)));
+                if let Ok(Ok(mode)) = said {
+                    access.said = Some(mode);
+                }
+                let is_last = access.wanted == wanted;
+                if is_last {
+                    access.wanted = None;
+                }
+                cx.notify();
+                // After a change that failed, what it has is what counts.
+                if !is_last || (wanted.is_some() && !is_said) {
+                    this.bring_access(cx);
+                }
+            });
+        })
+        .detach();
     }
 }

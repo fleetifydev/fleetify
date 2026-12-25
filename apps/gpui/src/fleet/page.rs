@@ -173,13 +173,18 @@ impl FleetPage {
         let composer = cx.new(|cx| {
             let (state, scene) = (state.clone(), scene.clone());
             let mut composer = Composer::on_map(state, chat, transcript, scene, window, cx);
-            for unsent in [unsent, kept].into_iter().flatten() {
+            if let Some(unsent) = unsent {
                 composer.put_back(unsent, window, cx);
+            }
+            if let Some((unsent, why)) = kept {
+                composer.not_started(unsent, &why, window, cx);
             }
             composer
         });
-        cx.observe(&composer, |this, _, cx| {
+        cx.observe_in(&composer, window, |this, _, window, cx| {
             this.is_measured = false;
+            // It may have waited for a dictation to end.
+            this.look_at_fleet(window, cx);
             cx.notify();
         })
         .detach();
@@ -197,8 +202,15 @@ impl FleetPage {
     /// Goes over to Fleet's own session once there is one, or to a new draft
     /// when it is gone.
     fn look_at_fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.state.update(cx, |state, _| state.take_for_fleet());
+        if let Some((unsent, why)) = kept {
+            self.composer.update(cx, |composer, cx| {
+                composer.not_started(unsent, &why, window, cx);
+            });
+        }
         let now = self.state.read(cx).fleet_id();
-        if self.fleet == now {
+        // What is being said would go with the composer.
+        if self.fleet == now || self.composer.read(cx).is_dictating() {
             return;
         }
         self.fleet = now.to_owned();
