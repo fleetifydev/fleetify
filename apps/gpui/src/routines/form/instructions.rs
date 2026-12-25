@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_viewmodel::agents::modes;
+use fleetify_viewmodel::chat::composer::enhanced_text;
 use fleetify_viewmodel::chat::EnhanceError;
 use gpui::{
     canvas, div, prelude::*, px, Context, Div, FontWeight, Hsla, KeyDownEvent, MouseButton,
@@ -12,7 +13,6 @@ use gpui::{
 
 use super::RoutineForm;
 use crate::assets::Icon;
-use crate::chat::enhanced_text;
 use crate::plugins::kit::{button, edge, surface, Skin};
 use crate::settings::parts::{Tone, Tones};
 use crate::theme::Palette;

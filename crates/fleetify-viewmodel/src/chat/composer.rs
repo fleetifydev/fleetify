@@ -185,6 +185,30 @@ pub fn is_text(media_type: &str, name: &str) -> bool {
         || ending.is_some_and(|ending| ENDINGS.contains(&&*ending.to_lowercase()))
 }
 
+/// What the browser takes a file of this name for.
+pub fn media_type(name: &str) -> Option<&'static str> {
+    let (_, ending) = name.rsplit_once('.')?;
+    Some(match &*ending.to_lowercase() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "tif" | "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "csv" => "text/csv",
+        "md" | "markdown" => "text/markdown",
+        "js" | "mjs" => "text/javascript",
+        "xml" => "text/xml",
+        "txt" => "text/plain",
+        _ => return None,
+    })
+}
+
 /// What is asked for with `/compact` can be done from this many messages and
 /// characters on.
 const COMPACT_MESSAGES: usize = 6;
@@ -232,6 +256,85 @@ pub fn context_used(messages: &[Arc<Message>]) -> u64 {
         used = of("input_tokens") + of("cache_read_tokens") + of("cache_write_tokens");
     }
     used
+}
+
+/// How much of its first message a session is named after.
+const TITLE: usize = 50;
+
+/// What a session called `title` is named after its first message, `text`.
+/// Nothing for one that has a name of its own.
+pub fn name_after(title: &str, text: &str) -> Option<String> {
+    if !matches!(title, "New agent" | "New chat") {
+        return None;
+    }
+    let mut name: String = text.chars().take(TITLE).collect();
+    if name.len() < text.len() {
+        name.push_str("...");
+    }
+    Some(name)
+}
+
+/// What an agent made of `draft`, if it changed anything.
+pub fn enhanced_text<'a>(written: &'a str, draft: &str) -> Option<&'a str> {
+    let text = unquoted(written.trim());
+    let is_same = text.is_empty()
+        || text == "__NOOP__"
+        || text.eq_ignore_ascii_case("NO-OP")
+        || text == draft;
+    (!is_same).then_some(text)
+}
+
+/// `text` without a quote at its start and one at its end.
+fn unquoted(text: &str) -> &str {
+    const QUOTES: [char; 3] = ['"', '\'', '`'];
+    let text = text.strip_prefix(QUOTES).unwrap_or(text);
+    text.strip_suffix(QUOTES).unwrap_or(text).trim()
+}
+
+/// What the button at the end of the field does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// Nothing can go out now.
+    Nothing,
+    Send,
+    Queue,
+    Stop,
+    /// There is nothing to send: it takes dictation.
+    Listen,
+}
+
+/// What it goes by.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    /// A turn runs.
+    pub runs: bool,
+    /// The agent waits for a yes or no.
+    pub is_locked: bool,
+    /// The field holds nothing, and no file.
+    pub is_empty: bool,
+    /// Whether the question that is asked has an answer, if one is.
+    pub answered: Option<bool>,
+}
+
+impl Does {
+    pub fn at(moment: Moment) -> Self {
+        let Moment {
+            runs,
+            is_locked,
+            is_empty,
+            answered,
+        } = moment;
+        match answered {
+            Some(_) if runs => Self::Stop,
+            Some(true) => Self::Send,
+            Some(false) => Self::Nothing,
+            None if runs && !is_empty && !is_locked => Self::Queue,
+            None if runs => Self::Stop,
+            None if is_locked => Self::Nothing,
+            None if is_empty => Self::Listen,
+            None => Self::Send,
+        }
+    }
 }
 
 /// What the agent is at, for the mark next to the field.

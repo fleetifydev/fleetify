@@ -9,8 +9,10 @@
 pub mod account;
 pub mod account_services;
 pub mod agent_setup;
+pub mod attachments;
 pub mod backend;
 pub mod backend_ready;
+pub mod branches;
 pub mod environment;
 pub mod first_setup;
 pub mod github;

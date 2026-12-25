@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
-use fleetify_client::protocol::{Effort, ListedModel};
+use fleetify_client::protocol::{Effort, ListedModel, Session};
 use regex::Regex;
 
 use super::{Agent, Kind};
@@ -43,6 +43,12 @@ impl Group {
             Some(("perplexity", _)) => "perplexity",
             _ => &self.id,
         }
+    }
+
+    /// Why `session` can't use its models.
+    pub fn lock(&self, session: &Session) -> Option<&'static str> {
+        const LINKED: &str = "Started in Claude Code. Start a new session to use another provider.";
+        (session.is_linked() && self.agent() != session.tool).then_some(LINKED)
     }
 
     /// The providers behind an agent that reaches several, each by its ID and

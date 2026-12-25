@@ -25,6 +25,8 @@ thiserror.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # The app's data and log folders, where Tauri puts them.
 dirs = "6"
+# What goes with a message is sent in it.
+base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
-use fleetify_viewmodel::agents::models::{effort_label, step_effort, AUTO};
+use fleetify_viewmodel::agents::models::{effort_label, group_of, step_effort, AUTO};
 use fleetify_viewmodel::agents::modes::{is_allowed, Mode, Tone};
 use fleetify_viewmodel::agents::{Group, Model};
 use gpui::{
@@ -108,28 +108,13 @@ impl Composer {
     fn first_group(&self) -> Option<&str> {
         let session = self.choices.session()?;
         let groups = &self.choices.groups;
-        if session.tool == AUTO && groups.iter().any(|group| group.id == AUTO) {
-            return Some(AUTO);
-        }
-        let model = session.model_name.as_deref();
-        let has = |group: &&Group| group.models.iter().any(|listed| Some(&*listed.id) == model);
-        let own = |group: &&Group| group.agent() == session.tool;
-        let mut groups = groups.iter();
-        let all = || self.choices.groups.iter();
-        let found = groups
-            .find(|group| own(group) && has(group))
-            .or_else(|| all().find(has))
-            .or_else(|| all().find(|group| group.id == session.tool))
-            .or_else(|| all().next());
+        let found = group_of(groups, &session.tool, session.model_name.as_deref());
         found.map(|group| &*group.id)
     }
 
     /// Why a provider can't be picked.
     fn lock(&self, group: &Group) -> Option<&'static str> {
-        const LINKED: &str = "Started in Claude Code. Start a new session to use another provider.";
-        let session = self.choices.session()?;
-        let is_own = group.agent() == session.tool;
-        (session.is_linked() && !is_own).then_some(LINKED)
+        group.lock(self.choices.session()?)
     }
 
     pub(super) fn run_panel(
@@ -533,7 +518,6 @@ impl Composer {
             .overflow_hidden()
             .bg(palette.fg(0.08))
             .child(div().h_full().w(relative(share)).rounded(px(2.0)).bg(fill));
-        let of = format!("{} of {}", tokens(context.used), tokens(context.most));
         let line = div()
             .flex()
             .items_baseline()
@@ -552,7 +536,7 @@ impl Composer {
                     .flex_none()
                     .gap(px(8.0))
                     .text_color(palette.dim())
-                    .child(label(of).tabular())
+                    .child(label(context.words()).tabular())
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
@@ -789,15 +773,4 @@ pub(super) fn usage_ring(percent: u64, across: f32, palette: Palette) -> Div {
                 .text_color(palette.fg(0.16)),
         )
         .child(whole().data(arc.as_bytes()).text_color(color))
-}
-
-/// A count of tokens in a few letters: `1.2M`, `45k`.
-fn tokens(count: u64) -> String {
-    const MILLION: u64 = 1_000_000;
-    match count {
-        MILLION.. if count.is_multiple_of(MILLION) => format!("{}M", count / MILLION),
-        MILLION.. => format!("{:.1}M", count as f64 / MILLION as f64),
-        1000.. => format!("{}k", (count + 500) / 1000),
-        _ => count.to_string(),
-    }
 }

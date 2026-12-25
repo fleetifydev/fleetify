@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use fleetify_client::protocol::SessionChange;
 use fleetify_viewmodel::chat::composer::{
-    apart, context_used, joined, put, too_short_to_compact, File, MOST_FILES,
+    apart, context_used, enhanced_text, joined, name_after, put, too_short_to_compact, File,
+    MOST_FILES,
 };
 use fleetify_viewmodel::chat::orders::{self, Order};
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
@@ -18,8 +19,6 @@ use crate::state::not_here_yet;
 
 /// How long what became of an enhanced draft shows.
 const SAYS_ENHANCED: Duration = Duration::from_secs(6);
-/// How much of its first message a session is named after.
-const TITLE: usize = 50;
 
 impl Composer {
     /// Puts `text` in the field, with the caret at its end.
@@ -335,34 +334,17 @@ impl Composer {
         let Some(session) = self.choices.session() else {
             return Ok(None);
         };
-        let lineup = state.lineup();
-        let model = session.model_name.as_deref().filter(|id| !id.is_empty());
-        let instead = lineup.instead_of(&session.tool, model);
-        // Only when its agent has none left to use.
-        let listed = lineup.found.get(&session.tool);
-        let retired = listed
-            .into_iter()
-            .flatten()
-            .find(|listed| listed.is_retired && instead.is_none() && Some(&*listed.id) == model);
-        if let Some(retired) = retired {
-            return Err(format!(
-                "\"{}\" is no longer available — pick another model.",
-                retired.label
-            ));
-        }
+        let model = session.model_name.as_deref();
+        let instead = state.lineup().model_to_send(&session.tool, model)?;
         Ok(instead.map(str::to_owned))
     }
 
     /// Names a new session after its first message.
     fn name_after(&self, text: &str, compacts: bool, cx: &mut Context<Self>) {
-        let title = self.choices.session().map(|session| &*session.title);
-        if compacts || !matches!(title, Some("New agent" | "New chat")) {
+        let session = self.choices.session().filter(|_| !compacts);
+        let Some(name) = session.and_then(|session| name_after(&session.title, text)) else {
             return;
-        }
-        let mut name: String = text.chars().take(TITLE).collect();
-        if name.len() < text.len() {
-            name.push_str("...");
-        }
+        };
         let state = self.state.read(cx);
         let renamed = state.vm.rename(&self.session, &name);
         state.runtime.spawn(async move {
@@ -589,21 +571,4 @@ impl Composer {
                 .as_ref()
                 .is_some_and(|own| own.has_keyboard(window, cx))
     }
-}
-
-/// What an agent made of `draft`, if it changed anything.
-pub fn enhanced_text<'a>(written: &'a str, draft: &str) -> Option<&'a str> {
-    let text = unquoted(written.trim());
-    let is_same = text.is_empty()
-        || text == "__NOOP__"
-        || text.eq_ignore_ascii_case("NO-OP")
-        || text == draft;
-    (!is_same).then_some(text)
-}
-
-/// `text` without a quote at its start and one at its end.
-fn unquoted(text: &str) -> &str {
-    const QUOTES: [char; 3] = ['"', '\'', '`'];
-    let text = text.strip_prefix(QUOTES).unwrap_or(text);
-    text.strip_suffix(QUOTES).unwrap_or(text).trim()
 }
