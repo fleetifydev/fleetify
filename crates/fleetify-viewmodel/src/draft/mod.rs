@@ -7,11 +7,13 @@ pub mod history;
 pub mod repository;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use fleetify_client::protocol::{NewSession, Session, SessionChange};
 
 use crate::agents::models::{self, Use, ASKED, AUTO};
 use crate::agents::{Agent, Lineup};
+use crate::chat::Transcript;
 use crate::clock;
 use crate::fleet::turn::FLEET_TITLE;
 use crate::sessions::list::folder_name;
@@ -20,6 +22,8 @@ use crate::sessions::list::folder_name;
 pub const ID: &str = "__composer__";
 /// The same for the session behind Fleet's own chat.
 pub const FLEET_ID: &str = "__fleet__";
+/// The message that greets in its chat.
+pub const WELCOME: &str = "welcome-__composer__";
 /// The title of a chat nobody named.
 const UNNAMED: &str = "New chat";
 const USUAL_EFFORT: &str = "high";
@@ -326,10 +330,20 @@ impl Draft {
     }
 }
 
+/// Whether nothing was said yet in the draft's chat: the composer is in the
+/// middle of the page then (`landing-layout.ts`).
+pub fn is_landing(chat: &Transcript) -> bool {
+    let mut messages = chat.messages.iter();
+    !chat.turn.running && messages.all(|message| message.id.starts_with("welcome-"))
+}
+
 /// What the app says to a message sent before there is a folder.
 pub const NO_FOLDER: &str = "I can't start without a folder.\n\nPlease **click the folder chip \
      above** and pick the project I should work in. Once it's set, send your task again and I'll \
      get to it.";
+
+/// How long a letter of it takes to be written.
+pub const LETTER: Duration = Duration::from_millis(18);
 
 /// What the app says when a session couldn't be started, and `why`.
 pub fn not_started(why: &str) -> String {

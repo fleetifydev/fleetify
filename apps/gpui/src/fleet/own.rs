@@ -7,8 +7,8 @@ use fleetify_viewmodel::draft::{Draft, FLEET_ID};
 use gpui::{AsyncApp, Context};
 
 use crate::chat::Unsent;
-use crate::draft::said;
 use crate::state::AppState;
+use fleetify_host::new_session::said;
 
 /// Fleet's own session while there is none yet.
 pub(crate) struct Own {

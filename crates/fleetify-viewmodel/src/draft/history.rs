@@ -3,6 +3,7 @@
 
 use fleetify_client::protocol::KeptConversation;
 
+use super::Draft;
 use crate::sessions::list::folder_name;
 use crate::{clock, js};
 
@@ -115,6 +116,45 @@ pub fn matching<'a>(
             && row.summary.to_lowercase().contains(&typed)
     };
     all.iter().filter(is_wanted).collect()
+}
+
+/// Why `draft` can't go on with one, if it can't.
+pub fn refusal(draft: &Draft) -> Option<&'static str> {
+    if draft.folder().is_none() {
+        Some("Pick a folder first to see previous Claude conversations")
+    } else if draft.session().tool != "claude-code" {
+        Some("History resume currently supports Claude only")
+    } else {
+        None
+    }
+}
+
+/// The chip that leads to them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chip {
+    /// What the conversation is about that the session goes on with.
+    pub resumed: Option<String>,
+    pub title: String,
+    pub is_enabled: bool,
+}
+
+/// How the chip of `draft` shows, with the conversations `kept`.
+pub fn chip(draft: &Draft, kept: &[Conversation], is_loading: bool) -> Chip {
+    let refusal = refusal(draft);
+    let resumed = draft.session().claude_session_id.as_deref().map(|id| {
+        let row = kept.iter().find(|row| row.id == id);
+        let short = || id.get(..8).unwrap_or(id).to_owned();
+        row.map_or_else(short, |row| row.summary.clone())
+    });
+    Chip {
+        title: match (refusal, &resumed) {
+            (Some(refusal), _) => refusal.to_owned(),
+            (None, Some(resumed)) => format!("Resuming \"{resumed}\". Click to change."),
+            (None, None) => title(kept.len(), is_loading),
+        },
+        resumed,
+        is_enabled: refusal.is_none(),
+    }
 }
 
 /// What the chip says of the conversations of a draft's folder, of which

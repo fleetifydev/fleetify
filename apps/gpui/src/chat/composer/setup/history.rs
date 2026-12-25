@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use fleetify_viewmodel::draft::history::{self, accounts, matching, Account, Conversation};
+use fleetify_host::new_session;
+use fleetify_viewmodel::draft::history::{
+    self, accounts, matching, refusal, Account, Conversation,
+};
 use fleetify_viewmodel::draft::Draft;
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Div, Entity, FontWeight, SharedString, Task, Window,
@@ -56,22 +59,6 @@ impl HistoryPart {
     }
 }
 
-/// Why `draft` can't go on with one, if it can't.
-fn refusal(draft: &Draft) -> Option<&'static str> {
-    if draft.folder().is_none() {
-        Some("Pick a folder first to see previous Claude conversations")
-    } else if draft.session().tool != "claude-code" {
-        Some("History resume currently supports Claude only")
-    } else {
-        None
-    }
-}
-
-/// A session's ID as short as it is shown.
-fn short(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
-}
-
 impl Setup {
     /// Reads the conversations there are, for a draft that can go on with one.
     pub(super) fn read_history(&mut self, cx: &mut Context<Self>) {
@@ -89,16 +76,9 @@ impl Setup {
         self.history.is_reading = true;
         self.history._reads = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WAITS).await;
-            let asked =
-                runtime.spawn(async move { client.kept_conversations(folder.as_deref()).await });
-            let kept = match asked.await {
-                Ok(Ok(kept)) => history::read(kept),
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "couldn't list the kept conversations");
-                    Vec::new()
-                }
-                Err(_) => Vec::new(),
-            };
+            let asked = runtime
+                .spawn(async move { new_session::conversations(&client, folder.as_deref()).await });
+            let kept = asked.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 this.history.is_reading = false;
                 this.history.kept = kept;
@@ -114,19 +94,13 @@ impl Setup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let refusal = refusal(draft);
         let kept = &self.history.kept;
-        let id = draft.session().claude_session_id.as_deref();
-        let resumed = id.map(|id| {
-            let row = kept.iter().find(|row| row.id == id);
-            row.map_or_else(|| short(id).to_owned(), |row| row.summary.clone())
-        });
+        let history::Chip {
+            resumed,
+            title,
+            is_enabled,
+        } = history::chip(draft, kept, self.history.is_reading);
         let is_open = self.is_open(Open::History);
-        let title = match (refusal, &resumed) {
-            (Some(refusal), _) => refusal.to_owned(),
-            (None, Some(resumed)) => format!("Resuming \"{resumed}\". Click to change."),
-            (None, None) => history::title(kept.len(), self.history.is_reading),
-        };
         let is_filled = is_open || resumed.is_some();
         let parts = match resumed {
             Some(resumed) => vec![
@@ -143,7 +117,7 @@ impl Setup {
                     .into_any_element(),
             ],
             None => {
-                let color = if refusal.is_none() {
+                let color = if is_enabled {
                     palette.high()
                 } else {
                     palette.dim()
@@ -175,13 +149,13 @@ impl Setup {
         };
         let is = Is {
             open: is_filled,
-            enabled: refusal.is_none(),
+            enabled: is_enabled,
             opens: false,
         };
         let title = (!is_open).then(|| title.into());
         let chip = chip("history", "History", title, is, parts, window, cx).on_click(cx.listener(
             move |this, _, _, cx| {
-                if refusal.is_none() {
+                if is_enabled {
                     this.toggle(Open::History, cx);
                 }
             },
