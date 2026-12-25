@@ -56,6 +56,7 @@ pub enum SubagentState {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SortBy {
     /// The order the user gave them.
     #[default]
@@ -65,6 +66,7 @@ pub enum SortBy {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum GroupBy {
     #[default]
     Project,
