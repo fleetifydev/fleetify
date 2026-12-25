@@ -32,9 +32,11 @@ use gpui::{
     MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
 };
 
+use super::dive::{Dive, Inside};
 use super::open::{Keyed, Told as Tells, Unfold};
+use super::talk::Writes;
 use crate::assets::system_ui;
-use crate::state::AppState;
+use crate::state::{not_here_yet, AppState};
 use crate::ui::text::width_of;
 
 /// A closed card's height, px of the map.
@@ -227,6 +229,10 @@ pub struct Scene {
     pub(super) searches: bool,
     /// Something was said in Fleet's own chat.
     pub(super) has_spoken: bool,
+    /// Whose page is in front of the map.
+    pub(super) dive: Option<Dive>,
+    /// Fleet's own chat is in the map's place.
+    pub(super) talks: bool,
     sessions: Vec<Arc<Session>>,
     pub(super) chats: HashMap<String, Followed>,
     pub(super) states: HashMap<String, NodeState>,
@@ -310,6 +316,8 @@ impl Scene {
             confirming: Task::ready(()),
             searches: false,
             has_spoken: false,
+            dive: None,
+            talks: false,
             sessions: Vec::new(),
             chats: HashMap::new(),
             states: HashMap::new(),
@@ -403,6 +411,10 @@ impl Scene {
         self.chats.retain(|id, _| known.contains(&**id));
         self.picked.retain(|id| known.contains(&**id));
         self.opened.keep(|id| known.contains(id));
+        let is_gone = matches!(self.inside(), Some(Inside::Agent(id)) if !known.contains(&**id));
+        if is_gone {
+            self.end_dive(cx);
+        }
         self.follow_chats(&sessions, window, cx);
         let of = |session: &Arc<Session>| {
             let chat = self.chats.get(&session.id);
@@ -727,7 +739,10 @@ impl Scene {
 
     /// Where something on the map is in the view.
     pub fn in_view(&self, at: Placed) -> Placed {
-        let (x, y, s) = self.map.camera();
+        Self::seen_by(self.camera(), at)
+    }
+
+    fn seen_by((x, y, s): (f64, f64, f64), at: Placed) -> Placed {
         Placed {
             x: at.x * s + x,
             y: at.y * s + y,
@@ -780,6 +795,7 @@ impl Scene {
         if let (Some(was), Some(is)) = (was, is) {
             self.map.follow(is.0 - was.0, is.1 - was.1);
         }
+        is_busy |= self.advance_dive(now, cx);
         is_busy |= self.map.advance(now, dt);
         let selected = self.selection.current();
         let selected = selected.filter(|node| **node != Node::Hub && self.motion.is_shown(node));
@@ -962,7 +978,7 @@ impl Scene {
         is_still && self.hover == Some(Spot::Node(Node::Hub))
     }
 
-    fn set_hover(&mut self, spot: Option<Spot>, cx: &mut Context<Self>) {
+    pub(super) fn set_hover(&mut self, spot: Option<Spot>, cx: &mut Context<Self>) {
         if self.hover == spot {
             return;
         }
@@ -1193,6 +1209,10 @@ impl Scene {
         cx.notify();
         // The ring glides there, or fades.
         self.wake(window, cx);
+        // From inside of an agent the user goes on into the next one.
+        if let Some(id) = self.selection.session().filter(|_| self.dived().is_some()) {
+            self.dive(Inside::Agent(id.to_owned()), window, cx);
+        }
     }
 
     /// Selects a node and brings it into view: from up close, or as far as it
@@ -1366,15 +1386,19 @@ impl Scene {
         }
     }
 
-    pub fn open_selected(&mut self, cx: &mut Context<Self>) {
+    /// Dives into the selected session.
+    pub fn dive_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.selection.session().map(str::to_owned) {
-            self.open_chat(&id, cx);
+            self.dive(Inside::Agent(id), window, cx);
         }
     }
 
-    pub fn open_chat(&self, id: &str, cx: &mut Context<Self>) {
-        self.state
-            .update(cx, |state, cx| state.open_session(id, cx));
+    /// Leaves the map for the selected session's own page.
+    pub fn open_selected(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selection.session() {
+            self.state
+                .update(cx, |state, cx| state.open_session(id, cx));
+        }
     }
 
     // ── What the island asks for ──
@@ -1516,8 +1540,11 @@ impl Scene {
     ) -> bool {
         let stroke = &event.keystroke;
         let keys = stroke.modifiers;
+        if self.dived().is_some() {
+            return self.key_inside(event, repeats, window, cx);
+        }
         if keys.secondary(cx) && stroke.key == "enter" {
-            self.open_selected(cx);
+            self.dive_selected(window, cx);
             return true;
         }
         if keys.secondary(cx) && stroke.key == "f" && !keys.shift && !keys.alt {
@@ -1541,7 +1568,8 @@ impl Scene {
             "n" => self.step_waiting(true, window, cx),
             "N" => self.step_waiting(false, window, cx),
             "h" | "H" => self.go_to(Node::Hub, false, window, cx),
-            "o" | "O" => self.open_selected(cx),
+            "o" => self.dive_selected(window, cx),
+            "O" => self.open_selected(cx),
             "c" | "C" => self.toggle_all(window, cx),
             "l" | "L" => self.toggle_feed(cx),
             "?" => self.toggle_help(cx),
@@ -1583,6 +1611,67 @@ impl Scene {
         true
     }
 
+    /// The same while the user is inside of an agent or of Fleet: what moves the
+    /// map means nothing there.
+    fn key_inside(
+        &mut self,
+        event: &KeyDownEvent,
+        repeats: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(inside) = self.dived().cloned() else {
+            return false;
+        };
+        let stroke = &event.keystroke;
+        let keys = stroke.modifiers;
+        if keys.secondary(cx) && stroke.key == "f" && !keys.shift && !keys.alt {
+            self.surface(window, cx);
+            self.search(cx);
+            return true;
+        }
+        if keys.control || keys.platform || keys.alt {
+            return false;
+        }
+        let agent = match &inside {
+            Inside::Fleet => None,
+            Inside::Agent(id) => Some(id.clone()),
+        };
+        let typed = stroke.key_char.as_deref().unwrap_or(&stroke.key);
+        match (typed, agent) {
+            ("n", _) => self.step_waiting(true, window, cx),
+            ("N", _) => self.step_waiting(false, window, cx),
+            ("h" | "H", _) => {
+                self.surface(window, cx);
+                self.choose(Some(Node::Hub), window, cx);
+            }
+            ("/", _) => {
+                self.surface(window, cx);
+                self.search(cx);
+                return true;
+            }
+            ("a" | "A" | "d" | "D" | "i" | "I" | "r" | "R", _) if repeats => {}
+            ("a" | "A", Some(id)) => self.permit_waiting(id, true, false, window, cx),
+            ("d" | "D", Some(id)) => self.permit_waiting(id, false, false, window, cx),
+            ("i" | "I", Some(_)) => not_here_yet(&self.state, "The workspace", window, cx),
+            ("r" | "R", _) => cx.emit(Writes),
+            (digit, agent) if matches!(digit.as_bytes(), [b'1'..=b'9']) => {
+                // An agent's question is answered on its own page.
+                if agent.is_some_and(|id| self.asks_for_one(&id)) {
+                    cx.emit(Writes);
+                } else {
+                    let number = usize::from(digit.as_bytes()[0] - b'0');
+                    self.numbered(number, window, cx);
+                }
+            }
+            _ if stroke.key == "enter" && !repeats => cx.emit(Writes),
+            _ => return stroke.key == "enter",
+        }
+        self.keyboard = true;
+        cx.notify();
+        true
+    }
+
     /// Opens or closes what is selected.
     fn toggle_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.selection.current().cloned() {
@@ -1601,7 +1690,7 @@ impl Scene {
             None => self.step_waiting(true, window, cx),
             Some(Node::Head(key)) => self.fit_project(&key),
             Some(Node::Fold(key)) => self.toggle_finished(&key, window, cx),
-            Some(Node::Card(_)) => self.open_selected(cx),
+            Some(Node::Card(_)) => self.dive_selected(window, cx),
             Some(Node::Hub) => self.talk_to_fleet(window, cx),
         }
     }
@@ -1636,7 +1725,7 @@ impl Scene {
             Some(Waiting {
                 id: id.to_owned(),
                 is_failed: self.states.get(id) == Some(&NodeState::Failed),
-                at: self.in_view(at),
+                at: Self::seen_by(self.map.camera(), at),
             })
         };
         let waiting: Vec<_> = self.map.waiting().filter_map(waits).collect();

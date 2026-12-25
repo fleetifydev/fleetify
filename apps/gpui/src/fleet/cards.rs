@@ -76,7 +76,7 @@ fn drawn(scene: &Scene, node: &Node, now: f64) -> Option<Drawn> {
     at.h *= look.scale;
     is_seen(scene, at).then(|| Drawn {
         at,
-        scale: (scene.map.camera().2 * look.scale) as f32,
+        scale: (scene.camera().2 * look.scale) as f32,
         opacity: look.opacity as f32,
     })
 }
@@ -179,7 +179,7 @@ impl Cards {
             Some(parent) if !parent.is_empty() => format!("Started by {parent}"),
             _ => session.title.clone(),
         };
-        let zoom = scene.map.camera().2;
+        let zoom = scene.camera().2;
         let is_on_face = scene.hover == Some(Spot::Node(node.clone()));
         let is_hovered = is_on_face || scene.hover == Some(Spot::Body(id.to_owned()));
         let is_selected = scene.selection.current() == Some(&node);
@@ -462,7 +462,7 @@ impl Cards {
                 && (card.w - at.w).abs() < 1.0
                 && (card.h - at.h).abs() < 1.0
         });
-        let (at, zoom) = (at.map(|at| scene.in_view(at)), scene.map.camera().2 as f32);
+        let (at, zoom) = (at.map(|at| scene.in_view(at)), scene.camera().2 as f32);
         let mut strength = |name: &'static str, is_on: bool| {
             let to = palette.high().opacity(if is_on { 1.0 } else { 0.0 });
             faded(name, to, FADE, window, cx).a

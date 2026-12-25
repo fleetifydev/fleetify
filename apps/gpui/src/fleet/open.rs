@@ -516,6 +516,13 @@ impl Scene {
         true
     }
 
+    /// Whether a session asks for one answer of a few.
+    pub(super) fn asks_for_one(&self, id: &str) -> bool {
+        let chat = self.chats.get(id);
+        let asked = chat.and_then(|chat| chat.shown.snapshot.questions.as_ref());
+        asked.is_some_and(|request| one_choice(request).is_some())
+    }
+
     /// Picks an answer to what the selected session asks. It isn't sent yet.
     pub(super) fn pick(&mut self, option: String, cx: &mut Context<Self>) {
         let Some((id, request)) = self.asked_here() else {
@@ -591,7 +598,7 @@ impl Scene {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AFTER_ANSWER).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.selection.session() == Some(&id) {
+                if this.selection.session() == Some(&id) && !this.is_busy_inside(window, cx) {
                     this.go_on_from(&id, window, cx);
                 }
             });

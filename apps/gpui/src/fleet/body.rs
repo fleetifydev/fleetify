@@ -23,6 +23,7 @@ use gpui::{
 use gpui_base::motion::{transition, MotionReveal};
 
 use super::cards::Cards;
+use super::dive::Inside;
 use super::open::{CLOSES, EASE, FADES, OPENS};
 use super::questions::Fields;
 use super::scene::Scene;
@@ -376,7 +377,7 @@ fn changes(lines: Lines, weight: FontWeight) -> Div {
 }
 
 /// A button of a decision (`.fr-btn`).
-fn button(
+pub(super) fn button(
     id: &'static str,
     is_primary: bool,
     on_click: OnClick,
@@ -1527,11 +1528,10 @@ impl Cards {
             NodeState::Done => DONE.map(|(n, t)| quick(n, self.sends(id, n, t, cx))).into(),
             NodeState::Needs | NodeState::Working => Vec::new(),
         };
-        let dives = self.does(id, |scene, id, cx| {
-            scene
-                .state
-                .update(cx, |state, cx| state.open_session(id, cx));
-        });
+        let (scene, inside) = (self.scene.clone(), Inside::Agent(id.to_owned()));
+        let dives = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            scene.update(cx, |scene, cx| scene.dive(inside.clone(), window, cx));
+        };
         let dive = press("dive")
             .ml_auto()
             .h(ink.px(26.0))

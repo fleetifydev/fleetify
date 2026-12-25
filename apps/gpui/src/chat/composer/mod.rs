@@ -307,6 +307,12 @@ impl Composer {
         }
     }
 
+    /// Whether something of the user's would go with it: what they write, say
+    /// or have queued.
+    pub fn holds_something(&self) -> bool {
+        !self.is_empty() || self.queued.is_some() || self.is_dictating()
+    }
+
     /// Whether the user types in it.
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
         self.field.focus_handle(cx).is_focused(window)

@@ -338,7 +338,7 @@ impl Wires {
         let glow = if is_selected { GLOW } else { 0.0 };
         let glow = step(&mut self.changes.glow, glow, (now, GLOW_MS), EASE, moving);
         let shown = look.opacity as f32;
-        let k = scene.map.camera().2 * look.scale * f64::from(press);
+        let k = scene.camera().2 * look.scale * f64::from(press);
         let middle = (hub.x + hub.w / 2.0, hub.y + hub.h / 2.0);
 
         let mut family = font(system_ui(cx));
@@ -501,7 +501,7 @@ impl Render for Wires {
         let stations = self.stations(now, palette, cx);
         let hub = self.hub(now, palette, window, cx);
         let scene = self.scene.read(cx);
-        let camera = scene.map.camera();
+        let camera = scene.camera();
         let breathes = scene.is_working() && !cx.reduce_motion();
         let page = palette.theme.color.surface.page;
         let under = canvas(

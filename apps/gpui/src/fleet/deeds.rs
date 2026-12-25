@@ -1,5 +1,7 @@
 //! What the control centre and its commands do with the map and its sessions.
 
+use std::rc::Weak;
+
 use fleetify_viewmodel::chat::asking::{choice, one_choice};
 use fleetify_viewmodel::fleet::control::find::{Order, Selected, SessionOrder, Standing, CAMERAS};
 use fleetify_viewmodel::fleet::control::{About, Deed};
@@ -7,6 +9,7 @@ use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::map::{CameraMode, ZOOM_STEP};
 use gpui::{Context, Window};
 
+use super::dive::Inside;
 use super::menu::branch;
 use super::scene::Scene;
 
@@ -46,8 +49,9 @@ impl Scene {
         self.advance_from(id, window, cx);
     }
 
-    /// Does what can be done with any session.
-    pub(super) fn order(&self, id: &str, order: SessionOrder, cx: &mut Context<Self>) {
+    /// Does what can be done with any session. What it returns can be upgraded
+    /// until that is done.
+    pub(super) fn order(&self, id: &str, order: SessionOrder, cx: &mut Context<Self>) -> Weak<()> {
         let vm = &self.state.read(cx).vm;
         let name = order.name();
         match order {
@@ -108,7 +112,8 @@ impl Scene {
         match order {
             Order::Allow { always } => self.permit_selected(true, always, window, cx),
             Order::Deny => self.permit_selected(false, false, window, cx),
-            Order::Dive | Order::OpenPage => self.open_selected(cx),
+            Order::Dive => self.dive_selected(window, cx),
+            Order::OpenPage => self.open_selected(cx),
             Order::Talk => {
                 if let Some(id) = self.selection.session().map(str::to_owned) {
                     self.reply_to(&id, window, cx);
@@ -178,13 +183,15 @@ impl Scene {
     pub(super) fn carry_deed(&mut self, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
         match deed {
             Deed::Go(id) => self.go_to_session(&id, window, cx),
-            Deed::Dive(id) => self.open_chat(&id, cx),
+            Deed::Dive(id) => self.dive(Inside::Agent(id), window, cx),
             Deed::Write(id) => self.reply_to(&id, window, cx),
             Deed::MessageAll => self.write_to_all(window, cx),
             Deed::Allow { id, always } => self.permit_waiting(id, true, always, window, cx),
             Deed::Deny(id) => self.permit_waiting(id, false, false, window, cx),
             Deed::Answer { id, label } => self.answer_with(id, &label, window, cx),
-            Deed::Session { id, order } => self.order(&id, order, cx),
+            Deed::Session { id, order } => {
+                self.order(&id, order, cx);
+            }
             Deed::Stop(ids) => self.stop(&ids, cx),
             Deed::Archive(ids) => self.archive(&ids, cx),
             Deed::ShowProject(name) => self.show_project(&name, window, cx),

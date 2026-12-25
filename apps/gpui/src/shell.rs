@@ -2,7 +2,6 @@
 //! sidebar and the page, and what opens over them.
 
 use fleetify_host::backend_ready::BackendStart;
-use fleetify_host::ui_state::FleetView;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
@@ -77,7 +76,7 @@ pub struct Shell {
     _keys: Subscription,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
-    /// Fleet's map, while it is open.
+    /// Fleet's page, while it is open.
     fleet: Option<Entity<FleetPage>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
@@ -209,14 +208,13 @@ impl Shell {
         self.chat.clone()
     }
 
-    /// Fleet's map, if that is what is open.
+    /// Fleet's page, if that is what is open.
     fn fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FleetPage>> {
         let is_shown = {
             let state = self.state.read(cx);
             !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending)
                 && matches!(state.page(), None | Some(Page::Fleet))
                 && state.lineup().features.fleet
-                && state.fleet_view() == FleetView::Map
                 && state.list().loaded
         };
         if !is_shown {
@@ -286,8 +284,8 @@ impl Shell {
                 .pt(px(44.0))
                 .child(unavailable(palette, window, cx));
         }
-        // The map comes with the sessions, which takes a moment.
-        if is_up && is_fleet && state.fleet_view() == FleetView::Map {
+        // Fleet's page comes with the sessions, which takes a moment.
+        if is_up && is_fleet {
             return div().flex_1();
         }
         let (title, message) = match (&state.start, state.open(), state.page()) {
@@ -299,8 +297,7 @@ impl Shell {
             (_, _, page) => {
                 let name = match page {
                     Some(Page::Routines) => "Routines",
-                    Some(Page::Plugins) => "Plugins",
-                    _ => "Fleet's chat",
+                    _ => "Plugins",
                 };
                 (name.to_owned(), "This page isn't here yet.".to_owned())
             }
