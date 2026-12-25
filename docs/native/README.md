@@ -580,10 +580,10 @@ can't open the installed app's database.
 
 ### What to look at first on a Mac
 
-Nothing below has run on one. In this order, since each needs the one before:
+CI has built the app on one, started it and kept a picture of its window. Nobody has
+used it there. In this order, since each step needs the one before:
 
-1. `npm run dev:macos` builds. If Xcode refuses something in `apps/macos/Fleetify`,
-   it was only checked against stand-ins for SwiftUI.
+1. `npm run dev:macos` builds.
 2. The window opens in the middle of the main display, with the sidebar at its left
    and "Agents you start show up here, grouped by project." in it. A session made in
    this home appears by itself. Another terminal makes one, here in slot 0:

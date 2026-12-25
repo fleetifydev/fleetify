@@ -182,8 +182,13 @@ On Linux, for lack of a Mac:
 app without a word. Rust's own programs ignore `SIGPIPE`; one that Swift starts has to
 ask for it, and `prepare_process` does now.
 
-**Not checked:** how any of it looks next to today's app, and everything the pointer
-and the keyboard do in a window. What to look at first is in
+On a Mac, by CI: `macos-app.yml` builds the app, starts it with three sessions and
+keeps a picture of the screen (the run's `macos-window`). Next to today's app at the
+same size, the sidebar's rows, icons and buttons are in the same places, in dark. Its
+text was bolder, as macOS thickens letters unless told not to. The app now tells it.
+
+**Not checked:** light, menus, dialogs and the session card as drawn, and everything
+the pointer and the keyboard do in a window. What to look at first is in
 [the guide](README.md#what-to-look-at-first-on-a-mac).
 
 ## Chat
