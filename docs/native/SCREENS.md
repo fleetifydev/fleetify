@@ -377,7 +377,14 @@ searches all of it and the map's commands, and the map dims what it doesn't find
 - **The control centre's sections** scroll to the one that is picked. Today the last one
   is cut off at the edge.
 - **Escape in the editor of Fleet's rules** goes back to the search, and what is written
-  stays. Today it closes the control centre, and the text is lost.
+  stays, also when the control centre closes. Today Escape closes it, and the text is
+  lost.
+- **Enter that is held down in the control centre** does one thing. Today its repeats
+  confirm what is asked again. An action that is picked or asked again is let go of when
+  its row or itself goes. Today what comes in its place is pressed.
+- **Once a field in the control centre has the keyboard,** it stays open when the pointer
+  leaves. Today it closes, and a budget that is typed is lost. It is also lost today while
+  another change is still on its way.
 - **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
   like an empty file, which saving would then put in its place.
 - **The providers' keys** stand in the order of their names.
