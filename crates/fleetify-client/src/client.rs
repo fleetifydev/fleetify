@@ -813,6 +813,16 @@ impl Client {
             .map(done)
     }
 
+    /// Says which GitHub sign-in the servers that use the app's get: `oauth`,
+    /// `cli`, or none.
+    pub async fn set_github_method(&self, method: Option<&str>) -> Result<(), ClientError> {
+        let path = "/api/mcp/github".to_owned();
+        let body = json!({ "method": method });
+        self.call(Method::Put, path, vec![], Some(body))
+            .await
+            .map(done)
+    }
+
     /// Looks whether one answers, and what it can do.
     pub async fn probe_mcp_server(&self, name: &str) -> Result<McpProbe, ClientError> {
         let path = format!("{}/probe", mcp_path(name));

@@ -11,6 +11,7 @@ pub mod agent_setup;
 pub mod backend;
 pub mod backend_ready;
 pub mod environment;
+pub mod github;
 mod host;
 mod models;
 pub mod paths;

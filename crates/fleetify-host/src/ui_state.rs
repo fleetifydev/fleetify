@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_viewmodel::fleet::map::CameraMode;
 use fleetify_viewmodel::fleet::turn::FleetMode;
+use fleetify_viewmodel::github::Choice;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs};
@@ -75,6 +76,8 @@ pub struct UiState {
     pub fleet_mode: FleetMode,
     /// Whether the user has read that Fleet is free for now.
     pub knows_plan: bool,
+    /// Which GitHub sign-in Fleetify and its agents use.
+    pub github: Choice,
 }
 
 /// Something shared, as what it is of.
