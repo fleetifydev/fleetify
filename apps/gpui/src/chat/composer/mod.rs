@@ -587,6 +587,7 @@ impl Render for Composer {
                     .child(filled(raised))
             });
         let over = self.over(palette, window, cx);
+        let planned = self.planned(palette, cx);
         div()
             .key_context("Composer")
             .size_full()
@@ -597,11 +598,13 @@ impl Render for Composer {
             .px(px(SIDE))
             .pb(px(SIDE))
             .map(|composer| self.with_keys(composer, cx))
+            // What opens over the unit lies over it.
+            .children(planned.map(|planned| div().w(px(self.width)).child(planned)))
             .child(
                 div()
                     .relative()
                     .w(px(self.width))
-                    .children(self.hub.as_ref().map(Hub::placed))
+                    .children(self.hub.as_ref().map(|hub| hub.placed(cx)))
                     .children(self.setup.clone())
                     .child(unit)
                     .children(over),

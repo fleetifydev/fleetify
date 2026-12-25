@@ -12,13 +12,14 @@ use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::agents::models::effort_label;
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, Outgoing, Role};
 use fleetify_viewmodel::draft::{self, Source, FLEET_ID};
+use fleetify_viewmodel::fleet::plan::{is_goal, PLANS_NEXT};
 use fleetify_viewmodel::fleet::turn::{
     fleet_turn, invites, is_in_roster, to_everyone, FleetMode, FleetOrder, Mention, Target,
 };
 use gpui::{
-    div, prelude::*, px, rgba, Animation, AnimationExt as _, AnyElement, AsyncApp, Bounds,
-    BoxShadow, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Hsla, MouseButton,
-    MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Task, Window,
+    canvas, div, prelude::*, px, relative, rgba, Animation, AnimationExt as _, AnyElement,
+    AsyncApp, Bounds, BoxShadow, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Hsla,
+    MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Task, Window,
 };
 use gpui_base::motion::transition;
 
@@ -28,14 +29,15 @@ use super::picking::{surface, Picking};
 use super::{noted, Composer, Open, Unsent};
 use crate::assets::Icon;
 use crate::chat::transcript::TranscriptView;
-use crate::fleet::{mark, mention_sign, Scene, Toolbar};
-use crate::state::{not_here_yet, AppState};
+use crate::fleet::{mark, mention_sign, PlanBox, Scene, Toolbar};
+use crate::settings::parts::line;
+use crate::state::AppState;
 use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, pressable, ringed, soft_ring};
 use crate::ui::icon::icon;
 use crate::ui::logo::logo;
 use crate::ui::motion::{over, Hover};
-use crate::ui::text::{label, lettered};
+use crate::ui::text::{label, lettered, paragraph};
 use crate::ui::tooltip::titled;
 
 const QUICK: Duration = Duration::from_millis(120);
@@ -64,6 +66,8 @@ pub(super) struct Hub {
     is_docked: bool,
     /// How the agents run that Fleet starts, once that was read.
     access: Option<AgentMode>,
+    /// The goal that Fleet plans, over the composer.
+    plan: Entity<PlanBox>,
     /// The questions in a message of Fleet's that are done with.
     pub done_with: Option<String>,
     /// How far the wheel went over the model's button.
@@ -83,9 +87,24 @@ impl Hub {
         self.is_docked.then_some(&self.bar)
     }
 
-    /// Notes where the composer is.
-    pub fn placed(&self) -> impl IntoElement {
-        noted(&self.place)
+    /// Notes where the composer is. What Fleet plans is as high as the room
+    /// over it, so that is drawn anew when this changes.
+    pub fn placed(&self, cx: &Context<Composer>) -> impl IntoElement {
+        let (place, composer) = (self.place.clone(), cx.weak_entity());
+        let planner = self.scene.read(cx).state.read(cx).planner.clone();
+        canvas(
+            move |bounds, window, cx| {
+                let before = place.replace(bounds);
+                if before.top() != bounds.top() && !planner.read(cx).is_idle() {
+                    window.defer(cx, move |_, cx| {
+                        let _ = composer.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, (), _, _| (),
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Where the panel with the models starts, which is `wide`: a little before
@@ -132,9 +151,12 @@ impl Composer {
             }
         })
         .detach();
+        let planner = state.read(cx).planner.clone();
+        cx.observe(&planner, |_, _, cx| cx.notify()).detach();
         this.hub = Some(Hub {
             scene,
             bar,
+            plan: cx.new(|cx| PlanBox::new(state.clone(), window, cx)),
             target: None,
             is_hub_selected: false,
             is_docked: false,
@@ -304,6 +326,21 @@ impl Composer {
         true
     }
 
+    /// Has Fleet plan what the user wrote, if that is a goal in the mode that
+    /// is on. False when it is none.
+    pub(super) fn plan(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        let mode = state.remembered.get().fleet_mode;
+        if self.hub.is_none() || !is_goal(text, mode) {
+            return false;
+        }
+        let gives_out = mode == FleetMode::Auto;
+        state.planner.clone().update(cx, |planner, cx| {
+            planner.plan(text, gives_out, window, cx);
+        });
+        true
+    }
+
     /// What goes to Fleet with a message.
     pub(super) fn with_roster(&self, message: Outgoing, cx: &Context<Self>) -> Outgoing {
         if self.hub.is_none() {
@@ -394,14 +431,50 @@ impl Composer {
             .update(cx, |state, cx| state.set_access(access, cx));
     }
 
-    fn set_fleet_mode(&mut self, mode: FleetMode, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_fleet_mode(&mut self, mode: FleetMode, cx: &mut Context<Self>) {
         self.close_menu(cx);
-        if mode.plans() {
-            return not_here_yet(&self.state, "Fleet's planner", window, cx);
-        }
         let state = self.state.read(cx);
         state.remembered.update(|kept| kept.fleet_mode = mode);
         cx.notify();
+    }
+
+    /// What stands over the composer: the goal that Fleet plans, or that the
+    /// next message is one.
+    pub(super) fn planned(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hub = self.hub.as_ref()?;
+        let state = self.state.read(cx);
+        if !state.planner.read(cx).is_idle() {
+            let (width, end) = (self.width, f32::from(hub.place.get().top()));
+            hub.plan.update(cx, |plan, _| plan.set_room(width, end));
+            return Some(hub.plan.clone().into_any_element());
+        }
+        // One for an agent goes to that agent.
+        if hub.has_target() || !state.remembered.get().fleet_mode.plans() {
+            return None;
+        }
+        let note = div()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .mb(px(8.0))
+            .py(px(7.0))
+            .px(px(11.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(line(palette))
+            .bg(palette.srf())
+            .text_size(px(11.5))
+            .line_height(relative(1.5))
+            .text_color(palette.low())
+            .occlude()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgba(BLUE))
+                    .child(icon(Icon::Sparkles, 12.0).stroke(2.2)),
+            )
+            .child(paragraph(PLANS_NEXT).within(px(self.width - 24.0 - 19.0)));
+        Some(note.into_any_element())
     }
 
     /// The row under the field: the button to attach something, what Fleet
@@ -494,7 +567,7 @@ impl Composer {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
                 .on_hover(hover.listen())
-                .child(mark(11.0, color))
+                .child(mark(11.0, palette.high()))
                 .child(label(mode.name()))
                 .children(shield)
                 .child(
@@ -550,9 +623,8 @@ impl Composer {
                     color: colour(one, palette),
                     on: one == mode,
                 };
-                row.draw(palette, window, cx).on_click(
-                    cx.listener(move |this, _, window, cx| this.set_fleet_mode(one, window, cx)),
-                )
+                row.draw(palette, window, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_fleet_mode(one, cx)))
             })
             .collect();
         let access = self.hub.as_ref().and_then(|hub| hub.access);
@@ -782,7 +854,7 @@ impl Composer {
         };
         let is_agent = |one: &Mention| matches!(one, Mention::Agent { .. });
         let agents = mentions.iter().filter(|one| is_agent(one)).count();
-        let line = || {
+        let between = || {
             let border = hsla(palette.theme.color.border.subtle);
             div().h(px(1.0)).my(px(3.0)).opacity(0.6).bg(border)
         };
@@ -793,7 +865,7 @@ impl Composer {
             }
             if nth == agents {
                 if agents > 0 {
-                    rows.push(line().into_any_element());
+                    rows.push(between().into_any_element());
                 }
                 rows.push(head("Folders").into_any_element());
             }
