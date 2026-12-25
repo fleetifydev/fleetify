@@ -548,9 +548,9 @@ What was decided on the way is in
 ### Running the macOS app
 
 It needs a Mac with **Xcode 26 or newer**, **XcodeGen** (`brew install xcodegen`),
-**Node** 22 to 24, and **Rust** through [rustup](https://rustup.rs), which
-installs the release that `rust-toolchain.toml` names by itself. In the
-repository's root:
+**Node** 22 to 24, **CMake** (`brew install cmake`) for the speech engine, and
+**Rust** through [rustup](https://rustup.rs), which installs the release that
+`rust-toolchain.toml` names by itself. In the repository's root:
 
 ```bash
 npm run dev:macos
@@ -640,6 +640,11 @@ CI has built the app on one, started it and kept pictures of its window
    - the wheel over the model and effort, which changes the effort by one step a time;
    - a permission and a question (ask the agent to run a command, or to ask you
      something): how the panels open, and their keys.
+   - dictation, with the button at the end of an empty field: macOS asks for the
+     microphone once, the button's bars move while the app listens, and a second press
+     puts what was said into the field. The arrow beside it lists the microphones, a
+     headset that was just plugged in too. After "Don't Allow" it says that it can't
+     listen, until the app gets the permission in the system's settings.
 8. The effects, next.
 
 ### The effects in SwiftUI
