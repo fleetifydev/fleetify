@@ -432,7 +432,10 @@ impl Control {
         } else {
             self.settle(cx);
             let state = self.state.clone();
-            self.tiles = Some(cx.new(|cx| Tiles::new(state, controls, window, cx)));
+            let tiles = cx.new(|cx| Tiles::new(state, controls, window, cx));
+            cx.subscribe(&tiles, |_, _, _: &Held, cx| cx.emit(Held))
+                .detach();
+            self.tiles = Some(tiles);
         }
     }
 

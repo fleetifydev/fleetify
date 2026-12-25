@@ -109,6 +109,13 @@ impl Dock {
         cx.notify();
     }
 
+    /// Keeps what is typed in it, where that is kept without being saved.
+    fn settle(&self, cx: &mut Context<Self>) {
+        if let Some(control) = &self.control {
+            control.update(cx, |control, cx| control.settle(cx));
+        }
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         self.is_held = false;
         self.waiting = Task::ready(());
@@ -138,7 +145,10 @@ impl Dock {
     // ── The pointer ──
 
     fn entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_quiet {
+        // While the map is dragged over it, the pointer is the map's.
+        let is_dragged = cx.has_active_drag() || self.scene.read(cx).is_pressed();
+        if self.is_quiet || is_dragged {
+            self.is_armed = false;
             return;
         }
         self.is_armed = true;
@@ -161,6 +171,7 @@ impl Dock {
                 // The list of one of its fields is open over it.
                 let is_busy = this.is_busy(cx);
                 if !is_busy {
+                    this.settle(cx);
                     this.close(cx);
                 }
                 !is_busy
@@ -179,10 +190,10 @@ impl Dock {
         }
         if on_button {
             self.waiting = Task::ready(());
+            self.is_armed = false;
         } else if !self.is_armed {
             self.entered(window, cx);
         }
-        self.is_armed = !on_button;
     }
 
     fn is_busy(&self, cx: &Context<Self>) -> bool {
@@ -306,9 +317,7 @@ impl Render for Dock {
             .when(is_open, |frame| {
                 frame.on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if !this.is_busy(cx) {
-                        if let Some(control) = &this.control {
-                            control.update(cx, |control, cx| control.settle(cx));
-                        }
+                        this.settle(cx);
                         this.close(cx);
                     }
                 }))

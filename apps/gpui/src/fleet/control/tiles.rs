@@ -11,10 +11,12 @@ use fleetify_viewmodel::fleet::control::{Controls, EFFORTS};
 use fleetify_viewmodel::sessions::CommandError;
 use gpui::{
     div, prelude::*, px, Animation, AnimationExt as _, AnyElement, Context, Div, Entity,
-    Focusable as _, SharedString, Task, Window,
+    EventEmitter, Focusable as _, SharedString, Task, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
+use tokio::sync::oneshot;
 
+use super::Held;
 use crate::fleet::{colored, RED};
 use crate::settings::parts::filled;
 use crate::settings::select::{Select, Shape};
@@ -55,12 +57,18 @@ pub struct Tiles {
     mode: Option<Entity<Select>>,
     effort: Entity<Select>,
     cap: Entity<InputState>,
-    /// A change is on its way. There is one at a time.
-    is_busy: bool,
+    /// How many changes are on their way. Each waits for the one before.
+    underway: usize,
+    /// Told once the last of them is done.
+    last: Option<oneshot::Receiver<()>>,
+    /// The cap that is on its way.
+    capping: Option<Option<f64>>,
     note: Option<Note>,
     notes: usize,
     noting: Task<()>,
 }
+
+impl EventEmitter<Held> for Tiles {}
 
 /// A limit as it is written in its field.
 fn written(limit: Option<f64>) -> String {
@@ -108,7 +116,9 @@ impl Tiles {
             mode,
             effort,
             cap,
-            is_busy: false,
+            underway: 0,
+            last: None,
+            capping: None,
             note: None,
             notes: 0,
             noting: Task::ready(()),
@@ -182,12 +192,12 @@ impl Tiles {
     }
 
     fn change(&mut self, change: SessionChange, says: String, cx: &mut Context<Self>) {
-        if self.is_busy {
+        if self.underway > 0 {
             return self.show_values(cx);
         }
-        let vm = &self.state.read(cx).vm;
-        let changes = vm.set_up(&self.controls.id, change);
-        self.carry_out(changes, says, cx);
+        let (vm, id) = (self.state.read(cx).vm.clone(), self.controls.id.clone());
+        let changes = async move { vm.set_up(&id, change).await };
+        self.carry_out(changes, says, |_, _| {}, cx);
     }
 
     fn cap_changed(
@@ -208,7 +218,7 @@ impl Tiles {
             }
             InputEvent::PressEnter { .. } => window.blur(cx),
             InputEvent::Blur => self.set_cap(cx),
-            InputEvent::Focus => {}
+            InputEvent::Focus => cx.emit(Held),
         }
     }
 
@@ -222,27 +232,51 @@ impl Tiles {
                 _ => return,
             },
         };
-        if limit == self.controls.limit || self.is_busy {
+        if limit == self.capping.unwrap_or(self.controls.limit) {
             return;
         }
         let says = limit.map_or("No cap".to_owned(), |limit| format!("Cap set to ${limit}"));
-        let vm = &self.state.read(cx).vm;
-        let changes = vm.set_budget(&self.controls.id, limit);
-        self.carry_out(changes, says, cx);
+        self.capping = Some(limit);
+        let (vm, id) = (self.state.read(cx).vm.clone(), self.controls.id.clone());
+        let changes = async move { vm.set_budget(&id, limit).await };
+        let done = move |this: &mut Self, is_set: bool| {
+            if is_set {
+                this.controls.limit = limit;
+            }
+            // Another one may have been typed since.
+            if this.capping == Some(limit) {
+                this.capping = None;
+            }
+        };
+        self.carry_out(changes, says, done, cx);
     }
 
+    /// Changes something once the change before it is done, whether this still
+    /// shows then or not.
     fn carry_out(
         &mut self,
         changes: impl Future<Output = Result<(), CommandError>> + Send + 'static,
         says: String,
+        then: impl FnOnce(&mut Self, bool) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.is_busy = true;
-        let done = self.state.read(cx).runtime.spawn(changes);
+        self.underway += 1;
+        let (done, is_done) = oneshot::channel();
+        let before = self.last.replace(is_done);
+        let done = self.state.read(cx).runtime.spawn(async move {
+            if let Some(before) = before {
+                // It only fails if that one ended early, which is as good.
+                let _ = before.await;
+            }
+            let changed = changes.await;
+            drop(done);
+            changed
+        });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
-                this.is_busy = false;
+                this.underway -= 1;
+                then(this, matches!(done, Ok(Ok(()))));
                 match done {
                     Ok(Ok(())) => this.say(says, false, cx),
                     Ok(Err(error)) => this.say(error.to_string(), true, cx),
