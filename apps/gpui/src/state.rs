@@ -275,13 +275,18 @@ impl AppState {
         &self.usage.snapshot
     }
 
-    /// Asks the agents how their accounts are paid for, unless they were a
-    /// while ago. It starts the agents' own programs.
+    /// Asks the agents how their accounts are paid for. It starts the agents'
+    /// own programs.
+    pub fn read_accounts(&mut self) {
+        self.accounts_read = Some(Instant::now());
+        self.chats.read_accounts();
+    }
+
+    /// Asks them again once what they said is old.
     pub fn need_accounts(&mut self) {
         let is_fresh = |read: Instant| read.elapsed() < ACCOUNTS_HOLD;
         if !self.accounts_read.is_some_and(is_fresh) {
-            self.accounts_read = Some(Instant::now());
-            self.chats.read_accounts();
+            self.read_accounts();
         }
     }
 

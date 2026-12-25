@@ -235,6 +235,9 @@ impl Island {
         self.rows += 1;
         cx.notify();
         if self.note.is_some() {
+            // The button that asks for the second press goes, and with it what
+            // would say that the pointer left it.
+            self.is_armed = false;
             self.noting = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(NOTE_STAYS).await;
                 let _ = this.update(cx, Self::next_note);

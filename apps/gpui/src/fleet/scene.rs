@@ -299,7 +299,8 @@ impl Scene {
         scene.map.set_focused(window.is_window_active());
         scene.measure_soon(Duration::ZERO, cx);
         scene.sync(window, cx);
-        scene.state.update(cx, |state, _| state.need_accounts());
+        // Another account may be the main one since the map was last open.
+        scene.state.update(cx, |state, _| state.read_accounts());
         scene
     }
 
