@@ -24,6 +24,7 @@ mod own;
 mod page;
 mod panel;
 mod peek;
+mod planner;
 mod questions;
 mod scene;
 mod talk;
@@ -37,6 +38,7 @@ pub(crate) use overlay::mark;
 pub(crate) use own::{Access, Own};
 pub use page::{bind_keys, FleetPage, NextWaiting, PreviousWaiting, CONTEXT};
 pub use panel::FleetPanel;
+pub use planner::{PlanBox, Planner};
 pub(crate) use scene::Scene;
 pub use unavailable::unavailable;
 

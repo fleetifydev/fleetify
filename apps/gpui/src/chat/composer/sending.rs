@@ -246,6 +246,15 @@ impl Composer {
             self.sent_it(keeps, window, cx);
             return true;
         }
+        if self.plan(text, window, cx) {
+            self.sent.add(text);
+            self.sent_it(keeps, window, cx);
+            // A plan is made of words alone: what was added is still there for
+            // the next message.
+            self.files.splice(0..0, files);
+            self.files.truncate(MOST_FILES);
+            return true;
+        }
         let gone = match self.model_now(cx) {
             Ok(gone) => gone,
             Err(why) => {

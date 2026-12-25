@@ -28,7 +28,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
-use crate::fleet::{Access, Own};
+use crate::fleet::{Access, Own, Planner};
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
@@ -149,6 +149,8 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// The goal that Fleet plans.
+    pub planner: Entity<Planner>,
     /// What is written in the editor of Fleet's rules and isn't saved.
     pub rules_draft: Option<String>,
     /// Whether the last key was held down.
@@ -221,6 +223,10 @@ impl AppState {
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
         let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
         let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
+        let planner = cx.new(|_| {
+            let (runtime, client) = (runtime.clone(), client.clone());
+            Planner::new(runtime, client, vm.clone(), overlays.clone())
+        });
         Self {
             vm,
             client,
@@ -249,6 +255,7 @@ impl AppState {
             voice,
             remote,
             mcp,
+            planner,
             rules_draft: None,
             held: Held::default(),
             composing: None,
