@@ -163,6 +163,8 @@ pub struct Composer {
     copied: Option<(String, Task<()>)>,
     /// What it has more of under Fleet's map.
     hub: Option<Hub>,
+    /// Escape goes back to Fleet's map: it neither stops the agent nor says no.
+    only_leaves: bool,
 }
 
 impl Composer {
@@ -257,6 +259,7 @@ impl Composer {
             _asks_git: Task::ready(()),
             copied: None,
             hub: None,
+            only_leaves: false,
             state,
         };
         this.look_at_choices(cx);
@@ -400,6 +403,11 @@ impl Composer {
         cx.notify();
     }
 
+    /// It is on the page of an agent that the user dived into.
+    pub fn only_leaves(&mut self) {
+        self.only_leaves = true;
+    }
+
     /// Escape was pressed. False when there is nothing for it to do here.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.hub.is_some() {
@@ -411,6 +419,10 @@ impl Composer {
         let setup = self.setup.as_ref();
         if setup.is_some_and(|setup| setup.update(cx, |setup, cx| setup.close(cx))) {
             return true;
+        }
+        if self.only_leaves {
+            cx.emit(Leaves);
+            return false;
         }
         let runs = self.seen.turn.running;
         let asks = self.asking.is_some();

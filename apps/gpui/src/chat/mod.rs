@@ -7,7 +7,7 @@ mod details;
 mod draft_menu;
 pub mod header;
 pub(crate) mod ink;
-mod landing;
+pub(crate) mod landing;
 pub(crate) mod markdown;
 mod memory;
 mod menu;
@@ -33,7 +33,7 @@ use crate::theme::palette;
 use crate::ui::strut;
 pub(crate) use composer::{Composer, Leaves, Unsent};
 use header::{Clear, Header};
-use landing::Landing;
+use landing::{headline, Landing, Place};
 use transcript::TranscriptView;
 
 pub fn bind_keys(cx: &mut App) {
@@ -58,13 +58,61 @@ pub struct ChatPage {
     is_measured: bool,
     composer_height: Rc<Cell<Pixels>>,
     width: f32,
+    /// It is inside of another page, which has a header of its own.
+    is_inside: bool,
 }
 
 impl ChatPage {
+    /// The chat of an agent that the user dived into on Fleet's map. The
+    /// keyboard stays where it is.
+    pub fn inside(
+        state: Entity<AppState>,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let this = Self::build(state, session, true, window, cx);
+        this.transcript
+            .update(cx, |transcript, cx| transcript.set_header(false, cx));
+        this.composer
+            .update(cx, |composer, _| composer.only_leaves());
+        this
+    }
+
+    pub fn composer_view(&self) -> &Entity<Composer> {
+        &self.composer
+    }
+
     pub fn new(
         state: Entity<AppState>,
         session: &str,
         before: Option<Entity<Self>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::build(state, session, false, window, cx);
+        let composer = this.composer.clone();
+        composer.focus_handle(cx).focus(window, cx);
+        // The composer goes on from where the last chat had it.
+        if let Some(before) = before.map(|before| before.read(cx)) {
+            let is_same_place = this.draft.is_some() && before.draft.is_some();
+            let unsent = is_same_place.then(|| before.composer.read(cx).unsent());
+            this.landing = before.landing;
+            if let Some(unsent) = unsent {
+                composer.update(cx, |composer, cx| composer.put_back(unsent, window, cx));
+            }
+        }
+        let unsent = this.state.update(cx, |state, _| state.take_unsent());
+        if let Some(unsent) = unsent {
+            composer.update(cx, |composer, cx| composer.put_back(unsent, window, cx));
+        }
+        this
+    }
+
+    fn build(
+        state: Entity<AppState>,
+        session: &str,
+        is_inside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -112,23 +160,6 @@ impl ChatPage {
             cx.notify();
         })
         .detach();
-        composer.focus_handle(cx).focus(window, cx);
-        // The composer goes on from where the last chat had it.
-        let landing = match before.map(|before| before.read(cx)) {
-            Some(before) => {
-                let is_same_place = draft.is_some() && before.draft.is_some();
-                let unsent = is_same_place.then(|| before.composer.read(cx).unsent());
-                let landing = before.landing;
-                if let Some(unsent) = unsent {
-                    composer.update(cx, |composer, cx| composer.put_back(unsent, window, cx));
-                }
-                landing
-            }
-            None => Landing::new(draft.is_some()),
-        };
-        if let Some(unsent) = state.update(cx, |state, _| state.take_unsent()) {
-            composer.update(cx, |composer, cx| composer.put_back(unsent, window, cx));
-        }
         let clears = chat.clone();
         cx.subscribe(&header, move |this, _, _: &Clear, cx| {
             let (chat, runtime) = (clears.clone(), this.state.read(cx).runtime.clone());
@@ -148,10 +179,11 @@ impl ChatPage {
             draft,
             welcome: String::new(),
             chat,
-            landing,
+            landing: Landing::new(Place::of_chat(draft.is_some())),
             is_measured: false,
             composer_height: Rc::default(),
             width: 0.0,
+            is_inside,
         }
     }
 
@@ -234,7 +266,7 @@ impl Render for ChatPage {
         self.transcript
             .update(cx, |transcript, cx| transcript.set_width(page, cx));
         let is_landing = self.is_landing(cx);
-        let landing = self.landing.now(is_landing, window, cx);
+        let landing = self.landing.now(Place::of_chat(is_landing), window, cx);
         let width = landing.composer_room(page);
         if self.width != width {
             self.width = width;
@@ -259,13 +291,13 @@ impl Render for ChatPage {
             .h_full()
             .flex()
             .flex_col()
-            .children(landing.above(palette, cx).into_iter().flatten())
+            .children(landing.above(headline(palette, cx)).into_iter().flatten())
             .children(transcript)
             .child(self.composer(window.scale_factor()))
             .children(landing.below())
             .child(mark)
             .child(wave)
-            .child(self.header.clone())
+            .children((!self.is_inside).then(|| self.header.clone()))
     }
 }
 
