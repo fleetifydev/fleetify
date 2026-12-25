@@ -32,6 +32,7 @@ use crate::fleet::{Access, Own, Planner};
 use crate::library::LibraryStore;
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
+use crate::plugins::PluginStore;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
@@ -155,6 +156,8 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// The plugins, and where they come from.
+    pub plugins: Entity<PluginStore>,
     /// The goal that Fleet plans.
     pub planner: Entity<Planner>,
     /// What is written in the editor of Fleet's rules and isn't saved.
@@ -217,6 +220,7 @@ impl AppState {
                     let start = started.borrow_and_update().clone();
                     let told = this.update(cx, |this, cx| {
                         this.start = start;
+                        this.has_started(cx);
                         cx.notify();
                     });
                     if told.is_err() {
@@ -230,11 +234,15 @@ impl AppState {
         let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
         let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
         let library = cx.new(|_| LibraryStore::new(runtime.clone(), client.clone()));
+        let plugins = {
+            let (runtime, client, mcp) = (runtime.clone(), client.clone(), mcp.clone());
+            cx.new(|_| PluginStore::new(runtime, client, mcp))
+        };
         let planner = cx.new(|_| {
             let (runtime, client) = (runtime.clone(), client.clone());
             Planner::new(runtime, client, vm.clone(), overlays.clone())
         });
-        Self {
+        let mut state = Self {
             vm,
             client,
             services,
@@ -264,6 +272,7 @@ impl AppState {
             voice,
             remote,
             mcp,
+            plugins,
             planner,
             rules_draft: None,
             held: Held::default(),
@@ -282,6 +291,16 @@ impl AppState {
             _tasks: tasks,
             signing,
             deleting: HashSet::new(),
+        };
+        state.has_started(cx);
+        state
+    }
+
+    /// Once the backend answers, looks what the plugins' sources have now, and
+    /// puts in the updates that need no asking.
+    fn has_started(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.start, BackendStart::Bound) {
+            self.plugins.update(cx, PluginStore::look);
         }
     }
 

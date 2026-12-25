@@ -20,6 +20,7 @@ mod fleet;
 mod library;
 mod mcp;
 mod overlays;
+mod plugins;
 mod remote;
 mod session_actions;
 mod settings;
