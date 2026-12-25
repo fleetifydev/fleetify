@@ -16,6 +16,8 @@ final class AppModel {
 
     /// Where the user is.
     private(set) var here: Whereabouts
+    /// The chat of the session that is open.
+    private(set) var chat: ChatModel?
     private(set) var activity = FleetActivity(agents: 0, isWorking: false)
     private(set) var account: Account
     private(set) var theme: ThemeMode
@@ -56,6 +58,7 @@ final class AppModel {
         account = core.account()
         theme = core.theme()
         fleetView = core.fleetView()
+        showChat()
     }
 
     // MARK: What the core tells
@@ -109,6 +112,13 @@ final class AppModel {
     private func lookAround() {
         let now = navigation.here()
         if now != here { here = now }
+        showChat()
+    }
+
+    private func showChat() {
+        guard chat?.session != here.session else { return }
+        keepName()
+        chat = here.session.map { ChatModel(core: core, session: $0) }
     }
 
     func show(_ page: Page) {
@@ -184,6 +194,12 @@ final class AppModel {
         self.menu = menu
     }
 
+    /// Opens the menu of the session whose chat is open, below its name.
+    func openChatMenu(at point: CGPoint) {
+        guard let id = chat?.session, let facts = sessions.facts(sessionId: id) else { return }
+        open(.session(SessionMenuOf(facts, row: list.row(id)), at: point))
+    }
+
     func closeMenu() {
         menu = nil
     }
@@ -245,7 +261,11 @@ final class AppModel {
         switch action {
         // What the row said, whatever changed since.
         case .pin: sessions.pin(sessionId: id, pinned: !session.pinned)
+        // Another chat may have opened behind the menu.
+        case .rename where session.isInChat && chat?.session == id: startRenaming()
         case .rename: rename(id)
+        case .sendFeedback: notHereYet("Feedback")
+        case .clear: if let chat, chat.session == id { chat.core.clear() }
         case .fork: fork(id)
         case .foldNest: sessions.foldNest(sessionId: id, folded: !session.nestFolded)
         case .export: notHereYet("Export")
@@ -259,6 +279,27 @@ final class AppModel {
         case .openIn(let editor):
             if let folder = facts.folder { core.openInEditor(editorId: editor, folder: folder) }
         }
+    }
+
+    /// What a session is called, wherever its name shows.
+    func name(of id: String) -> String {
+        let title = sessions.facts(sessionId: id)?.title ?? ""
+        return title.isEmpty ? "Untitled session" : title
+    }
+
+    /// Has the name of the open chat's session typed in its place.
+    func startRenaming() {
+        if let chat, !chat.isRenaming { chat.newName = name(of: chat.session) }
+    }
+
+    /// Gives the session of the open chat the name that was typed, if one was.
+    func keepName() {
+        guard let chat, let typed = chat.newName else { return }
+        chat.newName = nil
+        let new = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        // It may be gone by now.
+        guard !new.isEmpty, new != name(of: chat.session), sessions.facts(sessionId: chat.session) != nil else { return }
+        sessions.rename(sessionId: chat.session, title: new)
     }
 
     /// Asks for the session's new name.
@@ -379,6 +420,8 @@ enum Menu: Equatable {
     case session(SessionMenuOf, at: CGPoint)
     /// How the list is set up, and what is done to all of it.
     case list(at: CGPoint)
+    /// What can be done with the text that is selected in the chat.
+    case selection(String, at: CGPoint)
     /// Who is signed in, and the way to the settings.
     case account
 }
@@ -391,6 +434,8 @@ enum MenuPage {
 /// What a session's menu does.
 enum SessionAction: Equatable {
     case pin, rename, fork, foldNest, export, stop, restart, reset, archive, delete
+    /// Only from the session's own chat.
+    case sendFeedback, clear
     /// Shows its folder in Finder.
     case showFolder
     case openIn(editor: String)
@@ -403,12 +448,24 @@ struct SessionMenuOf: Equatable {
     /// How many the list nests below it, and whether they are folded away.
     let nest: Int
     let nestFolded: Bool
+    /// It is open in the header of the session's chat.
+    let isInChat: Bool
 
     init(_ row: SessionRow) {
         id = row.id
         pinned = row.pinned
         nest = row.nest
         nestFolded = row.nestFolded
+        isInChat = false
+    }
+
+    /// The menu in the header of the session's chat. The list may not show it.
+    init(_ facts: SessionFacts, row: SessionRow?) {
+        id = facts.id
+        pinned = facts.pinned
+        nest = row?.nest ?? 0
+        nestFolded = row?.nestFolded ?? false
+        isInChat = true
     }
 }
 
