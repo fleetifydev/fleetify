@@ -613,8 +613,8 @@ CI has built the app on one, started it and kept pictures of its window
    - folding a group and a session's nested ones, and the card beside a row;
    - Tab, Space and Return in a dialog, with Keyboard navigation on and off in the
      system's settings.
-6. A chat. The composer isn't here yet, so the messages have to come from elsewhere:
-   `scripts/native/macos-pictures/pictures.sh` puts sample ones into the home of a
+6. A chat. An agent that is installed fills it; without one,
+   `scripts/native/macos-pictures/pictures.sh` puts sample messages into the home of a
    running app (and then takes over the mouse, for its pictures). Most likely to be off:
    - selecting text from one paragraph into the next, by letters, words (a double
      click) and whole texts (a third), also past the page's edge, and ⌘C;
@@ -626,7 +626,21 @@ CI has built the app on one, started it and kept pictures of its window
    - "Show earlier messages", which must not move what is being read;
    - a very long answer, which may be higher than what a layer can draw;
    - the name in the head: a click changes it, Return keeps it, Escape doesn't.
-7. The effects, next.
+7. The composer under it. Most likely to be off:
+   - the keyboard is in the field when a chat opens, also after a click in the sidebar;
+   - the field's lines: as far apart as today's, the letters in the middle of them, the
+     words of the empty field at the same place, growing up to 220 points and then
+     scrolling;
+   - Return, ⇧Return, Tab and ⇧Tab, the arrows in the lists and for earlier messages,
+     ⌘Z, and an input method for Chinese or Japanese, whose Return only ends the word;
+   - pasting a screenshot, a file copied in Finder and text, and dropping files on the
+     field and beside it;
+   - the menus over the two buttons at the end and the run panel over the line below:
+     they lie over the messages, close with a press beside them, and none is cut off;
+   - the wheel over the model and effort, which changes the effort by one step a time;
+   - a permission and a question (ask the agent to run a command, or to ask you
+     something): how the panels open, and their keys.
+8. The effects, next.
 
 ### The effects in SwiftUI
 

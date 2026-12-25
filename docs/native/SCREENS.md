@@ -4,7 +4,7 @@
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
-> The macOS app has the window's layout, the sidebar and the chat without its composer.
+> The macOS app has the window's layout, the sidebar and the chat with its composer.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -25,7 +25,7 @@ on its own.
 | Screen | GPUI | SwiftUI |
 |---|---|---|
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
-| Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos); the composer is to do |
+| Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | to do |
 | Settings | [written](#settings) | to do |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
@@ -300,7 +300,7 @@ Claude Code, and dictation with a real microphone or a real service.
 
 | Where | What |
 |---|---|
-| `apps/macos/Fleetify/Chat/ChatPage.swift` | The page of an open session: its head, the transcript, where the composer goes |
+| `apps/macos/Fleetify/Chat/ChatPage.swift` | The page of an open session: its head, the transcript, the composer under it |
 | `apps/macos/Fleetify/Chat/MessageView.swift` | One message, and the answer that is being written |
 | `apps/macos/Fleetify/Chat/Marked.swift`, `Flow.swift` | Markdown, code and tables, and how all of a message's parts follow one another |
 | `apps/macos/Fleetify/Chat/Steps.swift`, `StepDetails.swift` | What an agent did, in rows that open |
@@ -311,8 +311,8 @@ Claude Code, and dictation with a real microphone or a real service.
 | `crates/fleetify-ffi/src/chat/` | What Swift sees of a chat: its messages as rows and cards, what changed in them, what a tool was given and answered |
 
 A chat is read here, and followed while the agent works. Its name is changed in the
-head, and the menu there and in the sidebar can empty it. A message can't be written
-yet: the place under the chat says that the composer isn't here.
+head, and the menu there and in the sidebar can empty it. What is written in it is
+[the composer's](#the-composer-on-macos).
 
 SwiftUI's `Text` can't be selected across several of them, and it sets its lines by
 the font's own height. So the texts of a message are views of the app's own that draw
@@ -322,11 +322,8 @@ with Core Text, and one object knows them all, in their order.
 
 - **In the transcript, beside the chat and in its head:** what
   [the GPUI app's](#what-it-leaves-out-2) leaves out.
-- **The composer,** with all that belongs to it: permissions and questions are
-  answered there, and a running agent is stopped there. An empty chat has no composer
-  in its middle.
-- **Without the composer** the selection's menu can't explain, ask or sum up, and says
-  so. It copies and searches.
+- **An empty chat** has no greeting, and its composer isn't in its middle. That comes
+  with the page of a new session.
 
 ### What differs on purpose
 
@@ -349,6 +346,59 @@ its servers had been told. It asked a finished question once more.
 **Not checked:** an answer as it streams, in a window; what the pointer and the
 keyboard do beyond CI's pictures; very long texts; an agent other than Claude Code.
 What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac).
+
+## The composer on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Composer/ComposerView.swift` | The whole of it: files and the queued message, panels, the field with its buttons, the line under it |
+| `apps/macos/Fleetify/Composer/ComposerField.swift` | The field, an AppKit text view: its keys, what is pasted and dropped, the wash behind a mentioned file |
+| `apps/macos/Fleetify/Composer/PresenceMark.swift` | The mark before the field that says what the agent is at |
+| `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
+| `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, the branches, and the panel that changes it |
+| `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
+| `apps/macos/Fleetify/Model/ComposerModel.swift` | What it shows: a copy of the core's, what is open over it, and its keys |
+| `crates/fleetify-ffi/src/composer/` | What Swift sees of it: what it shows now, and all that can be done in it |
+
+The core decides what the composer does: what Enter sends or queues, what is picked
+from, which model an agent gets, how questions follow one another. Swift tells it what
+was typed and pressed, and draws what comes back. The field's text is written from the
+core only when the core changed it, so typing never waits for an answer.
+
+A chat opens with the keyboard in the field. Escape closes the list that is picked
+from, then what is open, then stops the agent. The keys for a permission (Escape, ⌘↵,
+⌘⇧↵) work wherever the keyboard is, but not in another field or under a dialog.
+
+### What it leaves out
+
+- **Dictation,** which comes with a change of its own. Without a text, the button at
+  the end is Send, at rest.
+- **What was typed isn't kept** when another chat opens, as today.
+- **What [the GPUI app's](#what-it-leaves-out-2) leaves out** of the composer and under
+  it. What the agent does, other views and styles of the chat, and the setting that
+  allows a mode say that they aren't here yet.
+
+### What differs on purpose
+
+- **Escape closes the composer's menu** and nothing else, **the send key stays dark
+  under the pointer** in the light theme, and **the levels of effort** are the
+  session's own agent's, as in the GPUI app.
+- **The run panel and the menus** fade and shift as they open, without growing.
+- **A file in the list** is picked as the mouse is let go, not as it is pressed.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window,
+with a stand-in for the agent's CLI. There: the lists of commands and files, picking
+with the keys, a mentioned file, positions after emoji, the permission mode and the
+effort, attached files and images, sending, stopping, queueing, a permission that is
+allowed, two questions with an answer of the user's own, and earlier messages.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show. What it feels like
+to type, an input method for Chinese or Japanese, pasting and dropping, the wheel over
+the effort, the keyboard's way through the buttons, and the panels for a permission
+and for questions as they are drawn. What to look at first is in
+[the guide](README.md#what-to-look-at-first-on-a-mac).
 
 ## A new session
 
