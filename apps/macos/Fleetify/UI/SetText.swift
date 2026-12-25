@@ -334,10 +334,15 @@ final class SetText {
                 context.fill(CGRect(x: from, y: top, width: to - from, height: lineHeight))
             }
             for framed in frames { draw(framed, in: context, line, baseline: top + baseline) }
-            // Core Text draws upwards.
-            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-            context.textPosition = CGPoint(x: 0, y: top + baseline)
+            // Core Text draws upwards. It slants a font after the text's own
+            // matrix, so turning that over would slant it to the left.
+            context.saveGState()
+            context.translateBy(x: 0, y: top + baseline)
+            context.scaleBy(x: 1, y: -1)
+            context.textMatrix = .identity
+            context.textPosition = .zero
             CTLineDraw(drawn, context)
+            context.restoreGState()
             for part in marked {
                 guard let (from, to) = span(of: part.range, in: line) else { continue }
                 context.setFillColor(NSColor(part.look.color).cgColor)
