@@ -52,13 +52,18 @@ pub fn spinner(across: f32, stroke: f32, color: Hsla) -> impl IntoElement {
 
 /// Lucide's turning arc, `across` px wide (`Loader2` with `animate-spin`).
 pub fn loader(across: f32, color: Hsla) -> impl IntoElement {
+    turning(Icon::LoaderCircle, across, color, Duration::from_secs(1))
+}
+
+/// A `mark` that goes round once in the time that it `takes`.
+pub fn turning(mark: Icon, across: f32, color: Hsla, takes: Duration) -> impl IntoElement {
     svg()
-        .path(Icon::LoaderCircle.path(2.0))
+        .path(mark.path(2.0))
         .flex_none()
         .size(px(across))
         .text_color(color)
         .with_timed_transformation(TimedTransformation::rotation(
-            Duration::from_secs(1),
+            takes,
             Transformation::default(),
         ))
 }

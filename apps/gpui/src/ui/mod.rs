@@ -2,12 +2,15 @@
 
 use gpui::{div, prelude::*, px, relative, Div};
 
+use crate::theme::Palette;
+
 pub mod actions;
 pub mod button;
 pub mod collapse;
 pub mod dashes;
 pub mod dialog;
 pub mod field;
+pub mod follow;
 pub mod glow;
 pub mod held;
 pub mod icon;
@@ -55,4 +58,15 @@ pub fn strut(height: f32, scale: f32) -> Div {
         .w(px(1.0 / scale))
         .mr(px(-1.0 / scale))
         .aspect_ratio(1.0 / (height * scale))
+}
+
+/// A line that is as high as a browser makes it, to parts of a pixel. GPUI
+/// rounds the height of a text up, which would add up from row to row.
+pub fn high(height: f32, line: impl IntoElement, palette: Palette) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .child(strut(height, palette.scale))
+        .child(div().flex_1().min_w_0().my(px(-2.0)).child(line))
 }

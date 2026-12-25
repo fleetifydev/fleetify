@@ -9,7 +9,7 @@ mod diagnostics;
 mod general;
 pub mod parts;
 mod plugins;
-mod providers;
+pub mod providers;
 mod remote;
 mod routers;
 mod rules;

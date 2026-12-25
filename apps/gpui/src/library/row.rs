@@ -1,15 +1,12 @@
 //! An item of the library, and a plugin that brings some
 //! (`library-page.tsx`).
 
-use std::sync::Arc;
-
 use fleetify_client::protocol::{LibraryItem, PluginInstall};
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::library::{agent_title, origin, rule_place};
 use fleetify_viewmodel::plugins::title;
 use gpui::{
-    div, img, prelude::*, px, relative, Context, Div, FontWeight, Hsla, Image, ObjectFit,
-    SharedString, Stateful, Window,
+    div, prelude::*, px, relative, Context, Div, FontWeight, Hsla, SharedString, Stateful, Window,
 };
 
 use super::kit::{high, DANGER};
@@ -23,6 +20,7 @@ use crate::ui::button::faded;
 use crate::ui::icon::icon;
 use crate::ui::logo::logo;
 use crate::ui::motion::Hover;
+use crate::ui::picture::tile;
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
 
@@ -271,7 +269,7 @@ impl LibraryPage {
         let palette = palette(window, cx);
         let about = &plugin.manifest;
         let picture = self.icons.get(&plugin.id);
-        let tile = tile(picture.cloned(), palette);
+        let tile = tile(picture, [32.0, 7.0, 18.0, 14.0], palette);
         let version = div()
             .flex()
             .flex_none()
@@ -332,32 +330,4 @@ impl LibraryPage {
                 .child(count)
         })
     }
-}
-
-/// The white tile with a plugin's icon.
-fn tile(picture: Option<Arc<Image>>, palette: Palette) -> Div {
-    const DARK: u32 = 0x33_33_33;
-    // Its white lies on its edge: under a border it would show at the corners.
-    let white = div()
-        .flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .bg(gpui::white())
-        .text_color(gpui::rgb(DARK))
-        .child(match picture {
-            Some(picture) => img(picture)
-                .size(px(18.0))
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None => icon(Icon::Package, 14.0).into_any_element(),
-        });
-    div()
-        .flex_none()
-        .size(px(32.0))
-        .p(px(1.0))
-        .rounded(px(7.0))
-        .bg(hsla(palette.theme.color.border.sidebar))
-        .child(white)
 }

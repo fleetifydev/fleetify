@@ -303,35 +303,8 @@ impl Writer<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        const BOX: f32 = 13.0;
         const BESIDE: f32 = 4.0;
-        // What Chromium draws for a box that can't be ticked, on any page.
-        let fill = if on {
-            rgba(0xc0c0_c0c9)
-        } else {
-            rgba(0xf6f6_f6ab)
-        };
-        let ticked = div()
-            .absolute()
-            .top(px(6.0))
-            .left_0()
-            .size(px(BOX))
-            .rounded(px(2.5))
-            .border_1()
-            .border_color(rgba(0xbcbc_bcb0))
-            .child(
-                div()
-                    .size_full()
-                    .rounded(px(1.0))
-                    .bg(fill)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgba(0xfafa_faa2))
-                    .when(on, |ticked| {
-                        ticked.child(icon(Icon::Check, 11.0).stroke(4.0))
-                    }),
-            );
+        let ticked = task_box(on).absolute().top(px(6.0)).left_0();
         let color = self.ink.palette.high();
         let room = width - BOX - BESIDE;
         div()
@@ -672,7 +645,7 @@ impl Writer<'_> {
 
 /// How wide the columns of a table are, that want at least and at most this
 /// much each, over `width`: as a browser shares it out.
-fn shared(wants: &[(f32, f32)], width: f32) -> Vec<f32> {
+pub fn shared(wants: &[(f32, f32)], width: f32) -> Vec<f32> {
     let least: f32 = wants.iter().map(|(least, _)| least).sum();
     let most: f32 = wants.iter().map(|(_, most)| most).sum();
     if most <= width && most > 0.0 {
@@ -687,6 +660,37 @@ fn shared(wants: &[(f32, f32)], width: f32) -> Vec<f32> {
         .iter()
         .map(|(least, most)| least + (most - least) * part)
         .collect()
+}
+
+/// How large the box of a task is.
+pub const BOX: f32 = 13.0;
+
+/// The box of a task: what Chromium draws, on any page, for one that can't be
+/// ticked.
+pub fn task_box(on: bool) -> Div {
+    let fill = if on {
+        rgba(0xc0c0_c0c9)
+    } else {
+        rgba(0xf6f6_f6ab)
+    };
+    div()
+        .size(px(BOX))
+        .rounded(px(2.5))
+        .border_1()
+        .border_color(rgba(0xbcbc_bcb0))
+        .child(
+            div()
+                .size_full()
+                .rounded(px(1.0))
+                .bg(fill)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgba(0xfafa_faa2))
+                .when(on, |ticked| {
+                    ticked.child(icon(Icon::Check, 11.0).stroke(4.0))
+                }),
+        )
 }
 
 /// A part that scrolls sideways when it is wider than its place.

@@ -33,7 +33,9 @@ fn around(bounds: Bounds<Pixels>, radius: Pixels) -> PathBuilder {
     let half = px(0.5);
     let start = bounds.origin + point(half, half);
     let end = bounds.bottom_right() - point(half, half);
-    let radius = radius - half;
+    // More than half a side is as much as half, as with an element's own corners.
+    let most = bounds.size.width.min(bounds.size.height) / 2.0;
+    let radius = radius.min(most) - half;
     let mut path = PathBuilder::stroke(px(1.0)).dash_array(&DASHES);
     path.move_to(point(start.x + radius, start.y));
     let sides = [

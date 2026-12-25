@@ -1,11 +1,12 @@
 //! Scrolling that eases to where the wheel sends it (Lenis, in the React UI).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    div, point, prelude::*, px, App, Bounds, Div, ElementId, Pixels, ScrollHandle, Stateful, Window,
+    canvas, div, point, prelude::*, px, App, Bounds, Div, ElementId, FocusHandle, Pixels,
+    ScrollHandle, Stateful, Window,
 };
 
 use crate::theme::{hsla, Palette};
@@ -26,6 +27,8 @@ const THERE: Pixels = px(0.5);
 pub struct SmoothScroll {
     handle: ScrollHandle,
     way: Rc<Cell<Option<Way>>>,
+    /// What had the keyboard when it was last brought in sight.
+    seen: Rc<RefCell<Option<FocusHandle>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +41,9 @@ impl SmoothScroll {
     /// The area, to put the content in.
     pub fn area(&self, id: impl Into<ElementId>, window: &mut Window, cx: &App) -> Stateful<Div> {
         self.go_on(window, cx);
+        self.seen
+            .borrow_mut()
+            .take_if(|seen| window.focused(cx).as_ref() != Some(seen));
         let scroll = self.clone();
         let view = window.current_view();
         div()
@@ -106,6 +112,35 @@ impl SmoothScroll {
         to != at.y
     }
 
+    /// To put into a part of the area that has the keyboard as `focus`, or
+    /// something in it does: brings the part in sight once Tab gets there. GPUI
+    /// doesn't do so by itself. The part may be in a `row` that scrolls sideways.
+    pub fn follow(
+        &self,
+        focus: &FocusHandle,
+        row: Option<&ScrollHandle>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
+        if !window.last_input_was_keyboard() || !focus.contains_focused(window, cx) {
+            return None;
+        }
+        let (scroll, row) = (self.clone(), row.cloned());
+        let view = window.current_view();
+        let look = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let now = window.focused(cx);
+            if *scroll.seen.borrow() == now {
+                return;
+            }
+            scroll.seen.replace(now);
+            let is_moved = row.is_some_and(|row| reveal_sideways(&row, bounds));
+            if scroll.reveal(bounds) || is_moved {
+                window.defer(cx, move |_, cx| cx.notify(view));
+            }
+        };
+        Some(canvas(look, |_, (), _, _| ()).absolute().inset_0())
+    }
+
     /// Goes back to the start at once.
     pub fn reset(&self) {
         self.way.set(None);
@@ -130,6 +165,45 @@ impl SmoothScroll {
         self.way.set(Some(Way { to, since: now }));
         window.request_animation_frame();
     }
+}
+
+/// The same as [`SmoothScroll::reveal`] for a part of a row.
+fn reveal_sideways(row: &ScrollHandle, part: Bounds<Pixels>) -> bool {
+    let area = row.bounds();
+    let by = if part.left() < area.left() {
+        area.left() - part.left()
+    } else if part.right() > area.right() {
+        area.right() - part.right()
+    } else {
+        return false;
+    };
+    let at = row.offset();
+    let to = (at.x + by).clamp(-row.max_offset().x, px(0.0));
+    row.set_offset(point(to, at.y));
+    to != at.x
+}
+
+/// The thumb under a row that scrolls sideways. It shows while the pointer is
+/// over the group `name`.
+pub fn wide_thumb(name: &'static str, handle: &ScrollHandle, palette: Palette) -> Option<Div> {
+    let page = handle.bounds().size.width;
+    let more = handle.max_offset().x;
+    if more <= px(0.0) || page <= px(0.0) {
+        return None;
+    }
+    let width = (page * (page / (page + more))).max(px(18.0));
+    let left = (page - width) * (-handle.offset().x / more).clamp(0.0, 1.0);
+    let thumb = div()
+        .absolute()
+        .bottom_0()
+        .left(left)
+        .w(width)
+        .h(px(THUMB))
+        .rounded(px(10.0))
+        .invisible()
+        .group_hover(name, |thumb| thumb.visible())
+        .bg(hsla(palette.theme.color.border.strong));
+    Some(thumb)
 }
 
 /// The thumb beside a `page` that has `more` to show, of which some is `above`
