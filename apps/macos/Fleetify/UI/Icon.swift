@@ -18,6 +18,7 @@ enum Glyph: String {
     case chevronDown = "chevron-down"
     case chevronLeft = "chevron-left"
     case chevronRight = "chevron-right"
+    case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
     case circleAlert = "circle-exclamation-point"
     case circleCheckBig = "circle-check-big"
@@ -41,6 +42,7 @@ enum Glyph: String {
     case folderOpen = "folder-open"
     case gauge
     case gitBranch = "git-branch"
+    case gitFork = "git-fork"
     case github
     case globe
     case history = "rotate-ccw-clock"
@@ -73,6 +75,7 @@ enum Glyph: String {
     case refresh = "refresh-cw"
     case `repeat`
     case rotate = "rotate-cw"
+    case rotateBack = "rotate-ccw"
     case route
     case scissors
     case search
@@ -105,26 +108,31 @@ struct Icon: View {
     private let name: String
     private let size: CGFloat
     private let stroke: CGFloat
+    private let scale: CGFloat
 
-    init(_ glyph: Glyph, _ size: CGFloat, stroke: CGFloat = 2) {
-        self.init(named: glyph.rawValue, size, stroke: stroke)
+    /// Something that grows and shrinks says by how much with `scale`: its
+    /// drawing is then kept once for all of its sizes.
+    init(_ glyph: Glyph, _ size: CGFloat, stroke: CGFloat = 2, scale: CGFloat = 1) {
+        self.init(named: glyph.rawValue, size, stroke: stroke, scale: scale)
     }
 
     /// The icon that the core names, or a wrench where there is none by that name.
-    init(named name: String, _ size: CGFloat, stroke: CGFloat = 2) {
+    init(named name: String, _ size: CGFloat, stroke: CGFloat = 2, scale: CGFloat = 1) {
         self.name = name
         self.size = size
         self.stroke = stroke
+        self.scale = scale
     }
 
     var body: some View {
         Group {
             let known = Drawings.icon(name, size: size, stroke: stroke)
             if let image = known ?? Drawings.icon(Glyph.wrench.rawValue, size: size, stroke: stroke) {
-                Image(nsImage: image).renderingMode(.template)
+                let picture = Image(nsImage: image).renderingMode(.template)
+                if scale == 1 { picture } else { picture.resizable() }
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: size * scale, height: size * scale)
         .accessibilityHidden(true)
     }
 }

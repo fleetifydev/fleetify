@@ -1,7 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// A session's card on the map (`fleet/fleet-cards.tsx`), closed.
+/// A session's card on the map (`fleet/fleet-cards.tsx`). What an open one has
+/// under its face lies over it (`FleetBodies`).
 struct FleetCardView: View, Equatable {
     private static let radius: CGFloat = 14
     /// The space that the places of its parts are in.
@@ -37,11 +38,13 @@ struct FleetCardView: View, Equatable {
         let radius = Self.radius * scale
         let fade = Motion.Easing.ease.animation(0.28)
         let urgent = FleetInk.urgent(face.standing)
-        FaceView(face: face, scale: scale, e: text * scale, map: map)
-            .frame(width: card.spot.w, height: card.spot.h, alignment: .topLeading)
+        let height = card.open?.face ?? card.spot.h
+        FaceView(face: face, scale: scale, e: (card.open?.text ?? text) * scale, map: map)
+            .frame(width: card.spot.w, height: height, alignment: .topLeading)
             .coordinateSpace(.named(Self.space))
             // Under the pointer, another surface lies over the line too.
-            .background { if card.isHovered { box(radius).fill(look.srf) } }
+            .background { if card.isFaceHovered { wash } }
+            .frame(width: card.spot.w, height: card.spot.h, alignment: .topLeading)
             .background {
                 // The colours fade into each other, but nothing else: the card
                 // may be moving meanwhile.
@@ -68,8 +71,26 @@ struct FleetCardView: View, Equatable {
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(says)
+            .accessibilityValue(card.open?.isOpen == true ? "Open" : "Closed")
             .accessibilityAddTraits(card.isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { map.press(.card(sessionId: card.id)) }
+            .accessibilityAction(named: Text(card.open?.isOpen == true ? "Close card" : "Open card")) {
+                map.toggle(card.id)
+            }
+    }
+
+    /// What lies over the face under the pointer. An open card goes on below it.
+    private var wash: some View {
+        let isOpen = card.open?.isOpen == true
+        let round = (isOpen ? 12 : Self.radius) * card.spot.scale
+        return UnevenRoundedRectangle(
+            topLeadingRadius: round,
+            bottomLeadingRadius: isOpen ? 0 : round,
+            bottomTrailingRadius: isOpen ? 0 : round,
+            topTrailingRadius: round,
+            style: .circular
+        )
+        .fill(look.srf)
     }
 
     private var says: String {

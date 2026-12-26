@@ -53,6 +53,7 @@ struct OpenMenu: View {
         case .models(_, let card): models(under: card)
         case .server(let id, let button): server(id, by: button)
         case .tool(let name, let button): tool(name, by: button)
+        case .card(let id, let point): card(id, at: point)
         }
     }
 
@@ -86,6 +87,22 @@ struct OpenMenu: View {
                     model.menuFrame = $0
                 }
                 .offset(x: button.maxX - ToolMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// Where the pointer is, as far as the map has room for it there.
+    @ViewBuilder
+    private func card(_ id: String, at point: CGPoint) -> some View {
+        if let map = model.fleetMap {
+            let (place, room) = (map.place, FleetCardMenu.room)
+            FleetCardMenu(app: model, map: map, id: id)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(
+                    x: min(point.x, max(place.minX, place.maxX - room.width)),
+                    y: min(point.y, max(place.minY, place.maxY - room.height))
+                )
         }
     }
 
