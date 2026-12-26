@@ -48,6 +48,8 @@ final class FleetMapModel {
     private(set) var keys: [FleetKeyRow]?
     /// The island may be open.
     @ObservationIgnored let dock: FleetDock
+    /// What stands under it.
+    @ObservationIgnored let talk: FleetTalk
     /// Where those are in the window.
     @ObservationIgnored var covers: [FleetCover: CGRect] = [:]
 
@@ -83,7 +85,9 @@ final class FleetMapModel {
     init(core: Core, isReduced: Bool) {
         self.core = core.fleetMap(ruler: SystemRuler(), isReduced: isReduced)
         dock = FleetDock(core: core)
+        talk = FleetTalk(core: core, map: self.core)
         dock.map = self
+        talk.map = self
     }
 
     // MARK: Time
@@ -94,6 +98,7 @@ final class FleetMapModel {
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.followCore() }
             group.addTask { await self.lookAround() }
+            group.addTask { await self.talk.follow() }
         }
         welcoming?.cancel()
         goingOn?.cancel()
@@ -135,6 +140,7 @@ final class FleetMapModel {
             change(\.feed, to: top.feed)
             change(\.keys, to: top.keys)
         }
+        if let below = stirred.below { talk.show(below) }
         if let answered = stirred.answered { goOn(from: answered) }
         if stirred.moves || stirred.redraws || stirred.top != nil { dock.control?.mapChanged() }
         keepPace()
@@ -333,10 +339,28 @@ final class FleetMapModel {
     /// Whether some of that is at a point of the map's view.
     func isUnderCover(_ point: CGPoint) -> Bool {
         let point = CGPoint(x: point.x + place.minX, y: point.y + place.minY)
-        return covers.values.contains { $0.contains(point) }
+        return covers.values.contains { $0.contains(point) } || talk.composer.isOver(point)
+    }
+
+    // MARK: Who the composer writes to
+
+    /// Does what a button of the bar says. What is left to do is the app's.
+    func carry(_ act: FleetBarAct) -> FleetKey {
+        let again = isPressedAgain
+        return self.act { $0.carryBar(deed: act.does, again: again) }
+    }
+
+    /// The composer writes to Fleet again, and not to agents.
+    func talkToFleetAgain() {
+        act { $0.talkToFleetAgain() }
     }
 
     // MARK: The keyboard
+
+    /// The keyboard came back to it from the composer.
+    func tookKeyboard() {
+        act { $0.tookKeyboard() }
+    }
 
     func key(typed: String, name: String, withCommand: Bool, repeats: Bool) -> FleetKey {
         act { $0.key(typed: typed, name: name, withCommand: withCommand, repeats: repeats) }

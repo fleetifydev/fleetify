@@ -10,7 +10,8 @@ struct Tray: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            RunsWith(composer: composer)
+            // What the agents on the map run with is on their cards.
+            if composer.state.onMap?.hasTarget != true { RunsWith(composer: composer) }
             if let place = composer.state.place { Branches(place: place) } else { Spacer(minLength: 0) }
         }
         .padding(.leading, 12)
@@ -40,7 +41,7 @@ private struct RunsWith: View {
             HStack(spacing: 5) {
                 words(choices.model).foregroundStyle(isHovered ? look.high : look.med)
                 words(choices.effort)
-                if let mode = choices.mode {
+                if !composer.isOnMap, let mode = choices.mode {
                     dot
                     words(mode.word)
                 }
@@ -60,13 +61,23 @@ private struct RunsWith: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
             composer.runsWithFrame = $0
         }
-        .opens(.run, in: composer)
+        .onDisappear { composer.runsWithFrame = .zero }
+        .modifier(OpensRun(composer: composer))
         .padding(.leading, -6)
     }
 
     private func words(_ text: String) -> Line { Line(text, Typography.Size.s12) }
 
     private var dot: some View { words("·").opacity(0.5) }
+}
+
+/// Under Fleet's map the panel stands by the button over the line.
+private struct OpensRun: ViewModifier {
+    let composer: ComposerModel
+
+    func body(content: Content) -> some View {
+        if composer.isOnMap { content } else { content.opens(.run, in: composer) }
+    }
 }
 
 /// How full the context is, as a ring.

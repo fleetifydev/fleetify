@@ -11,8 +11,7 @@ struct FleetPanels: View {
             if let feed = map.feed {
                 FleetFeedView(lines: feed, map: map)
                     .liesOver(map, as: .feed)
-                    // The composer's place is under it.
-                    .padding(.bottom, 142)
+                    .padding(.bottom, map.talk.room)
             }
             if let keys = map.keys {
                 FleetKeysView(rows: keys, map: map)
@@ -222,7 +221,7 @@ private struct FleetKeysView: View {
 
 /// What lies over the map where the pointer and the wheel don't reach it.
 enum FleetCover {
-    case island, feed, keys
+    case island, feed, keys, composer, peek, question
 }
 
 extension View {

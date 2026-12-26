@@ -177,7 +177,24 @@ extension AppModel {
         map.run = { [weak self, weak map] errand in
             if let self, let map { run(errand, from: map) }
         }
+        map.talk.prepares { [weak self] in self?.prepare($0) }
         fleetMap = map
+    }
+
+    /// Goes on from a key that the map got, or from a button under it. False
+    /// when that meant nothing.
+    @discardableResult
+    func goOn(from key: FleetKey, on map: FleetMapModel) -> Bool {
+        switch key {
+        case .unused: return false
+        case .used: break
+        case .finds: map.dock.search()
+        case .opens(let id): open(id)
+        case .talks: notHereYet("Fleet's chat")
+        case .writes: map.talk.composer.focus()
+        case .starts: newSession()
+        }
+        return true
     }
 
     /// Does what the control centre leaves to the app.
@@ -185,7 +202,12 @@ extension AppModel {
         switch errand {
         case .openProviders: openSettings(.providers)
         case .openSession(let id): open(id)
-        case .write, .writeAll: notHereYet("Writing to agents from the map")
+        case .write(let id):
+            map.act { $0.replyTo(sessionId: id) }
+            map.talk.composer.focus()
+        case .writeAll:
+            map.act { $0.writeToAll() }
+            map.talk.composer.focus()
         case .new(let folder):
             newSession()
             if let folder { chat?.draft?.work(in: folder) }

@@ -10,6 +10,7 @@ struct FleetCardMenu: View {
     let app: AppModel
     let map: FleetMapModel
     let id: String
+    var comesFrom = UnitPoint.topLeading
 
     @Environment(\.look) private var look
 
@@ -27,7 +28,7 @@ struct FleetCardMenu: View {
         .onCard(radius: 11, look.theme.color.surface.sidebar, line: look.theme.color.border.strong)
         .shadows([cast], radius: 11)
         .fixedSize()
-        .comesIn(Motion.Easing.settle.animation(0.14), scale: 0.96, anchor: .topLeading)
+        .comesIn(Motion.Easing.settle.animation(0.14), scale: 0.96, anchor: comesFrom)
     }
 
     @ViewBuilder

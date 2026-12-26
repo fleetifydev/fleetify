@@ -2,9 +2,12 @@ import FleetifyCore
 import SwiftUI
 
 /// Fleet's map (`fleet/fleet-roots.tsx`): the agents' cards around the hub, by
-/// project.
+/// project. Before there is one, it is what the user can start with. The
+/// composer is under both.
 struct FleetMapPage: View {
     let app: AppModel
+    /// How wide the window is.
+    let window: CGFloat
 
     /// Another visit is another map.
     @State private var map: FleetMapModel?
@@ -12,14 +15,31 @@ struct FleetMapPage: View {
     @Environment(\.isUnderneath) private var isUnderneath
 
     var body: some View {
-        ZStack {
+        GeometryReader { page in
             if let map {
-                // Its view hands this very map its frames and its size.
-                FleetMapView(app: app, map: map).id(ObjectIdentifier(map))
+                ZStack(alignment: .bottom) {
+                    ZStack {
+                        if app.activity.isOnMap {
+                            FleetMapView(app: app, map: map)
+                        } else if map.talk.composer.state.onMap?.hasSpoken == true {
+                            Notice(notHere: "Fleet's chat")
+                        } else {
+                            FleetEmptyMap(app: app, map: map)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, FleetHeader.height)
+                    under(map, page.size)
+                    if map.talk.welcome.now.tellsPlan {
+                        FleetPlanNotice(welcome: map.talk.welcome)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .padding(.top, FleetPlanNotice.top)
+                    }
+                }
+                // Its views hand this very map its frames and its size.
+                .id(ObjectIdentifier(map))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.top, FleetHeader.height)
         .task {
             let map = FleetMapModel(core: app.core, isReduced: reduceMotion)
             map.setUnderneath(isUnderneath)
@@ -30,6 +50,27 @@ struct FleetMapPage: View {
         }
         .onChange(of: reduceMotion) { _, isReduced in map?.setReduced(isReduced) }
         .onChange(of: isUnderneath) { _, isUnderneath in map?.setUnderneath(isUnderneath) }
+    }
+
+    /// The composer, and what is asked over it.
+    private func under(_ map: FleetMapModel, _ page: CGSize) -> some View {
+        let talk = map.talk
+        let hasMap = app.activity.isOnMap
+        return VStack(spacing: 0) {
+            if hasMap, talk.welcome.now.elsewhere > 0 {
+                ElsewhereQuestion(welcome: talk.welcome)
+                    .liesOver(map, as: .question)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, FleetTalk.apart)
+            }
+            ComposerView(
+                app: app, composer: talk.composer, map: map, window: CGSize(width: window, height: page.height),
+                page: page, room: min(page.width, 720) - 48
+            )
+            .id(ObjectIdentifier(talk.composer))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { talk.setHeight($0) }
+            .padding(.bottom, hasMap || talk.bar != nil ? 0 : FleetTalk.apart)
+        }
     }
 }
 
@@ -46,12 +87,15 @@ struct FleetHeader: View {
             Words("Fleet", 14, .medium, spacing: -0.01)
                 .foregroundStyle(look.high)
                 .accessibilityAddTraits(.isHeader)
-            Text(verbatim: "Fleet")
-                .font(.system(size: 13, weight: .semibold))
-                .tracking(-0.13)
-                .foregroundStyle(look.high)
-                .padding(.leading, 16)
-                .accessibilityHidden(true)
+            if app.fleetMap?.talk.welcome.now.isEarly == true { FleetBadge().padding(.leading, 14) }
+            if app.showsMap {
+                Text(verbatim: "Fleet")
+                    .font(.system(size: 13, weight: .semibold))
+                    .tracking(-0.13)
+                    .foregroundStyle(look.high)
+                    .padding(.leading, 16)
+                    .accessibilityHidden(true)
+            }
             // The window moves by what is between.
             Spacer(minLength: 0).allowsHitTesting(false)
             Press("Show Fleet panel", radius: 7, hint: "Show Fleet panel") {
