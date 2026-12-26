@@ -1,0 +1,64 @@
+# Builds the SwiftUI app (docs/native/README.md) for Intel Macs, to be tried by
+# hand on one, or on the oldest macOS that the app runs on. Xcode itself needs a
+# newer macOS and Apple silicon.
+#
+# It runs when somebody starts it, and on pull requests that change this file.
+# The app is a development build that is signed for nobody.
+name: macOS app for Intel
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/macos-intel.yml
+
+concurrency:
+  group: macos-intel-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS app (Intel)
+    runs-on: macos-26
+    # A cold cache compiles the core and the four sidecars.
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # As in ci.yml: the release that rust-toolchain.toml pins.
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-apple-darwin
+          rustup show active-toolchain
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # As in macos-app.yml.
+      - name: XcodeGen 2.49.1
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: npm run build:macos -- --intel
+      # Zipped here: an artifact would lose what may be run and the links.
+      - name: Pack
+        run: |
+          products=apps/macos/build/xcode/Build/Products/Debug
+          for program in "$products"/Fleetify.app/Contents/MacOS/*; do
+            test "$(lipo -archs "$program")" = x86_64
+          done
+          codesign --verify --deep --strict --verbose=2 "$products/Fleetify.app"
+          ditto -c -k --keepParent "$products/Fleetify.app" "$RUNNER_TEMP/Fleetify-intel.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-app-intel
+          path: ${{ runner.temp }}/Fleetify-intel.zip
+          retention-days: 7

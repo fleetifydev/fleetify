@@ -6,6 +6,7 @@
 //   npm run dev:macos -- 17         # the same, in development slot 17
 //   npm run build:macos             # only build it
 //   npm run build:macos -- --release
+//   npm run build:macos -- --intel  # a development build for Intel Macs
 //
 // Development instances run next to each other and next to an installed
 // Fleetify: each slot has a port, 8865 + slot, and a folder,
@@ -33,7 +34,8 @@ function build(options) {
   run("xcodegen", ["generate", "--spec", path.join(app, "project.yml")]);
   run("xcodebuild", [
     ...["-project", path.join(app, "Fleetify.xcodeproj"), "-scheme", "Fleetify", "-configuration", configuration],
-    ...["-destination", options.release ? "generic/platform=macOS" : `platform=macOS,arch=${process.arch === "x64" ? "x86_64" : "arm64"}`],
+    ...["-destination", options.release || options.intel ? "generic/platform=macOS" : `platform=macOS,arch=${process.arch === "x64" ? "x86_64" : "arm64"}`],
+    ...(options.intel ? ["ARCHS=x86_64", "ONLY_ACTIVE_ARCH=NO"] : []),
     ...["-derivedDataPath", products, "-quiet", "build"],
   ]);
   return path.join(products, "Build/Products", configuration, "Fleetify.app");
@@ -55,13 +57,17 @@ try {
     options: {
       "build-only": { type: "boolean" },
       release: { type: "boolean" },
+      intel: { type: "boolean" },
       entry: { type: "string" },
       "manifest-path": { type: "string" },
     },
   });
-  if (values.release && !values["build-only"]) throw new Error("--release goes with `npm run build:macos`");
+  for (const option of ["release", "intel"]) {
+    if (values[option] && !values["build-only"]) throw new Error(`--${option} goes with \`npm run build:macos\``);
+  }
+  if (values.release && values.intel) throw new Error("a release build is for Intel Macs too");
   const { slot, source } = resolveSlot(positionals, "dev:macos");
-  const bundle = build({ release: values.release, entry: values.entry, manifestPath: values["manifest-path"] });
+  const bundle = build({ release: values.release, intel: values.intel, entry: values.entry, manifestPath: values["manifest-path"] });
   if (values["build-only"]) {
     console.log(`[macos-app] built ${bundle}`);
   } else {
