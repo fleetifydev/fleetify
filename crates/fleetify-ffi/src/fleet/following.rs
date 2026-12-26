@@ -42,6 +42,14 @@ pub(super) struct Facts {
     pub metrics: Arc<Metrics>,
     /// When they were read, in Unix milliseconds, or 0 until they are.
     pub metrics_at: i64,
+    /// The chat of each session, as far as they are read.
+    pub talks: HashMap<String, Talk>,
+}
+
+/// The chat of a session, for what its open card shows and answers.
+pub(super) struct Talk {
+    pub vm: ChatTranscriptVm,
+    pub shown: Arc<Transcript>,
 }
 
 /// What the map and those who follow for it share.
@@ -85,7 +93,8 @@ pub(super) struct Follower {
     pub board: Arc<Board>,
     pub servers: watch::Receiver<Known>,
     client: Client,
-    runtime: Handle,
+    pub vm: SessionListVm,
+    pub runtime: Handle,
     follows: [AbortHandle; 2],
     metering: Mutex<AbortHandle>,
 }
@@ -128,6 +137,7 @@ impl Follower {
             board,
             servers,
             client,
+            vm: core.view_models.sessions.clone(),
             runtime,
         }
     }
@@ -197,7 +207,7 @@ struct Followed {
     /// It is read for as long as this is held.
     chat: ChatTranscriptVm,
     changes: Updates<Transcript>,
-    shown: Transcript,
+    shown: Arc<Transcript>,
     activity: Arc<Activity>,
     is_stale: bool,
     opened: Instant,
@@ -206,7 +216,7 @@ struct Followed {
 impl Followed {
     fn open(chats: &ChatsVm, id: &str) -> Self {
         let chat = chats.open(id);
-        let shown = chat.transcript().snapshot();
+        let shown = Arc::new(chat.transcript().snapshot());
         Self {
             changes: Updates::of(chat.transcript()),
             chat,
@@ -225,7 +235,7 @@ impl Followed {
 
     fn catch_up(&mut self) {
         if std::mem::take(&mut self.is_stale) {
-            self.shown = self.chat.transcript().snapshot();
+            self.shown = Arc::new(self.chat.transcript().snapshot());
             self.activity = Arc::new(Activity::of(&self.shown));
         }
     }
@@ -298,16 +308,25 @@ impl Agents {
         self.ask_again();
         let of = |session: &Arc<Session>| {
             let chat = self.followed.get(&session.id);
-            TreeSession::new(session, chat.map(|chat| &chat.shown))
+            TreeSession::new(session, chat.map(|chat| &*chat.shown))
         };
         let tree = sessions.iter().map(of).collect();
         let activities = self.followed.iter();
         let activities = activities.map(|(id, chat)| (id.clone(), chat.activity.clone()));
         let activities = activities.collect();
+        let talks = self.followed.iter().map(|(id, chat)| {
+            let talk = Talk {
+                vm: chat.chat.clone(),
+                shown: chat.shown.clone(),
+            };
+            (id.clone(), talk)
+        });
+        let talks = talks.collect();
         self.board.change(|facts| {
             facts.attached.retain(|id, _| known.contains(&**id));
             facts.tree = tree;
             facts.activities = activities;
+            facts.talks = talks;
             facts.sessions.clone_from(&sessions);
         });
     }

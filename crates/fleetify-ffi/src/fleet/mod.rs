@@ -8,13 +8,16 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fleetify_viewmodel::fleet::answer::Keyed;
 use fleetify_viewmodel::fleet::edges::EdgeChip;
-use fleetify_viewmodel::fleet::face::{servers_of, text_size, Activity, Face, Room, Told, ROOM};
+use fleetify_viewmodel::fleet::face::{
+    servers_of, text_size, Activity, Face, Room, Told, OPEN_TEXT, ROOM,
+};
 use fleetify_viewmodel::fleet::layout::{Side, Size, TreeColumn};
 use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::pace;
 use fleetify_viewmodel::fleet::selection::numbered;
-use fleetify_viewmodel::fleet::stage::{self, fold_text, Button, MapKey, Spot};
+use fleetify_viewmodel::fleet::stage::{self, fold_text, Button, MapKey, Spot, CARD_H, HUB_HINT};
 use fleetify_viewmodel::fleet::wires::Wires;
 
 use crate::core::Core;
@@ -22,13 +25,15 @@ use card::FleetCard;
 use following::Follower;
 use state::{
     counted, FleetBox, FleetCamera, FleetCardSpot, FleetChip, FleetCursor, FleetDrawing, FleetFold,
-    FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile, FleetNode, FleetSide,
-    FleetStir, FleetWiring,
+    FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile, FleetNode, FleetOpening,
+    FleetSide, FleetStir, FleetWiring,
 };
 
 pub(crate) mod card;
 mod following;
+pub(crate) mod open;
 pub(crate) mod state;
+pub(crate) mod work;
 
 /// Measures texts for the map, which can't do it without a UI.
 #[uniffi::export(with_foreign)]
@@ -66,6 +71,12 @@ struct Seat {
     clock: i64,
     /// What Swift was told of them.
     told: HashMap<String, FleetCard>,
+    /// Those that are open, or were.
+    cards: HashMap<String, open::Card>,
+    /// An answer that was picked with a key, which Enter sends.
+    keyed: Option<Keyed>,
+    /// The session that a key answered.
+    answered: Option<String>,
 }
 
 /// Now, in Unix milliseconds.
@@ -79,7 +90,6 @@ impl FleetMap {
         let measures = ruler.clone();
         let measures: Ruler = Box::new(move |text, is_bold| measures.head(text.into(), is_bold));
         let mut stage = Stage::new(&core.locale, reduced, measures);
-        stage.stay_closed();
         let camera = core.remembered.get().camera;
         stage.map.set_camera_mode(camera.into());
         Self {
@@ -90,6 +100,9 @@ impl FleetMap {
                 is_stale: true,
                 clock: 0,
                 told: HashMap::new(),
+                cards: HashMap::new(),
+                keyed: None,
+                answered: None,
             }),
             follower: Follower::start(core),
             ruler,
@@ -159,8 +172,10 @@ impl FleetMap {
 
     /// What is left to do since this was asked last.
     pub fn stirred(&self) -> FleetStir {
-        let stirred = self.with_stage(Stage::stirred);
+        let mut seat = self.seat();
+        let stirred = seat.stage.stirred();
         FleetStir {
+            answered: seat.answered.take(),
             redraws: stirred.redraws,
             moves: stirred.moves,
             says: stirred.says,
@@ -175,7 +190,9 @@ impl FleetMap {
         let now = seat.stage.now();
         let text = text_size(camera.2);
         self.read_faces(seat);
+        self.read_works(seat);
         let faces = seat.new_faces(Room::of(text, ROOM), camera, now);
+        let works = seat.new_works(camera, now);
         let stage = &seat.stage;
         let chips = stage.chips();
         FleetDrawing {
@@ -188,8 +205,10 @@ impl FleetMap {
             hub: seat.spot(&Node::Hub, camera, now),
             heads: seat.heads(camera, now),
             folds: seat.folds(camera, now),
-            cards: seat.cards(camera, now),
+            cards: seat.cards(text, camera, now),
             faces,
+            works,
+            unfolded: stage.unfolded().map(str::to_owned).collect(),
             cursor: seat.cursor(camera.2),
             chips: chips.iter().map(|chip| self.chip(stage, chip)).collect(),
             up: stage.way_up().map(Into::into),
@@ -201,11 +220,10 @@ impl FleetMap {
             }),
             hand: match &stage.hover {
                 _ if stage.is_dragging() => FleetHand::Closed,
+                None | Some(Spot::Body(_)) => FleetHand::Open,
                 Some(_) => FleetHand::Points,
-                None => FleetHand::Open,
             },
-            hint: (stage.hover == Some(Spot::Node(Node::Hub)))
-                .then(|| "Click: back to the middle".to_owned()),
+            hint: (stage.hover == Some(Spot::Node(Node::Hub))).then(|| HUB_HINT.to_owned()),
         }
     }
 
@@ -354,45 +372,45 @@ impl FleetMap {
 
     // ── The keyboard ──
 
-    /// A key was pressed, by what it types, and by its name where it types
-    /// nothing: `up`, `down`, `left`, `right`, `backspace`, `enter`, `tab`,
-    /// `backtab`.
-    pub fn key(&self, typed: String, name: String, with_command: bool) -> FleetKey {
-        self.with_stage(|stage| {
-            let opens = |stage: &Stage| {
-                let id = stage.selection.session().map(str::to_owned);
-                id.map_or(FleetKey::Used, |session_id| FleetKey::Opens { session_id })
+    /// A key was pressed, by what it types, and by its name where that says
+    /// more: `up`, `down`, `left`, `right`, `backspace`, `enter`, `tab`,
+    /// `backtab`, `space`. It `repeats` while it is held down.
+    pub fn key(&self, typed: String, name: String, with_command: bool, repeats: bool) -> FleetKey {
+        let mut seat = self.seat();
+        let seat = &mut *seat;
+        if with_command {
+            return if name == "enter" {
+                seat.opens()
+            } else {
+                FleetKey::Unused
             };
-            let selected = stage.selection.current().cloned();
-            let done = match (&*name, &*typed, selected) {
-                ("enter", _, _) if with_command => return opens(stage),
-                _ if with_command => return FleetKey::Unused,
-                ("enter", _, Some(Node::Card(_))) | (_, "o" | "O", _) => opens(stage),
-                ("enter", _, selected) => {
-                    stage.stop_bringing();
-                    match selected {
-                        None => stage.step_waiting(true),
-                        Some(Node::Head(key)) => stage.fit_project(&key),
-                        Some(Node::Fold(key)) => stage.toggle_finished(&key),
-                        Some(Node::Card(_) | Node::Hub) => {}
-                    }
-                    FleetKey::Used
+        }
+        if let "tab" | "backtab" = &*name {
+            seat.stage.step_waiting(name == "tab");
+            return FleetKey::Used;
+        }
+        seat.stage.stop_bringing();
+        let mut done = FleetKey::Used;
+        match (&*typed, &*name) {
+            ("a" | "A" | "d" | "D", _) | (_, "enter") if repeats => {}
+            ("a" | "A", _) => self.permit_selected(seat, true),
+            ("d" | "D", _) => self.permit_selected(seat, false),
+            ("o" | "O", _) => done = seat.opens(),
+            ("c" | "C", _) => seat.stage.toggle_all(),
+            (_, "enter") => {
+                if !self.send_picked(seat) {
+                    done = seat.enter();
                 }
-                ("tab" | "backtab", _, _) => {
-                    stage.step_waiting(name == "tab");
-                    return FleetKey::Used;
-                }
-                _ => match MapKey::of(&typed, &name) {
-                    Some(key) => {
-                        stage.key(key);
-                        FleetKey::Used
-                    }
-                    None => return FleetKey::Unused,
-                },
-            };
-            stage.key_used();
-            done
-        })
+            }
+            (_, "space") => seat.stage.toggle_selected(),
+            _ => match MapKey::of(&typed, &name) {
+                Some(MapKey::Number(number)) if self.pick_answer(seat, number) => {}
+                Some(key) => seat.stage.key(key),
+                None => return FleetKey::Unused,
+            },
+        }
+        seat.stage.key_used();
+        done
     }
 
     /// Escape was pressed. False when there is nothing to let go of.
@@ -410,6 +428,7 @@ impl FleetMap {
             return;
         }
         seat.clock = clock;
+        seat.work_is_due();
         let facts = self.follower.board.facts();
         let known = self.follower.servers.borrow();
         let (idle, now) = (Activity::default(), unix_now());
@@ -434,6 +453,25 @@ impl FleetMap {
 type Camera = (f64, f64, f64);
 
 impl Seat {
+    /// The page of the session that is selected.
+    fn opens(&self) -> FleetKey {
+        let id = self.stage.selection.session().map(str::to_owned);
+        id.map_or(FleetKey::Used, |session_id| FleetKey::Opens { session_id })
+    }
+
+    /// Goes into what is selected.
+    fn enter(&mut self) -> FleetKey {
+        let stage = &mut self.stage;
+        match stage.selection.current().cloned() {
+            None => stage.step_waiting(true),
+            Some(Node::Head(key)) => stage.fit_project(&key),
+            Some(Node::Fold(key)) => stage.toggle_finished(&key),
+            Some(Node::Hub) => {}
+            Some(Node::Card(_)) => return self.opens(),
+        }
+        FleetKey::Used
+    }
+
     /// Where a node is drawn, or `None` for one that isn't to be seen.
     fn spot(&self, node: &Node, camera: Camera, now: f64) -> Option<state::FleetSpot> {
         self.stage.drawn(node, camera, now)?;
@@ -458,6 +496,12 @@ impl Seat {
             let Some(face) = self.faces.get(id).filter(|_| is_seen.is_some()) else {
                 continue;
             };
+            // An open card tells the rest under its face.
+            let room = if self.is_open(id) {
+                Room::default()
+            } else {
+                room
+            };
             let card = FleetCard::of(id, face, room, self.hint_of(id));
             if self.told.get(id) != Some(&card) {
                 new.push(card);
@@ -466,6 +510,26 @@ impl Seat {
         self.told
             .extend(new.iter().map(|card| (card.id.clone(), card.clone())));
         new
+    }
+
+    fn is_open(&self, id: &str) -> bool {
+        self.stage.unfold(id).is_some_and(|unfold| unfold.is_open)
+    }
+
+    /// How far a card is open, if it is at all. `text` is how large the text
+    /// of a closed one is.
+    fn opening(&self, id: &str, text: f64, scale: f64, now: f64) -> Option<FleetOpening> {
+        let unfold = self.stage.unfold(id)?;
+        let shown = unfold.shown(now);
+        let face = self.faces.get(id).filter(|_| unfold.is_open);
+        Some(FleetOpening {
+            is_open: unfold.is_open,
+            is_whole: unfold.is_whole(now),
+            text: if unfold.is_open { OPEN_TEXT } else { text },
+            face: face.map_or(CARD_H, |face| face.open_height()) * scale,
+            body: unfold.body() * shown.height * scale,
+            opacity: shown.opacity,
+        })
     }
 
     fn hint_of(&self, id: &str) -> String {
@@ -522,7 +586,7 @@ impl Seat {
         folds.collect()
     }
 
-    fn cards(&self, camera: Camera, now: f64) -> Vec<FleetCardSpot> {
+    fn cards(&self, text: f64, camera: Camera, now: f64) -> Vec<FleetCardSpot> {
         let stage = &self.stage;
         let numbers = numbered(self.columns());
         let rows = self.columns().iter().flat_map(|column| &column.rows);
@@ -531,11 +595,17 @@ impl Seat {
             let number = numbers.iter().position(|id| *id == row.id);
             let number = number.map(|at| at + 1);
             let number = number.filter(|number| stage.keyboard && *number <= NUMBERS);
+            let spot = self.spot(&node, camera, now)?;
             Some(FleetCardSpot {
                 id: row.id.clone(),
-                spot: self.spot(&node, camera, now)?,
+                open: self.opening(&row.id, text, spot.scale, now),
+                spot,
                 is_selected: stage.selection.current() == Some(&node),
-                is_hovered: stage.hover == Some(Spot::Node(node)),
+                is_hovered: match &stage.hover {
+                    Some(Spot::Body(id)) => *id == row.id,
+                    hover => *hover == Some(Spot::Node(node.clone())),
+                },
+                is_face_hovered: stage.hover == Some(Spot::Node(node)),
                 is_picked: stage.picked.contains(&row.id),
                 number: number.map(counted),
                 ring: stage.ring(&row.id, now).map(Into::into),
@@ -599,6 +669,10 @@ pub struct FleetPace {
     pub welcome_for: f64,
     /// How long something that was said stands.
     pub said_for: f64,
+    /// How long after an answer from the keyboard it goes on to the next.
+    pub after_answer: f64,
+    /// How long the button of a message that was sent says so.
+    pub sent_for: f64,
 }
 
 #[uniffi::export]
@@ -608,5 +682,7 @@ pub fn fleet_pace() -> FleetPace {
         welcome_after: pace::WELCOME_AFTER.as_secs_f64(),
         welcome_for: pace::WELCOME_FOR.as_secs_f64(),
         said_for: pace::SAID_FOR.as_secs_f64(),
+        after_answer: pace::AFTER_ANSWER.as_secs_f64(),
+        sent_for: pace::SENT_FOR.as_secs_f64(),
     }
 }
