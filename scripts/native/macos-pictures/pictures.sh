@@ -137,6 +137,18 @@ hand click 120 134
 picture settings-account 3
 hand click 120 198
 picture settings-theme
+# Providers opens on those with a key. Nothing here installs or signs in.
+hand click 120 230
+picture settings-providers 3
+hand click 500 341
+picture settings-provider 2
+hand click 332 246
+picture settings-agents 5
+hand click 500 341
+picture settings-agent 2
+hand click 800 177
+picture settings-models
+hand key escape
 hand click 120 262
 picture settings-plugins
 hand click 120 390
