@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var activity = FleetActivity(agents: 0, isWorking: false, isOnMap: false, hasFleet: true)
     private(set) var account: Account
     private(set) var theme: ThemeMode
+    /// How the user wants to read the chats.
+    private(set) var chatReads: ChatReads
     private(set) var fleetView: FleetView
     private(set) var start = Start.pending
     /// Fleet's map, while it shows.
@@ -105,6 +107,7 @@ final class AppModel {
         here = navigation.here()
         account = core.account()
         theme = core.theme()
+        chatReads = core.chatReads()
         fleetView = core.fleetView()
         servers = ServersModel(core: core)
         planner = FleetPlannerModel(core: core)
@@ -330,6 +333,11 @@ final class AppModel {
         core.setTheme(mode: mode)
         theme = mode
         launch?.show(theme: mode)
+    }
+
+    func read(as reads: ChatReads) {
+        core.setChatReads(reads: reads)
+        chatReads = reads
     }
 
     // MARK: What opens over the window

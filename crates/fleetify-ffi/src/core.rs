@@ -18,10 +18,11 @@ use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_host::{Link, ViewModels};
 use fleetify_viewmodel::account::Account;
+use fleetify_viewmodel::chat::turns::Reads;
 use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
 use tokio::time::timeout;
 
@@ -69,6 +70,7 @@ pub(crate) fn enter(boot: &Boot) -> Core {
     let (link, remembered) = (boot.link.clone(), boot.remembered.clone());
     let kept = remembered.get();
     let view_models = link.view_models(&boot.locale, kept.list_options());
+    let reads = watch::Sender::new(kept.reads());
     view_models.chats.restore_usage(kept.plans, kept.runs);
     let (client, services) = (link.client().clone(), link.services());
     let runtime = link.handle().clone();
@@ -113,6 +115,7 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         pulls: boot.pulls.clone(),
         link,
         view_models,
+        reads,
         remembered,
         accounts_read: AccountsRead::default(),
         last_draft: LastDraft::default(),
@@ -161,6 +164,8 @@ pub struct Core {
     pub(crate) link: Link,
     pub(crate) view_models: ViewModels,
     pub(crate) remembered: UiStateStore,
+    /// How the user wants to read the chats.
+    pub(crate) reads: watch::Sender<Reads>,
     pub(crate) accounts_read: AccountsRead,
     pub(crate) last_draft: LastDraft,
     /// What was written of `FLEET.md` in the control centre, but not saved.

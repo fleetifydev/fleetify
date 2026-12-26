@@ -37,8 +37,10 @@ pub use chat::{
         MarkdownNode,
     },
     messages::{
-        AgentRun, ChatMessage, ChatMessageBody, ChatPiece, ChatStep, LiveAnswer, MaybeMention,
+        AgentRun, ChatMessage, ChatMessageBody, ChatPart, ChatPiece, ChatStep, ChatTurn,
+        LiveAnswer, MaybeMention,
     },
+    reads::{ChatReads, ChatStyle, ChatView},
     Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
 pub use chat_export::ExportFormat;

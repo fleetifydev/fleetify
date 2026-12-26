@@ -107,8 +107,16 @@ final class ChatModel {
     }
 
     private func order() -> [String: Int] {
-        var order = [Self.live: messages.count]
-        for (nth, message) in messages.enumerated() { order[message.id] = nth }
+        var order: [String: Int] = [:]
+        func add(_ part: String) { order[part] = order.count }
+        for message in messages {
+            add(message.id)
+            guard case .turn(let turn) = message.body else { continue }
+            // What was folded away is under the answer.
+            for nth in turn.work.indices { add(turn.part(nth)) }
+            for message in turn.after { add(message.id) }
+        }
+        add(Self.live)
         return order
     }
 

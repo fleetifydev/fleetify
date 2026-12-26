@@ -12,25 +12,28 @@ struct StepRow: View {
 
     @Environment(\.look) private var look
     @Environment(\.textPath) private var path
+    @Environment(\.stepsMessage) private var message
+    @Environment(\.chatReads) private var reads
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
         let key = "call \(step.id)"
         let state = chat.state(of: key)
-        Foldable(key: key, isOpen: state.isOpen) {
+        let isOpen = state.isOpen || reads.opensSteps
+        Foldable(key: key, isOpen: isOpen) {
             StepBar(
                 summary: step.summary,
                 hint: step.summary,
                 badge: step.failed ? "Failed" : nil,
                 isFailed: step.failed,
                 isRunning: step.running,
-                isOpen: state.isOpen,
+                isOpen: isOpen,
                 icon: step.icon,
-                action: { chat.turn(state, revealing: key) },
+                action: { if !reads.opensSteps { chat.turn(state, revealing: key) } },
                 words: { StepWords(step: step, isLit: $0) }
             )
         } below: {
-            StepCard(step: step, message: path.part)
+            StepCard(step: step, message: message ?? path.part)
                 .padding(.top, 4)
                 .padding(.bottom, 10)
                 .padding(.leading, 23)
@@ -46,19 +49,21 @@ struct StepGroup: View {
     let steps: [ChatStep]
 
     @Environment(\.look) private var look
+    @Environment(\.chatReads) private var reads
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
         let key = "group \(steps.first?.id ?? "")"
         let state = chat.state(of: key)
-        Foldable(key: key, isOpen: state.isOpen) {
+        let isOpen = state.isOpen || reads.opensSteps
+        Foldable(key: key, isOpen: isOpen) {
             StepBar(
                 summary: summary,
                 hint: nil,
                 badge: failed > 0 ? "\(failed) failed" : nil,
-                isOpen: state.isOpen,
+                isOpen: isOpen,
                 icon: icon,
-                action: { chat.turn(state, revealing: key) },
+                action: { if !reads.opensSteps { chat.turn(state, revealing: key) } },
                 words: { isLit in
                     Line(summary, Typography.Size.s13, spacing: -0.005).foregroundStyle(isLit ? look.high : look.med)
                 }

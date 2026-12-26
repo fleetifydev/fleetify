@@ -13,6 +13,7 @@ use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
+use fleetify_viewmodel::chat::turns::{self, Item, Reads};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
@@ -33,6 +34,7 @@ pub(crate) mod details;
 mod known;
 pub(crate) mod markdown;
 pub(crate) mod messages;
+pub(crate) mod reads;
 
 /// A window on the chat of a session, and what the user does in it. A command
 /// returns at once, and what it did comes with the updates.
@@ -47,6 +49,7 @@ pub struct Chat {
     agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
     servers: watch::Receiver<Vec<Attachment>>,
+    reads: watch::Receiver<Reads>,
     client: Client,
     remembered: UiStateStore,
     whisper: WhisperModels,
@@ -100,6 +103,7 @@ impl Chat {
             sessions: models.sessions.clone(),
             agents: models.agents.clone(),
             servers,
+            reads: core.reads.subscribe(),
             client: core.link.client().clone(),
             remembered: core.remembered.clone(),
             whisper: core.whisper.clone(),
@@ -147,6 +151,7 @@ impl Chat {
             chat: Updates::of(self.vm.transcript()),
             sessions: Updates::of(self.sessions.sessions()),
             servers: Mutex::new(self.servers.clone()),
+            reads: Mutex::new(self.reads.clone()),
             session_id: self.vm.session_id().to_owned(),
             vms: (self.vm.clone(), self.sessions.clone()),
             told: Mutex::default(),
@@ -237,20 +242,23 @@ pub struct ChatUpdates {
     sessions: Updates<Sessions>,
     /// It has seen the servers that the subscriber was told of.
     servers: Mutex<watch::Receiver<Vec<Attachment>>>,
+    /// Likewise.
+    reads: Mutex<watch::Receiver<Reads>>,
     session_id: String,
     vms: (ChatTranscriptVm, SessionListVm),
     told: Mutex<Told>,
 }
 
-/// A message, and what the chat shows of it.
-type Read = (Arc<Message>, ChatMessage);
+/// A message or a turn, and what the chat shows of it.
+type Read = (Item, ChatMessage);
 
 /// What the subscriber has.
 #[derive(Default)]
 struct Told {
     known: Known,
-    /// The messages, each with what it was made of.
+    /// The messages, each with what it was made of, and all of those.
     messages: Vec<Read>,
+    source: Arc<Vec<Arc<Message>>>,
     live: Option<LiveAnswer>,
     /// `None` before the first update.
     status: Option<ChatStatus>,
@@ -263,16 +271,24 @@ impl ChatUpdates {
     pub async fn next(&self) -> Option<ChatUpdate> {
         loop {
             let mut servers = self.servers().clone();
+            let mut reads = self.reads().clone();
             {
                 let mut attached = pin!(servers.changed());
+                let mut read_as = pin!(reads.changed());
                 // Once they are told, nobody is left to tell more.
-                let mut is_told = false;
+                let (mut is_told, mut is_read) = (false, false);
                 let goes_on = poll_fn(|cx| {
                     let mut has_changed = false;
                     if !is_told {
                         if let Poll::Ready(told) = attached.as_mut().poll(cx) {
                             is_told = true;
                             has_changed = told.is_ok();
+                        }
+                    }
+                    if !is_read {
+                        if let Poll::Ready(read) = read_as.as_mut().poll(cx) {
+                            is_read = true;
+                            has_changed |= read.is_ok();
                         }
                     }
                     let polled = [self.chat.drain(cx), self.sessions.drain(cx)];
@@ -307,25 +323,39 @@ impl ChatUpdates {
         self.servers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn reads(&self) -> MutexGuard<'_, watch::Receiver<Reads>> {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// What the subscriber hasn't been told.
     fn look(&self) -> Option<ChatUpdate> {
         let transcript = self.vms.0.transcript().snapshot();
         let sessions = self.vms.1.sessions().snapshot();
-        let known = Known::of(&transcript, &sessions, &self.servers().borrow_and_update());
+        let reads = *self.reads().borrow_and_update();
+        let servers = self.servers().borrow_and_update().clone();
+        let known = Known::of(&transcript, &sessions, &servers, reads);
         let session = sessions.0.iter().find(|one| one.id == self.session_id);
         let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
 
         let had = std::mem::take(&mut told.messages);
         let is_same_known = known == told.known;
-        let messages = read_all(&transcript.messages, &had, &known, is_same_known);
+        let is_first = told.status.is_none();
+        let mut changes = Vec::new();
+        // With every part of an answer that is written, they stay as they are.
+        let messages = if is_same_known && Arc::ptr_eq(&told.source, &transcript.messages) {
+            had
+        } else {
+            let messages = read_all(&transcript.messages, &had, &known, is_same_known);
+            if !is_first {
+                message_changes(&had, &messages, &mut changes);
+            }
+            messages
+        };
         let live = messages::live(&transcript, &known);
         let session = session.map(|session| &**session);
         let is_draft = self.session_id == draft::ID;
         let status = ChatStatus::of(&transcript, session, is_draft, &messages);
-        let is_first = told.status.is_none();
-        let mut changes = Vec::new();
         if !is_first {
-            message_changes(&had, &messages, &mut changes);
             if live != told.live {
                 changes.push(ChatChange::Live { live: live.clone() });
             }
@@ -343,6 +373,7 @@ impl ChatUpdates {
         *told = Told {
             known,
             messages,
+            source: transcript.messages.clone(),
             live,
             status: Some(status),
         };
@@ -362,21 +393,25 @@ fn read_all(
     is_same_known: bool,
 ) -> Vec<Read> {
     let had: HashMap<_, _> = if is_same_known {
-        had.iter().map(|one| (&*one.0.id, one)).collect()
+        had.iter().map(|one| (&*one.1.id, one)).collect()
     } else {
         HashMap::new()
     };
-    let read = |message: Arc<Message>| {
-        let same = had
-            .get(&*message.id)
-            .filter(|(of, _)| Arc::ptr_eq(of, &message) || *of == message);
-        let made = match same {
-            Some((_, made)) => made.clone(),
-            None => messages::read(&message, known)?,
+    let read = |(_, item): (usize, Item)| {
+        let id = match &item {
+            Item::Message(message) => &*message.id,
+            Item::Turn(turn) => &*turn.id,
         };
-        Some((message, made))
+        let same = had.get(id).filter(|(of, _)| *of == item);
+        let made = match (same, &item) {
+            (Some((_, made)), _) => made.clone(),
+            (None, Item::Message(message)) => messages::read(message, known)?,
+            (None, Item::Turn(turn)) => messages::turn(turn, known),
+        };
+        Some((item, made))
     };
-    shown(messages).into_iter().filter_map(read).collect()
+    let items = turns::items(&shown(messages), known.reads);
+    items.into_iter().filter_map(read).collect()
 }
 
 fn owned(messages: &[Read]) -> Vec<ChatMessage> {
