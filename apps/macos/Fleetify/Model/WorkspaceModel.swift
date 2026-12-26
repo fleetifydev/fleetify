@@ -18,6 +18,8 @@ final class WorkspaceModel {
     private(set) var side: SideChatModel?
     /// What goes on beside a chat, for as long as that shows.
     private(set) var tasks: TasksModel?
+    /// What the agent of a session remembers.
+    private(set) var memories: MemoriesModel?
     @ObservationIgnored private let core: Core
     @ObservationIgnored private let own = Workspace()
 
@@ -64,6 +66,11 @@ final class WorkspaceModel {
     /// Has the side chat of `session`.
     func needSide(of session: String) {
         if side?.session != session { side = SideChatModel(core: core, session: session) }
+    }
+
+    /// Has what the agent of `session` remembers.
+    func needMemories(of session: String) {
+        if memories?.session != session { memories = MemoriesModel(core: core, session: session) }
     }
 
     /// Has what goes on beside the chat of `session`.
@@ -141,6 +148,12 @@ extension AppModel {
     var hasWideWorkspace: Bool { showsWorkspace && workspace.now.isWide }
 
     var showsSidebar: Bool { isSidebarOpen && !hasWideWorkspace }
+
+    /// Whether a field that the keyboard is in is in the workspace.
+    func workspaceHolds(_ field: NSTextView?) -> Bool {
+        guard showsWorkspace, let field, let whole = field.window?.contentView?.bounds.width else { return false }
+        return field.convert(field.bounds, to: nil).midX > whole - workspaceWidth(in: whole)
+    }
 
     /// How wide it is in a window `whole` points wide.
     func workspaceWidth(in whole: CGFloat) -> CGFloat {

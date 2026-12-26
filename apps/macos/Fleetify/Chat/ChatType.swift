@@ -53,6 +53,12 @@ struct ChatType: Equatable {
         hasPaleMarks: false, tone: .aside
     )
 
+    /// A file that an agent keeps.
+    static let kept = ChatType(
+        size: 14, leading: 1.65, gap: 14, headings: [18, 15.5, 14], ownSize: clean.ownSize, bulletTop: 9,
+        hasPaleMarks: false
+    )
+
     /// The colour of the text.
     func color(_ look: Look) -> Color {
         switch tone {
