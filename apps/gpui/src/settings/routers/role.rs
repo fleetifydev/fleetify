@@ -1,12 +1,11 @@
 //! What picks the model, or what carries the calls (`routers/role-switch.tsx`):
 //! a click puts one of those that are connected to use.
 
-use fleetify_desktop::routers::set_active;
 use fleetify_viewmodel::settings::routers::{Role, Routers};
 use gpui::{div, prelude::*, px, relative, Context, Entity, FontWeight, SharedString, Window};
 
 use super::kit::{choices, mark, wrong, Choice, Looks};
-use crate::settings::providers::kit::{why, words};
+use crate::settings::providers::kit::words;
 use crate::state::AppState;
 use crate::theme::palette;
 use crate::ui::text::paragraph;
@@ -39,7 +38,7 @@ impl RoleSwitch {
         }
     }
 
-    fn pick(&mut self, id: SharedString, name: String, cx: &mut Context<Self>) {
+    fn pick(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.is_busy {
             return;
         }
@@ -47,39 +46,19 @@ impl RoleSwitch {
         self.error = None;
         cx.notify();
         let state = self.state.read(cx);
-        let (services, role) = (state.services.clone(), self.role.id().to_owned());
+        let (routing, role, id) = (state.routing.clone(), self.role, id.to_owned());
         let done = state
             .runtime
-            .spawn(async move { set_active(&*services, role, id.to_string()).await });
-        let state = self.state.clone();
+            .spawn(async move { routing.put_to_use(role, id).await });
         cx.spawn(async move |this, cx| {
-            let answer = done.await.unwrap_or_default();
-            let is_done = answer["ok"] == true;
-            if is_done {
-                state.update(cx, AppState::read_routers).await;
-            }
+            let done = done.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 this.is_busy = false;
-                if !is_done {
-                    this.error = Some(why(&answer, &format!("Couldn't switch to {name}")));
-                }
+                this.error = done.err().map(Into::into);
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    fn about(&self, is_alone: bool) -> String {
-        let about = match self.role {
-            Role::Decision => "Picks the agent and model for Fleet's tasks and Auto turns.",
-            Role::Proxy => "Carries your API providers' calls. A CLI agent calls its own service.",
-        };
-        let more = if is_alone {
-            " Connect a service below to pick it here."
-        } else {
-            ""
-        };
-        format!("{about}{more}")
     }
 }
 
@@ -100,16 +79,14 @@ impl Render for RoleSwitch {
         let this = cx.weak_entity();
         let name = self.role.name();
         let all = choices(name, LOOKS, all, palette, window, cx, move |id, _, cx| {
-            let service = routers.services.iter().find(|it| it.id == **id);
-            let name = service.map_or("", |it| it.short_name()).to_owned();
-            let _ = this.update(cx, |this, cx| this.pick(id.clone(), name, cx));
+            let _ = this.update(cx, |this, cx| this.pick(id, cx));
         });
         let about = div()
             .mt(px(6.0))
             .text_size(px(11.5))
             .line_height(relative(1.45))
             .text_color(palette.dim())
-            .child(paragraph(self.about(is_alone)).in_room_of(ROOM));
+            .child(paragraph(self.role.about(is_alone)).in_room_of(ROOM));
         div()
             .flex()
             .items_start()

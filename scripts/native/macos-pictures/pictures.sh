@@ -151,6 +151,13 @@ picture settings-models
 hand key escape
 hand click 120 262
 picture settings-plugins
+# Nothing here connects a service.
+hand click 120 358
+picture settings-routers 2
+hand click 500 632
+picture settings-router
+hand scroll 640 400 2000
+picture settings-routers-end
 hand click 120 390
 picture settings-rules 2
 # "Add rules", at the end of the card's first row.
