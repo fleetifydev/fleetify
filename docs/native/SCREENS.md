@@ -231,13 +231,13 @@ its answer. Both choices are kept in `ui-state.json`.
 
 These say that they aren't here yet where the user can reach them.
 
-- **Beside the chat:** the right panel (files, changes, browser, terminal, an
-  agent's run), the details panel, split panes, the transcript's outline.
-- **In the head:** the share menu, the run indicator.
+- **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, the
+  details panel, split panes, the transcript's outline.
+- **In the head:** the share menu.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
-  its session. A click opens their run in the right panel.
+  its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
-  sign-in and a refusing server, images from a host, and math.
+  sign-in, images from a host, and math.
 - **Commands:** `/help`, the saved prompts, and the cards that list skills,
   hooks, commands and MCP servers, a diff or memory files.
 - **In the composer:** sandbox and tools, the limits a server
@@ -2281,6 +2281,40 @@ server, its menu and ssh's questions look, and the way through the form with Tab
 arrow keys. Of Tools & MCPs: a real service, a client of the user's own, the system's
 window for a bundle, and how a card with a server, its menu, the form of a server with an
 address and a bundle's settings look.
+
+## The workspace
+
+`workspace/panes/tabs.tsx`, `workspace/panel-views.tsx` and
+`workspace/panes/agent-pane.tsx`: what is open beside a chat, in tabs. The button at the
+right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow has the views.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/workspace.rs` | Which views are open and which is in front, one for all sessions; whose run shows, and a word for how it stands |
+| `crates/fleetify-viewmodel/src/chat/` (`Subagent::transcript`, `ChatTranscriptVm::run_of`) | What an agent did, as a chat of its own |
+| `apps/gpui/src/workspace/` | The GPUI app's: the tabs (`mod.rs`), the list of an empty one (`launch.rs`), the menu (`menu.rs`) and an agent's run (`agent.rs`) |
+| `apps/macos/Fleetify/Workspace/`, `Model/WorkspaceModel.swift` | The macOS app's, likewise |
+| `crates/fleetify-ffi/src/workspace.rs` | What Swift sees of it |
+
+- **Its place** is that of Fleet's panel, and it is as wide. "Full size" hides the sidebar
+  and gives it half of the window, as today.
+- **An agent's run** opens with a press on its step, and by itself when an agent begins to
+  work. An agent that is a session of its own shows that session's chat.
+- **Another than today:** a view's key brings it to the front and leaves the others open,
+  where today it closes them, which ends what runs in them. A view that is open already
+  comes to the front.
+
+**Left out:** all views but the agent's, which say so in their place; how many lines the
+branch changed, how many agents work and the dev server's address beside a view's name;
+the workspace inside an agent on Fleet's map; and in the chat's head sharing a session and
+its details.
+
+**Checked on Linux:** the GPUI app beside today's, dark: the empty list, the tabs and the
+menu. Without today's: an agent's run while it works, failed, with sample text in it, and
+"Full size". The macOS app's model without a window.
+
+**Not checked:** an agent's run with a real agent, one that is a session of its own, and
+the macOS app beyond CI's pictures.
 
 ## A session on a server
 
