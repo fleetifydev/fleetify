@@ -22,6 +22,7 @@ enum Glyph: String {
     case circleAlert = "circle-exclamation-point"
     case circleHelp = "circle-question-mark"
     case clock
+    case cloud
     case codeXml = "code-xml"
     case copy
     case cpu
@@ -40,6 +41,7 @@ enum Glyph: String {
     case github
     case globe
     case history = "rotate-ccw-clock"
+    case hardDrive = "hard-drive"
     case keyRound = "key-round"
     case library
     case link

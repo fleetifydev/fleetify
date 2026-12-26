@@ -44,6 +44,7 @@ final class SettingsModel {
         case theme
         case providers(ProvidersModel)
         case plugins
+        case voice(VoiceModel)
         case routers(RoutersModel)
         case rules(RulesModel)
         case diagnostics(DiagnosticsModel)
@@ -80,7 +81,8 @@ final class SettingsModel {
         case .rules: .rules(RulesModel(core: core))
         case .diagnostics: .diagnostics(DiagnosticsModel(core: core))
         case .routers: .routers(RoutersModel(core: core))
-        case .remote, .voice, .tools: .notHere
+        case .voice: .voice(VoiceModel(core: core))
+        case .remote, .tools: .notHere
         }
     }
 
