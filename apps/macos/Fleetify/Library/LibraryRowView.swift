@@ -256,7 +256,19 @@ struct PluginTile: View {
         else { return nil }
         if kind == "svg+xml" {
             guard let svg = String(data: data, encoding: .utf8), svgNamesNoFile(svg: svg) else { return nil }
+            return NSImage(data: Data(inPoints(svg).utf8))
         }
         return NSImage(data: data)
     }
+}
+
+/// A drawing (SVG) that says in points how large it is. AppKit takes "0.86em" for
+/// less than a point, and draws nothing then; to a browser an em is 16 of them.
+func inPoints(_ svg: String) -> String {
+    guard let start = svg.range(of: "<svg")?.lowerBound, let end = svg[start...].firstIndex(of: ">") else {
+        return svg
+    }
+    let sizes = /(\s(?:width|height)\s*=\s*)["']([0-9.]+)r?em["']/
+    let head = svg[start..<end].replacing(sizes) { "\($0.1)\"\(16 * (Double($0.2) ?? 1))\"" }
+    return svg.replacingCharacters(in: start..<end, with: head)
 }

@@ -103,7 +103,7 @@ impl PluginsPage {
                 state.overlays.clone(),
             )
         };
-        store.update(cx, PluginStore::look).detach();
+        store.update(cx, PluginStore::look);
         let query = field("Search plugins, skills, MCPs…", window, cx);
         cx.subscribe(&query, |this, query, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -197,7 +197,7 @@ impl PluginsPage {
         self.store.update(cx, |store, cx| {
             store.forget_failures(cx);
             if self.view == View::Installed {
-                store.read_backups(cx);
+                store.read_backups();
             }
         });
         self.look_at_servers(cx);

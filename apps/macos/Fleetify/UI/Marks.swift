@@ -260,3 +260,25 @@ struct LogoMark: View {
             .offset(x: 3 * scale, y: y * scale)
     }
 }
+
+/// An icon that goes round while something goes on, once in as many seconds as
+/// it `takes`.
+struct GoingRound: View {
+    let icon: Glyph
+    let size: CGFloat
+    let takes: Double
+
+    @State private var start = Date.now
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if reduceMotion {
+            Icon(icon, size)
+        } else {
+            TimelineView(.animation) { time in
+                let turns = time.date.timeIntervalSince(start) / takes
+                Icon(icon, size).rotationEffect(.degrees(360 * turns.truncatingRemainder(dividingBy: 1)))
+            }
+        }
+    }
+}
