@@ -366,6 +366,21 @@ hand click 120 358
 picture library-mcp
 hand key escape
 
+# The plugins. Nothing here installs one or adds a source.
+hand click 64 223
+picture plugins 6
+hand scroll 640 400 700
+picture plugins-middle
+hand scroll 640 400 4000
+picture plugins-end
+hand click 862 93
+picture plugins-installed 2
+hand click 958 93
+picture plugins-sources 2
+hand click 927 150
+picture plugins-source-form
+hand key escape
+
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
 messages "Staff Agent"
