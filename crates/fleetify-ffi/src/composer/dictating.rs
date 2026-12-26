@@ -52,6 +52,11 @@ impl Dictation {
         }
     }
 
+    /// Whether what was said, or is being said, is still to come.
+    pub fn is_dictating(&self) -> bool {
+        !matches!(self.stage, Stage::Rests)
+    }
+
     pub fn forget(&mut self, now: Instant) {
         if self.failed.as_ref().is_some_and(|(_, until)| *until <= now) {
             self.failed = None;

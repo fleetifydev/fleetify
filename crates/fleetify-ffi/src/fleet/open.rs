@@ -4,9 +4,9 @@
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
-use fleetify_client::protocol::{Answer, Session};
+use fleetify_client::protocol::{Answer, Question, Session};
 use fleetify_viewmodel::chat::asking::{choice, one_choice, Form};
-use fleetify_viewmodel::chat::{Outgoing, Transcript};
+use fleetify_viewmodel::chat::{Outgoing, QuestionRequest, Transcript};
 use fleetify_viewmodel::fleet::answer::{answered, permitted, Keyed, Told};
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::map::Node;
@@ -194,13 +194,11 @@ impl FleetMap {
 
     /// Sends one of the messages that a card has buttons for.
     pub fn send(&self, session_id: String, text: String) {
-        let facts = self.follower.board.facts();
-        if let Some(talk) = facts.talks.get(&session_id) {
-            talk.vm.send(Outgoing {
-                text,
-                ..Outgoing::default()
-            });
-        }
+        let message = Outgoing {
+            text,
+            ..Outgoing::default()
+        };
+        self.send_to(&session_id, message);
     }
 
     /// The session whose card is at a place of the view. It is selected.
@@ -348,56 +346,96 @@ impl FleetMap {
 
     // ── From the keyboard ──
 
-    /// Answers the permission that the selected card shows, if it is open.
-    pub(super) fn permit_selected(&self, seat: &mut Seat, allow: bool) {
-        let Some(id) = seat.open_and_selected() else {
+    /// Answers the permission that the selected session waits for: by what its
+    /// open card shows, or the bar on the composer, which both may be a moment
+    /// behind.
+    pub(super) fn permit_selected(&self, seat: &mut Seat, allow: bool, always: bool) {
+        let Some(id) = seat.selected() else {
             return;
         };
-        let card = seat.cards.get(&id);
-        let Some(request) = card.and_then(|card| card.told.permission()) else {
-            return;
+        let request = if seat.stage.is_open(&id) {
+            let card = seat.cards.get(&id);
+            card.and_then(|card| card.told.permission())
+        } else {
+            let chat = seat.told_below(&id);
+            let request = chat.and_then(|chat| chat.permission.as_ref());
+            request.map(|request| &*request.id)
         };
-        if let Some(tool) = self.permitted(&id, request, allow, false) {
-            seat.stage.say(permitted(&tool, allow, false));
+        let tool = request.and_then(|request| self.permitted(&id, request, allow, always));
+        if let Some(tool) = tool {
+            seat.stage.say(permitted(&tool, allow, always));
             seat.answered = Some(id);
         }
     }
 
-    /// The questions that the selected card shows, if it is open and they are
-    /// still asked.
-    fn asked_here(&self, seat: &Seat) -> Option<(String, Form)> {
-        let id = seat.open_and_selected()?;
-        let facts = self.follower.board.facts();
-        let chat = facts.talks.get(&id)?.vm.transcript().snapshot();
-        let form = seat.cards.get(&id)?.told.asked(&chat)?.clone();
-        Some((id, form))
+    /// What the selected session asks, by what its open card shows or the bar on
+    /// the composer, if that is still so.
+    fn asked_here(&self, seat: &Seat) -> Option<Asked> {
+        let id = seat.selected()?;
+        let chat = self.chat_of(&id)?.transcript().snapshot();
+        if seat.stage.is_open(&id) {
+            let form = seat.cards.get(&id)?.told.asked(&chat)?.clone();
+            return Some(Asked {
+                id,
+                request: form.request().clone(),
+                form: Some(form),
+            });
+        }
+        let shown = seat.told_below(&id)?.questions.as_ref()?;
+        let request = chat.questions.filter(|asked| asked.id == shown.id)?;
+        Some(Asked {
+            id,
+            request: QuestionRequest::clone(&request),
+            form: None,
+        })
     }
 
     /// Picks an answer of the selected card by its number. It isn't sent yet.
     /// False when the card doesn't ask for just one.
     pub(super) fn pick_answer(&self, seat: &mut Seat, number: usize) -> bool {
-        let Some((id, form)) = self.asked_here(seat) else {
+        let Some(asked) = self.asked_here(seat) else {
             return false;
         };
-        let Some(question) = one_choice(form.request()) else {
+        let Some(question) = one_choice(&asked.request) else {
             return false;
         };
         let option = number
             .checked_sub(1)
             .and_then(|at| question.options.get(at));
-        let (Some(option), Some(card)) = (option, seat.cards.get_mut(&id)) else {
-            return true;
-        };
-        if let Some(form) = &mut card.told.form {
-            form.pick(0, &option.label);
+        if let Some(option) = option.map(|option| option.label.clone()) {
+            self.pick_here(seat, &option);
         }
-        card.is_due = true;
-        seat.keyed = Some(Keyed {
-            session: id,
-            request: form.id().to_owned(),
-            option: option.label.clone(),
-        });
         true
+    }
+
+    /// Picks an answer to what the selected session asks. It isn't sent yet.
+    pub(super) fn pick_here(&self, seat: &mut Seat, option: &str) {
+        let Some(asked) = self.asked_here(seat) else {
+            return;
+        };
+        if asked.form.is_some() {
+            if let Some(card) = seat.cards.get_mut(&asked.id) {
+                if let Some(form) = &mut card.told.form {
+                    form.pick(0, option);
+                }
+                card.is_due = true;
+            }
+        }
+        seat.keyed = Some(Keyed {
+            session: asked.id,
+            request: asked.request.id,
+            option: option.to_owned(),
+        });
+        seat.stage.redraw();
+    }
+
+    /// The answer that is picked and not sent yet, while its question is the one
+    /// that shows: another card may be selected by now, another question have
+    /// come, or another answer been pressed.
+    pub(super) fn picked_answer(&self, seat: &Seat) -> Option<String> {
+        let keyed = seat.keyed.as_ref()?;
+        let asked = self.asked_here(seat)?;
+        asked.question(keyed).map(|_| keyed.option.clone())
     }
 
     /// Sends the answer that was picked by its number. False when none was.
@@ -406,26 +444,37 @@ impl FleetMap {
             return false;
         };
         let asked = self.asked_here(seat);
-        let answer = asked.as_ref().and_then(|(id, form)| {
-            let question = keyed.question(id, form.request(), Some(form))?;
+        let answer = asked.as_ref().and_then(|asked| {
+            let question = asked.question(&keyed)?;
             Some(choice(question, &keyed.option))
         });
-        let Some(answer) = answer else {
+        let Some((answer, chat)) = answer.zip(self.chat_of(&keyed.session)) else {
             return false;
         };
-        self.answer(seat, &keyed.session, &keyed.request, Some(vec![answer]));
+        // A closed card has no form to send.
+        chat.answer_questions(&keyed.request, Some(vec![answer]));
         seat.stage.say(answered(&keyed.option));
         seat.answered = Some(keyed.session);
         true
     }
 }
 
-impl Seat {
-    fn open_and_selected(&self) -> Option<String> {
-        let id = self.stage.selection.session()?;
-        self.stage.is_open(id).then(|| id.to_owned())
-    }
+/// What the selected session asks.
+struct Asked {
+    id: String,
+    request: QuestionRequest,
+    /// The answers in its card, if that is open.
+    form: Option<Form>,
+}
 
+impl Asked {
+    /// The question that `keyed` answers.
+    fn question(&self, keyed: &Keyed) -> Option<&Question> {
+        keyed.question(&self.id, &self.request, self.form.as_ref())
+    }
+}
+
+impl Seat {
     /// Has every open card say what there is to say by now.
     pub(super) fn work_is_due(&mut self) {
         for card in self.cards.values_mut() {

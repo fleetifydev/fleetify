@@ -172,7 +172,8 @@ impl Core {
         let defaults = new_session::defaults(&*self.link.services());
         let sessions = &self.view_models.sessions;
         let all = sessions.sessions().snapshot();
-        let draft = Draft::new(defaults, agents_sessions(sessions, &all));
+        let had = agents_sessions(sessions, &all).map(|session| &**session);
+        let draft = Draft::new(defaults, had);
         SessionDraft::of(self, draft, None)
     }
 
@@ -186,15 +187,15 @@ impl Core {
 }
 
 /// The sessions of the user's own agents, of all there are.
-fn agents_sessions<'a>(
+pub(crate) fn agents_sessions<'a>(
     vm: &SessionListVm,
     all: &'a Sessions,
-) -> impl Iterator<Item = &'a Session> + use<'a> {
+) -> impl Iterator<Item = &'a Arc<Session>> + use<'a> {
     let list = vm.list().snapshot();
-    let is_own = move |session: &&Session| {
+    let is_own = move |session: &&Arc<Session>| {
         !list.options.hidden.contains(&session.id) && list.fleet.as_deref() != Some(&*session.id)
     };
-    all.0.iter().map(|session| &**session).filter(is_own)
+    all.0.iter().filter(is_own)
 }
 
 impl SessionDraft {
@@ -598,7 +599,8 @@ impl SessionDraft {
         let links = &self.own.links;
         self.own.session(&links.agents.lineup().snapshot());
         let sessions = links.sessions.sessions().snapshot();
-        let last = last_folder(agents_sessions(&links.sessions, &sessions)).map(folder);
+        let had = agents_sessions(&links.sessions, &sessions);
+        let last = last_folder(had.map(|session| &**session)).map(folder);
         let now = self.own.now();
         let draft = &now.draft;
         let branch = branches::chip(draft, now.known());
