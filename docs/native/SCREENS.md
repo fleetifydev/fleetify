@@ -6,7 +6,7 @@
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, and Fleet's map with
-> cards that don't open yet.
+> its cards.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -30,7 +30,7 @@ on its own.
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
 | Settings | [written](#settings) | [written](#settings-on-macos) |
-| Fleet's map, with the composer under it | [written](#fleets-map) | [the map](#fleets-map-on-macos), its cards closed |
+| Fleet's map, with the composer under it | [written](#fleets-map) | [the map and its cards](#fleets-map-on-macos) |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
 | Fleet's planner | [written](#fleets-planner) | to do |
@@ -709,10 +709,13 @@ permission that Fleet asks for.
 | `apps/macos/Fleetify/Fleet/FleetMapView.swift` | The page: the header, the map's layers, the projects' names, the rows of finished sessions and the ring around what is selected |
 | `apps/macos/Fleetify/Fleet/FleetSurface.swift` | The view over the cards: the pointer, the wheel, a pinch, hints, and the display's frames |
 | `apps/macos/Fleetify/Fleet/FleetCardView.swift`, `FaceRows.swift` | A card and what it says |
+| `apps/macos/Fleetify/Fleet/FleetCardBody.swift`, `FleetCardQuestions.swift`, `FleetCardTimeline.swift` | What an open card shows: what its agent asks, what it is about, its steps and answers, and the files it changed |
+| `apps/macos/Fleetify/Fleet/FleetCardParts.swift` | What those are drawn with, as large as the map is near |
+| `apps/macos/Fleetify/Fleet/FleetCardMenu.swift` | The menu on a card |
 | `apps/macos/Fleetify/Fleet/FleetWires.swift` | The lines, the stations and the hub |
 | `apps/macos/Fleetify/Fleet/FleetOverlay.swift` | What lies over the map, and the note of a build without Fleet |
-| `apps/macos/Fleetify/Model/FleetMapModel.swift` | What they show, taken from the core frame by frame |
-| `crates/fleetify-viewmodel/src/fleet/stage.rs`, `wires.rs`, `unfold.rs` | What the map does with the pointer, the keys and time, and how its lines look from moment to moment, for both apps |
+| `apps/macos/Fleetify/Model/FleetMapModel.swift`, `FleetCards.swift` | What they show, taken from the core frame by frame, and what is done in the cards |
+| `crates/fleetify-viewmodel/src/fleet/stage.rs`, `wires.rs`, `unfold.rs`, `answer.rs` | What the map does with the pointer, the keys and time, how its lines look from moment to moment, and how an agent is answered on it, for both apps |
 | `crates/fleetify-ffi/src/fleet/` | What Swift sees of it |
 
 The core moves the map: Swift tells it what the pointer and the keys do, gives it the
@@ -723,23 +726,30 @@ This repository's build shows the note that stands in Fleet's place.
 `FLEETIFY_FLEET_PREVIEW=1` shows the map in a
 [development build](README.md#running-the-macos-app).
 
-A click selects a card, with Shift or ⌘ it picks several. The map is dragged, with the
-middle button too, scrolled, pinched, and zoomed with ⌘ or Control and the wheel. Enter and
-`O` go into the selected session. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`,
+A click selects a card and opens it, and a click on its face closes it. With Shift or ⌘ it
+picks several. One that waits for the user opens as it is selected. Space opens and closes
+it too, and `C` all of them. In an open card that is selected `A` and `D` answer a
+permission, the digits and Enter a question. A right click opens its menu. The core says
+what a card shows and how far it is open; Swift tells it how high that is. The map is
+dragged, with the middle button too, scrolled, pinched, and zoomed with ⌘ or Control and
+the wheel, but a long command in a card takes the wheel first. Enter and `O` go into the
+selected session. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`,
 Backspace, `+`, `-`, `0` and Escape do what they do today.
 
 ### What it leaves out
 
-- **Open cards,** with all that is done in them and their menu, the island with the control
-  centre and the sheet of keys, the composer under the map and the page before there is an
-  agent. What the map has to say stands in a line at its top for a moment, until the island
-  is there.
+- **The island** with the control centre and the sheet of keys, the composer under the map
+  and the page before there is an agent. What the map has to say stands in a line at its
+  top for a moment, until the island is there.
+- **Answering a closed card by key.** That goes with the composer's bar, which says what is
+  answered. Until it is there, `A`, `D` and Enter only answer in a card that is open.
 - **Fleet's panel.** Its button says that it isn't here yet.
 - **Blur** behind what lies over the map.
 
 ### What differs on purpose
 
-A flick, and a double click, as in [the GPUI app](#fleets-map). The hints are macOS's
+A flick, a double click, and what is done in open cards, as in
+[the GPUI app](#fleets-map); a card's menu grows as today's does. The hints are macOS's
 own. With Keyboard navigation on in the system's settings, Tab goes from button to button
 as in every window, and `N` alone steps through what waits.
 
@@ -751,11 +761,15 @@ without a network. There: how the map comes in, the pointer over a card, a stati
 empty map, a click, picking, a drag, the wheel, a zoom, every key, a held Enter, going into
 a session and coming back, an agent that waits and one that works, the chip for what is out
 of sight, the note on what happened meanwhile, reduced motion, a smaller window, and the
-build without Fleet.
+build without Fleet. In open cards: opening and closing with a click, a double click and
+Space, how they make room, allowing with `A`, two questions with an answer picked and one
+typed, what came of a step, "Continue", and from the menu "Pin" and "Fork".
 
 **Not checked:** all that needs a Mac and CI's pictures don't show: how it moves, a trackpad,
 the pointer's shapes and the hints, how much of a core the breathing lines take, a card that
-says much, with servers, a plan or changed lines, and VoiceOver.
+says much, with servers, a plan or changed lines, and VoiceOver. In open cards also an
+answer as it is written, sub-agents, a changed file, the wheel over a long command, typing
+an answer, "Stop", and copying from the menu.
 
 ## Fleet's chat, and going into an agent
 
