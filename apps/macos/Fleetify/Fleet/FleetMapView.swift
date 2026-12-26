@@ -33,6 +33,8 @@ struct FleetMapPage: View {
                     FleetInsideView(app: app, map: map)
                         .padding(.top, FleetHeader.height)
                     FleetColumn(app: app, map: map, page: page.size, window: window)
+                        .comes(as: .composerRise, on: app.wayIn) { $0.offset(y: $1 ? 0 : 6) }
+                        .comes(as: .composer, on: app.wayIn)
                     if kind == .talk, !map.talk.isSilent { HeaderCover() }
                     if map.talk.welcome.now.tellsPlan, map.front.inside == nil {
                         FleetPlanNotice(welcome: map.talk.welcome)
@@ -41,7 +43,10 @@ struct FleetMapPage: View {
                 }
                 .onChange(of: kind, initial: true) { _, kind in
                     map.setTalking(kind == .talk)
-                    if kind == .talk { map.talk.composer.focus() }
+                    if kind == .talk {
+                        map.talk.composer.focus()
+                        app.wayIn?.landsNowhere()
+                    }
                 }
                 .onChange(of: app.fleetView) { _, view in
                     if view == .map { map.takeKeyboard() }
@@ -124,7 +129,7 @@ private struct FleetMapView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             FleetWires(map: map).modifier(ComesCloser(map: map))
-            OnMap(map: map) { FleetNodes(map: map) }.modifier(ComesCloser(map: map))
+            OnMap(map: map) { FleetNodes(map: map, way: app.wayIn) }.modifier(ComesCloser(map: map))
             // It draws nothing, and gives the map its frames also behind a page.
             FleetSurface(map: map)
                 .accessibilityHidden(true)
@@ -219,9 +224,10 @@ enum FleetInk {
 /// around what is selected.
 private struct FleetNodes: View {
     let map: FleetMapModel
+    let way: WayIn?
 
     var body: some View {
-        FleetHubView(map: map)
+        FleetHubView(map: map, way: way)
         ForEach(map.heads, id: \.key) { HeadView(head: $0, map: map) }
         ForEach(map.folds, id: \.key) { FoldView(fold: $0, map: map) }
         ForEach(map.cards, id: \.id) { card in

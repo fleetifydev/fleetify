@@ -14,6 +14,8 @@ final class LaunchModel {
         case splash
         /// With the launch's own motion, or without it after a sign-out.
         case welcome(isLaunch: Bool)
+        /// The first set-up, which comes once on a computer.
+        case setUp
         case main
     }
 
@@ -24,12 +26,16 @@ final class LaunchModel {
     /// How long the sign-in screen takes to go.
     static let leaves: TimeInterval = 0.3
     /// How long the light rests over the app, and then fades.
-    static let rests: TimeInterval = 0.35
+    private static let restsAlone: TimeInterval = 0.35
     static let fades: TimeInterval = 0.8
 
     static let texts = welcomeTexts()
 
     private(set) var screen = Screen.splash
+    /// The sign-in screen shows, with the launch's own motion or without it. It
+    /// still goes while what comes after it is there.
+    private(set) var welcome: Bool?
+    private(set) var setUp: SetUpModel?
     /// The app of who is signed in, from the moment they are.
     private(set) var app: AppModel?
     /// The window is as large as the app needs it, not as the screens before it.
@@ -46,6 +52,12 @@ final class LaunchModel {
     private(set) var isNotKept = false
 
     let core: FleetifyCore.Launch
+    /// How long the light still rests. The set-up is out of view a while before
+    /// its lockup is in the middle.
+    var rests: TimeInterval {
+        app?.wayIn == nil ? Self.restsAlone : max(0, Self.restsAlone - (SetUpView.centres - Self.leaves))
+    }
+
     @ObservationIgnored private var starting: Task<Void, Never>?
     @ObservationIgnored private var entering: Task<Void, Never>?
 
@@ -108,6 +120,7 @@ final class LaunchModel {
         let app = AppModel(core: core)
         app.launch = self
         self.app = app
+        if let setUp = core.firstSetUp() { return begin(SetUpModel(core: setUp, app: app)) }
         entering = Task {
             await core.prepared(seconds: Self.prepares)
             guard !Task.isCancelled else { return }
@@ -115,13 +128,51 @@ final class LaunchModel {
                 isLeaving = true
                 guard await rest(Self.leaves) else { return }
             }
-            isLarge = true
-            screen = .main
-            isLeaving = false
-            isBusy = false
-            guard await rest(Self.rests + Self.fades) else { return }
-            hasLight = false
+            await open(app)
         }
+    }
+
+    /// Shows the first set-up, which comes in while the sign-in screen goes.
+    private func begin(_ setUp: SetUpModel) {
+        self.setUp = setUp
+        isLeaving = welcome != nil
+        isLarge = false
+        screen = .setUp
+        entering = Task {
+            guard await rest(Self.leaves) else { return }
+            (welcome, isLeaving, isBusy) = (nil, false, false)
+        }
+    }
+
+    /// The user is through the set-up: opens the app once that is out of view.
+    func enterFleet(reduceMotion: Bool) {
+        guard let setUp, let app, setUp.finish() else { return }
+        entering?.cancel()
+        entering = Task {
+            if !reduceMotion {
+                guard await rest(SetUpView.centres) else { return }
+                let way = WayIn()
+                app.wayIn = way
+                Task {
+                    await way.go()
+                    app.wayIn = nil
+                }
+            }
+            setUp.end()
+            self.setUp = nil
+            await open(app)
+        }
+    }
+
+    /// Shows the app, in a window of its size.
+    private func open(_ app: AppModel) async {
+        let rests = rests
+        app.askAboutSync()
+        isLarge = true
+        screen = .main
+        (welcome, isLeaving, isBusy) = (nil, false, false)
+        guard await rest(rests + Self.fades) else { return }
+        hasLight = false
     }
 
     private func signedOut() {
@@ -130,6 +181,8 @@ final class LaunchModel {
         guard app != nil else { return }
         entering?.cancel()
         app = nil
+        setUp?.end()
+        setUp = nil
         core.leave()
         isBusy = false
         isLeaving = false
@@ -142,6 +195,7 @@ final class LaunchModel {
         hasLight = true
         isLarge = false
         screen = .welcome(isLaunch: isLaunch)
+        welcome = isLaunch
     }
 
     func readNotKept() { isNotKept = false }
