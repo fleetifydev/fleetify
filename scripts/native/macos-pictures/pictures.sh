@@ -230,7 +230,14 @@ for title in "Fix the flaky test" "Write the upgrade guide" "Review the new side
 done
 messages "Fix the flaky test"
 
-picture window 8
+# The first launch's tour lies over the window until it was seen or skipped.
+picture tour 8
+hand key 36
+picture tour-next
+hand key 36
+picture tour-last
+hand key escape
+picture window 2
 hand key 1 cmd
 picture chat 3
 hand scroll 640 400 -500
