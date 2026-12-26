@@ -717,7 +717,12 @@ CI has built the app on one, started it and kept pictures of its window
     - the island at the top: how its rings grow and its mark breathes while an agent works,
       how one fact makes way for the next, its buttons under the pointer, the window
       dragged beside it but not by it, and the wheel over the activity, which doesn't
-      reach the map.
+      reach the map;
+    - the control centre: how it grows out of the island and shrinks again, that it opens
+      while the pointer rests there but not over a button or while the map is dragged, that
+      the search has the keyboard after a press in it or ⌘K, that a list which scrolls under
+      a resting pointer picks nothing, the lists of its tiles, the budget with Return, Tab
+      and Escape, and the editor of the rules, which fills the room and scrolls in itself.
 11. The effects, next.
 
 ### The effects in SwiftUI
