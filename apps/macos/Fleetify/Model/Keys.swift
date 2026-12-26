@@ -44,6 +44,7 @@ extension AppModel {
             let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.isEmpty
             return held.contains(.command) && !isEditing && key != "q"
         }
+        if let tour { return takes(event, key, held, isEscape: isEscape, in: tour) }
         if let palette { return takes(event, key, held, isEscape: isEscape, in: palette) }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
         if let feedback, held == .command, event.keyCode == 36 || event.keyCode == 76 {
@@ -139,6 +140,27 @@ extension AppModel {
         }
         if isEscape, held.isEmpty { return leaveChat() }
         return shortcut(key, held, isRepeat: event.isARepeat)
+    }
+
+    /// The tour's keys. The rest does nothing under it, but for what is pressed
+    /// with the keyboard.
+    private func takes(
+        _ event: NSEvent, _ key: String, _ held: NSEvent.ModifierFlags, isEscape: Bool, in tour: TourModel
+    ) -> Bool {
+        if held == .command, key == "q" { return false }
+        guard held.isEmpty else { return held != .shift || event.keyCode != 48 }
+        if isEscape {
+            tour.close()
+            return true
+        }
+        switch event.keyCode {
+        case 36, 76, 124: tour.go(forward: true)
+        case 123: tour.go(forward: false)
+        // Tab and the space bar go to its buttons.
+        case 48, 49: return false
+        default: break
+        }
+        return true
     }
 
     /// The palette's keys. The rest is its field's.

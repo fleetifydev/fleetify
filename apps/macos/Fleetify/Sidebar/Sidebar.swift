@@ -26,7 +26,7 @@ struct Sidebar: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                     model.rows.viewport = $0
                 }
-                AccountRow(model: model) {}
+                AccountRow(model: model, spots: model.spots) {}
             }
             .frame(width: width)
             Rectangle().fill(look.sidebarLine).frame(width: 1)
@@ -189,6 +189,7 @@ private struct Pages: View {
 
     var body: some View {
         PageRow("New session") { model.newSession() } icon: { _, _ in Icon(.plus, 16, stroke: 2.2) }
+            .tourSpot(.newSession, in: model.spots)
         PageRow("Search", hint: "⌘K") { model.turnPalette() } icon: { _, _ in Icon(.search, 16) }
         PageRow("Fleet", isActive: page == .fleet, count: model.activity.agents) {
             model.show(.fleet)
