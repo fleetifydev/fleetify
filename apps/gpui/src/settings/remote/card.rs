@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use fleetify_client::protocol::{Probe, Server, ServerRemoved, ServerState};
 use fleetify_viewmodel::remote::{
-    destination, found, in_use, mode_name, policy_name, retry_note, standing, system,
+    defaults, found, in_use, next_step, place, retry_note, standing, Deed, Step,
 };
 use fleetify_viewmodel::settings::providers::{Standing, Tone};
 use gpui::{
@@ -18,7 +18,6 @@ use super::kit::{error_color, pressed_by, Kind};
 use super::menu::{Pick, ServerMenu};
 use super::Remote;
 use crate::assets::Icon;
-use crate::remote::Deed;
 use crate::settings::parts::{line, small_text, RED};
 use crate::settings::providers::kit::{dot_drawing, pill};
 use crate::state::not_here_yet;
@@ -95,9 +94,7 @@ impl Remote {
     }
 
     fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
-        let removed = self
-            .servers
-            .update(cx, |servers, cx| servers.remove(id, cx));
+        let removed = self.servers.read(cx).remove(id);
         self.of(id).notice = None;
         cx.notify();
         let id = id.to_owned();
@@ -154,21 +151,10 @@ impl Remote {
 
     /// The one thing to do about the connection as it stands.
     fn action(&mut self, server: &Server, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (name, deed) = match &server.state {
-            ServerState::Disconnected => ("Connect", Some(Deed::Connect)),
-            ServerState::Error { .. } => ("Retry", Some(Deed::Connect)),
-            ServerState::Connected { .. } => ("Disconnect", Some(Deed::Disconnect)),
-            // Disconnecting stops the attempt.
-            ServerState::Connecting => ("Cancel", Some(Deed::Disconnect)),
-            ServerState::NeedsYou { .. } => ("Open", None),
-        };
+        let (name, step) = next_step(&server.state);
         let asked = &self.of(&server.id).asked;
-        let is_enabled = deed.is_none_or(|deed| !asked.contains(&deed));
+        let is_enabled = !matches!(&step, Step::Run(deed) if asked.contains(deed));
         let id = server.id.clone();
-        let prompt = match &server.state {
-            ServerState::NeedsYou { prompt_id } => Some(prompt_id.clone()),
-            _ => None,
-        };
         // One button whatever it says, so that it keeps the keyboard.
         let button = pressed_by("connection", Kind::Outline, is_enabled, window, cx)
             .aria_label(name)
@@ -177,11 +163,11 @@ impl Remote {
             .child(label(name))
             .when(is_enabled, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(deed) = deed {
-                        this.run(deed, &id, cx);
-                    } else if let Some(prompt) = &prompt {
-                        this.servers
-                            .update(cx, |servers, cx| servers.open_prompt(prompt, cx));
+                    match &step {
+                        Step::Run(deed) => this.run(*deed, &id, cx),
+                        Step::Ask(prompt) => this
+                            .servers
+                            .update(cx, |servers, cx| servers.open_prompt(prompt, cx)),
                     }
                 }))
             });
@@ -278,11 +264,7 @@ impl Remote {
             .bg(palette.srf())
             .text_color(palette.dim())
             .child(icon(Icon::Server, 15.0));
-        let system = server.probe.as_ref().map(system).unwrap_or_default();
-        let mut place = destination(setup);
-        if !system.is_empty() {
-            place = format!("{place} · {system}");
-        }
+        let place = place(server);
         let place = titled(div().id("place"), place.clone())
             .flex()
             .min_w_0()
@@ -307,11 +289,6 @@ impl Remote {
             )
             .child(place);
         let status = self.status(server, palette, window, cx);
-        let defaults = format!(
-            "New sessions: {} · Commands: {}",
-            mode_name(setup.default_mode),
-            policy_name(setup.policy),
-        );
         let card = self.of(&server.id);
         let is_probing = card.asked.contains(&Deed::Probe);
         let notice = card.notice.clone();
@@ -331,7 +308,7 @@ impl Remote {
                     .child(title)
                     .child(status)
                     .children(probe_lines(server.probe.as_ref(), is_probing, palette))
-                    .child(small_text(defaults, palette.dim()))
+                    .child(small_text(defaults(setup), palette.dim()))
                     .children(notice.map(|why| small_text(why, error_color(palette)))),
             )
     }
