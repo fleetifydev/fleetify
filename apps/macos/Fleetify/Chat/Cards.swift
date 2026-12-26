@@ -16,7 +16,7 @@ func cardFlow(_ card: ChatCard) -> Flow {
         Flow(top: 6, bottom: 6) {
             PlainCard(title: "Sign in to \(provider)", more: "You can sign in from Settings → Providers.")
         }
-    case .refusal(let message): Flow(top: 6, bottom: 6) { PlainCard(title: message, more: nil) }
+    case .refusal(let refusal): Flow(top: 6, bottom: 6) { RefusalCardView(refusal: refusal) }
     case .info(let tone, let title, let message):
         tone == .error
             ? Flow { Failure(title: title.uppercased(), why: message) }
