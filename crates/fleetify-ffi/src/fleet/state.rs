@@ -11,6 +11,7 @@ use fleetify_viewmodel::fleet::stage::{Drawn, Ring, WayUp};
 use fleetify_viewmodel::fleet::wires::{Station, Stroke};
 
 use super::card::FleetCard;
+use super::top::FleetTop;
 use super::work::FleetWork;
 
 /// How a session stands, or the one of a project that needs the user most.
@@ -30,6 +31,17 @@ impl From<NodeState> for FleetStanding {
             NodeState::Failed => Self::Failed,
             NodeState::Working => Self::Working,
             NodeState::Done => Self::Done,
+        }
+    }
+}
+
+impl From<FleetStanding> for NodeState {
+    fn from(standing: FleetStanding) -> Self {
+        match standing {
+            FleetStanding::Needs => Self::Needs,
+            FleetStanding::Failed => Self::Failed,
+            FleetStanding::Working => Self::Working,
+            FleetStanding::Done => Self::Done,
         }
     }
 }
@@ -64,10 +76,12 @@ pub struct FleetSpot {
     /// How large what is on it is.
     pub scale: f64,
     pub opacity: f64,
+    /// The island's filter leaves it as it is. What it leaves out steps back.
+    pub is_kept: bool,
 }
 
-impl From<Drawn> for FleetSpot {
-    fn from(drawn: Drawn) -> Self {
+impl FleetSpot {
+    pub fn new(drawn: Drawn, is_kept: bool) -> Self {
         let Drawn { at, scale, opacity } = drawn;
         Self {
             x: at.x,
@@ -76,6 +90,7 @@ impl From<Drawn> for FleetSpot {
             h: at.h,
             scale,
             opacity,
+            is_kept,
         }
     }
 }
@@ -427,14 +442,14 @@ pub struct FleetHubBar {
 // ── What it asks for ──
 
 /// What is left to do after something happened to the map.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FleetStir {
     /// It looks different now.
     pub redraws: bool,
     /// It has to be given frames from now on, until one says that it rests.
     pub moves: bool,
-    /// Words to show for a moment.
-    pub says: Option<String>,
+    /// What stands over it, where that is something new.
+    pub top: Option<FleetTop>,
     /// The session that a key answered. A moment later the map goes on from
     /// there, with `go_on_from`.
     pub answered: Option<String>,
@@ -474,6 +489,8 @@ pub enum FleetKey {
     /// It means nothing here.
     Unused,
     Used,
+    /// It searches the sessions and commands.
+    Finds,
     /// It leads to the chat of a session.
     Opens {
         session_id: String,
