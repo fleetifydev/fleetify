@@ -50,6 +50,8 @@ final class FleetMapModel {
     @ObservationIgnored let dock: FleetDock
     /// What stands under it.
     @ObservationIgnored let talk: FleetTalk
+    /// Fleet's panel beside its page, from when it was first opened.
+    var panel: FleetPanelModel?
     /// What stands in front of it, and how far that is on its way in or out.
     private(set) var front = FleetFront(inside: nil, isDived: false, hasLanded: false, isMapSeen: true, agent: nil)
     private(set) var dive = onlyMap
@@ -119,6 +121,7 @@ final class FleetMapModel {
         goingOn?.cancel()
         cockpit?.leave()
         dock.close()
+        panel?.end()
     }
 
     private func followCore() async {

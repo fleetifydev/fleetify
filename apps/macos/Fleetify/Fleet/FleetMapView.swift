@@ -105,13 +105,13 @@ struct FleetHeader: View {
     }
 
     private var panel: some View {
-        Press("Show Fleet panel", radius: 7, hint: "Show Fleet panel") {
-            app.notHereYet("Fleet's panel")
-        } content: { isHovered in
+        let isOpen = app.isPanelOpen
+        let name = isOpen ? "Hide Fleet panel" : "Show Fleet panel"
+        return Press(name, radius: 7, hint: name) { app.togglePanel() } content: { isHovered in
             Icon(.panelRight, 16, stroke: 1.75)
-                .foregroundStyle(isHovered ? look.high : look.dim)
+                .foregroundStyle(isHovered || isOpen ? look.high : look.dim)
                 .frame(width: 28, height: 28)
-                .background(box(7).fill(look.ink(isHovered ? 0.07 : 0)))
+                .background(box(7).fill(look.ink(isHovered || isOpen ? 0.07 : 0)))
                 .moves(Motion.Easing.ease.animation(0.12), with: isHovered)
         }
     }
@@ -200,6 +200,8 @@ enum FleetInk {
     static let amber = rgb(0xfb923c)
     static let red = rgb(0xf87171)
     static let green = rgb(0x4ade80)
+    /// What is Fleet's.
+    static let blue = rgb(0x60a5fa)
 
     /// What stands out about a state that asks for the user.
     static func urgent(_ standing: FleetStanding) -> Color? {
