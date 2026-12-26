@@ -9,6 +9,7 @@ use fleetify_desktop::system::on_the_clock;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, LiveTone, Outgoing, Transcript};
 use fleetify_viewmodel::fleet::bar::{Bar, BarAct, BarDeed, BarLook, Head, Who};
 use fleetify_viewmodel::fleet::control::{context_bar, About, ActLook, Tone};
+use fleetify_viewmodel::fleet::dive::{Front, Inside};
 use fleetify_viewmodel::fleet::talk::{self, Selected, Talk};
 use fleetify_viewmodel::fleet::text::model_name;
 use fleetify_viewmodel::fleet::turn::Target;
@@ -181,33 +182,42 @@ impl From<BarAct> for FleetBarAct {
 }
 
 impl FleetBarFacts {
-    fn of(session: &Session, about: &About, chat: &Transcript, usage: &Usage) -> Self {
+    /// `about` and `chat` are what is known of its chat, once that is.
+    pub(super) fn of(
+        session: &Session,
+        about: Option<&About>,
+        chat: Option<&Transcript>,
+        usage: &Usage,
+    ) -> Self {
+        let files = about.map_or(0, |about| about.files);
         let model = session.model_name.as_deref().unwrap_or_default();
         let used = usage.use_of(session, unix_now(), &on_the_clock);
         Self {
             tool: session.tool.clone(),
             branch: branch(session).map(str::to_owned),
             folder: folder(session).map(str::to_owned),
-            files: (about.files > 0).then(|| {
-                let s = if about.files == 1 { "" } else { "s" };
-                format!("{} file{s}", about.files)
+            files: (files > 0).then(|| {
+                let s = if files == 1 { "" } else { "s" };
+                format!("{files} file{s}")
             }),
             model: (!model.is_empty()).then(|| model_name(model)),
-            live: chat.live.as_ref().map(|live| FleetBarLive {
-                text: live.text.clone(),
-                level: match live.tone {
-                    LiveTone::Info => FleetLevel::Enough,
-                    LiveTone::Warning => FleetLevel::Low,
-                    LiveTone::Error => FleetLevel::Out,
-                },
-            }),
+            live: chat
+                .and_then(|chat| chat.live.as_ref())
+                .map(|live| FleetBarLive {
+                    text: live.text.clone(),
+                    level: match live.tone {
+                        LiveTone::Info => FleetLevel::Enough,
+                        LiveTone::Warning => FleetLevel::Low,
+                        LiveTone::Error => FleetLevel::Out,
+                    },
+                }),
             used: used.map(|used| FleetBarUse {
                 text: used.text,
                 hint: used.title,
                 level: used.status.into(),
             }),
             context: chat
-                .context
+                .and_then(|chat| chat.context)
                 .and_then(context_bar)
                 .map(|context| FleetBarContext {
                     part: f64::from(context.share) / 100.0,
@@ -231,12 +241,44 @@ pub(crate) struct Aim {
     pub is_hub_selected: bool,
 }
 
+/// The chat of a session, as what tells of it knows it, and what that says.
+#[derive(Default)]
+pub(super) struct Read(Option<(String, Arc<Transcript>, About)>);
+
+impl Read {
+    /// Reads the chat of this session, where that is another one by now.
+    pub fn read(&mut self, id: Option<&str>, facts: &Facts) {
+        let Some((id, talk)) = id.and_then(|id| Some((id, facts.talks.get(id)?))) else {
+            self.0 = None;
+            return;
+        };
+        let known = self.chat(id);
+        if !known.is_some_and(|chat| Arc::ptr_eq(chat, &talk.shown)) {
+            let about = About::of(&talk.shown);
+            self.0 = Some((id.to_owned(), talk.shown.clone(), about));
+        }
+    }
+
+    fn of(&self, id: &str) -> Option<&(String, Arc<Transcript>, About)> {
+        self.0.as_ref().filter(|(of, ..)| of == id)
+    }
+
+    /// The chat of this session, as it was when that was read.
+    pub fn chat(&self, id: &str) -> Option<&Arc<Transcript>> {
+        self.of(id).map(|(_, chat, _)| chat)
+    }
+
+    pub fn about(&self, id: &str) -> Option<&About> {
+        self.of(id).map(|(.., about)| about)
+    }
+}
+
 /// What the map keeps of what stands under it.
 #[derive(Default)]
 pub(super) struct Below {
     talk: Talk,
-    /// The selected session: its chat as the bar knows it, and what that says.
-    selected: Option<(String, Arc<Transcript>, About)>,
+    /// The selected session, as the bar knows it.
+    selected: Read,
     /// It may show something else.
     is_due: bool,
     /// Whether it asked if every agent is to be stopped.
@@ -252,38 +294,23 @@ impl Below {
         self.is_due = true;
     }
 
-    /// The chat that the bar is about, as it was when that was made.
-    fn shown(&self, id: &str) -> Option<&Arc<Transcript>> {
-        let selected = self.selected.as_ref();
-        let (_, chat, _) = selected.filter(|(of, ..)| of == id)?;
-        Some(chat)
-    }
-
-    /// Reads the chat of the session that is selected now.
-    fn read(&mut self, stage: &Stage, facts: &Facts) {
-        let id = stage.selection.session();
-        let Some((id, talk)) = id.and_then(|id| Some((id, facts.talks.get(id)?))) else {
-            self.selected = None;
-            return;
-        };
-        let is_known = self
-            .shown(id)
-            .is_some_and(|chat| Arc::ptr_eq(chat, &talk.shown));
-        if !is_known {
-            let about = About::of(&talk.shown);
-            self.selected = Some((id.to_owned(), talk.shown.clone(), about));
-        }
-    }
-
-    fn bar(&self, stage: &Stage, usage: &Usage, answer: Option<&str>) -> Option<FleetBar> {
+    fn bar(
+        &self,
+        stage: &Stage,
+        front: &Front,
+        usage: &Usage,
+        answer: Option<&str>,
+    ) -> Option<FleetBar> {
         // The control centre says then what is found.
         let has_some = self.talk.has_spoken || !stage.sessions().is_empty();
-        if stage.is_searched() || !has_some {
+        if stage.is_searched() || !has_some || front.talks() {
             return None;
         }
-        let selected = self.selected.as_ref();
-        let known = selected.map(|(_, _, about)| Selected { about, answer });
-        let bar = self.talk.bar(stage, known, false, Instant::now())?;
+        let selected = stage.selection.session();
+        let about = selected.and_then(|id| self.selected.about(id));
+        let known = about.map(|about| Selected { about, answer });
+        let is_inside = front.dived() == Some(&Inside::Fleet);
+        let bar = self.talk.bar(stage, known, is_inside, Instant::now())?;
         let Bar {
             head,
             ask,
@@ -299,11 +326,11 @@ impl Below {
                 },
                 Who::Picks => FleetBarWho::Picks,
                 Who::Session(state) => {
-                    let (id, chat, about) = selected?;
-                    let session = stage.session(id)?;
+                    let session = stage.session(selected?)?;
+                    let chat = self.selected.chat(&session.id).map(|chat| &**chat);
                     facts = Some(FleetBarFacts::of(session, about, chat, usage));
                     FleetBarWho::Session {
-                        id: id.clone(),
+                        id: session.id.clone(),
                         standing: state.into(),
                     }
                 }
@@ -390,7 +417,7 @@ impl FleetMap {
             FleetBarDeed::Send => {
                 self.send_picked(seat);
             }
-            FleetBarDeed::Dive => return seat.opens(),
+            FleetBarDeed::Dive => seat.dive_selected(),
             FleetBarDeed::Stop => {
                 if let Some(id) = seat.selected() {
                     self.stop_these(seat, &[id]);
@@ -435,19 +462,20 @@ impl FleetMap {
         }
         let usage = {
             let facts = self.follower.board.facts();
-            seat.below.read(&seat.stage, &facts);
+            let selected = seat.stage.selection.session();
+            seat.below.selected.read(selected, &facts);
             facts.usage.clone()
         };
-        let aim = Aim {
-            target: seat.below.talk.target(&seat.stage),
-            is_hub_selected: talk::is_hub_selected(&seat.stage),
-        };
+        let aim = seat.aim();
         if seat.below.aim != aim {
             seat.below.aim = aim;
             self.own.tell();
         }
         let answer = self.picked_answer(seat);
-        let bar = seat.below.bar(&seat.stage, &usage, answer.as_deref());
+        let Seat {
+            stage, fore, below, ..
+        } = seat;
+        let bar = below.bar(stage, &fore.front, &usage, answer.as_deref());
         if seat.below.given == bar {
             return None;
         }
@@ -459,11 +487,7 @@ impl FleetMap {
 
     /// Who a message goes to by now.
     pub(crate) fn aim(&self) -> Aim {
-        let seat = self.seat();
-        Aim {
-            target: seat.below.talk.target(&seat.stage),
-            is_hub_selected: talk::is_hub_selected(&seat.stage),
-        }
+        self.seat().aim()
     }
 
     /// Notes whether anything was said in Fleet's own chat. True when that is
@@ -508,13 +532,25 @@ impl Seat {
 
     /// The chat of a session as the user knows it from the bar.
     pub(super) fn told_below(&self, id: &str) -> Option<&Arc<Transcript>> {
-        self.below.shown(id)
+        self.below.selected.chat(id)
+    }
+
+    /// Who a message goes to. In Fleet's own chat that is always Fleet.
+    fn aim(&self) -> Aim {
+        if self.fore.front.talks() {
+            return Aim::default();
+        }
+        Aim {
+            target: self.below.talk.target(&self.stage),
+            is_hub_selected: talk::is_hub_selected(&self.stage),
+        }
     }
 
     /// Goes to Fleet's own chat, or starts one.
-    pub(super) fn talk_to_fleet(&self) -> FleetKey {
+    pub(super) fn talk_to_fleet(&mut self) -> FleetKey {
         if self.below.talk.has_spoken {
-            FleetKey::Talks
+            self.dive(Inside::Fleet);
+            FleetKey::Used
         } else {
             FleetKey::Writes
         }
