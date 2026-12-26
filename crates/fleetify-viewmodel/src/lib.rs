@@ -5,6 +5,7 @@ pub mod agents;
 pub mod chat;
 mod clock;
 mod collation;
+pub mod container;
 pub mod draft;
 pub mod feedback;
 pub mod first_setup;
