@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_viewmodel::agents::modes;
-use fleetify_viewmodel::chat::composer::enhanced_text;
-use fleetify_viewmodel::chat::EnhanceError;
 use gpui::{
     canvas, div, prelude::*, px, Context, Div, FontWeight, Hsla, KeyDownEvent, MouseButton,
     SharedString, Stateful, Task, Window,
@@ -197,40 +194,22 @@ impl RoutineForm {
         if !state.lineup().features.prompt_enhancer || text.is_empty() || is_busy {
             return;
         }
-        let fleet = state.list().fleet.as_deref().map(str::to_owned);
-        let session = fleet.or_else(|| {
-            let sessions = super::sessions(state);
-            let mut sessions = sessions.into_iter();
-            sessions
-                .find(|session| !is_terminal_linked(session))
-                .map(|session| session.id.clone())
-        });
-        let Some(session) = session else {
-            return self.say(Enhanced::Says("No session available for AI rewrite"), cx);
-        };
-        let chat = state.chats().open(&session);
-        let written = chat.enhance(&text);
+        let routines = state.routines.clone();
         self.enhanced = Enhanced::Underway;
         self.forgets_enhanced = Task::ready(());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let written = written.await;
-            // It has to be open for as long.
-            drop(chat);
+            let written = routines.enhance(&text).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let is_same = this.instructions.read(cx).text(cx).trim() == text;
                 let enhanced = match written {
                     // What the user wrote meanwhile would be lost.
                     Ok(_) if !is_same => Enhanced::Says("Text changed, try again"),
-                    Ok(better) => match enhanced_text(&better, &text) {
-                        Some(better) => {
-                            this.write(better.to_owned(), window, cx);
-                            Enhanced::Instead(text)
-                        }
-                        None => Enhanced::Says("Looks good as is"),
-                    },
-                    Err(EnhanceError::TimedOut) => Enhanced::Says("Enhance timed out"),
-                    Err(_) => Enhanced::Says("Enhance unavailable, try again"),
+                    Ok(better) => {
+                        this.write(better, window, cx);
+                        Enhanced::Instead(text)
+                    }
+                    Err(says) => Enhanced::Says(says),
                 };
                 this.say(enhanced, cx);
             });

@@ -109,11 +109,7 @@ impl RoutineForm {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         if routine.id.is_empty() {
             let shared = state.read(cx);
-            let sessions = sessions(shared);
-            if let Some(last) = sessions.first().filter(|_| routine.project_path.is_empty()) {
-                routine.project_path.clone_from(&last.project_path);
-            }
-            routine.use_known_agent(shared.lineup());
+            routine.begin(&sessions(shared), shared.lineup());
         }
         let [name, about] = [
             ("daily-briefing", &routine.name),
