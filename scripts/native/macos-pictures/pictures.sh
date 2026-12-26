@@ -2,12 +2,14 @@
 # Takes pictures of the running macOS app: most who change it have no Mac. CI
 # runs this (.github/workflows/macos-app.yml).
 #
-#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty|welcome <folder for the pictures>
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty|setup|welcome <folder for the pictures>
 #
 # `dark` fills the app's home with sample sessions, so give it a throwaway one;
 # `light` takes a few of the same pictures of a later start in the light theme;
 # `map` those of Fleet's map, of one with FLEETIFY_FLEET_PREVIEW=1, and `empty`
-# one of the same page in a home without any session. `welcome` takes one of the
+# some of the same page in a home without any session, whose user wasn't asked
+# about the dashboard sync yet. `setup` goes through the first set-up, in a home
+# without one, and turns off all that it asks about. `welcome` takes one of the
 # sign-in screen, of a start without FLEETIFY_NOAUTH.
 # The places it presses are those in a window on a display of 1024 × 768 points.
 set -euo pipefail
@@ -38,8 +40,10 @@ if ! hand window Fleetify; then
   echo "::error::The app has no window ($theme)."
   exit 1
 fi
+# The set-up's window is smaller, and moves by its top.
+if [ "$theme" = setup ]; then empty=(330 60); else empty=(120 580); fi
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  hand click 120 580
+  hand click "${empty[@]}"
   sleep 1
   if hand front Fleetify; then break; fi
 done
@@ -66,8 +70,50 @@ messages() {
     FROM json_each(readfile('$here/chat.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
 }
 
+if [ "$theme" = setup ]; then
+  # A right click has what is being written there at once.
+  goes_on() {
+    for _ in 1 2 3 4 5 6; do
+      sleep 0.7
+      hand right 512 60
+    done
+  }
+  goes_on
+  picture setup 3
+  # Two of them, then "Continue".
+  hand click 480 300
+  hand click 480 340
+  sleep 1
+  hand click 752 573
+  goes_on
+  picture setup-check 15
+  hand click 746 571
+  goes_on
+  picture setup-github 2
+  hand click 287 572
+  goes_on
+  picture setup-look
+  hand click 754 580
+  goes_on
+  picture setup-sync
+  # "Turn it off", and "Not now".
+  hand click 378 574
+  goes_on
+  hand click 390 574
+  goes_on
+  picture setup-done
+  hand click 512 658
+  picture way-in 1.6
+  picture way-in-end 5
+  rm "$out/hand"
+  exit
+fi
+
 if [ "$theme" = empty ]; then
   hand over 985 640
+  picture sync-notice 5
+  # "Turn it off".
+  hand click 455 476
   picture empty 6
   rm "$out/hand"
   exit
