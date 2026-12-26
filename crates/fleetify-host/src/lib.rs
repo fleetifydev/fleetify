@@ -22,6 +22,7 @@ pub mod mcp_servers;
 mod models;
 pub mod new_session;
 pub mod paths;
+pub mod plugin_sign_ins;
 pub mod plugins;
 pub mod provider_changes;
 pub mod provider_health;

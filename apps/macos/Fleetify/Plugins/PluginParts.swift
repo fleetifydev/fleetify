@@ -221,6 +221,50 @@ struct PluginCautionBox: ViewModifier {
     }
 }
 
+/// A field of the page, whose edge can be stronger while it has the keyboard.
+struct PluginField: View {
+    let name: String
+    var hint = ""
+    var isCode = false
+    var isSecret = false
+    var size: CGFloat = 12.5
+    var above: CGFloat = 8
+    var beside: CGFloat = 12
+    var radius: CGFloat = 7
+    var isLit = true
+    var startsFocused = false
+    @Binding var text: String
+    let submit: @MainActor () -> Void
+
+    @FocusState private var isFocused: Bool
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let prompt = Text(verbatim: hint).foregroundStyle(look.high.opacity(0.5))
+        Group {
+            if isSecret {
+                SecureField("", text: $text, prompt: prompt)
+            } else {
+                TextField("", text: $text, prompt: prompt)
+            }
+        }
+        .textFieldStyle(.plain)
+        .font(isCode ? .code(size) : .geist(size))
+        .foregroundStyle(look.high)
+        .tint(look.high)
+        .focused($isFocused)
+        .onSubmit { submit() }
+        .accessibilityLabel(name)
+        .frame(height: size * Typography.Body.leading)
+        .padding(.vertical, above)
+        .padding(.horizontal, beside)
+        .onCard(radius: radius, look.srf, line: isFocused && isLit ? look.line : look.theme.color.border.sidebar)
+        .contentShape(Rectangle())
+        .onTapGesture { isFocused = true }
+        .onAppear { if startsFocused { isFocused = true } }
+    }
+}
+
 /// So many beside each other, each row as high as what is highest in it.
 struct CardColumns: Layout {
     let count: Int

@@ -16,7 +16,18 @@ pub struct MarkdownNode {
 /// Reads an agent's text. Its images are loaded only once the user agrees.
 #[uniffi::export]
 pub fn read_markdown(text: String) -> Vec<MarkdownNode> {
-    let content = Content::parse(&text, ImagePolicy::default());
+    nodes(&text, ImagePolicy::default())
+}
+
+/// Reads what the maker of a plugin wrote. Images of a few well-known hosts are
+/// loaded without asking.
+#[uniffi::export]
+pub fn read_plugin_markdown(text: String) -> Vec<MarkdownNode> {
+    nodes(&text, ImagePolicy::KnownHosts)
+}
+
+fn nodes(text: &str, images: ImagePolicy) -> Vec<MarkdownNode> {
+    let content = Content::parse(text, images);
     let nodes = content.nodes.into_iter();
     nodes
         .map(|node| MarkdownNode {

@@ -21,7 +21,7 @@ mod uninstall_dialog;
 use std::rc::Rc;
 
 use fleetify_client::protocol::PluginInstall;
-use fleetify_viewmodel::plugins::{Address, Search};
+use fleetify_viewmodel::plugins::{Address, Search, Wanted};
 use gpui::{
     div, prelude::*, px, relative, App, Context, Div, Entity, FontWeight, SharedString,
     Subscription, Task, Window,
@@ -30,7 +30,7 @@ use gpui_base::input::{InputEvent, InputState};
 
 use self::browse::Catalog;
 use self::card::Icons;
-use self::connections::{Connections, Wanted};
+use self::connections::Connections;
 use self::detail::{Back, DetailPage};
 use self::install_dialog::{InstallDialog, Offer};
 use self::installed::Installed;
@@ -95,11 +95,12 @@ pub struct PluginsPage {
 
 impl PluginsPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (store, mcp, overlays) = {
+        let (store, mcp, runtime, overlays) = {
             let state = state.read(cx);
             (
                 state.plugins.clone(),
-                state.mcp.clone(),
+                state.mcp.read(cx).shared(),
+                state.runtime.clone(),
                 state.overlays.clone(),
             )
         };
@@ -128,7 +129,7 @@ impl PluginsPage {
             cx.observe_in(over, window, |this, _, window, cx| this.ask(window, cx))
                 .detach();
         }
-        let connections = cx.new(|cx| Connections::new(mcp, cx));
+        let connections = cx.new(|cx| Connections::new(mcp, runtime, cx));
         cx.observe(&connections, |_, _, cx| cx.notify()).detach();
         cx.on_release(|this, cx| {
             this.icons.forget(cx);

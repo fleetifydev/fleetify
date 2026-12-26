@@ -2,20 +2,30 @@
 //! installed, and where plugins come from. What they are and what is done with
 //! them is the shared store's; here is what Swift sees of it.
 
+mod page;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_client::protocol::{
     CatalogPlugin, PluginInstall, PluginManifest, PluginOrder, PluginReview, PluginSource,
 };
+use fleetify_host::mcp_servers::{self, McpStore};
+use fleetify_host::plugin_sign_ins::{list_error, PluginSignIns};
 use fleetify_host::plugins::{Known, PluginStore};
 use fleetify_viewmodel::plugins::{
     amount, components, excess_name, inventory, is_built_in, moved_at, promises, scopes, shown,
-    source_name, title, web_address, Address, Plugins, Provides, Search, Shelves,
+    source_name, title, web_address, Address, Plugins, Provides, Search, Shelves, SignIns, Wanted,
 };
 use tokio::sync::{watch, Notify};
 use tokio::task::{JoinError, JoinHandle};
 
+pub use self::page::{
+    PluginAbout, PluginAgent, PluginAgentRow, PluginAmount, PluginChangelog, PluginChanges,
+    PluginConnection, PluginInfo, PluginInstallLook, PluginPage, PluginPageLook, PluginPlaceLink,
+    PluginRelease, PluginRowSignIn, PluginScopeRow, PluginSecretKept, PluginSecretsSaved,
+    PluginServer,
+};
 use crate::Core;
 
 /// Where a plugin is: its source, and its place in that.
@@ -30,6 +40,15 @@ impl From<Address> for PluginAddress {
     fn from(address: Address) -> Self {
         Self {
             source: address.source_id,
+            path: address.path,
+        }
+    }
+}
+
+impl From<PluginAddress> for Address {
+    fn from(address: PluginAddress) -> Self {
+        Self {
+            source_id: address.source,
             path: address.path,
         }
     }
@@ -189,10 +208,12 @@ pub struct PluginRow {
     pub is_switching: bool,
     /// Fleetify keeps it installed.
     pub is_kept: bool,
+    /// What the user can do about its servers, if it is on and one needs them.
+    pub sign_in: Option<PluginRowSignIn>,
 }
 
 impl PluginRow {
-    fn of(install: &PluginInstall, now: &Known) -> Self {
+    fn of(install: &PluginInstall, now: &Known, sign_in: Option<PluginRowSignIn>) -> Self {
         let known = &now.plugins;
         let update = known.update_for(install);
         let held = known.held(&install.id).filter(|_| update.is_some());
@@ -217,6 +238,7 @@ impl PluginRow {
             is_on: install.master_enabled,
             is_switching: now.switching.contains(&install.id),
             is_kept: known.is_kept(install),
+            sign_in: sign_in.filter(|_| install.master_enabled),
         }
     }
 }
@@ -345,9 +367,23 @@ pub struct PluginsLook {
 #[derive(uniffi::Object)]
 pub struct PluginBrowser {
     store: PluginStore,
+    mcp: McpStore,
+    sign_ins: Arc<PluginSignIns>,
+}
+
+/// Tells of what changes on the page.
+#[derive(uniffi::Object)]
+pub struct PluginUpdates {
     /// Held by whoever waits for the next change.
-    changes: tokio::sync::Mutex<watch::Receiver<Known>>,
+    changes: tokio::sync::Mutex<Changes>,
     closed: Notify,
+}
+
+/// All that the page shows something of.
+struct Changes {
+    plugins: watch::Receiver<Known>,
+    sign_ins: watch::Receiver<SignIns>,
+    servers: watch::Receiver<mcp_servers::Known>,
 }
 
 #[uniffi::export]
@@ -362,10 +398,11 @@ impl Core {
     /// Opens the page of the plugins, and reads all of it again.
     pub fn plugin_browser(&self) -> PluginBrowser {
         self.plugins.look();
+        let sign_ins = PluginSignIns::new(self.mcp.clone(), self.link.handle().clone());
         PluginBrowser {
             store: self.plugins.clone(),
-            changes: tokio::sync::Mutex::new(self.plugins.watch()),
-            closed: Notify::new(),
+            mcp: self.mcp.clone(),
+            sign_ins: Arc::new(sign_ins),
         }
     }
 }
@@ -376,21 +413,53 @@ async fn said(done: JoinHandle<Result<(), String>>) -> Option<String> {
     done.await.unwrap_or_else(failed).err()
 }
 
+impl Changes {
+    /// Something changed. False once nothing does any more.
+    async fn any(&mut self) -> bool {
+        let changed = tokio::select! {
+            changed = self.plugins.changed() => changed,
+            changed = self.sign_ins.changed() => changed,
+            changed = self.servers.changed() => changed,
+        };
+        changed.is_ok()
+    }
+}
+
 #[uniffi::export]
-impl PluginBrowser {
+impl PluginUpdates {
     /// Returns when there may be something new to look at: true, or false once
     /// this is closed. One caller at a time.
     pub async fn next(&self) -> bool {
         let mut changes = self.changes.lock().await;
         tokio::select! {
             () = self.closed.notified() => false,
-            changed = changes.changed() => changed.is_ok(),
+            changed = changes.any() => changed,
         }
     }
 
     /// Ends the wait of whoever waits.
     pub fn close(&self) {
         self.closed.notify_one();
+    }
+}
+
+#[uniffi::export]
+impl PluginBrowser {
+    /// Whoever looks at the page takes one of its own.
+    pub fn updates(&self) -> PluginUpdates {
+        PluginUpdates {
+            changes: tokio::sync::Mutex::new(Changes {
+                plugins: self.store.watch(),
+                sign_ins: self.sign_ins.watch(),
+                servers: self.mcp.watch(),
+            }),
+            closed: Notify::new(),
+        }
+    }
+
+    /// Reads all of it again.
+    pub fn read(&self) {
+        self.store.look();
     }
 
     pub fn look(&self) -> PluginsLook {
@@ -419,11 +488,18 @@ impl PluginBrowser {
         });
         let installs = known.installs().iter();
         let sources = known.sources().iter();
+        let (servers, signs) = (self.mcp.watch(), self.sign_ins.watch());
+        let (servers, signs) = (servers.borrow(), signs.borrow());
+        let sign_in = |install: &PluginInstall| {
+            let error = list_error(&servers);
+            let of_row = signs.of_row(&servers.servers, &install.mcp_servers, error);
+            of_row.map(Into::into)
+        };
         PluginsLook {
             has_installs: known.has_installs(),
             has_sources: known.has_sources(),
             installs: installs
-                .map(|install| PluginRow::of(install, &now))
+                .map(|install| PluginRow::of(install, &now, sign_in(install)))
                 .collect(),
             sources: sources
                 .map(|source| PluginSourceRow::of(source, &now))
@@ -532,6 +608,54 @@ impl PluginBrowser {
         self.store.forget_failures();
     }
 
+    // ── Their servers' sign-ins ──
+
+    /// Has the servers looked at of what is on that nobody has looked at yet: the
+    /// rows have a button to connect them.
+    pub fn look_at_servers(&self) {
+        let servers: Vec<String> = {
+            let now = self.store.watch();
+            let now = now.borrow();
+            let on = now.plugins.installs().iter();
+            let on = on.filter(|install| install.master_enabled);
+            on.flat_map(|install| install.mcp_servers.iter().cloned())
+                .collect()
+        };
+        self.sign_ins.look(&servers, Wanted::Unknown);
+    }
+
+    /// Has the user sign in to a server. Gives the page that is to be opened in
+    /// the browser, and to be told of with [`Self::opened`]. None where it
+    /// failed, which its row says.
+    pub async fn sign_in(&self, server: String) -> Option<String> {
+        self.sign_ins.sign_in(&server).await.ok().flatten()
+    }
+
+    /// The page of a sign-in was opened, or none could be.
+    pub fn opened(&self, server: &str, is_open: bool) {
+        self.sign_ins.opened(server, is_open);
+    }
+
+    /// The user doesn't go on with a sign-in.
+    pub fn cancel_sign_in(&self, server: &str) {
+        self.sign_ins.cancel(server);
+    }
+
+    pub fn sign_out(&self, server: &str) {
+        self.sign_ins.sign_out(server);
+    }
+
+    /// Lists the servers again.
+    pub fn retry_servers(&self) {
+        self.sign_ins.retry();
+    }
+
+    /// The page of the plugin at `address`.
+    pub fn page(&self, address: PluginAddress) -> PluginPage {
+        let (store, mcp) = (self.store.clone(), self.mcp.clone());
+        PluginPage::new(store, mcp, self.sign_ins.clone(), address.into())
+    }
+
     // ── The sources ──
 
     /// Adds a repository, under this name if one is given. Returns why not.
@@ -566,11 +690,14 @@ impl PluginBrowser {
         let entry = all
             .find(|entry| entry.source_id == address.source && entry.path == address.path)?
             .clone();
-        Some(Arc::new(PluginOffer {
-            store: self.store.clone(),
-            entry,
-            review: Mutex::default(),
-        }))
+        Some(Arc::new(PluginOffer::new(
+            self.store.clone(),
+            entry.source_id,
+            entry.source_name,
+            entry.source_is_official,
+            entry.path,
+            entry.manifest,
+        )))
     }
 }
 
@@ -619,41 +746,53 @@ pub enum PluginInstalled {
 #[derive(uniffi::Object)]
 pub struct PluginOffer {
     store: PluginStore,
-    entry: CatalogPlugin,
+    source_id: String,
+    source_name: String,
+    is_official: bool,
+    path: String,
+    manifest: PluginManifest,
     /// What the user has seen of what is really in it.
     review: Mutex<Option<PluginReview>>,
 }
 
 impl PluginOffer {
-    fn review(&self) -> MutexGuard<'_, Option<PluginReview>> {
-        self.review.lock().unwrap_or_else(PoisonError::into_inner)
+    fn new(
+        store: PluginStore,
+        source_id: String,
+        source_name: String,
+        is_official: bool,
+        path: String,
+        manifest: PluginManifest,
+    ) -> Self {
+        Self {
+            store,
+            source_id,
+            source_name,
+            is_official,
+            path,
+            manifest,
+            review: Mutex::default(),
+        }
     }
 
-    fn manifest(&self) -> &PluginManifest {
-        &self.entry.manifest
+    fn review(&self) -> MutexGuard<'_, Option<PluginReview>> {
+        self.review.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[uniffi::export]
 impl PluginOffer {
     pub fn look(&self) -> PluginOfferLook {
-        let plugin = self.manifest();
+        let plugin = &self.manifest;
         let author = plugin.author.as_ref().map(|author| author.name.as_str());
         let author = author.filter(|name| !name.is_empty());
-        let secrets = plugin.requires_secrets.iter().map(|secret| {
-            let link = secret.url.as_deref().unwrap_or_default();
-            PluginSecretField {
-                key: secret.key.clone(),
-                label: secret.label.clone(),
-                link: web_address(link),
-            }
-        });
+        let secrets = plugin.requires_secrets.iter().map(PluginSecretField::of);
         PluginOfferLook {
             title: title(plugin).to_owned(),
             version: format!("v{}", plugin.version),
             author: author.unwrap_or("Unknown").to_owned(),
-            source: self.entry.source_name.clone(),
-            is_official: self.entry.source_is_official,
+            source: self.source_name.clone(),
+            is_official: self.is_official,
             promises: promises(plugin),
             secrets: secrets.collect(),
         }
@@ -662,13 +801,13 @@ impl PluginOffer {
     /// Installs it with these secrets, by their keys. Done once it is in the
     /// list.
     pub async fn install(&self, secrets: HashMap<String, String>) -> PluginInstalled {
-        let mut shown = shown(self.manifest());
+        let mut shown = shown(&self.manifest);
         let review = self.review().as_ref().map(|one| one.fingerprint.clone());
         shown.confirmed = review;
         let secrets = secrets.into_iter().filter(|(_, value)| !value.is_empty());
         let order = PluginOrder {
-            source_id: self.entry.source_id.clone(),
-            plugin_path: self.entry.path.clone(),
+            source_id: self.source_id.clone(),
+            plugin_path: self.path.clone(),
             secrets: secrets.collect(),
             shown,
         };

@@ -768,7 +768,11 @@ CI has built the app on one, started it and kept pictures of its window
       trackpad and its bar;
     - the dialogs, which darken the page but not the sidebar, and which a press on the sidebar
       doesn't close;
-    - installing one that wants a secret: Tab, Return, and what is typed shown as dots.
+    - installing one that wants a secret: Tab, Return, and what is typed shown as dots;
+    - the page of a plugin with a long README: its tables and its code, which scroll to the side,
+      a picture, one that waits for a press, and links;
+    - "Connect" of a server that isn't GitHub's: the browser, the way back to the app, and how
+      the page goes on once the sign-in went through.
 13. The effects, next.
 
 ### The effects in SwiftUI
