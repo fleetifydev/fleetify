@@ -47,6 +47,7 @@ struct SettingsPage: View {
             case .plugins: PluginsTab(app: app)
             case .voice(let voice): VoicePage(app: app, voice: voice)
             case .routers(let routers): RoutersPage(routers: routers)
+            case .remote(let remote): RemotePage(app: app, remote: remote)
             case .rules(let rules): RulesTab(rules: rules)
             case .diagnostics(let diagnostics): DiagnosticsTab(diagnostics: diagnostics)
             case .notHere:

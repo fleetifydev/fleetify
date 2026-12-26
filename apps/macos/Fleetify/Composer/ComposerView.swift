@@ -297,10 +297,12 @@ struct Wrapped: Layout {
     let gap: CGFloat
     /// It is as wide as what it holds, not as all the room there is.
     var isSnug = false
+    /// The room between its rows, where that is another.
+    var below: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let rows = rows(of: subviews, within: proposal.width ?? .infinity)
-        let height = rows.reduce(0) { $0 + $1.height } + gap * CGFloat(max(0, rows.count - 1))
+        let height = rows.reduce(0) { $0 + $1.height } + (below ?? gap) * CGFloat(max(0, rows.count - 1))
         let widest = rows.map(\.width).max() ?? 0
         return CGSize(width: isSnug ? widest : proposal.width ?? widest, height: height)
     }
@@ -314,7 +316,7 @@ struct Wrapped: Layout {
                 subviews[nth].place(at: place, proposal: ProposedViewSize(size))
                 x += size.width + gap
             }
-            y += row.height + gap
+            y += row.height + (below ?? gap)
         }
     }
 

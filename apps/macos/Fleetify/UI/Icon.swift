@@ -65,6 +65,7 @@ enum Glyph: String {
     case pinOff = "pin-off"
     case plug
     case plus
+    case refresh = "refresh-cw"
     case `repeat`
     case rotate = "rotate-cw"
     case route
@@ -78,6 +79,7 @@ enum Glyph: String {
     case store
     case sun
     case terminal
+    case terminalFrame = "square-terminal"
     case trash
     case triangleAlert = "triangle-exclamation-point"
     case undo = "undo-2"
