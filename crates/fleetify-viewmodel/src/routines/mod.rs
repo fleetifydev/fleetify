@@ -8,6 +8,7 @@ pub mod form;
 pub mod labels;
 mod schedule;
 pub mod templates;
+pub mod time_field;
 
 use serde::{Deserialize, Serialize};
 

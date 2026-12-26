@@ -8,9 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fleetify_client::protocol::{NewSession, Session, SessionChange};
 use fleetify_client::{Client, ClientError};
 use fleetify_desktop::system::local_offset;
-use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, Outgoing, Transcript};
+use fleetify_viewmodel::chat::composer::enhanced_text;
+use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Outgoing, Transcript};
 use fleetify_viewmodel::observe::Subscription;
 use fleetify_viewmodel::routines::activity::{failure, outcome};
+use fleetify_viewmodel::routines::form::sessions_of_user;
 use fleetify_viewmodel::routines::{next_run, Book, Routine, Run, Schedule, Status, Target};
 use fleetify_viewmodel::sessions::SessionListVm;
 use tokio::runtime::Handle;
@@ -19,6 +21,7 @@ use tokio::task::JoinSet;
 use tokio::time::{interval, timeout, Instant, MissedTickBehavior};
 
 use crate::backend_ready::{wait_until_bound, BackendStart};
+use crate::session_removal::is_terminal_linked;
 use crate::ui_state::UiStateStore;
 use crate::ViewModels;
 
@@ -161,6 +164,39 @@ impl Routines {
                 routine.is_enabled = is_enabled;
             }
         });
+    }
+
+    /// Has an agent write instructions better, in Fleet's own session or else in
+    /// one of the user's.
+    ///
+    /// # Errors
+    ///
+    /// With what to say where nothing better came of it.
+    pub async fn enhance(&self, text: &str) -> Result<String, &'static str> {
+        let Some(session) = self.writer() else {
+            return Err("No session available for AI rewrite");
+        };
+        // It has to be open for as long.
+        let chat = self.kept.chats.open(&session);
+        match chat.enhance(text).await {
+            Ok(better) => match enhanced_text(&better, text) {
+                Some(better) => Ok(better.to_owned()),
+                None => Err("Looks good as is"),
+            },
+            Err(EnhanceError::TimedOut) => Err("Enhance timed out"),
+            Err(_) => Err("Enhance unavailable, try again"),
+        }
+    }
+
+    /// The session whose agent writes instructions better.
+    fn writer(&self) -> Option<String> {
+        let sessions = &self.kept.sessions;
+        let fleet = sessions.list().snapshot().fleet;
+        let all = sessions.sessions().snapshot();
+        let theirs = sessions_of_user(&all.0, fleet.as_deref());
+        let mut theirs = theirs.iter().filter(|session| !is_terminal_linked(session));
+        let fleet = fleet.as_deref().map(str::to_owned);
+        fleet.or_else(|| theirs.next().map(|session| session.id.clone()))
     }
 
     /// Runs a routine now, unless it does already.

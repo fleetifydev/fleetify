@@ -2,6 +2,7 @@
 //! again, and what became of them. The shared core runs them; here is what Swift
 //! sees of it.
 
+mod form;
 mod run;
 
 use std::future::poll_fn;
@@ -21,8 +22,14 @@ use fleetify_viewmodel::routines::{
 };
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
+use tokio::runtime::Handle;
 use tokio::sync::{watch, Mutex, Notify};
 
+pub use self::form::{
+    RoutineEnhanced, RoutineForm, RoutineFormChanges, RoutineFormLook, RoutineMode, RoutinePersona,
+    RoutineResumed, RoutineStart, RoutineTimeKey, RoutineTimeLook, RoutineTimePart, RoutineTyped,
+    RoutineWhen,
+};
 pub use self::run::{
     RoutineRunLook, RoutineRunMessage, RoutineRunPage, RoutineRunPart, RoutineRunShown,
 };
@@ -274,6 +281,7 @@ pub struct RoutineBook {
     sessions: Updates<Sessions>,
     lineup: Updates<Lineup>,
     closed: Notify,
+    runtime: Handle,
 }
 
 /// What the routines name that isn't theirs.
@@ -522,6 +530,7 @@ impl Core {
             known,
             ready,
             closed: Notify::new(),
+            runtime: self.link.handle().clone(),
         }
     }
 }

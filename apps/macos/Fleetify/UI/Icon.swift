@@ -59,6 +59,7 @@ enum Glyph: String {
     case globe
     case history = "rotate-ccw-clock"
     case hardDrive = "hard-drive"
+    case info
     case keyboard
     case keyRound = "key-round"
     case layoutDashboard = "layout-dashboard"

@@ -134,10 +134,12 @@ pub use plugins::{
     PluginsLook,
 };
 pub use routines::{
-    RoutineBook, RoutineCard, RoutineChip, RoutineFact, RoutineGroup, RoutineLead, RoutineLook,
-    RoutinePlace, RoutinePreset, RoutineRunLook, RoutineRunMessage, RoutineRunPage, RoutineRunPart,
-    RoutineRunRow, RoutineRunShown, RoutineSession, RoutineStanding, RoutineTemplate, RoutineTint,
-    RoutineUpcoming, RoutinesLook,
+    RoutineBook, RoutineCard, RoutineChip, RoutineEnhanced, RoutineFact, RoutineForm,
+    RoutineFormChanges, RoutineFormLook, RoutineGroup, RoutineLead, RoutineLook, RoutineMode,
+    RoutinePersona, RoutinePlace, RoutinePreset, RoutineResumed, RoutineRunLook, RoutineRunMessage,
+    RoutineRunPage, RoutineRunPart, RoutineRunRow, RoutineRunShown, RoutineSession,
+    RoutineStanding, RoutineStart, RoutineTemplate, RoutineTimeKey, RoutineTimeLook,
+    RoutineTimePart, RoutineTint, RoutineTyped, RoutineUpcoming, RoutineWhen, RoutinesLook,
 };
 pub use sessions::{
     SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,

@@ -12,13 +12,13 @@ struct RoutineTemplates: View {
         if !routines.look.presets.isEmpty {
             over("Agent presets")
             RoutineGrid(least: 280, gap: 8) {
-                ForEach(routines.look.presets, id: \.name) { RoutinePresetCard(app: app, preset: $0) }
+                ForEach(routines.look.presets, id: \.name) { RoutinePresetCard(routines: routines, preset: $0) }
             }
             .padding(.bottom, 16)
         }
         over("Automation presets")
         RoutineGrid(least: 280, gap: 8) {
-            ForEach(routines.templates, id: \.name) { RoutineTemplateCard(app: app, template: $0) }
+            ForEach(routines.templates, id: \.name) { RoutineTemplateCard(routines: routines, template: $0) }
         }
         .padding(.bottom, 16)
         HStack(spacing: 12) {
@@ -47,14 +47,14 @@ struct RoutineTemplates: View {
 
 /// A ready-made agent.
 private struct RoutinePresetCard: View {
-    let app: AppModel
+    let routines: RoutinesModel
     let preset: RoutinePreset
 
     @Environment(\.look) private var look
 
     var body: some View {
         Press(preset.title, radius: 9, ring: .own) {
-            app.writeRoutine()
+            routines.write(.preset(name: preset.name))
         } content: { isHovered in
             VStack(alignment: .leading, spacing: 3) {
                 Line(preset.title, 13, .semibold).foregroundStyle(look.high)
@@ -72,14 +72,14 @@ private struct RoutinePresetCard: View {
 
 /// A routine to start from.
 private struct RoutineTemplateCard: View {
-    let app: AppModel
+    let routines: RoutinesModel
     let template: RoutineTemplate
 
     @Environment(\.look) private var look
 
     var body: some View {
         Press(template.name, radius: 8, ring: .own) {
-            app.writeRoutine()
+            routines.write(.template(name: template.name))
         } content: { isHovered in
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 7) {

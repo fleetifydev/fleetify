@@ -59,6 +59,8 @@ struct OpenMenu: View {
         case .item(let row, let button): item(row, by: button)
         case .agents(let field): agents(by: field)
         case .routine(let id, let button): routine(id, by: button)
+        case .routineModes(let button): routineModes(by: button)
+        case .routineModels(let button): routineModels(over: button)
         }
     }
 
@@ -128,6 +130,35 @@ struct OpenMenu: View {
                     model.menuFrame = $0
                 }
                 .offset(x: button.maxX - RoutineMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// Over its button, or under it where there is more room.
+    @ViewBuilder
+    private func routineModes(by button: CGRect) -> some View {
+        if let form = model.routines?.form {
+            let isOver = button.minY >= 220 || button.minY >= window.height - button.maxY
+            RoutineModeMenu(app: model, form: form, isOver: isOver)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .padding(.trailing, window.width - button.maxX)
+                .padding(isOver ? .bottom : .top, isOver ? window.height - button.minY + 6 : button.maxY + 6)
+                .frame(width: window.width, height: window.height, alignment: isOver ? .bottomTrailing : .topTrailing)
+        }
+    }
+
+    @ViewBuilder
+    private func routineModels(over button: CGRect) -> some View {
+        if let form = model.routines?.form {
+            ModelPicker(picking: form.picking, down: -14)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .comesIn(Motion.Easing.easeOut.animation(0.14), from: CGSize(width: 0, height: 4))
+                .padding(.leading, button.minX)
+                .padding(.bottom, window.height - button.minY + 6)
+                .frame(width: window.width, height: window.height, alignment: .bottomLeading)
         }
     }
 
