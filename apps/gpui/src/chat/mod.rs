@@ -31,7 +31,6 @@ use gpui::{
 use crate::state::{AppState, PAGE_GAP};
 use crate::theme::palette;
 use crate::ui::strut;
-pub(crate) use composer::{enhanced_text, media_type};
 pub(crate) use composer::{Composer, Leaves, Unsent};
 use header::{Clear, Header};
 use landing::{headline, Landing, Place};

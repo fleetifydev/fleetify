@@ -57,6 +57,7 @@ impl Mode {
 
 /// How a mode is marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ModeTone"))]
 pub enum Tone {
     /// It asks.
     Neutral,

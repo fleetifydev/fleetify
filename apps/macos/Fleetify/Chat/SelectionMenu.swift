@@ -21,9 +21,9 @@ struct SelectionMenu: View {
             row("Copy", .copy) { copyToPasteboard(text) }
             line
             // These put the text in the composer, with what they ask.
-            row("Explain this", .sparkles) { model.notHereYet("The composer") }
-            row("Ask about this", .circleHelp) { model.notHereYet("The composer") }
-            row("Summarize", .scissors) { model.notHereYet("The composer") }
+            row("Explain this", .sparkles) { write("Explain the following:\n\n> \(text)") }
+            row("Ask about this", .circleHelp) { write("> \(text)\n\n") }
+            row("Summarize", .scissors) { write("Summarize the following in one sentence:\n\n> \(text)") }
             line
             row("Search online", .globe) { search() }
         }
@@ -63,6 +63,12 @@ struct SelectionMenu: View {
             .padding(.vertical, 5)
             .background(box(6).fill(look.srf.opacity(isHovered ? 1 : 0)))
         }
+    }
+
+    private func write(_ text: String) {
+        guard let composer = model.chat?.composer else { return }
+        composer.act { $0.takeIn(text: text) }
+        composer.focus()
     }
 
     private func search() {

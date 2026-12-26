@@ -1,13 +1,12 @@
 //! The line under the field: what the next message runs with, and the
 //! branches the session works on (`git/branch-strip.tsx`).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use fleetify_desktop::git;
+use fleetify_host::branches;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::agents::models::effort_label;
-use fleetify_viewmodel::chat::branches::{cut_in_the_middle, place, Branch, Git, Place};
+use fleetify_viewmodel::chat::branches::{cut_in_the_middle, place, Branch, Place};
 use gpui::{
     div, prelude::*, px, ClipboardItem, Context, Div, FontWeight, Hsla, MouseButton, ScrollEvent,
     Stateful, Task, Window,
@@ -36,21 +35,11 @@ impl Composer {
     pub(super) fn ask_git(&self, cx: &mut Context<Self>) -> Task<()> {
         let runtime = self.state.read(cx).runtime.clone();
         cx.spawn(async move |this, cx| loop {
-            let folder = this.read_with(cx, |this, _| {
-                let session = this.choices.session()?;
-                let folder = session.worktree_path.as_deref();
-                let folder = folder.filter(|folder| !folder.is_empty());
-                Some(PathBuf::from(folder.unwrap_or(&session.project_path)))
-            });
+            let folder = this.read_with(cx, |this, _| branches::folder_of(this.choices.session()?));
             let Ok(folder) = folder else { return };
-            if let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
-                let asked = runtime.spawn(async move { git::get_context(&folder).await });
-                let Ok(answer) = asked.await else { return };
-                let text = |key: &str| answer[key].as_str().map(str::to_owned);
-                let git = Git {
-                    branch: text("branch"),
-                    base: text("baseBranch"),
-                };
+            if let Some(folder) = folder {
+                let asked = runtime.spawn(async move { branches::of(&folder).await });
+                let Ok(git) = asked.await else { return };
                 let told = this.update(cx, |this, cx| {
                     if this.git != git {
                         this.git = git;

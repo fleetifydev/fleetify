@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use fleetify_desktop::feedback::{send_feedback, AttachmentBody, FeedbackBody};
 use fleetify_tokens::motion::easing;
+use fleetify_viewmodel::chat::composer::media_type;
 use fleetify_viewmodel::feedback::{trouble, About, LARGEST_PICTURE, MOST_PICTURES};
 use gpui::{
     div, img, prelude::*, px, relative, rgb, Animation, AnimationExt as _, App, Context,
@@ -17,7 +18,6 @@ use gpui::{
 use gpui_base::input::{Enter, Escape, InputState};
 
 use crate::assets::Icon;
-use crate::chat::media_type;
 use crate::overlays::tell;
 use crate::plugins::kit::{button, ground, words, Skin, TURNS};
 use crate::settings::parts::{small_text, strong_line, Tone, Tones, RED};
