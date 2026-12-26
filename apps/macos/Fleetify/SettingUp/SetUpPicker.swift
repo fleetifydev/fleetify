@@ -15,7 +15,7 @@ struct SetUpPicker: View {
     var body: some View {
         let count = setUp.ticked.count
         SetUpPanel {
-            ScrollView(.vertical) {
+            ThinScroll {
                 VStack(alignment: .leading, spacing: 0) {
                     section(.installed)
                     section(.installable)

@@ -87,7 +87,8 @@ if [ "$theme" = setup ]; then
   hand click 752 573
   goes_on
   picture setup-check 15
-  hand click 746 571
+  # The chat is still shorter than the window.
+  hand click 748 482
   goes_on
   picture setup-github 2
   hand click 287 572
