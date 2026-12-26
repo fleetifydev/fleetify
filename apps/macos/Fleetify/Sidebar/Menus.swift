@@ -53,6 +53,9 @@ struct OpenMenu: View {
         case .models(_, let card): models(under: card)
         case .server(let id, let button): server(id, by: button)
         case .serverOf(let id, let button): serverOf(id, by: button)
+        case .views(let button, let below):
+            let left = button.maxX - ViewsMenu.width
+            context(at: CGPoint(x: left, y: button.maxY + below), width: ViewsMenu.width) { ViewsMenu(app: model) }
         case .tool(let name, let button): tool(name, by: button)
         case .card(let id, .at(let point)): card(id, at: point)
         case .card(let id, .over(let button)): card(id, over: button)
@@ -245,10 +248,12 @@ struct OpenMenu: View {
         }
     }
 
-    private func context(at point: CGPoint, @ViewBuilder _ content: () -> some View) -> some View {
+    private func context(
+        at point: CGPoint, width: CGFloat = Self.width, @ViewBuilder _ content: () -> some View
+    ) -> some View {
         content()
             .padding(5)
-            .frame(width: Self.width)
+            .frame(width: width)
             .float(look)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                 model.menuFrame = $0

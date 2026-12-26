@@ -401,6 +401,10 @@ extension AppModel {
     private var showsPlugins: Bool { chat == nil && plugins != nil }
 
     private func shortcut(_ key: String, _ held: NSEvent.ModifierFlags, isRepeat: Bool) -> Bool {
+        if workspaceTakes(key, held, isRepeat: isRepeat) {
+            closeMenu()
+            return true
+        }
         if held == [.command, .shift], key == "s" {
             if !isRepeat { toggleSidebar() }
             return true

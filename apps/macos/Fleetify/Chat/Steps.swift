@@ -83,11 +83,19 @@ struct StepGroup: View {
 struct AgentRow: View {
     let title: String
     let status: AgentRun?
+    /// The ID of the agent, while its run is known.
+    let run: String?
 
     @Environment(\.look) private var look
     @Environment(AppModel.self) private var app
+    @Environment(ChatModel.self) private var chat
 
-    @MainActor private func open() { app.notHereYet("The agent's run") }
+    @MainActor private func open() {
+        guard let run else { return }
+        // Only a chat's own page has a place for it.
+        guard app.chat != nil, !app.showsFleet else { return app.notHereYet("The agent's run") }
+        app.workspace.openRun(of: run, in: chat.session)
+    }
 
     var body: some View {
         let isRunning = status == .running
@@ -105,7 +113,7 @@ struct AgentRow: View {
             isRunning: isRunning,
             isOpen: false,
             icon: Glyph.bot.rawValue,
-            action: status == nil ? nil : open,
+            action: run == nil ? nil : open,
             words: { isLit in
                 HStack(spacing: 6) {
                     Line(isRunning ? "Running agent" : "Ran agent", Typography.Size.s13, spacing: -0.005)
