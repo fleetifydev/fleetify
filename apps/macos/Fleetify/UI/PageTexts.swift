@@ -2,6 +2,12 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
+extension NSView {
+    /// What of the view isn't scrolled away. Since macOS 14 views don't clip what
+    /// they draw, and `visibleRect` reaches past their bounds.
+    var seenRect: NSRect { visibleRect.intersection(bounds) }
+}
+
 /// Where a text is among those of its page: the part of the page that it is in,
 /// a message, and then its place in that.
 struct TextPath: Hashable, Sendable {
@@ -73,7 +79,7 @@ final class PageTexts {
             default: .texts
             }
         let at = event.locationInWindow
-        let isOnText = texts.values.contains { $0.visibleRect.contains($0.convert(at, from: nil)) }
+        let isOnText = texts.values.contains { $0.seenRect.contains($0.convert(at, from: nil)) }
         first = nearest(to: at).map { text, place in
             isOnText ? around(text, place.index) : (place, place)
         }
@@ -110,7 +116,7 @@ final class PageTexts {
             self.pointer = nil
             return false
         }
-        let page = area.convert(area.visibleRect, to: nil)
+        let page = area.convert(area.seenRect, to: nil)
         let past = pointer.y > page.maxY ? page.maxY - pointer.y : pointer.y < page.minY ? page.minY - pointer.y : 0
         if past != 0 {
             scroll(min(max(past * 0.2, -24), 24))
@@ -124,7 +130,7 @@ final class PageTexts {
     private func nearest(to point: NSPoint) -> (RichTextView, Place)? {
         var best: (away: (CGFloat, CGFloat), text: RichTextView)?
         for text in texts.values where text.length > 0 {
-            let seen = text.visibleRect
+            let seen = text.seenRect
             guard !seen.isEmpty else { continue }
             let frame = text.convert(seen, to: nil)
             let away = (
@@ -207,7 +213,7 @@ final class PageTexts {
     /// Whether a point of the window, from its top left, is on the page.
     func isOnPage(_ point: CGPoint) -> Bool {
         guard let area, let window = area.window?.contentView else { return false }
-        let page = area.convert(area.visibleRect, to: nil)
+        let page = area.convert(area.seenRect, to: nil)
         return page.contains(NSPoint(x: point.x, y: window.bounds.height - point.y))
     }
 }

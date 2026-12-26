@@ -242,6 +242,15 @@ private final class HoverAreaView: NSView {
     var tell: (Bool) -> Void = { _ in }
     private var tracking: NSTrackingArea?
 
+    init() {
+        super.init(frame: .zero)
+        // Else what is tracked reaches past its place.
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError("made in code only") }
+
     override func hitTest(_: NSPoint) -> NSView? { nil }
 
     override func updateTrackingAreas() {

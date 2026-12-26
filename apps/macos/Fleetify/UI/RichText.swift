@@ -148,7 +148,7 @@ final class RichTextView: NSView {
     /// What is scrolled out of sight isn't reached.
     func place(near point: NSPoint) -> Int {
         var at = convert(point, from: nil)
-        let seen = visibleRect
+        let seen = seenRect
         if at.y < seen.minY {
             at.y = seen.minY > 0.5 ? seen.minY : -1
         } else if at.y >= seen.maxY {
@@ -165,7 +165,7 @@ final class RichTextView: NSView {
 
     private func link(_ event: NSEvent) -> LinkTarget? {
         let at = convert(event.locationInWindow, from: nil)
-        guard visibleRect.contains(at), let link = letters.link(at: at, in: lines) else { return nil }
+        guard seenRect.contains(at), let link = letters.link(at: at, in: lines) else { return nil }
         return link == .blocked ? nil : link
     }
 
@@ -200,6 +200,8 @@ final class RichTextView: NSView {
 
     private func look(at event: NSEvent) {
         light(link(event))
+        // What is tracked reaches past the text, over what is beside it.
+        guard seenRect.contains(convert(event.locationInWindow, from: nil)) else { return }
         (lit == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
     }
 
