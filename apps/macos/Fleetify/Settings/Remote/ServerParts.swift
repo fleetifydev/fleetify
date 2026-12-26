@@ -1,3 +1,4 @@
+import FleetifyCore
 import SwiftUI
 
 // What the servers' page and their form are made of.
@@ -182,37 +183,61 @@ struct NamedPart<Content: View>: View {
     }
 }
 
+/// How the connection to a server stands. What went wrong takes the lines it
+/// needs, the dot beside the first.
+struct ServerStanding: View {
+    let standing: ProviderStanding
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        if standing.tone == .bad {
+            HStack(alignment: .top, spacing: 7) {
+                Circle().fill(settingsRed).frame(width: 7, height: 7).padding(.top, 5)
+                Paragraph(standing.text, 12, .medium, leading: 17 / 12).foregroundStyle(look.med)
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            StandingPill(standing: standing)
+        }
+    }
+}
+
 /// One of a few values. The arrow keys go from one to the next.
 struct OneOf<Value: Equatable>: View {
     let name: String
     let options: [(value: Value, name: String)]
     let picked: Value
+    /// It stands in a line with other things, without its name over it.
+    var isInline = false
     let pick: @MainActor (Value) -> Void
 
     @FocusState private var focus: String?
     @Environment(\.look) private var look
 
     var body: some View {
-        NamedPart(name) {
-            HStack(spacing: 2) {
-                ForEach(options, id: \.name) { option in
-                    self.option(option.name, isOn: option.value == picked) { pick(option.value) }
-                        .focused($focus, equals: option.name)
-                }
+        if isInline { choice } else { NamedPart(name) { choice } }
+    }
+
+    private var choice: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.name) { option in
+                self.option(option.name, isOn: option.value == picked) { pick(option.value) }
+                    .focused($focus, equals: option.name)
             }
-            .padding(2)
-            .onCard(radius: 9, look.srf, line: look.line)
-            .fixedSize()
-            .onMoveCommand { way in
-                switch way {
-                case .left, .up: move(options.count - 1)
-                case .right, .down: move(1)
-                default: break
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(name)
         }
+        .padding(2)
+        .onCard(radius: 9, look.srf, line: look.line)
+        .fixedSize()
+        .onMoveCommand { way in
+            switch way {
+            case .left, .up: move(options.count - 1)
+            case .right, .down: move(1)
+            default: break
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
     }
 
     private func move(_ step: Int) {
@@ -225,10 +250,10 @@ struct OneOf<Value: Equatable>: View {
     private func option(_ name: String, isOn: Bool, pick: @escaping @MainActor () -> Void) -> some View {
         let shadow = TokenShadow(.black.opacity(isOn ? 0.18 : 0), y: 1, blur: 2)
         return Press(name, radius: 7, ring: .own, action: pick) { _ in
-            Line(name, 12, isOn ? .semibold : .medium)
+            Line(name, isInline ? 11.5 : 12, isOn ? .semibold : .medium)
                 .foregroundStyle(isOn ? look.high : look.dim)
-                .padding(.vertical, 5)
-                .padding(.horizontal, 12)
+                .padding(.vertical, isInline ? 4 : 5)
+                .padding(.horizontal, isInline ? 10 : 12)
                 .background(box(7).fill(look.theme.color.surface.card.opacity(isOn ? 1 : 0)))
                 .shadows([shadow], radius: 7)
                 .moves(Motion.Easing.ease.animation(0.12), with: isOn)

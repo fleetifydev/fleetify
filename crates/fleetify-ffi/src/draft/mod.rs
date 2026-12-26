@@ -11,11 +11,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fleetify_client::protocol::{RemoteBranches, Session, SessionChange};
+use fleetify_client::protocol::{RemoteBranches, ServerMode, Session, SessionChange};
 use fleetify_client::Client;
 use fleetify_desktop::host::DesktopHost;
 use fleetify_host::github::Told;
 use fleetify_host::new_session::{self, said};
+use fleetify_host::remote_servers::RemoteServers;
+use fleetify_host::server_folders::ServerFolders;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, ChatsVm, Outgoing, Role};
@@ -39,6 +41,7 @@ use crate::updates::Updates;
 use state::{AddressCheck, DraftChip, DraftFolder, DraftNotice, DraftStart, DraftState};
 
 mod lists;
+pub(crate) mod remote;
 pub(crate) mod state;
 
 /// How long after a folder was picked its branches are read, and how long after
@@ -75,6 +78,8 @@ struct Links {
     chats: ChatsVm,
     /// It knows who is signed in.
     remembered: UiStateStore,
+    servers: RemoteServers,
+    folders: ServerFolders,
     runtime: Handle,
 }
 
@@ -103,6 +108,10 @@ struct Now {
     there: Option<There>,
     reads_there: Reading,
     is_switching: bool,
+
+    /// What a folder is picked for, and on which server the user said so: each
+    /// has its own usual one.
+    server_mode: Option<(String, ServerMode)>,
 
     kept: Vec<Conversation>,
     reads_kept: Reading,
@@ -221,6 +230,8 @@ impl SessionDraft {
                 agents: models.agents.clone(),
                 chats: models.chats.clone(),
                 remembered: core.remembered.clone(),
+                servers: core.servers.clone(),
+                folders: ServerFolders::new(core.servers.clone(), core.link.handle().clone()),
                 runtime: core.link.handle().clone(),
             },
             now: Mutex::new(Now {
@@ -239,6 +250,7 @@ impl SessionDraft {
                 there: None,
                 reads_there: Reading::default(),
                 is_switching: false,
+                server_mode: None,
                 kept: Vec::new(),
                 reads_kept: Reading::default(),
                 here_only: false,
@@ -248,6 +260,7 @@ impl SessionDraft {
         });
         own.begin();
         own.follow(core.github.told());
+        own.follow_servers();
         Arc::new(Self {
             chat: Arc::new(Chat::of_draft(core, own.clone())),
             own,
@@ -627,6 +640,7 @@ impl SessionDraft {
             tab: now.tab,
             place: draft.place(),
             last_folder: last,
+            is_on_server: draft.server().is_some(),
             branch: DraftChip {
                 name: branch.name,
                 title: branch.title,
@@ -679,11 +693,13 @@ impl SessionDraft {
     }
 
     /// The user looks at this kind of place in the menu, or opened that. Their
-    /// repositories are read anew for it.
+    /// repositories and servers are read anew for it.
     pub fn look_at(&self, tab: Source) {
         let mut now = self.own.now();
         now.tab = tab;
         self.own.read_repositories(&mut now);
+        drop(now);
+        self.own.read_servers(tab);
     }
 
     /// Has it work in a clone of one of the [`repositories`](Self::repositories).
