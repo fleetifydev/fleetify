@@ -71,7 +71,7 @@ final class RemoteModel {
         switch action {
         case .edit: open(core.serverForm(id: id, host: nil), of: id)
         case .probe: run(.probe, on: id)
-        case .terminal: app.notHereYet("The terminal on a server")
+        case .terminal: app.openTerminal(on: id, name: server.name, for: .shell)
         case .remove:
             app.ask(
                 Dialog(

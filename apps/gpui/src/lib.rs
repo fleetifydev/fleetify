@@ -32,6 +32,7 @@ mod settings;
 mod shell;
 mod sidebar;
 mod state;
+mod terminal;
 mod text_edges;
 mod theme;
 mod title_bar;

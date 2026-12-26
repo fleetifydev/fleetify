@@ -49,6 +49,7 @@ extension AppModel {
         if let tour { return takes(event, key, held, isEscape: isEscape, in: tour) }
         if let palette { return takes(event, key, held, isEscape: isEscape, in: palette) }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if let terminal { return terminal.swallows(key, held) }
         if let feedback, held == .command, event.keyCode == 36 || event.keyCode == 76 {
             if !event.isARepeat { feedback.send() }
             return true

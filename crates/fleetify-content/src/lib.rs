@@ -1,5 +1,6 @@
 //! Agent output made ready to draw: the same tree for every native UI, with
-//! its links and images checked. No I/O, and no UI framework.
+//! its links and images checked, and a terminal's screen. No I/O, and no UI
+//! framework.
 
 mod depth;
 pub mod diagram;
@@ -7,6 +8,7 @@ pub mod directives;
 pub mod links;
 pub mod markdown;
 mod tables;
+pub mod terminal;
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();

@@ -60,6 +60,10 @@ struct Shell: View {
                     FeedbackDialog(feedback: feedback, window: window.size.height)
                         .id(ObjectIdentifier(feedback))
                 }
+                if let terminal = model.terminal {
+                    ServerTerminalView(form: terminal, window: window.size)
+                        .id(ObjectIdentifier(terminal))
+                }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
                 }
