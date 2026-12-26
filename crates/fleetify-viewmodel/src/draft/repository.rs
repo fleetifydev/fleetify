@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::Value;
 
 use crate::js;
 
@@ -19,6 +20,62 @@ static SHORT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$"));
 static CLONED: LazyLock<Regex> =
     LazyLock::new(|| regex(r"[/\\]\.fleetify[/\\]clones[/\\][^/\\]+[/\\]([^/\\]+)[/\\]([^/\\]+)"));
+
+/// What GitHub said of the user's repositories.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Repos {
+    #[default]
+    Loading,
+    Listed(Vec<Repo>),
+    /// The user isn't signed in there.
+    NotConnected,
+    Failed(String),
+}
+
+/// A repository of the user's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repo {
+    /// With its owner's.
+    pub name: String,
+    pub about: Option<String>,
+    pub url: String,
+    pub is_private: bool,
+}
+
+impl Repos {
+    /// Reads the app's own answer.
+    pub fn read(answer: &Value) -> Self {
+        if answer["ok"] == true {
+            let all = answer["repos"].as_array();
+            Self::Listed(all.into_iter().flatten().filter_map(Repo::read).collect())
+        } else if let Some(error) = answer["error"].as_str() {
+            Self::Failed(error.to_owned())
+        } else {
+            Self::NotConnected
+        }
+    }
+}
+
+impl Repo {
+    /// As GitHub lists it.
+    fn read(of: &Value) -> Option<Self> {
+        let text = |field: &str| of[field].as_str().filter(|text| !text.is_empty());
+        Some(Self {
+            name: text("nameWithOwner")?.to_owned(),
+            about: text("description").map(str::to_owned),
+            url: text("url")?.to_owned(),
+            is_private: of["isPrivate"] == true,
+        })
+    }
+}
+
+/// Those of `repos` with `typed` in their name.
+pub fn matching<'a>(repos: &'a [Repo], typed: &str) -> Vec<&'a Repo> {
+    let typed = typed.to_lowercase();
+    let is_wanted =
+        |repo: &&Repo| typed.trim().is_empty() || repo.name.to_lowercase().contains(&typed);
+    repos.iter().filter(is_wanted).collect()
+}
 
 /// What `git clone` takes for `typed`: `owner/repo` is one of GitHub's, and
 /// an address without `https://` gets it.

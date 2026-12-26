@@ -53,6 +53,8 @@ final class ComposerModel {
 
     enum Open {
         case attach, more, microphones, run
+        /// The menus of the row over a composer whose session isn't started yet.
+        case source, branches, history
     }
 
     enum RunRow {

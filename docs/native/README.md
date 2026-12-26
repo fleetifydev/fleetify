@@ -645,7 +645,18 @@ CI has built the app on one, started it and kept pictures of its window
      puts what was said into the field. The arrow beside it lists the microphones, a
      headset that was just plugged in too. After "Don't Allow" it says that it can't
      listen, until the app gets the permission in the system's settings.
-8. The effects, next.
+8. A new session, with ⌘N. Most likely to be off:
+   - the composer in the middle of the page under "What are we working on?", and how it
+     moves down with the first message, its field in one piece all the way, and up
+     again with the next ⌘N from a chat;
+   - the row over it, which wraps in a narrow window, and the card with the last folder
+     over "Pick folder";
+   - "Pick folder", "Browse local folder" and "+", which open the system's window to
+     pick a folder;
+   - the menus over the row: none is cut off, each closes with a press beside it and
+     with Escape, a long list scrolls in itself, and the branches' field has the
+     keyboard as it opens.
+9. The effects, next.
 
 ### The effects in SwiftUI
 

@@ -117,7 +117,7 @@ private struct PageArea: View {
             Notice(title: "Fleetify's core didn't start", message: why)
         case .up:
             if let chat = model.chat {
-                ChatPage(app: model, chat: chat).id(ObjectIdentifier(chat))
+                ChatPage(app: model, chat: chat)
             } else {
                 switch model.here.page {
                 case .routines: Notice(notHere: "The Routines page")

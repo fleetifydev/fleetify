@@ -8,27 +8,41 @@ struct ChatPage: View {
     let app: AppModel
     let chat: ChatModel
 
+    /// How much of the way from the middle of the page to its end is behind the
+    /// composer, and how much of the greeting over it shows. Another chat goes on
+    /// from where the last one had it.
+    @State private var docked: CGFloat
+    @State private var greets: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(app: AppModel, chat: ChatModel) {
+        (self.app, self.chat) = (app, chat)
+        let isLanding = chat.status.isLanding
+        _docked = State(initialValue: isLanding ? 0 : 1)
+        _greets = State(initialValue: isLanding ? 1 : 0)
+    }
+
     var body: some View {
-        GeometryReader { page in
-            VStack(spacing: 0) {
-                Transcript(chat: chat)
-                ComposerView(app: app, composer: chat.composer, page: page.size)
+        LandingPage(app: app, chat: chat, docked: docked, greets: greets)
+            .onChange(of: chat.status.isLanding) { _, isLanding in
+                let ease = Motion.Easing.ease
+                withAnimation(reduceMotion ? nil : ease.animation(0.3)) { docked = isLanding ? 0 : 1 }
+                withAnimation(reduceMotion ? nil : ease.animation(0.25)) { greets = isLanding ? 1 : 0 }
             }
-        }
-        .overlay(alignment: .top) { HeaderCover() }
-        .environment(app)
-        .environment(chat)
-        .environment(\.pageTexts, chat.texts)
-        .environment(\.followLink) { [weak app] link in
-            switch link {
-            case .external(let address):
-                // The core lets through what leads to a page or to a mail.
-                if let url = URL(string: address) { NSWorkspace.shared.open(url) }
-            case .file: app?.notHereYet("The editor")
-            case .anchor, .blocked: break
+            .overlay(alignment: .top) { HeaderCover() }
+            .environment(app)
+            .environment(chat)
+            .environment(\.pageTexts, chat.texts)
+            .environment(\.followLink) { [weak app] link in
+                switch link {
+                case .external(let address):
+                    // The core lets through what leads to a page or to a mail.
+                    if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+                case .file: app?.notHereYet("The editor")
+                case .anchor, .blocked: break
+                }
             }
-        }
-        .task { await chat.follow() }
+            .task(id: ObjectIdentifier(chat)) { await chat.follow() }
     }
 }
 
@@ -47,7 +61,7 @@ extension View {
 }
 
 /// The messages (`chat/chat-messages.tsx`).
-private struct Transcript: View {
+struct Transcript: View {
     let chat: ChatModel
 
     @Environment(\.look) private var look
@@ -149,7 +163,7 @@ struct ChatHeader: View {
     var body: some View {
         // Read again when the list changes: that is where a new name shows.
         let _ = app.list.entries
-        let shown = app.name(of: chat.session)
+        let shown = app.name(of: chat)
         let isOpen = app.menu.map(isMenu) ?? false
         HStack(spacing: 2) {
             if chat.isRenaming {
@@ -190,7 +204,11 @@ struct ChatHeader: View {
     }
 
     private func isMenu(_ menu: Menu) -> Bool {
-        if case .session(let session, _) = menu { session.isInChat } else { false }
+        switch menu {
+        case .session(let session, _): session.isInChat
+        case .draft: true
+        default: false
+        }
     }
 }
 

@@ -21,6 +21,8 @@ struct OpenMenu: View {
             context(at: CGPoint(x: min(point.x, window.width - 248), y: top)) {
                 SessionMenu(model: model, session: session)
             }
+        case .draft(let point):
+            context(at: CGPoint(x: min(point.x, window.width - 248), y: point.y)) { DraftMenu(model: model) }
         case .list(let point):
             let left = max(8, min(point.x, window.width - 250))
             let top = max(8, min(point.y, window.height - 290))
@@ -143,6 +145,43 @@ private struct SessionMenu: View {
         MenuLine()
         row("Markdown", .export)
         row("JSON", .export)
+    }
+}
+
+/// What can be done with a session that isn't started yet
+/// (`SessionBreadcrumb` in `chat/session-details.tsx`).
+private struct DraftMenu: View {
+    let model: AppModel
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let folder = model.chat?.draft?.state.folder
+        MenuPageView {
+            if let folder {
+                HStack(spacing: 7) {
+                    Icon(.folderOpen, 13)
+                    Line(folder.name, 12.5)
+                }
+                .foregroundStyle(look.dim)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+                .padding(.horizontal, 10)
+                MenuLine()
+            }
+            run("Rename") { model.startRenaming() }
+            if let folder {
+                if folder.isHere { run("Show in Finder") { model.core.showFolder(folder: folder.path) } }
+                run("Copy path") { copyToPasteboard(folder.path) }
+            }
+        }
+    }
+
+    private func run(_ name: String, _ action: @escaping @MainActor () -> Void) -> MenuRow {
+        MenuRow(name) {
+            model.closeMenu()
+            action()
+        }
     }
 }
 

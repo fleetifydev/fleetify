@@ -100,4 +100,25 @@ picture microphone
 hand click 984 632
 picture microphones
 hand key escape
+
+# A new session, whose composer is in the middle of the page.
+hand key n cmd
+picture new-session
+hand click 345 365
+picture source-menu
+hand click 375 266
+picture git-tab 2
+hand key escape
+# The folder of the sessions above.
+hand click 370 323
+picture folder 3
+hand click 490 365
+picture branches
+hand key escape
+# Without a folder it doesn't start, but its composer docks.
+hand key n cmd
+hand click 600 405
+hand type "Hello"
+hand key 36
+picture no-folder 3
 rm "$out/hand"

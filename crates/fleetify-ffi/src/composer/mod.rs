@@ -1,4 +1,4 @@
-//! The composer of a session's chat: what is typed, what goes with it, and what
+//! The composer of a chat: what is typed, what goes with it, and what
 //! the agent asks of the user.
 //!
 //! Swift calls all of it from its main thread. What comes from elsewhere, a
@@ -9,7 +9,7 @@ use std::future::{poll_fn, Future as _};
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
@@ -21,9 +21,8 @@ use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
-use fleetify_viewmodel::chat::{ChatTranscriptVm, Draft, EnhanceError, Transcript};
+use fleetify_viewmodel::chat::{ChatTranscriptVm, EnhanceError, Transcript};
 use fleetify_viewmodel::mentions::marked;
-use fleetify_viewmodel::observe::Snapshot;
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use fleetify_viewmodel::steps::Names;
@@ -32,6 +31,7 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
+use crate::draft::Drafting;
 use crate::updates::Updates;
 use asking::Asking;
 use choices::Choices;
@@ -46,7 +46,7 @@ mod choices;
 pub(crate) mod dictating;
 mod files;
 mod picking;
-mod sending;
+pub(crate) mod sending;
 pub(crate) mod state;
 mod units;
 
@@ -67,6 +67,9 @@ pub struct Composer {
 #[derive(Clone)]
 pub(crate) struct Links {
     pub chat: ChatTranscriptVm,
+    /// The session that the first message starts, if the chat is of one that
+    /// isn't started yet.
+    pub draft: Option<Arc<Drafting>>,
     pub sessions: SessionListVm,
     pub agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
@@ -178,9 +181,12 @@ impl Door {
 impl Composer {
     pub(crate) fn new(links: Links) -> Self {
         let (tell, came) = mpsc::unbounded_channel();
+        let draft = links.draft.as_ref();
         let door = Door {
             came: tell,
-            changed: watch::Sender::new(()),
+            // What changes of the draft changes the composer too, and the other
+            // way round.
+            changed: draft.map_or_else(|| watch::Sender::new(()), |draft| draft.changed()),
             asks_git: Arc::default(),
         };
         let mut now = Now {
@@ -213,6 +219,9 @@ impl Composer {
             effects: Vec::new(),
         };
         now.look_at_voice();
+        if let Some(unsent) = links.draft.as_ref().and_then(|draft| draft.take_unsent()) {
+            now.put_back(unsent);
+        }
         Self {
             now: Mutex::new(now),
             links,
@@ -431,6 +440,19 @@ impl Composer {
         self.now().edit_queued();
     }
 
+    /// Takes the message that the chat's session couldn't be started with back
+    /// into the field, and says why it couldn't.
+    pub fn take_back(&self) {
+        self.now().take_back();
+    }
+
+    /// Takes over what was written in `before`, which this composer takes the
+    /// place of.
+    pub fn take_over(&self, before: Arc<Composer>) {
+        let unsent = before.now().leave();
+        self.now().put_back(unsent);
+    }
+
     pub fn drop_queued(&self) {
         self.now().queued = None;
     }
@@ -602,27 +624,12 @@ impl Now {
         let refused = self.seen.draft.clone();
         let is_new = !same(before.draft.as_ref(), refused.as_ref());
         if let Some(draft) = refused.filter(|_| is_new) {
-            self.put_back_refused(&draft);
+            self.put_back(Unsent::refused(&draft));
             self.links.chat.draft_taken();
         }
         if !runs {
             self.send_queued();
         }
-    }
-
-    fn put_back_refused(&mut self, draft: &Draft) {
-        let files = draft.images.iter().map(|image| File {
-            name: image.name.clone().unwrap_or_else(|| "image".to_owned()),
-            content: image.clone(),
-        });
-        let files = files.collect();
-        self.put_files_first(files);
-        let text = match (&*draft.text, &*self.text) {
-            (text, "") => text.to_owned(),
-            ("", typed) => typed.to_owned(),
-            (text, typed) => format!("{text}\n{typed}"),
-        };
-        self.set_text(&text);
     }
 
     /// Lets go of what has said long enough what it says.
@@ -648,7 +655,7 @@ impl Now {
             has_text: self.has_text(),
             folder: folder.filter(|folder| !folder.is_empty()),
             done_in: self.done_in.map(|(took, _)| took),
-            is_draft: false,
+            is_draft: self.links.draft.is_some(),
         };
         let names = Names {
             server: &|slug| self.server_name(slug),
@@ -708,9 +715,9 @@ impl ComposerUpdates {
                     }
                 }
                 let polled = [
-                    drained(&self.chat, cx),
-                    drained(&self.sessions, cx),
-                    drained(&self.lineup, cx),
+                    self.chat.drain(cx),
+                    self.sessions.drain(cx),
+                    self.lineup.drain(cx),
                 ];
                 if polled.contains(&None) {
                     return Poll::Ready(false);
@@ -751,17 +758,5 @@ impl ComposerUpdates {
 impl Drop for ComposerUpdates {
     fn drop(&mut self) {
         self.asks_git.abort();
-    }
-}
-
-/// Reads what waits, and says whether something did. `None` once it is over.
-fn drained<S: Snapshot>(updates: &Updates<S>, cx: &mut Context<'_>) -> Option<bool> {
-    let mut has_changed = false;
-    loop {
-        match updates.poll_next(cx) {
-            Poll::Ready(Some(_)) => has_changed = true,
-            Poll::Ready(None) => return None,
-            Poll::Pending => return Some(has_changed),
-        }
     }
 }
