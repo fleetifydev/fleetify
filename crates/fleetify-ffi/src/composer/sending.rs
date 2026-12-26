@@ -26,6 +26,10 @@ pub(crate) struct Unsent {
 }
 
 impl Unsent {
+    pub(super) fn new(text: String, files: Vec<Added>) -> Self {
+        Self { text, files }
+    }
+
     /// The message that the backend didn't take.
     pub(super) fn refused(draft: &Draft) -> Self {
         let files = draft.images.iter().map(|image| Added {
@@ -148,6 +152,17 @@ impl Now {
         if self.is_locked() {
             return;
         }
+        // The app's own commands aren't for an agent.
+        let typed = self.text.trim();
+        let is_order = typed == "/new" || orders::order(typed).is_some();
+        if is_order && self.has_target() {
+            let (text, files) = (self.text.clone(), self.files.clone());
+            self.send(&text, &files, false);
+            return;
+        }
+        if self.send_to_target() {
+            return;
+        }
         let text = self.text.clone();
         if !self.seen.turn.running {
             let files = self.files.clone();
@@ -210,7 +225,7 @@ impl Now {
             return true;
         }
         // The others are about a session that is there.
-        let is_draft = self.links.draft.is_some();
+        let is_draft = self.is_draft();
         let is_known = |order: &Order| {
             !is_draft || matches!(order, Order::Models | Order::Help | Order::Prompts(_))
         };
@@ -218,6 +233,14 @@ impl Now {
             self.carry_out(text, &order);
             self.sent_it(keeps);
             return true;
+        }
+        if self.order_fleet(text) {
+            self.sent.add(text);
+            self.sent_it(keeps);
+            return true;
+        }
+        if self.is_for_planner(text) {
+            return false;
         }
         let gone = match self.model_now() {
             Ok(gone) => gone,
@@ -244,20 +267,25 @@ impl Now {
             effort: is_ultra.then(|| "ultra_code".to_owned()),
             ..SessionChange::default()
         };
-        let content = |added: &Added| {
-            let File { content, .. } = &added.file;
-            content.clone()
-        };
         let message = Outgoing {
             text: if compacts {
                 format!("[fleet:compaction]{text}")
             } else {
                 text.to_owned()
             },
-            images: files.iter().map(content).collect(),
+            images: files.iter().map(Added::content).collect(),
             ..Outgoing::default()
         };
-        if self.links.draft.is_some() {
+        let message = if compacts {
+            message
+        } else {
+            self.with_roster(message)
+        };
+        if self.is_new_fleet() {
+            if !self.start_fleet(message, files, change) {
+                return false;
+            }
+        } else if is_draft {
             if !self.start(message, files, change) {
                 return false;
             }
@@ -265,6 +293,7 @@ impl Now {
             self.change(change);
             if !compacts {
                 self.name_after(text);
+                self.tell_everyone(&message);
             }
             self.links.chat.send(message);
         }
@@ -311,7 +340,7 @@ impl Now {
         unsent
     }
 
-    fn sent_it(&mut self, keeps: bool) {
+    pub(super) fn sent_it(&mut self, keeps: bool) {
         self.enhanced = Enhanced::No;
         if !keeps {
             self.files.clear();
@@ -321,7 +350,7 @@ impl Now {
 
     /// The model to use in place of the session's, if that one is gone. An
     /// error says why nothing can be sent.
-    fn model_now(&self) -> Result<Option<String>, String> {
+    pub(super) fn model_now(&self) -> Result<Option<String>, String> {
         let Some(session) = self.session() else {
             return Ok(None);
         };
@@ -413,7 +442,7 @@ impl Now {
         if !self.choices.lineup().features.prompt_enhancer || !self.can_enhance() {
             return;
         }
-        if self.links.draft.is_some() {
+        if self.is_draft() {
             let until = Instant::now() + SAYS_ENHANCED;
             self.enhanced = Enhanced::Says("No active session", until);
             self.door.knock_after(SAYS_ENHANCED, &self.links.runtime);

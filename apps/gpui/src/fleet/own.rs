@@ -4,6 +4,7 @@
 use fleetify_client::protocol::{AgentMode, Session, SessionChange};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing};
 use fleetify_viewmodel::draft::{Draft, FLEET_ID};
+use fleetify_viewmodel::fleet::access::Request;
 use gpui::{AsyncApp, Context};
 
 use crate::chat::Unsent;
@@ -17,24 +18,6 @@ pub(crate) struct Own {
     is_starting: bool,
     /// The message it couldn't be started with, for the composer, and why.
     unsent: Option<(Unsent, String)>,
-}
-
-/// How the agents run that Fleet starts.
-#[derive(Default)]
-pub(crate) struct Access {
-    /// What the backend said last.
-    said: Option<AgentMode>,
-    /// What the user picked since.
-    wanted: Option<AgentMode>,
-    /// The backend is being asked or told.
-    is_under_way: bool,
-}
-
-impl Access {
-    /// `None` until it was read.
-    pub fn shown(&self) -> Option<AgentMode> {
-        self.wanted.or(self.said)
-    }
 }
 
 impl AppState {
@@ -172,50 +155,34 @@ impl AppState {
 
     /// Reads how the agents run that Fleet starts.
     pub(crate) fn read_access(&mut self, cx: &mut Context<Self>) {
-        if !self.fleet_access.is_under_way {
-            self.bring_access(cx);
-        }
+        self.bring_access(cx);
     }
 
     pub(crate) fn set_access(&mut self, access: AgentMode, cx: &mut Context<Self>) {
-        if self.fleet_access.shown() == Some(access) {
-            return;
-        }
-        self.fleet_access.wanted = Some(access);
-        cx.notify();
-        if !self.fleet_access.is_under_way {
+        if self.fleet_access.want(access) {
+            cx.notify();
             self.bring_access(cx);
         }
     }
 
-    /// Tells the backend what is wanted, or asks what it has. One goes out after
-    /// the other, so that it ends with what the user picked last.
+    /// Tells the backend what is wanted, or asks what it has.
     fn bring_access(&mut self, cx: &mut Context<Self>) {
-        self.fleet_access.is_under_way = true;
-        let wanted = self.fleet_access.wanted;
+        let Some(request) = self.fleet_access.next_request() else {
+            return;
+        };
         let client = self.client.clone();
         let asked = self.runtime.spawn(async move {
-            match wanted {
-                Some(mode) => client.set_agent_mode(mode).await.map(|()| mode),
-                None => client.agent_mode().await,
+            match request {
+                Request::Tell(mode) => client.set_agent_mode(mode).await.map(|()| mode),
+                Request::Ask => client.agent_mode().await,
             }
         });
         cx.spawn(async move |this, cx| {
-            let said = asked.await;
+            let said = asked.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |this, cx| {
-                let access = &mut this.fleet_access;
-                access.is_under_way = false;
-                let is_said = matches!(said, Ok(Ok(_)));
-                if let Ok(Ok(mode)) = said {
-                    access.said = Some(mode);
-                }
-                let is_last = access.wanted == wanted;
-                if is_last {
-                    access.wanted = None;
-                }
+                let goes_on = this.fleet_access.came(request, said);
                 cx.notify();
-                // After a change that failed, what it has is what counts.
-                if !is_last || (wanted.is_some() && !is_said) {
+                if goes_on {
                     this.bring_access(cx);
                 }
             });

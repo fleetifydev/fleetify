@@ -7,9 +7,10 @@ use std::time::Duration;
 use fleetify_client::protocol::FoundFile;
 use fleetify_viewmodel::agents::commands::{of_draft, of_session, Command};
 use fleetify_viewmodel::chat::composer::{command_at, mention_at, put};
+use fleetify_viewmodel::fleet::turn::Mention;
 use tokio::time::sleep;
 
-use super::state::{CommandRow, ComposerPicking, FileRow, PickingRows};
+use super::state::{CommandRow, ComposerPicking, FileRow, MentionRow, PickingRows};
 use super::{Came, Now};
 use crate::running::Running;
 
@@ -35,6 +36,8 @@ enum From {
         found: Vec<FoundFile>,
         search: Option<Running>,
     },
+    /// Agents, and then the folders they work in.
+    Agents(Vec<Mention>),
 }
 
 impl Picking {
@@ -42,6 +45,7 @@ impl Picking {
         match &self.from {
             From::Commands(commands) => commands.len(),
             From::Files { found, .. } => found.len(),
+            From::Agents(mentions) => mentions.len(),
         }
     }
 
@@ -76,6 +80,9 @@ impl Picking {
                     .collect(),
                 is_searching: search.is_some(),
             },
+            From::Agents(mentions) => PickingRows::Agents {
+                agents: mentions.iter().map(MentionRow::of).collect(),
+            },
         };
         self.shows().then(|| ComposerPicking {
             on: self.on,
@@ -93,9 +100,27 @@ impl Now {
             self.dismissed = None;
         }
         self.picking = match mention {
+            Some(at) if self.links.map.is_some() => self.look_for_agents(at),
             Some(at) => self.look_for_files(at),
             None => command_at(&self.text, self.caret).map(|at| self.look_for_commands(at)),
         };
+    }
+
+    fn look_for_agents(&mut self, at: Range<usize>) -> Option<Picking> {
+        let before = self.picking.take();
+        if self.dismissed == Some(at.start) {
+            return None;
+        }
+        let typed = self.text[at.clone()].to_owned();
+        let mentions = self.mentions(&typed);
+        let last = mentions.len().checked_sub(1)?;
+        let before = before.filter(|p| matches!(p.from, From::Agents(_)) && p.typed == typed);
+        Some(Picking {
+            on: before.map_or(0, |before| before.on.min(last)),
+            from: From::Agents(mentions),
+            at,
+            typed,
+        })
     }
 
     fn look_for_commands(&mut self, at: Range<usize>) -> Picking {
@@ -103,11 +128,15 @@ impl Now {
         let before = self.picking.take();
         let before = before.filter(|p| matches!(p.from, From::Commands(_)) && p.typed == typed);
         let agent = self.session().map_or("", |session| &*session.tool);
-        let mut commands = if self.links.draft.is_some() {
+        let mut commands = if self.is_draft() {
             of_draft()
         } else {
             of_session(agent, &self.plugins, &self.seen.commands)
         };
+        if self.links.map.is_some() {
+            // These set a mode that Fleet itself has no use for.
+            commands.retain(|command| !matches!(&*command.name, "/plan" | "/permissions"));
+        }
         commands.retain(|command| command.name.starts_with(&typed));
         Picking {
             on: before.map_or(0, |before| before.on),
@@ -128,7 +157,7 @@ impl Now {
             From::Files { found, search } => {
                 Some((picking.at, picking.typed, picking.on, found, search))
             }
-            From::Commands(_) => None,
+            From::Commands(_) | From::Agents(_) => None,
         });
         let is_remote = session.exec_mode == "ssh";
         let root = if is_remote {
@@ -199,6 +228,11 @@ impl Now {
                 self.mentioned.push(name.clone());
                 put(&self.text, at, &format!("{name} "))
             }
+            From::Agents(mentions) => {
+                let name = mentions[nth].name();
+                self.mentioned.push(name.to_owned());
+                put(&self.text, at, &format!("{name} "))
+            }
             From::Commands(commands) => match &commands[nth].text {
                 Some(template) => {
                     let text = template.fill("");
@@ -227,7 +261,7 @@ impl Now {
         let Some(picking) = self.picking.take_if(|picking| picking.shows()) else {
             return false;
         };
-        if matches!(picking.from, From::Files { .. }) {
+        if matches!(picking.from, From::Files { .. } | From::Agents(_)) {
             self.dismissed = Some(picking.at.start);
         }
         true

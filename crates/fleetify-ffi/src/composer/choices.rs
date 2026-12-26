@@ -108,9 +108,11 @@ impl Now {
         self.servers.clone_from(&links.servers.borrow());
         self.sessions = links.sessions.sessions().snapshot();
         let lineup = links.agents.lineup().snapshot();
-        let session = match &links.draft {
-            Some(draft) => Some(draft.session(&lineup)),
-            None => {
+        let own = links.map.as_ref().map(|map| &map.own);
+        let session = match (&links.draft, own) {
+            (Some(draft), _) => Some(draft.session(&lineup)),
+            (None, Some(own)) if self.is_new_fleet() => own.session(&lineup),
+            (None, _) => {
                 let id = links.chat.session_id();
                 let mut sessions = self.sessions.0.iter();
                 sessions.find(|session| session.id == id).cloned()
@@ -180,7 +182,7 @@ impl Now {
     fn ask_for_plugins(&self) {
         // One that isn't started has only the app's own commands.
         let session = self.session();
-        let Some(session) = session.filter(|_| self.links.draft.is_none()) else {
+        let Some(session) = session.filter(|_| !self.is_draft()) else {
             return;
         };
         let (id, folder, tool) = (
@@ -208,6 +210,9 @@ impl Now {
         }
         if let Some(draft) = &self.links.draft {
             return draft.change(&change);
+        }
+        if let Some(map) = self.links.map.as_ref().filter(|_| self.is_new_fleet()) {
+            return map.own.change(&change);
         }
         let done = self.links.chat.set_up(change);
         self.links.runtime.spawn(async move {
@@ -304,13 +309,14 @@ impl Now {
                 .collect(),
             has_enhancer: choices.lineup.features.prompt_enhancer,
             is_linked: choices.is_linked(),
-            has_folder: session.is_some_and(|session| !session.project_path.is_empty()),
+            has_folder: self.links.map.is_none()
+                && session.is_some_and(|session| !session.project_path.is_empty()),
         }
     }
 
     /// The branches the session works on.
     pub(super) fn place(&self) -> Option<WorkPlace> {
-        let session = self.session()?;
+        let session = self.session().filter(|_| self.links.map.is_none())?;
         let shown = |branch: Branch| WorkBranch {
             short: cut_in_the_middle(&branch.name, LETTERS),
             name: branch.name,

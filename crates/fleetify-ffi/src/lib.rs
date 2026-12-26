@@ -29,11 +29,12 @@ pub use chat::{
     Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
 pub use composer::{
+    hub::{ComposerOnMap, FleetAccess, FleetLast, FleetModeRow, FleetSays},
     state::{
         CommandRow, ComposerChoices, ComposerEffect, ComposerEnhanced, ComposerFile,
         ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion, ComposerState,
-        ComposerText, EffortChoice, FileRow, ModeChoice, ModelChoice, ModelGroup, OwnAnswer,
-        PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
+        ComposerText, EffortChoice, FileRow, MentionRow, ModeChoice, ModelChoice, ModelGroup,
+        OwnAnswer, PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
     },
     Composer, ComposerUpdates,
 };
@@ -48,6 +49,10 @@ pub use draft::{
 };
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
 pub use fleet::{
+    below::{
+        FleetBar, FleetBarAct, FleetBarContext, FleetBarDeed, FleetBarFacts, FleetBarHead,
+        FleetBarLive, FleetBarLook, FleetBarUse, FleetBarWho, FleetBelow,
+    },
     card::{
         FleetCard, FleetChanged, FleetGraphic, FleetLines, FleetNote, FleetPlanStep, FleetRow,
         FleetRowTone, FleetServer, FleetTick, FleetTurn, FleetTurnEnd,
@@ -76,6 +81,7 @@ pub use fleet::{
         FleetIsland, FleetKeyRow, FleetLetter, FleetLevel, FleetPassing, FleetRings, FleetStopAll,
         FleetTop, FleetUnread,
     },
+    welcome::{FleetGreeting, FleetProgram, FleetWelcome},
     work::{
         FleetAsks, FleetBroke, FleetCame, FleetFile, FleetForm, FleetHelped, FleetHelpedCall,
         FleetHelper, FleetHunk, FleetItem, FleetOption, FleetQuestion, FleetQuickReply, FleetReply,

@@ -21,16 +21,20 @@ enum DeskInk {
 struct DeskKey: View {
     let key: String
     var isFilled = false
+    /// Colours of its own.
+    var color: Color?
+    var fill: Color?
+    var edge: Color?
 
     @Environment(\.look) private var look
 
     var body: some View {
         Words(key, 10, .semibold)
-            .foregroundStyle(look.dim)
+            .foregroundStyle(color ?? look.dim)
             .fixedSize()
             .padding(.horizontal, 4)
             .frame(minWidth: 14, minHeight: 14, maxHeight: 14)
-            .onCard(radius: 4, isFilled ? look.srf : .clear, line: look.theme.color.border.strong)
+            .onCard(radius: 4, fill ?? (isFilled ? look.srf : .clear), line: edge ?? look.theme.color.border.strong)
             .accessibilityHidden(true)
     }
 }

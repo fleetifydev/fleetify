@@ -711,7 +711,7 @@ permission that Fleet asks for.
 
 | Where | What |
 |---|---|
-| `apps/macos/Fleetify/Fleet/FleetMapView.swift` | The page: the header, the map's layers, the projects' names, the rows of finished sessions and the ring around what is selected |
+| `apps/macos/Fleetify/Fleet/FleetMapView.swift` | The page: the header, the map or what is there before it, the composer's place, the map's layers, the projects' names, the rows of finished sessions and the ring around what is selected |
 | `apps/macos/Fleetify/Fleet/FleetSurface.swift` | The view over the cards: the pointer, the wheel, a pinch, hints, and the display's frames |
 | `apps/macos/Fleetify/Fleet/FleetCardView.swift`, `FaceRows.swift` | A card and what it says |
 | `apps/macos/Fleetify/Fleet/FleetCardBody.swift`, `FleetCardQuestions.swift`, `FleetCardTimeline.swift` | What an open card shows: what its agent asks, what it is about, its steps and answers, and the files it changed |
@@ -723,11 +723,16 @@ permission that Fleet asks for.
 | `apps/macos/Fleetify/Fleet/FleetControlView.swift`, `FleetControlBlocks.swift`, `FleetControlParts.swift` | The control centre: its sections, its list, the details of a row with what can be done there, and its foot |
 | `apps/macos/Fleetify/Model/FleetControlModel.swift` | What it shows, taken from the core, its fields and its keys |
 | `apps/macos/Fleetify/Fleet/FleetPanels.swift` | The activity and the sheet of keys |
+| `apps/macos/Fleetify/Fleet/FleetBarView.swift`, `FleetLineView.swift` | The bar on the composer: whom a message goes to, what is known of them and what can be done, and what Fleet said last |
+| `apps/macos/Fleetify/Composer/FleetHubRow.swift` | The row under the composer's field: Fleet's mode, what it runs with, and their menus |
+| `apps/macos/Fleetify/Fleet/FleetEmptyMap.swift`, `FleetGreetings.swift` | The page before there is an agent, and what it says about early access and other apps' sessions |
+| `apps/macos/Fleetify/Model/FleetTalk.swift` | The composer of Fleet's page, its bar and the last exchange, for as long as the page shows |
 | `apps/macos/Fleetify/Fleet/FleetOverlay.swift` | What lies over the map, and the note of a build without Fleet |
 | `apps/macos/Fleetify/Model/FleetMapModel.swift`, `FleetCards.swift` | What they show, taken from the core frame by frame, and what is done in the cards |
+| `crates/fleetify-viewmodel/src/fleet/talk.rs`, `access.rs`, `bar.rs` | Whom the composer writes to, how the agents run that Fleet starts, and what the bar says, for both apps |
 | `crates/fleetify-viewmodel/src/fleet/passing.rs`, `keys.rs` | What the island shows from moment to moment, and the rows of the sheet of keys, for both apps |
 | `crates/fleetify-viewmodel/src/fleet/stage.rs`, `wires.rs`, `unfold.rs`, `answer.rs` | What the map does with the pointer, the keys and time, how its lines look from moment to moment, and how an agent is answered on it, for both apps |
-| `crates/fleetify-ffi/src/fleet/` | What Swift sees of it |
+| `crates/fleetify-ffi/src/fleet/`, `composer/hub.rs` | What Swift sees of it |
 
 The core moves the map: Swift tells it what the pointer and the keys do, gives it the
 display's frames while something moves, and draws what it answers. While an agent works,
@@ -739,7 +744,7 @@ This repository's build shows the note that stands in Fleet's place.
 
 A click selects a card and opens it, and a click on its face closes it. With Shift or ⌘ it
 picks several. One that waits for the user opens as it is selected. Space opens and closes
-it too, and `C` all of them. In an open card that is selected `A` and `D` answer a
+it too, and `C` all of them. In a card that is selected, open or not, `A` and `D` answer a
 permission, the digits and Enter a question. A right click opens its menu. The core says
 what a card shows and how far it is open; Swift tells it how high that is. The map is
 dragged, with the middle button too, scrolled, pinched, and zoomed with ⌘ or Control and
@@ -750,19 +755,29 @@ Backspace, `+`, `-`, `0` and Escape do what they do today.
 The island says the same as [the GPUI app's](#fleets-map), and its words let only some
 sessions stay in sight. Under the pointer its end shows what can be done at once: a new
 agent, stopping every agent, the activity and the search. `L` opens the activity and `?`
-the sheet of keys, which leaves out what does nothing here so far.
+the sheet of keys.
 
 Under the pointer, at a press, with `/`, ⌘F or ⌘K the island opens into
 [the control centre](#fleets-map), which the core goes through for both apps: Swift
 tells it which row, action or key was meant, and draws what it answers.
 
+Under the map stands [the chat's composer](#the-composer-on-macos), which writes to the
+same agents as [the GPUI app's](#fleets-map), with the same bar on it: the core decides who
+that is, and what a message to Fleet means. The page before there is an agent, the note on
+early access and the question about other apps' sessions are the same too. While the user
+writes in the composer, the map doesn't hear the keys; Escape leads back to it.
+
 ### What it leaves out
 
 - **In the control centre:** what the GPUI app leaves out there. "Dive in" opens the
-  agent's own page, and writing to an agent says that it isn't here yet.
-- **The composer under the map** and the page before there is an agent.
-- **Answering a closed card by key.** That goes with the composer's bar, which says what is
-  answered. Until it is there, `A`, `D` and Enter only answer in a card that is open.
+  agent's own page.
+- **Fleet's chat.** Going into it, from the hub or from the last exchange, says that it
+  isn't here yet. So does the page itself once something was said to Fleet while there is
+  no agent: the composer stays under it, and Fleet's answer stands in its bar.
+- **Fleet's planner.** The two modes that plan can't be chosen yet, and a goal that would be
+  planned says so.
+- **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
+- **How the empty map comes in.** All of it is there at once.
 - **Fleet's panel.** Its button says that it isn't here yet.
 - **Blur** behind what lies over the map.
 
@@ -792,7 +807,12 @@ pointer, a press and keys, and each way to close it, every section with its deta
 going through rows and actions by key, the search and what the map dims for it, allowing,
 an agent's permissions, effort and budget, one that couldn't be set, a budget that is
 typed when the settings open, saving the rules many times in a row, a new session in a
-project, going to the accounts and to an agent's page.
+project, going to the accounts and to an agent's page. Of the composer: writing to a selected
+agent, to every one that works and to Fleet, Fleet's first message in a home without a
+session, its answer as it is written and once it is there, opening and closing the last
+exchange, allowing from the bar with the card closed, `/status` and `/new`, whom `@` lists,
+the modes, how Fleet's agents start, a new session from a repository, the menu over the
+bar's `…`, Escape, and the programs that were found.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show: how it moves, a trackpad,
 the pointer's shapes and the hints, how much of a core the breathing lines take, a card that
@@ -801,7 +821,10 @@ answer as it is written, sub-agents, a changed file, the wheel over a long comma
 an answer, "Stop", and copying from the menu. In the island how its rings, digits and facts
 move, and an agent that tries again or whose context is nearly full. In the control centre
 how it grows out of the island, the pointer over its rows and actions, typing in its
-fields, the wheel, and rules that couldn't be saved.
+fields, the wheel, and rules that couldn't be saved. Of the composer how the last exchange
+opens under the pointer, the wheel over the model, dictation, files that are dropped, a
+second permission right after the first, the question about other apps' sessions, and the
+note on early access, which only a build that has it shows.
 
 ## Fleet's chat, and going into an agent
 

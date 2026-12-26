@@ -4,7 +4,11 @@ import SwiftUI
 /// How the next message runs (`chat/run-panel.tsx`): the model by provider, and
 /// under it the permissions, the effort and the usage.
 struct RunPanel: View {
+    static let width: CGFloat = 300
+
     let composer: ComposerModel
+    /// How far from the unit's left edge it is.
+    var left: CGFloat = 3
 
     @Environment(\.look) private var look
 
@@ -44,19 +48,20 @@ struct RunPanel: View {
                     .padding(.bottom, 12)
             }
             VStack(spacing: 0) {
-                if let mode = choices.mode { permissions(mode) }
+                if !composer.isOnMap, let mode = choices.mode { permissions(mode) }
                 if !choices.efforts.isEmpty { effort }
                 if composer.state.contextPercent > 0 { Usage(composer: composer) }
             }
+            .frame(maxWidth: .infinity)
             .padding(.top, 5)
             .padding(.horizontal, 6)
             .padding(.bottom, 6)
             .overlay(alignment: .top) { Rectangle().fill(look.ink(0.07)).frame(height: 1) }
         }
-        .composerFloat(width: 300)
+        .composerFloat(width: Self.width)
         .isOpen(in: composer)
         .comesIn(Motion.Easing.glide.animation(0.26), from: CGSize(width: 0, height: 6))
-        .padding(.leading, 3)
+        .padding(.leading, left)
         .padding(.bottom, 8)
     }
 

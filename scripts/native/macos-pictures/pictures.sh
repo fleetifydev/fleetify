@@ -2,11 +2,12 @@
 # Takes pictures of the running macOS app: most who change it have no Mac. CI
 # runs this (.github/workflows/macos-app.yml).
 #
-#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map <folder for the pictures>
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty <folder for the pictures>
 #
 # `dark` fills the app's home with sample sessions, so give it a throwaway one;
 # `light` takes a few of the same pictures of a later start in the light theme;
-# `map` those of Fleet's map, of one with FLEETIFY_FLEET_PREVIEW=1.
+# `map` those of Fleet's map, of one with FLEETIFY_FLEET_PREVIEW=1, and `empty`
+# one of the same page in a home without any session.
 # The places it presses are those in a window on a display of 1024 × 768 points.
 set -euo pipefail
 
@@ -43,16 +44,37 @@ session() {
     -d "{\"title\":\"$1\",\"project_path\":\"$2\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
 }
 
+# Puts the sample messages into the chat of the session with this title.
+messages() {
+  sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
+    INSERT INTO messages (id, session_id, role, content, model, timestamp)
+    SELECT
+      session.id || '-' || key,
+      session.id,
+      value ->> 'role',
+      value -> 'content',
+      CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
+      strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
+    FROM json_each(readfile('$here/chat.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
+}
+
+if [ "$theme" = empty ]; then
+  hand over 985 640
+  picture empty 6
+  rm "$out/hand"
+  exit
+fi
+
 if [ "$theme" = map ]; then
   session "Speed up the search" /usr/local
   session "Tidy up the icons" /usr/local
   session "Rename the settings" /opt
   # Off the sidebar, whose rows open a card under the pointer.
-  hand over 640 640
+  hand over 985 640
   picture map 6
-  hand over 393 345
+  hand over 393 302
   picture map-card 3
-  hand over 568 338
+  hand over 564 295
   picture map-station
   hand key 1
   picture map-selected 2
@@ -71,7 +93,7 @@ if [ "$theme" = map ]; then
   # The island's button for the activity. Elsewhere the island opens.
   hand over 820 60
   picture map-island
-  hand over 640 640
+  hand over 985 640
   hand key 37
   picture map-activity
   hand key 37
@@ -93,6 +115,24 @@ if [ "$theme" = map ]; then
   hand key escape
   hand key escape
   picture map-control-closed 2
+  # The composer: what Fleet said last, its menus, and whom to mention.
+  hand click 640 529
+  picture map-said 2
+  hand key escape
+  hand click 390 634
+  picture map-modes
+  hand key escape
+  hand click 500 634
+  picture map-run
+  hand key escape
+  hand click 338 634
+  picture map-attach
+  hand key escape
+  hand click 600 596
+  hand type "@"
+  picture map-mention
+  hand key escape
+  hand key 51
   rm "$out/hand"
   exit
 fi
@@ -116,16 +156,7 @@ fi
 for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
   session "$title" /tmp
 done
-sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
-  INSERT INTO messages (id, session_id, role, content, model, timestamp)
-  SELECT
-    'sample-' || key,
-    (SELECT id FROM sessions WHERE title = 'Fix the flaky test'),
-    value ->> 'role',
-    value -> 'content',
-    CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
-    strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
-  FROM json_each(readfile('$here/chat.json'));"
+messages "Fix the flaky test"
 
 picture window 8
 hand key 1 cmd
@@ -262,4 +293,8 @@ hand click 120 454
 picture settings-diagnostics
 hand key escape
 picture settings-left
+
+# What Fleet said last, for the pictures of its map.
+session "Staff Agent" ""
+messages "Staff Agent"
 rm "$out/hand"

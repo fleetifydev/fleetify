@@ -422,15 +422,13 @@ impl Top {
         lines.collect()
     }
 
-    /// Those that do something in the macOS app so far.
     fn keys(&self, stage: &Stage) -> Vec<FleetKeyRow> {
         let rows = keys::rows(FIND, stage.has_open_card(), self.is_feed_open);
-        let rows = rows.into_iter().filter(|(keys, _)| *keys != keys::REPLY);
-        let rows = rows.map(|(keys, does)| FleetKeyRow {
+        let rows = rows.into_iter().map(|(keys, does)| FleetKeyRow {
             keys: keys.to_owned(),
             does: if keys == "↵" {
                 // It leads to the page of an agent until there is a way into one.
-                "Go to the selected agent's page".to_owned()
+                "Go to the selected agent's page, or write to Fleet".to_owned()
             } else {
                 does.to_owned()
             },

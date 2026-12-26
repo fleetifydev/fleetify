@@ -1,5 +1,6 @@
 //! The Fleet map: every project's sessions around one hub.
 
+pub mod access;
 pub mod answer;
 pub mod ask;
 pub mod bar;
@@ -23,6 +24,7 @@ pub mod passing;
 pub mod plan;
 pub mod selection;
 pub mod stage;
+pub mod talk;
 pub mod text;
 pub mod turn;
 pub mod unfold;

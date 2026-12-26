@@ -149,19 +149,24 @@ final class AppModel {
         let draft = chat?.draft
         chat = next
         draft?.leave()
-        chat?.composer.tells = { [weak self, weak chat] effect in
+        if let chat { prepare(chat.composer) { [weak chat] in chat?.scroll.goToEnd() } }
+        composing?.cancel()
+        composing = (chat?.composer).map { composer in Task { await composer.follow() } }
+    }
+
+    /// Does for a composer what that can't do itself. `sent` is for its page.
+    func prepare(_ composer: ComposerModel, sent: @escaping () -> Void = {}) {
+        composer.tells = { [weak self, weak composer] effect in
             switch effect {
-            case .sent: chat?.scroll.goToEnd()
-            case .heard: chat?.composer.focus()
+            case .sent: sent()
+            case .heard: composer?.focus()
             case .newSession: self?.newSession()
-            case .openRunPanel: chat?.composer.show(.run)
+            case .openRunPanel: composer?.show(.run)
             case .notHere(let what): self?.notHereYet(what)
             }
         }
-        chat?.composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
-        chat?.composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.settings != nil }
-        composing?.cancel()
-        composing = (chat?.composer).map { composer in Task { await composer.follow() } }
+        composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
+        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.settings != nil }
     }
 
     func show(_ page: Page) {
@@ -194,10 +199,16 @@ final class AppModel {
         show(.fleet)
     }
 
-    /// The page is Fleet's map, not Fleet's chat nor what says that there is none.
-    var showsMap: Bool {
-        start == .up && chat == nil && here.page == .fleet && fleetView == .map && activity.hasFleet && activity.isOnMap
+    /// The page is Fleet's map, or what is there before the map has an agent.
+    var showsFleet: Bool {
+        start == .up && chat == nil && here.page == .fleet && fleetView == .map && activity.hasFleet && list.loaded
     }
+
+    /// The page is Fleet's map itself.
+    var showsMap: Bool { showsFleet && activity.isOnMap }
+
+    /// Where the user writes: in a chat, or under Fleet's map.
+    var composer: ComposerModel? { chat?.composer ?? (showsFleet ? fleetMap?.talk.composer : nil) }
 
     // MARK: How it looks
 
@@ -290,7 +301,7 @@ final class AppModel {
 
     /// The keyboard goes back to the page, once the dialog is gone from it.
     private func dialogClosed() {
-        Task { chat?.composer.dialogClosed() }
+        Task { composer?.dialogClosed() }
     }
 
     func tell(_ title: String, _ message: String) {
@@ -314,8 +325,8 @@ final class AppModel {
         if let settings { return settings.show(tab) }
         rows.closeCard()
         keepName()
-        chat?.composer.close()
-        chat?.composer.givesKeyboardAway()
+        composer?.close()
+        composer?.givesKeyboardAway()
         // It has some of the same, which may be changed there meanwhile.
         fleetMap?.dock.leave()
         settings = SettingsModel(core: core, servers: servers, tab: tab, pointsAtBypass: pointsAtBypass)
@@ -326,7 +337,7 @@ final class AppModel {
         guard settings != nil else { return }
         settings = nil
         // Dictation may have been set up.
-        chat?.composer.act { $0.lookAtVoice() }
+        composer?.act { $0.lookAtVoice() }
     }
 
     /// Leaves the settings for a page.
@@ -340,6 +351,15 @@ final class AppModel {
     /// Opens a session that starts with its first message.
     func newSession() {
         open(core.newSession())
+    }
+
+    /// Opens one that works in what comes from `source`, and lets the user pick
+    /// that.
+    func newSession(from source: DraftSource) {
+        newSession()
+        guard let draft = chat?.draft else { return }
+        draft.act { $0.lookAt(tab: source) }
+        draft.show(.source)
     }
 
     private func open(_ draft: SessionDraft) {
@@ -589,7 +609,7 @@ enum Menu: Equatable {
     /// that is here.
     case tool(String, by: CGRect)
     /// What can be done with the session whose card on Fleet's map is there.
-    case card(String, at: CGPoint)
+    case card(String, at: CardMenuPlace)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
@@ -597,9 +617,18 @@ enum Menu: Equatable {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
             .tool(_, let button):
             button
+        case .card(_, .over(let button)): button
         case .session, .draft, .list, .selection, .account, .card: nil
         }
     }
+}
+
+/// Where the menu of a card opens.
+enum CardMenuPlace: Equatable {
+    /// With its corner where the pointer is.
+    case at(CGPoint)
+    /// Over the button that opened it.
+    case over(CGRect)
 }
 
 /// A form that is open over the settings.

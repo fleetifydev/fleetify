@@ -155,7 +155,7 @@ final class ComposerTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // A chat opens with the keyboard in its field, once the window has it.
-        if window != nil { Task { composer?.focus() } }
+        if window != nil, composer?.startsFocused == true { Task { composer?.focus() } }
     }
 
     /// Holds `text` now, with the caret at `caret`.

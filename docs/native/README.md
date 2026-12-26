@@ -722,7 +722,14 @@ CI has built the app on one, started it and kept pictures of its window
       while the pointer rests there but not over a button or while the map is dragged, that
       the search has the keyboard after a press in it or ⌘K, that a list which scrolls under
       a resting pointer picks nothing, the lists of its tiles, the budget with Return, Tab
-      and Escape, and the editor of the rules, which fills the room and scrolls in itself.
+      and Escape, and the editor of the rules, which fills the room and scrolls in itself;
+    - the composer under it: that the map keeps clear of it as it grows, its shadow on the
+      line at its end, a press in it and Escape back to the map, the map's keys while it is
+      written in, the last exchange under a resting pointer, at a press and with the wheel
+      over it, the wheel over the model, the menu over `…`, and the facts of a session with a
+      long branch in a narrow window;
+    - the page before there is an agent (a new `FLEETIFY_HOME`): its lines, which end at each
+      item and meet in the middle, also as the window gets smaller.
 11. The effects, next.
 
 ### The effects in SwiftUI

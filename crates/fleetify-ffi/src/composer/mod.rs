@@ -33,6 +33,7 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 use crate::draft::Drafting;
+use crate::fleet::FleetMap;
 use crate::updates::Updates;
 use asking::Asking;
 use choices::Choices;
@@ -46,6 +47,7 @@ mod asking;
 mod choices;
 mod dictating;
 mod files;
+pub(crate) mod hub;
 mod picking;
 pub(crate) mod sending;
 pub(crate) mod state;
@@ -71,6 +73,8 @@ pub(crate) struct Links {
     /// The session that the first message starts, if the chat is of one that
     /// isn't started yet.
     pub draft: Option<Arc<Drafting>>,
+    /// The map that it stands under. The chat is Fleet's own then.
+    pub map: Option<Arc<FleetMap>>,
     pub sessions: SessionListVm,
     pub agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
@@ -118,6 +122,8 @@ struct Now {
 
     answering: Option<Answering>,
     asking: Option<Asking>,
+    /// The questions in a message of Fleet's that are done with.
+    done_with: Option<String>,
 
     picking: Option<Picking>,
     /// Where the "@" is whose popup the user closed.
@@ -182,12 +188,16 @@ impl Door {
 impl Composer {
     pub(crate) fn new(links: Links) -> Self {
         let (tell, came) = mpsc::unbounded_channel();
-        let draft = links.draft.as_ref();
+        let changed = match (&links.draft, &links.map) {
+            (Some(draft), _) => draft.changed(),
+            (None, Some(map)) => map.own.changed(),
+            (None, None) => watch::Sender::new(()),
+        };
         let door = Door {
             came: tell,
-            // What changes of the draft changes the composer too, and the other
-            // way round.
-            changed: draft.map_or_else(|| watch::Sender::new(()), |draft| draft.changed()),
+            // What changes of the draft, or on the map, changes the composer
+            // too, and the other way round.
+            changed,
             asks_git: Arc::default(),
         };
         let mut now = Now {
@@ -211,6 +221,7 @@ impl Composer {
             done_in: None,
             answering: None,
             asking: None,
+            done_with: None,
             picking: None,
             dismissed: None,
             plugins: Vec::new(),
@@ -525,7 +536,9 @@ impl Now {
 
     /// The folder whose branches show.
     fn folder(&self) -> Option<PathBuf> {
-        branches::folder_of(self.session()?)
+        // Fleet works in no folder of the user's.
+        let session = self.session().filter(|_| self.links.map.is_none())?;
+        branches::folder_of(session)
     }
 
     fn has_text(&self) -> bool {
@@ -551,6 +564,7 @@ impl Now {
         let now = self.links.chat.transcript().snapshot();
         let before = std::mem::replace(&mut self.seen, now);
         self.look_at_choices();
+        self.look_at_map();
         self.look_at_chat(&before);
         self.look_at_dictation();
         self.forget();
@@ -571,7 +585,7 @@ impl Now {
             does,
             is_running: running,
             is_locked: self.is_locked(),
-            marks: marked(&self.text, &self.mentioned)
+            marks: marked(&self.text, &self.known_names())
                 .into_iter()
                 .map(|at| units::range(&self.text, at))
                 .collect(),
@@ -591,6 +605,7 @@ impl Now {
                 && !self.is_locked(),
             place: self.place(),
             choices_number: self.choices_number,
+            on_map: self.on_map(),
         }
     }
 
@@ -658,20 +673,24 @@ impl Now {
             has_text: self.has_text(),
             folder: folder.filter(|folder| !folder.is_empty()),
             done_in: self.done_in.map(|(took, _)| took),
-            is_draft: self.links.draft.is_some(),
+            is_draft: self.is_draft(),
         };
         let names = Names {
             server: &|slug| self.server_name(slug),
             agent: &agent,
         };
-        voice(&self.seen, typing, names)
+        let (presence, says) = voice(&self.seen, typing, names);
+        (presence, self.invites().unwrap_or(says))
     }
 
     fn does(&self) -> Does {
         let answering = self.answering.as_ref();
+        let is_locked = self.is_locked();
+        // What is for an agent doesn't wait for Fleet.
+        let waits = is_locked || answering.is_some() || !self.has_target();
         Does::at(Moment {
-            runs: self.seen.turn.running,
-            is_locked: self.is_locked(),
+            runs: self.seen.turn.running && waits,
+            is_locked,
             is_empty: self.is_empty(),
             answered: answering.map(|answering| answering.is_answered(&self.text)),
         })
