@@ -115,7 +115,7 @@ struct SetUpView: View {
 }
 
 /// Has the scroll view that this is in be moved by `scroll`.
-private struct HoldsScroll: NSViewRepresentable {
+struct HoldsScroll: NSViewRepresentable {
     let scroll: PageScroll
 
     func makeNSView(context _: Context) -> NSView { Holder(scroll: scroll) }

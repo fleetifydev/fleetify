@@ -16,6 +16,8 @@ final class WorkspaceModel {
     private(set) var run: Run?
     /// What is asked about a session beside its chat.
     private(set) var side: SideChatModel?
+    /// What goes on beside a chat, for as long as that shows.
+    private(set) var tasks: TasksModel?
     @ObservationIgnored private let core: Core
     @ObservationIgnored private let own = Workspace()
 
@@ -62,6 +64,16 @@ final class WorkspaceModel {
     /// Has the side chat of `session`.
     func needSide(of session: String) {
         if side?.session != session { side = SideChatModel(core: core, session: session) }
+    }
+
+    /// Has what goes on beside the chat of `session`.
+    func needTasks(of session: String) {
+        if tasks?.session != session { tasks = TasksModel(core: core, session: session) }
+    }
+
+    /// They don't show any more, unless others do by now.
+    func letGo(of shown: TasksModel?) {
+        if tasks === shown { tasks = nil }
     }
 
     /// Opens the side chat of `session`, with the keyboard in its field.
