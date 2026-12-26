@@ -15,6 +15,16 @@ pub fn suggested(session: &Session, format: Format) -> (PathBuf, String) {
     (folder, file_name(&session.title, format))
 }
 
+/// All that was said in `session`, as Markdown.
+///
+/// # Errors
+///
+/// In words for the user, when it can't be read.
+pub async fn markdown(client: &Client, session: &Session) -> Result<String, String> {
+    let copy = export(client, session, Format::Markdown).await;
+    copy.map_err(|error| error.to_string())
+}
+
 /// Saves all that was said in `session` to `path`.
 ///
 /// # Errors

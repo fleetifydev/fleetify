@@ -15,6 +15,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 
 use super::draft_menu::open_draft_menu;
+use super::share::{self, Share};
 use crate::assets::Icon;
 use crate::chat::server_chip::ServerChip;
 use crate::sidebar::menus::{open_session_menu, FromHeader, Opener};
@@ -42,6 +43,7 @@ pub struct Header {
     /// Where the buttons of what is beside the chat are, and their menu.
     panel_at: Rc<Cell<Bounds<Pixels>>>,
     views: Option<Entity<ViewMenu>>,
+    sharing: Option<Entity<Share>>,
     /// The title while it is being changed.
     renaming: Option<Renaming>,
     /// Where the title was drawn, for the menu to open below.
@@ -67,6 +69,7 @@ impl Header {
             server,
             panel_at: Rc::default(),
             views: None,
+            sharing: None,
             renaming: None,
             at: std::rc::Rc::default(),
         }
@@ -182,6 +185,17 @@ impl Header {
             .child(place)
             .child(show)
             .child(more)
+    }
+
+    fn share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let share = share::open(&self.state, &self.session, window, cx);
+        cx.subscribe(&share, |this, _, _: &DismissEvent, cx| {
+            this.sharing = None;
+            cx.notify();
+        })
+        .detach();
+        self.sharing = Some(share);
+        cx.notify();
     }
 
     fn turn_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,6 +344,12 @@ impl Render for Header {
             .child(place)
             .child(name)
             .child(chevron);
+        // One that isn't started yet has nothing to share.
+        let share = (self.session != draft::ID).then(|| {
+            let is_open = self.sharing.is_some();
+            head_button("Share session", Icon::Share, 16.0, is_open, palette)
+                .on_click(cx.listener(|this, _, window, cx| this.share(window, cx)))
+        });
         let is_open = self.state.read(cx).workspace.is_open();
         let panel = (!is_open).then(|| self.panel_buttons(palette, window, cx));
         div()
@@ -358,6 +378,7 @@ impl Render for Header {
                             .items_center()
                             .gap(px(4.0))
                             .child(self.server.clone())
+                            .children(share)
                             .children(panel),
                     ),
             )
