@@ -5,6 +5,7 @@
 
 pub mod shells;
 pub mod side_chat;
+pub mod tasks;
 
 use std::sync::Arc;
 

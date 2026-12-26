@@ -21,8 +21,8 @@ use crate::protocol::{
     PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe,
     RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerFolder,
     ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest,
-    Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TestAnswer,
-    ToAttach, TokenCheck, UserMemory,
+    Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TaskOutput,
+    TestAnswer, ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -339,6 +339,22 @@ impl Client {
         self.call(Method::Delete, user_memory_path(id), vec![], None)
             .await
             .map(done)
+    }
+
+    /// The end of what a command wrote into `file` that an agent left running, or
+    /// `None` once that is gone.
+    pub async fn task_output(&self, file: &str) -> Result<Option<TaskOutput>, ClientError> {
+        let query = vec![("path", file.to_owned())];
+        self.call(Method::Get, "/api/fs/task-output".into(), query, None)
+            .await
+    }
+
+    /// Those of these `ports` that something of this computer answers at.
+    pub async fn open_ports(&self, ports: &[u16]) -> Result<Vec<u16>, ClientError> {
+        let ports: Vec<_> = ports.iter().map(u16::to_string).collect();
+        let query = vec![("ports", ports.join(","))];
+        self.call(Method::Get, "/api/net/ports".into(), query, None)
+            .await
     }
 
     /// Asks the agent of a session about it, beside its chat: nothing is added
