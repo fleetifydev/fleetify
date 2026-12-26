@@ -779,7 +779,9 @@ CI has built the app on one, started it and kept pictures of its window
 14. The routines: a card with its menu, running one now, the page of a run while its agent
     works, "Needs you" when it asks, and a scheduled one with every window closed. In the form:
     typing in the time with Tab and the arrows, and the folders under their field.
-15. The effects, next.
+15. The command palette with ⌘K: the pointer and the arrows in its list, a task for an agent,
+    and the same over the settings. Feedback from the account's menu, with a picture.
+16. The effects, next.
 
 ### The effects in SwiftUI
 
