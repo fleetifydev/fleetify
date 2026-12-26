@@ -314,6 +314,10 @@ sleep 1
 hand click 140 390
 picture export 3
 hand key escape
+# What the agent does, from the mark before the field.
+hand click 301 631
+picture presence-card 2
+hand key escape
 # How the chat reads: "⋯", then Reading and Focused, and Clean again for the rest.
 hand scroll 640 400 2000
 hand click 942 631
