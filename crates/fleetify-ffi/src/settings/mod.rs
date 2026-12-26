@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod general;
 pub mod providers;
 pub mod routers;
+pub mod voice;
 
 use std::future::Future;
 

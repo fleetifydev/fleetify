@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use fleetify_desktop::voice;
 use fleetify_host::provider_changes::NOT_SAVED;
+use fleetify_host::voice;
 use fleetify_viewmodel::settings::voice::Provider;
 use gpui::{
     div, prelude::*, px, Context, Div, Entity, Focusable, FontWeight, SharedString, Task, Window,
@@ -14,7 +14,7 @@ use tokio::runtime::Handle;
 use super::kit::{delete, ghost, key_row, said};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{button, line, Tone, Tones, RED};
-use crate::settings::providers::kit::{clear, secret, typed, why};
+use crate::settings::providers::kit::{clear, secret, typed};
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::field;
 use crate::ui::icon::icon;
@@ -52,7 +52,7 @@ impl VoiceKey {
             _ => {}
         })
         .detach();
-        let read = runtime.spawn_blocking(move || voice::byok_preview(provider.id()));
+        let read = runtime.spawn_blocking(move || voice::key_preview(provider));
         cx.spawn(async move |this, cx| {
             let saved = read.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
@@ -103,34 +103,34 @@ impl VoiceKey {
         }
         self.is_saving = true;
         self.error = None;
-        let provider = self.provider.id();
+        let provider = self.provider;
         let done = if key.is_empty() {
             "Key removed"
         } else {
             "Key saved"
         };
-        let set = self.runtime.spawn_blocking(move || {
-            let answer = voice::set_byok_key(provider, &key);
-            (answer, voice::byok_preview(provider))
-        });
+        let set = self
+            .runtime
+            .spawn_blocking(move || voice::set_key(provider, &key));
         cx.spawn_in(window, async move |this, cx| {
-            let (answer, saved) = set.await.unwrap_or_default();
+            let set = set.await.unwrap_or_else(|_| Err(NOT_SAVED.to_owned()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_saving = false;
-                if answer["ok"] == true {
-                    this.saved = Some(saved.map(SharedString::from));
-                    this.is_editing = false;
-                    clear(&this.field, window, cx);
-                    let forget = cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(SHOWS).await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.done = None;
-                            cx.notify();
+                match set {
+                    Ok(saved) => {
+                        this.saved = Some(saved.map(SharedString::from));
+                        this.is_editing = false;
+                        clear(&this.field, window, cx);
+                        let forget = cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(SHOWS).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.done = None;
+                                cx.notify();
+                            });
                         });
-                    });
-                    this.done = Some((done, forget));
-                } else {
-                    this.error = Some(why(&answer, NOT_SAVED));
+                        this.done = Some((done, forget));
+                    }
+                    Err(why) => this.error = Some(why.into()),
                 }
                 cx.notify();
             });

@@ -17,6 +17,7 @@ use fleetify_client::Client;
 use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches;
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
@@ -35,7 +36,7 @@ use crate::draft::Drafting;
 use crate::updates::Updates;
 use asking::Asking;
 use choices::Choices;
-use dictating::{Dictation, KnownModels};
+use dictating::Dictation;
 use files::Added;
 use picking::Picking;
 use sending::{Enhanced, Unsent};
@@ -43,7 +44,7 @@ use state::{ComposerChoices, ComposerEffect, ComposerState, ComposerText};
 
 mod asking;
 mod choices;
-pub(crate) mod dictating;
+mod dictating;
 mod files;
 mod picking;
 pub(crate) mod sending;
@@ -77,7 +78,7 @@ pub(crate) struct Links {
     pub client: Client,
     /// The settings of dictation, and what it can work with.
     pub remembered: UiStateStore,
-    pub models: KnownModels,
+    pub whisper: WhisperModels,
     pub runtime: Handle,
 }
 
@@ -262,12 +263,14 @@ impl Composer {
                 }
             }
         });
+        let looks_at_models = self.links.runtime.spawn(self.models_change());
         Arc::new(ComposerUpdates {
             chat: Updates::of(self.links.chat.transcript()),
             sessions: Updates::of(self.links.sessions.sessions()),
             lineup: Updates::of(self.links.agents.lineup()),
             others: Mutex::new((self.links.servers.clone(), changed)),
             asks_git,
+            looks_at_models,
         })
     }
 
@@ -694,6 +697,7 @@ pub struct ComposerUpdates {
     lineup: Updates<Lineup>,
     others: Mutex<Others>,
     asks_git: JoinHandle<()>,
+    looks_at_models: JoinHandle<()>,
 }
 
 #[uniffi::export]
@@ -741,6 +745,7 @@ impl ComposerUpdates {
     /// Unsubscribes, and ends the wait of whoever waits.
     pub fn close(&self) {
         self.asks_git.abort();
+        self.looks_at_models.abort();
         self.chat.close();
         self.sessions.close();
         self.lineup.close();
@@ -758,5 +763,6 @@ impl ComposerUpdates {
 impl Drop for ComposerUpdates {
     fn drop(&mut self) {
         self.asks_git.abort();
+        self.looks_at_models.abort();
     }
 }
