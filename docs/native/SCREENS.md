@@ -2311,14 +2311,23 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   one shows (`crates/fleetify-host/src/side_chat.rs`). The answer is read as it is
   written, over a transport that streams what a request is answered with
   (`Transport::open_answer`).
+- **The tasks** (`workspace/panes/tasks-pane.tsx`) are the agents that the session's agent
+  gave work to, the commands it left running and the dev servers it started, running and
+  finished. A card opens to what the command writes, what the agent came to, or where the
+  server answers. The list is `workspace/tasks.rs`, and `session_tasks.rs` in
+  `fleetify-host` follows it only while somebody looks: it asks every four seconds whether
+  the servers still answer, and an open card reads the output of a command that runs every
+  one and a half. A command's output shows while its turn still runs, where today it only
+  does once the turn is a message. "Open in Browser" opens the user's own browser, until
+  the workspace has one.
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
   where today it closes them, which ends what runs in them. A view that is open already
   comes to the front.
 
-**Left out:** changes, the browser, files, tasks and memories, which say so in their
-place; how many lines the branch changed, how many agents work and the dev
+**Left out:** changes, the browser, files and memories, which say so in their place; a dev
+server that was started in a terminal; how many lines the branch changed, how many agents work and the dev
 server's address beside a view's name, and finding that address in a terminal's output;
 the workspace inside an agent on Fleet's map; and in the chat's head the session's
 details.
@@ -2328,10 +2337,12 @@ menu. Without today's: an agent's run while it works, failed, with sample text i
 "Full size"; and terminals: two of them, one that ends and starts again, one renamed,
 larger letters, another session and back, and one on a server that a stand-in for `ssh` is.
 The side chat beside today's, in both themes: empty, an answer, a failure; and one that is
-stopped, a long one that is followed, and two lines in the field.
+stopped, a long one that is followed, and two lines in the field. The tasks beside today's,
+dark: running and finished ones and a server's card; and a command whose output is
+followed, selecting in it, and clearing the finished ones.
 The macOS app's models without a window.
 
-**Not checked:** an agent's run and a side chat with a real agent, one that is a session of its own, and
+**Not checked:** an agent's run, a side chat and tasks with a real agent, one that is a session of its own, and
 the macOS app beyond CI's pictures.
 
 ## Sharing a session
