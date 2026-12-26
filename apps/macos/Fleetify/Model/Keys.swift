@@ -71,6 +71,12 @@ extension AppModel {
             fleetMap?.surface?.window?.makeFirstResponder(fleetMap?.surface)
             return true
         }
+        if showsPanel, let panel = fleetMap?.panel, panel.holds(field) {
+            // What is typed there is for nothing on the page beside it.
+            guard isEscape, held.isEmpty else { return shortcut(key, held, isRepeat: event.isARepeat) }
+            panel.stopCorrecting()
+            return true
+        }
         let writes = composer?.holds(field) == true
         // Fleet's chat has its page to itself, as every other.
         let isInChat = chat != nil || showsFleet && fleetKind == .talk
@@ -79,7 +85,7 @@ extension AppModel {
             return true
         }
         if let composer, !writes, !isInChat, composer.takes(event, key, held, typedIn: field) { return true }
-        if showsMap, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
+        if showsMap, menu == nil, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
         if isEscape, held.isEmpty, showsFleet, !isInChat, field != nil {
             // The keyboard goes back to the map from a field on it, or under it.
             event.window?.makeFirstResponder(fleetMap?.surface)
@@ -104,13 +110,16 @@ extension AppModel {
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
+        // Fleet's panel has a shorter one.
+        let isShort = if case .panel = session.place { true } else { false }
+        let facts = sessions.facts(sessionId: session.id)
         let action: SessionAction
         switch key {
-        case "p": action = .pin
-        case "r": action = .rename
-        case "f": action = .fork
-        case "s" where sessions.facts(sessionId: session.id)?.isActive == true: action = .stop
-        case "a": action = .archive
+        case "p" where !isShort: action = .pin
+        case "r" where session.canRename: action = .rename
+        case "f" where !isShort: action = .fork
+        case "s" where (isShort ? facts?.isRunning : facts?.isActive) == true: action = .stop
+        case "a" where !isShort: action = .archive
         case "d": action = .delete
         default: return false
         }
@@ -297,6 +306,11 @@ extension AppModel {
         }
         if rows.isHeading(at: point) {
             open(.list(at: point))
+            return true
+        }
+        if showsPanel, let row = fleetMap?.panel?.session(at: point) {
+            guard let facts = sessions.facts(sessionId: row.id) else { return false }
+            open(.session(SessionMenuOf(facts, isFleets: row.isFleets), at: point))
             return true
         }
         if isOnMap, let id = fleetMap?.card(at: point) {

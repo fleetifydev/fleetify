@@ -188,7 +188,8 @@ private struct SessionMenu: View {
             switch model.menuPage {
             case .openIn: openIn
             case .export: export
-            default: main(facts)
+            default:
+                if case .panel = session.place { short(facts) } else { main(facts) }
             }
         }
         .id(model.menuPage)
@@ -198,6 +199,22 @@ private struct SessionMenu: View {
         -> MenuRow
     {
         MenuRow(name, ends: ends, isDanger: isDanger) { model.act(action, on: session) }
+    }
+
+    /// In Fleet's panel.
+    @ViewBuilder
+    private func short(_ facts: SessionFacts?) -> some View {
+        row("Open chat", .openChat)
+        if facts?.folder != nil { MenuRow("Open in", ends: [.more]) { model.menuPage = .openIn } }
+        MenuLine()
+        if session.canRename { row("Rename", .rename, ends: [.key("R")]) }
+        MenuRow("Export", ends: [.more]) { model.menuPage = .export }
+        if facts?.isRunning == true {
+            MenuLine()
+            row("Stop agent", .stop, ends: [.key("S")])
+        }
+        MenuLine()
+        row("Delete", .delete, ends: [.key("D")], isDanger: true)
     }
 
     @ViewBuilder

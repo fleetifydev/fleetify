@@ -53,6 +53,8 @@ struct Paragraph: View {
     let weight: Font.Weight
     let spacing: CGFloat
     let leading: CGFloat
+    /// The colour of a line through it, if it has one.
+    let struck: Color?
 
     /// The height of Geist's own lines.
     private static let natural: CGFloat = 1.3
@@ -62,13 +64,15 @@ struct Paragraph: View {
         _ size: CGFloat,
         _ weight: Font.Weight = .regular,
         spacing: CGFloat = 0,
-        leading: CGFloat = Typography.Body.leading
+        leading: CGFloat = Typography.Body.leading,
+        struck: Color? = nil
     ) {
         self.text = text
         self.size = size
         self.weight = weight
         self.spacing = spacing
         self.leading = leading
+        self.struck = struck
     }
 
     var body: some View {
@@ -77,6 +81,7 @@ struct Paragraph: View {
         Text(verbatim: text)
             .font(.geist(size, weight))
             .tracking(spacing * size)
+            .strikethrough(struck != nil, color: struck)
             .lineSpacing(more)
             .padding(.vertical, more / 2)
             .fixedSize(horizontal: false, vertical: true)

@@ -16,7 +16,10 @@ final class AppModel {
     let servers: ServersModel
 
     /// Where the user is.
-    private(set) var here: Whereabouts
+    private(set) var here: Whereabouts {
+        // The other pages have no panel.
+        didSet { if here.page != .fleet { isPanelOpen = false } }
+    }
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
     /// Follows that chat's composer, also while the window is closed.
@@ -31,6 +34,10 @@ final class AppModel {
 
     private(set) var isSidebarOpen = true
     var sidebarWidth: CGFloat = 256
+    /// Whether Fleet's panel is open beside its page, and how wide the user made
+    /// it.
+    private(set) var isPanelOpen = false
+    private var wantedPanel: CGFloat?
 
     /// At most one of these is open, over everything else but a dialog.
     private(set) var menu: Menu?
@@ -51,7 +58,7 @@ final class AppModel {
     let rows = RowsModel()
 
     /// Sessions that are being deleted.
-    @ObservationIgnored private var deleting: Set<String> = []
+    private(set) var deleting: Set<String> = []
 
     /// Whether the backend is up.
     enum Start: Equatable {
@@ -260,6 +267,24 @@ final class AppModel {
         closeMenu()
     }
 
+    func togglePanel() { isPanelOpen.toggle() }
+
+    /// It stands beside the page. Inside of an agent it doesn't, and is back
+    /// afterwards.
+    var showsPanel: Bool { isPanelOpen && showsFleet && fleetMap?.isInAgent != true }
+
+    /// How wide it is in a window `whole` points wide, whose page keeps some room
+    /// too.
+    func panelWidth(in whole: CGFloat) -> CGFloat { panel(as: wantedPanel, in: whole) }
+
+    func widenPanel(to width: CGFloat, in whole: CGFloat) { wantedPanel = panel(as: width, in: whole) }
+
+    private func panel(as wanted: CGFloat?, in whole: CGFloat) -> CGFloat {
+        fleetPanelWidth(
+            wanted: wanted.map { Double($0) }, whole: whole, sidebar: isSidebarOpen ? sidebarWidth : 0
+        )
+    }
+
     /// Something is open over the page and the sidebar.
     var isCovered: Bool { menu != nil || dialog != nil || settings != nil }
 
@@ -435,6 +460,32 @@ final class AppModel {
         leave(id)
     }
 
+    /// Opens the chat of a session in Fleet's panel. Fleet's own has a page that
+    /// the others don't.
+    func openChat(_ id: String) {
+        if fleetMap?.panel?.isFleets(id) == true { showFleet(.chat) } else { open(id) }
+    }
+
+    /// Stops these sessions once the user agrees.
+    func stopAll(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        ask(
+            Dialog(title: asksToStopSessions(count: UInt32(ids.count)), agree: "OK") { [sessions] _ in
+                for id in ids { sessions.stop(sessionId: id) }
+            }
+        )
+    }
+
+    /// Archives these, which nobody touched for a day, once the user agrees.
+    func archiveIdle(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        ask(
+            Dialog(title: asksToArchiveSessions(count: UInt32(ids.count)), agree: "OK") { [weak self] _ in
+                for id in ids { self?.archive(id) }
+            }
+        )
+    }
+
     func archiveAll() {
         for id in list.listed { archive(id) }
     }
@@ -453,6 +504,7 @@ final class AppModel {
         case .rename: rename(id)
         case .sendFeedback: notHereYet("Feedback")
         case .clear: if let chat, chat.session == id { chat.core.clear() }
+        case .openChat: openChat(id)
         case .fork: fork(id)
         case .foldNest: sessions.foldNest(sessionId: id, folded: !session.nestFolded)
         case .export: notHereYet("Export")
@@ -675,6 +727,8 @@ enum MenuPage {
 /// What a session's menu does.
 enum SessionAction: Equatable {
     case pin, rename, fork, foldNest, export, stop, restart, reset, archive, delete
+    /// Only from Fleet's panel.
+    case openChat
     /// Only from the session's own chat.
     case sendFeedback, clear
     /// Shows its folder in Finder.
@@ -689,15 +743,36 @@ struct SessionMenuOf: Equatable {
     /// How many the list nests below it, and whether they are folded away.
     let nest: Int
     let nestFolded: Bool
-    /// It is open in the header of the session's chat.
-    let isInChat: Bool
+    /// Where it is open.
+    let place: Place
+
+    enum Place: Equatable {
+        case list
+        /// The header of the session's chat.
+        case chat
+        /// Fleet's panel, which leaves out what the session has on the map.
+        case panel(isFleets: Bool)
+    }
+
+    var isInChat: Bool { place == .chat }
+    /// Fleet's own session is known by its name.
+    var canRename: Bool { place != .panel(isFleets: true) }
 
     init(_ row: SessionRow) {
         id = row.id
         pinned = row.pinned
         nest = row.nest
         nestFolded = row.nestFolded
-        isInChat = false
+        place = .list
+    }
+
+    /// The menu in Fleet's panel.
+    init(_ facts: SessionFacts, isFleets: Bool) {
+        id = facts.id
+        pinned = facts.pinned
+        nest = 0
+        nestFolded = false
+        place = .panel(isFleets: isFleets)
     }
 
     /// The menu in the header of the session's chat. The list may not show it.
@@ -706,7 +781,7 @@ struct SessionMenuOf: Equatable {
         pinned = facts.pinned
         nest = row?.nest ?? 0
         nestFolded = row?.nestFolded ?? false
-        isInChat = true
+        place = .chat
     }
 }
 

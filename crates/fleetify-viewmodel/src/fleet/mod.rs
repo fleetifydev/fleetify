@@ -54,9 +54,9 @@ pub fn folder(session: &Session) -> Option<&str> {
     Some(folder.as_str()).filter(|folder| !folder.is_empty())
 }
 
-/// Those of `sessions` that are on the map: not Fleet's own, and none that is
-/// archived or wasn't given a task yet.
-pub fn on_map<'a>(
+/// Those of `sessions` that Fleet has to do with: none that is archived or
+/// wasn't given a task yet.
+pub fn in_fleet<'a>(
     sessions: &'a [Arc<Session>],
     list: &'a SessionList,
 ) -> impl Iterator<Item = &'a Arc<Session>> {
@@ -64,6 +64,14 @@ pub fn on_map<'a>(
         session.archived_at.is_none()
             && session.title.trim() != "New chat"
             && !list.options.hidden.contains(&session.id)
-            && list.fleet.as_deref() != Some(&*session.id)
     })
+}
+
+/// Those that are on the map: the same without Fleet's own.
+pub fn on_map<'a>(
+    sessions: &'a [Arc<Session>],
+    list: &'a SessionList,
+) -> impl Iterator<Item = &'a Arc<Session>> {
+    let fleet = list.fleet.as_deref();
+    in_fleet(sessions, list).filter(move |session| fleet != Some(&*session.id))
 }

@@ -740,7 +740,13 @@ CI has built the app on one, started it and kept pictures of its window
     - Fleet's chat, by the switch in the sidebar: how the map and the chat take each other's
       place while the composer glides, that its field has the keyboard then, and the greeting
       with its ways to start (a new `FLEETIFY_HOME`), whose composer goes down with the first
-      message.
+      message;
+    - Fleet's panel, by the button at the top right: that the page beside it makes room without
+      a stutter as it opens and closes, its edge under the pointer and while it is dragged, the
+      page beside it at the panel's widest, the ring of a session that works and the bars of
+      one that waits, a session's page and the way back to where the list was, its menu, the
+      fields for a question and for what Fleet knows with Return and Escape, and how it comes
+      in when Fleet's page is opened again.
 11. The effects, next.
 
 ### The effects in SwiftUI

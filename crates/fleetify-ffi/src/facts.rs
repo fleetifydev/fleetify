@@ -8,6 +8,7 @@ use fleetify_client::protocol::Session;
 use fleetify_host::session_removal::{is_terminal_linked, worktree_to_stash};
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::fleet::on_map;
+use fleetify_viewmodel::fleet::panel::is_running;
 use fleetify_viewmodel::sessions::list::{folder_tail, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 
@@ -21,6 +22,8 @@ pub struct SessionFacts {
     pub pinned: bool,
     /// It has a turn to stop, or starts.
     pub is_active: bool,
+    /// This app runs a turn on it.
+    pub is_running: bool,
     /// The folder it works in, if that is on this machine.
     pub folder: Option<String>,
     pub project_path: String,
@@ -60,6 +63,7 @@ impl From<&Session> for SessionFacts {
             title: session.title.clone(),
             pinned: session.pinned,
             is_active: matches!(&*session.status, "running" | "waiting" | "starting"),
+            is_running: is_running(session),
             folder: is_here.then_some(folder),
             project_path: session.project_path.clone(),
             project: folder_tail(&session.project_path),

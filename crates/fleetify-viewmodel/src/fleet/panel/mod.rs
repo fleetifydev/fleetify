@@ -2,6 +2,10 @@
 //! user, what the routers do, and what each of them did
 //! (`dashboard/fleet-panel`).
 
+pub mod ask;
+pub mod memory;
+pub mod read;
+
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -28,15 +32,36 @@ const MOST_NEWS: usize = 10;
 /// How many sessions Fleet is told of with a question.
 const MOST_TOLD: usize = 30;
 
-/// How many of a session's last deeds the panel reads.
-pub const DEEDS: u32 = 30;
+/// How wide it is at first, how wide at least, and what it leaves the page
+/// beside it.
+const WIDTH: f32 = 580.0;
+const LEAST: f32 = 280.0;
+const LEAVES: f32 = 360.0 + 24.0;
 
-/// What was read of the sessions, by their IDs.
+/// How wide it is in a window `whole` px wide with a sidebar of `sidebar` px,
+/// when it is to be `wanted` px wide. The page beside it keeps some room too.
+pub fn width(wanted: Option<f32>, whole: f32, sidebar: f32) -> f32 {
+    let widest = (whole - sidebar - LEAVES).max(LEAST);
+    wanted.unwrap_or(WIDTH).clamp(LEAST, widest)
+}
+
+/// Asks the user whether to stop so many sessions.
+pub fn asks_to_stop(count: usize) -> String {
+    format!("Stop {}?", counted(count, "running session"))
+}
+
+/// The same about archiving those that nobody touched for a day.
+pub fn asks_to_archive(count: usize) -> String {
+    format!("Archive {} idle 24h+?", sessions(count))
+}
+
+/// What was read of the sessions, by their IDs, and of the routers.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ledger {
     pub details: HashMap<String, SessionDetail>,
     /// Newest first.
     pub deeds: HashMap<String, Vec<Activity>>,
+    pub routing: Option<RoutingSummary>,
 }
 
 /// The sessions of the panel, and what is known of them.
@@ -47,7 +72,6 @@ pub struct Panel<'a> {
     /// All but the archived ones and those without a task yet.
     pub sessions: &'a [&'a Session],
     pub ledger: &'a Ledger,
-    pub routing: Option<&'a RoutingSummary>,
     /// Fleet's own session.
     pub fleet: Option<&'a str>,
 }
@@ -217,7 +241,7 @@ pub struct Page {
     pub limits: Vec<(&'static str, String)>,
     pub spent: Option<Spent>,
     pub branch: Option<Branch>,
-    pub todos: Vec<Todo>,
+    pub tasks: Vec<Task>,
     pub calls: Option<Calls>,
     pub files: Vec<FileUse>,
     /// What was kept in its memory: a title, which may be empty, and a text.
@@ -244,6 +268,15 @@ pub struct Branch {
     pub name: String,
     /// Its agent can go on with the conversation.
     pub resumable: bool,
+}
+
+/// One of the tasks that an agent works through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub text: String,
+    pub is_done: bool,
+    /// The agent is at it.
+    pub is_on: bool,
 }
 
 /// How often it called its tools.
@@ -358,8 +391,9 @@ impl<'a> Panel<'a> {
             session.tool == "auto" || session.model_name.as_deref() == Some("auto")
         };
         let auto: Vec<_> = self.sessions.iter().filter(is_auto).collect();
-        let on = self.routing.filter(|routing| routing.enabled);
-        let totals = self.routing.map(|routing| routing.totals_24h);
+        let routing = self.ledger.routing.as_ref();
+        let on = routing.filter(|routing| routing.enabled);
+        let totals = routing.map(|routing| routing.totals_24h);
         let totals = totals.filter(|totals| totals.decisions > 0);
         let mut lines = Vec::new();
         if let Some(routing) = on {
@@ -373,7 +407,7 @@ impl<'a> Panel<'a> {
         if !auto.is_empty() {
             lines.push(line("Auto", sessions(auto.len())));
         }
-        let last = self.routing.and_then(|its| its.last_decision.as_ref());
+        let last = routing.and_then(|its| its.last_decision.as_ref());
         if let Some(last) = last {
             let ago = match clock::ago(self.now - last.ts.saturating_mul(1000)) {
                 now if now == "now" => "just now".to_owned(),
@@ -396,7 +430,7 @@ impl<'a> Panel<'a> {
                 ),
             ));
         }
-        let routed = self.routing.into_iter();
+        let routed = routing.into_iter();
         let routed = routed.flat_map(|routing| routing.routed_session_ids.iter());
         let auto = auto.iter().map(|session| session.id.as_str());
         let routed: HashSet<&str> = routed.map(String::as_str).chain(auto).collect();
@@ -521,7 +555,7 @@ impl<'a> Panel<'a> {
                 name: name.to_owned(),
                 resumable: resumable.is_some_and(|id| !id.is_empty()),
             }),
-            todos: detail.map_or_else(Vec::new, |detail| detail.todos.clone()),
+            tasks: detail.map_or_else(Vec::new, tasks),
             calls: detail.and_then(calls),
             files: files(deeds),
             notes: notes
@@ -615,6 +649,22 @@ fn spent(detail: &SessionDetail, session: &Session, cost: f64) -> Option<Spent> 
         cached: (cached * 100.0).round() as u32,
         reused: (tokens_used.cache_read > 0).then(|| tokens(tokens_used.cache_read)),
     })
+}
+
+fn tasks(detail: &SessionDetail) -> Vec<Task> {
+    let of = |todo: &Todo| {
+        let is_on = todo.status == "in_progress";
+        let text = match &todo.active_form {
+            Some(active) if is_on && !active.is_empty() => active,
+            _ => &todo.content,
+        };
+        Task {
+            text: text.clone(),
+            is_done: todo.status == "completed",
+            is_on,
+        }
+    };
+    detail.todos.iter().map(of).collect()
 }
 
 fn calls(detail: &SessionDetail) -> Option<Calls> {

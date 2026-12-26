@@ -113,6 +113,10 @@ private struct PageArea: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        FleetBeside(app: model, window: window) { page }
+    }
+
+    private var page: some View {
         ZStack(alignment: .topLeading) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -144,13 +148,13 @@ private struct PageArea: View {
                     FleetDockView(app: model, map: map, window: window)
                         .id(ObjectIdentifier(map))
                         .padding(.top, FleetDockView.top)
-                        // In the middle of the page.
-                        .frame(maxWidth: .infinity)
+                        // In the middle of the page, which may be narrower.
+                        .frame(minWidth: 0, maxWidth: .infinity)
                         .padding(.trailing, 8)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var chat: ChatModel? { model.start == .up ? model.chat : nil }

@@ -20,8 +20,8 @@ use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::fleet::access::Access;
-use fleetify_viewmodel::fleet::on_map;
 use fleetify_viewmodel::fleet::pace::ACCOUNTS_HOLD;
+use fleetify_viewmodel::fleet::{in_fleet, on_map, panel};
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
@@ -50,11 +50,6 @@ use crate::ui::held::Held;
 /// The sidebar's width, and how far a drag can take it.
 pub const SIDEBAR_WIDTH: f32 = 256.0;
 pub const SIDEBAR_WIDTHS: (f32, f32) = (170.0, 360.0);
-/// How wide Fleet's panel is at first, how wide at least, and what it leaves
-/// the page beside it.
-const PANEL_WIDTH: f32 = 580.0;
-const PANEL_LEAST: f32 = 280.0;
-const PANEL_LEAVES: f32 = 360.0 + 24.0;
 /// What stays free between a page and the window's right edge.
 pub const PAGE_GAP: f32 = 8.0;
 
@@ -110,9 +105,10 @@ pub struct AppState {
     pub history: History,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
-    /// Whether Fleet's panel is open beside its page, and how wide it is then.
+    /// Whether Fleet's panel is open beside its page, and how wide the user
+    /// made it.
     pub panel_open: bool,
-    pub panel_width: f32,
+    pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
     pub panel_takes: f32,
     pub search_open: bool,
@@ -271,7 +267,7 @@ impl AppState {
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
             panel_open: false,
-            panel_width: PANEL_WIDTH,
+            panel_width: None,
             panel_takes: 0.0,
             search_open: false,
             settings: None,
@@ -454,6 +450,11 @@ impl AppState {
         on_map(&self.sessions.snapshot.0, self.list())
     }
 
+    /// The same with Fleet's own session.
+    pub fn in_fleet(&self) -> impl Iterator<Item = &Arc<Session>> {
+        in_fleet(&self.sessions.snapshot.0, self.list())
+    }
+
     /// Whether one of the sessions works.
     pub fn is_fleet_working(&self) -> bool {
         let all = &self.sessions.snapshot.0;
@@ -559,22 +560,22 @@ impl AppState {
     /// How wide Fleet's panel is in a window `whole` px wide, whose page keeps
     /// some room too.
     pub fn panel_in(&self, whole: f32) -> f32 {
-        self.panel_width.min(self.widest_panel(whole))
+        self.panel_as(self.panel_width, whole)
     }
 
-    fn widest_panel(&self, whole: f32) -> f32 {
+    fn panel_as(&self, wanted: Option<f32>, whole: f32) -> f32 {
         let sidebar = if self.sidebar_open {
             self.sidebar_width
         } else {
             0.0
         };
-        (whole - sidebar - PANEL_LEAVES).max(PANEL_LEAST)
+        panel::width(wanted, whole, sidebar)
     }
 
     /// Makes Fleet's panel `by` px wider, in a window `whole` px wide.
     pub fn widen_panel(&mut self, by: f32, whole: f32, cx: &mut Context<Self>) {
-        let most = self.widest_panel(whole);
-        self.panel_width = (self.panel_in(whole) + by).clamp(PANEL_LEAST, most);
+        let wanted = self.panel_in(whole) + by;
+        self.panel_width = Some(self.panel_as(Some(wanted), whole));
         cx.notify();
     }
 
