@@ -66,7 +66,7 @@ struct SelectionMenu: View {
     }
 
     private func write(_ text: String) {
-        guard let composer = model.chat?.composer else { return }
+        guard let composer = model.composer else { return }
         composer.act { $0.takeIn(text: text) }
         composer.focus()
     }

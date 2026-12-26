@@ -46,7 +46,8 @@ struct ComposerView: View {
         let bar = map?.talk.bar
         // On the map the box with the field lies over the line under it. Its
         // shadow falls on that, and on the edge.
-        let isRaised = map != nil && (app.activity.isOnMap || composer.state.onMap?.hasSpoken == true)
+        let isUnderMap = map != nil && app.fleetKind != .talk
+        let isRaised = isUnderMap && (app.activity.isOnMap || composer.state.onMap?.hasSpoken == true)
         let edge = composer.isDropping ? look.ink(0.3) : look.theme.color.border.control
         let hasStroke = !isRaised || composer.isDropping
         return VStack(alignment: .leading, spacing: 0) {
@@ -377,6 +378,8 @@ struct Wrapped: Layout {
     let gap: CGFloat
     /// It is as wide as what it holds, not as all the room there is.
     var isSnug = false
+    /// Each row is in the middle.
+    var isCentered = false
     /// The room between its rows, where that is another.
     var below: CGFloat?
 
@@ -390,7 +393,7 @@ struct Wrapped: Layout {
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
         var y = bounds.minY
         for row in rows(of: subviews, within: bounds.width) {
-            var x = bounds.minX
+            var x = bounds.minX + (isCentered ? (bounds.width - row.width) / 2 : 0)
             for (nth, size) in row.parts {
                 let place = CGPoint(x: x, y: y + (row.height - size.height) / 2)
                 subviews[nth].place(at: place, proposal: ProposedViewSize(size))

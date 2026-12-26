@@ -66,14 +66,21 @@ extension AppModel {
             chat.newName = nil
             return true
         }
-        let writes = composer?.holds(field) == true
-        if let composer, writes || chat != nil, composer.takes(event, key, held, typedIn: field) { return true }
-        if showsMap, let control = fleetMap?.dock.control, control.takes(event, key, held, typedIn: field) {
+        if isEscape, held.isEmpty, let cockpit = fleetMap?.cockpit, cockpit.isRenaming, composer?.holds(field) != true {
+            cockpit.newName = nil
+            fleetMap?.surface?.window?.makeFirstResponder(fleetMap?.surface)
             return true
         }
-        if let composer, !writes, chat == nil, composer.takes(event, key, held, typedIn: field) { return true }
+        let writes = composer?.holds(field) == true
+        // Fleet's chat has its page to itself, as every other.
+        let isInChat = chat != nil || showsFleet && fleetKind == .talk
+        if let composer, writes || isInChat, composer.takes(event, key, held, typedIn: field) { return true }
+        if isOnMap, let control = fleetMap?.dock.control, control.takes(event, key, held, typedIn: field) {
+            return true
+        }
+        if let composer, !writes, !isInChat, composer.takes(event, key, held, typedIn: field) { return true }
         if showsMap, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
-        if isEscape, held.isEmpty, showsFleet, field != nil {
+        if isEscape, held.isEmpty, showsFleet, !isInChat, field != nil {
             // The keyboard goes back to the map from a field on it, or under it.
             event.window?.makeFirstResponder(fleetMap?.surface)
             if writes { fleetMap?.tookKeyboard() }
@@ -149,7 +156,7 @@ extension AppModel {
             fleetMap?.toggle(id)
         case 13, 3:
             closeMenu()
-            open(id)
+            fleetMap?.dive(into: .agent(sessionId: id))
         default: return false
         }
         return true
@@ -231,7 +238,10 @@ extension AppModel {
         switch key {
         case "n": newSession()
         case "k":
-            if showsMap, let fleetMap { fleetMap.dock.search() } else { notHereYet("Search") }
+            if showsMap, let fleetMap {
+                fleetMap.comeOut()
+                fleetMap.dock.search()
+            } else { notHereYet("Search") }
         case ",": openSettings()
         case "w":
             // Held, it must not go on to close the window.
@@ -246,8 +256,8 @@ extension AppModel {
 
     /// A press somewhere in the window, before it reaches what is there.
     func pressed(at point: CGPoint, count: Int = 1) {
-        if showsMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
-        if showsMap, settings == nil { fleetMap?.dock.pressed(at: point) }
+        if isOnMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
+        if isOnMap, settings == nil { fleetMap?.dock.pressed(at: point) }
         if settings == nil {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
@@ -268,13 +278,13 @@ extension AppModel {
         if case .card = menu { closeMenu() }
         guard !isCovered else { return false }
         if composer?.scrolled(event, at: point) == true { return true }
-        guard showsMap, let fleetMap else { return false }
+        guard isOnMap, let fleetMap else { return false }
         return fleetMap.surface?.hears(event) ?? false
     }
 
     /// Two fingers were moved apart or together somewhere in the window.
     func pinched(_ event: NSEvent) -> Bool {
-        guard !isCovered, showsMap, let fleetMap else { return false }
+        guard !isCovered, isOnMap, let fleetMap else { return false }
         return fleetMap.surface?.hears(event) ?? false
     }
 
@@ -289,11 +299,11 @@ extension AppModel {
             open(.list(at: point))
             return true
         }
-        if showsMap, let id = fleetMap?.card(at: point) {
+        if isOnMap, let id = fleetMap?.card(at: point) {
             open(.card(id, at: .at(point)))
             return true
         }
-        if let texts = chat?.texts, texts.isOnPage(point), let selected = texts.selected {
+        if let texts = shownChat?.texts, texts.isOnPage(point), let selected = texts.selected {
             open(.selection(selected, at: point))
             return true
         }

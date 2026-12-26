@@ -7,6 +7,9 @@ import SwiftUI
 struct ChatPage: View {
     let app: AppModel
     let chat: ChatModel
+    /// It is on the page of an agent in front of Fleet's map, which has a header
+    /// of its own.
+    let isInside: Bool
 
     /// How much of the way from the middle of the page to its end is behind the
     /// composer, and how much of the greeting over it shows. Another chat goes on
@@ -15,22 +18,29 @@ struct ChatPage: View {
     @State private var greets: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(app: AppModel, chat: ChatModel) {
-        (self.app, self.chat) = (app, chat)
+    init(app: AppModel, chat: ChatModel, isInside: Bool = false) {
+        (self.app, self.chat, self.isInside) = (app, chat, isInside)
         let isLanding = chat.status.isLanding
         _docked = State(initialValue: isLanding ? 0 : 1)
         _greets = State(initialValue: isLanding ? 1 : 0)
     }
 
     var body: some View {
-        LandingPage(app: app, chat: chat, docked: docked, greets: greets)
+        LandingPage(app: app, chat: chat, isInside: isInside, docked: docked, greets: greets)
             .onChange(of: chat.status.isLanding) { _, isLanding in
                 let ease = Motion.Easing.ease
                 withAnimation(reduceMotion ? nil : ease.animation(0.3)) { docked = isLanding ? 0 : 1 }
                 withAnimation(reduceMotion ? nil : ease.animation(0.25)) { greets = isLanding ? 1 : 0 }
             }
-            .overlay(alignment: .top) { HeaderCover() }
-            .environment(app)
+            .overlay(alignment: .top) { if !isInside { HeaderCover() } }
+            .shows(chat, of: app)
+    }
+}
+
+extension View {
+    /// Gives what is in here a conversation, and follows that meanwhile.
+    func shows(_ chat: ChatModel, of app: AppModel) -> some View {
+        environment(app)
             .environment(chat)
             .environment(\.pageTexts, chat.texts)
             .environment(\.followLink) { [weak app] link in
@@ -63,6 +73,8 @@ extension View {
 /// The messages (`chat/chat-messages.tsx`).
 struct Transcript: View {
     let chat: ChatModel
+    /// No header lies over it.
+    var isBare = false
 
     @Environment(\.look) private var look
 
@@ -85,7 +97,7 @@ struct Transcript: View {
                     ForEach(Array(chat.status.progress.enumerated()), id: \.offset) { ProgressLine(progress: $1) }
                 }
                 .inColumn()
-                .padding(.top, 68)
+                .padding(.top, isBare ? 24 : 68)
                 .padding(.bottom, 8)
                 .frame(minHeight: page.size.height, alignment: .top)
                 .background(SelectionArea(texts: chat.texts, scroll: chat.scroll))
@@ -93,15 +105,18 @@ struct Transcript: View {
             }
             .scrollIndicators(.never)
         }
-        .overlay(alignment: .bottom) {
-            // What goes out at the end fades, but the page's bar does not.
-            let card = look.theme.color.surface.card
-            LinearGradient(colors: [card.opacity(0), card], startPoint: .top, endPoint: .bottom)
-                .frame(height: 16)
-                .inColumn()
-                .allowsHitTesting(false)
-        }
+        .overlay(alignment: .top) { if isBare { fade(from: .bottom, to: .top) } }
+        .overlay(alignment: .bottom) { fade(from: .top, to: .bottom) }
         .overlay(alignment: .topTrailing) { PageThumb(place: chat.scroll.place) }
+    }
+
+    /// What goes out at an end fades, but the page's bar does not.
+    private func fade(from start: UnitPoint, to end: UnitPoint) -> some View {
+        let card = look.theme.color.surface.card
+        return LinearGradient(colors: [card.opacity(0), card], startPoint: start, endPoint: end)
+            .frame(height: 16)
+            .inColumn()
+            .allowsHitTesting(false)
     }
 }
 
@@ -135,7 +150,7 @@ private struct EarlierButton: View {
 
 /// What keeps the header's line readable over what is scrolled under it. The
 /// React UI blurs that; here, more of the surface covers it.
-private struct HeaderCover: View {
+struct HeaderCover: View {
     @Environment(\.look) private var look
 
     var body: some View {
