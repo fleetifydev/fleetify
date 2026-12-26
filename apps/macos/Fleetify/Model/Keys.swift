@@ -67,6 +67,7 @@ extension AppModel {
             return true
         }
         if let composer = chat?.composer, composer.takes(event, key, held, typedIn: field) { return true }
+        if showsMap, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
         if isEscape, held.isEmpty { return leaveChat() }
         return shortcut(key, held, isRepeat: event.isARepeat)
     }
@@ -141,6 +142,43 @@ extension AppModel {
         default: return false
         }
         return true
+    }
+
+    /// The keys that work on Fleet's map, wherever the keyboard is but in a field.
+    private func takes(_ event: NSEvent, _ held: NSEvent.ModifierFlags, on map: FleetMapModel) -> Bool {
+        let name =
+            switch event.keyCode {
+            case 123: "left"
+            case 124: "right"
+            case 125: "down"
+            case 126: "up"
+            case 51: "backspace"
+            case 36, 76: "enter"
+            case 48: held == .shift ? "backtab" : "tab"
+            case 53: "escape"
+            default: ""
+            }
+        guard held.isEmpty || held == .shift || held == .command && name == "enter" else { return false }
+        if name == "escape" { return held.isEmpty && map.escape() }
+        // Whoever goes through the buttons with Tab still can: `N` does the same.
+        let goesThroughButtons = NSApplication.shared.isFullKeyboardAccessEnabled
+        if goesThroughButtons, event.keyCode == 48 { return false }
+        if name == "enter" {
+            // It presses the button that has the keyboard.
+            let isElsewhere = goesThroughButtons
+                && !(event.window?.firstResponder is FleetSurfaceView)
+            if isElsewhere, held.isEmpty { return false }
+            // Held, it would go on in what it led to.
+            if event.isARepeat { return true }
+        }
+        let typed = name.isEmpty ? event.characters ?? "" : ""
+        switch map.key(typed: typed, name: name, withCommand: held == .command) {
+        case .unused: return false
+        case .used: return true
+        case .opens(let id):
+            open(id)
+            return true
+        }
     }
 
     /// Goes back to Fleet from a chat. A turn that goes on is Escape's to stop.

@@ -1,0 +1,339 @@
+import AppKit
+import FleetifyCore
+import Observation
+import SwiftUI
+
+/// Fleet's map, for as long as it shows. The core moves it: this gives it time,
+/// tells it what the pointer and the keys do, and holds what it looks like.
+@MainActor
+@Observable
+final class FleetMapModel {
+    /// How many frames the map needs.
+    enum Frames {
+        /// It rests.
+        case none
+        /// Its lines breathe while an agent works.
+        case few
+        case all
+    }
+
+    /// Words that stand on the map for a moment.
+    struct Said: Equatable {
+        let text: String
+        let number: Int
+    }
+
+    @ObservationIgnored let core: FleetMap
+
+    // What it looks like. Each part changes on its own: a frame draws only what
+    // is new in it.
+    private(set) var camera = FleetCamera(x: 0, y: 0, zoom: 1)
+    /// How large the cards' text is on the map.
+    private(set) var text: CGFloat = 0
+    private(set) var heads: [FleetHead] = []
+    private(set) var folds: [FleetFold] = []
+    private(set) var cards: [FleetCardSpot] = []
+    private(set) var faces: [String: FleetCard] = [:]
+    private(set) var cursor = FleetCursor(at: nil, isOn: false, hasArrived: false)
+    private(set) var chips: [FleetChip] = []
+    private(set) var up: FleetWayUp?
+    private(set) var station: FleetSide?
+    private(set) var meanwhile: FleetMeanwhile?
+    private(set) var wiring = FleetWiring(strokes: [], stations: [], hub: nil, isMoving: false, breathes: false)
+    private(set) var said: Said?
+
+    /// For the view that the pointer is on.
+    @ObservationIgnored private(set) var hand = FleetHand.open
+    @ObservationIgnored private(set) var tips = FleetTips()
+    /// Asks that view for frames, whenever another number of them is needed.
+    @ObservationIgnored var pace: (Frames) -> Void = { _ in }
+    @ObservationIgnored private(set) var frames = Frames.none
+
+    /// Something moves, so the core has to be given each frame.
+    @ObservationIgnored private var isMoving = false
+    /// It looks different from what was drawn last.
+    @ObservationIgnored private var isStale = true
+    /// Something covers the whole map.
+    @ObservationIgnored private(set) var isUnderneath = false
+    @ObservationIgnored private var welcoming: Task<Void, Never>?
+    @ObservationIgnored private var saying: Task<Void, Never>?
+
+    init(core: Core, isReduced: Bool) {
+        self.core = core.fleetMap(ruler: SystemRuler(), isReduced: isReduced)
+    }
+
+    // MARK: Time
+
+    /// Follows what the map is drawn from until the task that calls this is
+    /// cancelled. After that the map is over.
+    func follow() async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.followCore() }
+            group.addTask { await self.lookAround() }
+        }
+        welcoming?.cancel()
+        saying?.cancel()
+    }
+
+    private func followCore() async {
+        await withTaskCancellationHandler {
+            repeat {
+                core.look()
+                isStale = true
+                stir()
+            } while await core.next()
+        } onCancel: {
+            // Rust doesn't hear of the cancellation: this ends the wait.
+            core.close()
+        }
+    }
+
+    private func lookAround() async {
+        let every = fleetPace().lookAround
+        while await rest(every) { act { $0.lookAround() } }
+    }
+
+    /// Does something to the map, and sees to what that leaves to do.
+    @discardableResult
+    private func act<Result>(_ what: (FleetMap) -> Result) -> Result {
+        let result = what(core)
+        stir()
+        return result
+    }
+
+    private func stir() {
+        let stirred = core.stirred()
+        if stirred.moves { isMoving = true }
+        if stirred.redraws { isStale = true }
+        if let says = stirred.says { say(says) }
+        run()
+    }
+
+    private func run() {
+        let needed: Frames =
+            if isUnderneath {
+                .none
+            } else if isMoving || isStale || wiring.isMoving {
+                .all
+            } else {
+                wiring.breathes ? .few : .none
+            }
+        guard needed != frames else { return }
+        frames = needed
+        pace(needed)
+    }
+
+    /// Moves on by a frame, and takes how the map looks now.
+    func frame() {
+        let wasMoving = isMoving
+        if isMoving { isMoving = core.frame() }
+        stir()
+        let isNew = isStale || wasMoving
+        isStale = false
+        if isNew { take(core.drawing()) }
+        if isNew || wiring.isMoving || wiring.breathes { change(\.wiring, to: core.wiring()) }
+        run()
+    }
+
+    private func take(_ drawing: FleetDrawing) {
+        change(\.camera, to: drawing.camera)
+        change(\.text, to: drawing.text)
+        change(\.heads, to: drawing.heads)
+        change(\.folds, to: drawing.folds)
+        for face in drawing.faces { faces[face.id] = face }
+        change(\.cards, to: drawing.cards)
+        change(\.cursor, to: drawing.cursor)
+        change(\.chips, to: drawing.chips)
+        change(\.up, to: drawing.up)
+        change(\.station, to: drawing.station)
+        change(\.meanwhile, to: drawing.meanwhile)
+        hand = drawing.hand
+        tips.hub = drawing.hub
+        tips.hint = drawing.hint
+    }
+
+    /// Whoever reads a part hears of it only when it is another one.
+    private func change<Part: Equatable>(_ part: ReferenceWritableKeyPath<FleetMapModel, Part>, to new: Part) {
+        if self[keyPath: part] != new { self[keyPath: part] = new }
+    }
+
+    /// Shows words for a moment. Said again while they stand, they only stand
+    /// longer.
+    private func say(_ text: String) {
+        if said?.text != text { said = Said(text: text, number: (said?.number ?? 0) + 1) }
+        saying?.cancel()
+        saying = Task { [weak self] in
+            guard await rest(fleetPace().saidFor) else { return }
+            self?.said = nil
+        }
+    }
+
+    // MARK: Its view
+
+    func setField(_ size: CGSize) {
+        act { $0.setField(width: size.width, height: size.height) }
+    }
+
+    func setReduced(_ isReduced: Bool) {
+        act { $0.setReduced(isReduced: isReduced) }
+    }
+
+    /// Whether the settings are over it. It stays as it is until they are gone.
+    func setUnderneath(_ isUnderneath: Bool) {
+        self.isUnderneath = isUnderneath
+        isStale = true
+        run()
+    }
+
+    func setFocused(_ isFocused: Bool) {
+        act { $0.setFocused(isFocused: isFocused) }
+    }
+
+    /// The window came into sight or went out of it. After a while away, the
+    /// user is told what happened meanwhile.
+    func setVisible(_ isVisible: Bool) {
+        guard act({ $0.setVisible(isVisible: isVisible) }) else { return }
+        welcoming?.cancel()
+        welcoming = Task { [weak self] in
+            let pace = fleetPace()
+            guard await rest(pace.welcomeAfter) else { return }
+            self?.act { $0.greet() }
+            guard await rest(pace.welcomeFor) else { return }
+            self?.act { $0.endGreeting() }
+        }
+    }
+
+    // MARK: The pointer, whose places are from the map's top left corner
+
+    func pressed(at point: CGPoint, isMiddle: Bool) {
+        act { $0.pressed(isMiddle: isMiddle, x: point.x, y: point.y) }
+    }
+
+    func moved(to point: CGPoint, isHeld: Bool) {
+        act { $0.moved(x: point.x, y: point.y, isHeld: isHeld) }
+    }
+
+    func left() {
+        act { $0.left() }
+    }
+
+    func released(at point: CGPoint, isMiddle: Bool, count: Int, picks: Bool) {
+        let count = UInt32(clamping: count)
+        act { $0.released(isMiddle: isMiddle, x: point.x, y: point.y, count: count, picks: picks) }
+    }
+
+    func scrolled(by delta: CGSize, isNotch: Bool) {
+        act { $0.scrolled(dx: delta.width, dy: delta.height, isNotch: isNotch) }
+    }
+
+    func zoomed(at point: CGPoint, by factor: CGFloat) {
+        act { $0.zoomed(x: point.x, y: point.y, factor: factor) }
+    }
+
+    /// Does what a click on a node does.
+    func press(_ node: FleetNode) {
+        act { $0.press(node: node) }
+    }
+
+    func next(of sessions: [String]) {
+        act { $0.nextOf(sessions: sessions) }
+    }
+
+    func goUp() {
+        act { $0.goUp() }
+    }
+
+    func recenter() {
+        act { $0.recenter() }
+    }
+
+    // MARK: The keyboard
+
+    func key(typed: String, name: String, withCommand: Bool) -> FleetKey {
+        act { $0.key(typed: typed, name: name, withCommand: withCommand) }
+    }
+
+    /// False when there is nothing to let go of.
+    func escape() -> Bool {
+        act { $0.escape() }
+    }
+
+    // MARK: What it says where the pointer rests
+
+    /// A part of a card that says something of its own is there now, from the
+    /// card's corner.
+    func hold(_ part: FleetTips.Part, of session: String, at place: CGRect) {
+        tips.parts[session, default: [:]][part] = place
+    }
+}
+
+/// Where on the map something is said while the pointer rests there.
+struct FleetTips {
+    enum Part: Hashable {
+        case doing, changed
+        case server(Int)
+    }
+
+    var hub: FleetSpot?
+    var hint: String?
+    /// The places of the parts of the cards.
+    var parts: [String: [Part: CGRect]] = [:]
+
+    /// The places in the view, what is on top last.
+    @MainActor
+    func places(on map: FleetMapModel) -> [(place: CGRect, says: String)] {
+        let camera = map.camera
+        var places: [(CGRect, String)] = []
+        if let hub, let hint { places.append((hub.place(under: camera), hint)) }
+        for card in map.cards {
+            guard let face = map.faces[card.id] else { continue }
+            let place = card.spot.place(under: camera)
+            places.append((place, face.hint))
+            for (part, at) in parts[card.id] ?? [:] {
+                guard let says = Self.words(of: part, on: face) else { continue }
+                places.append((at.offsetBy(dx: place.minX, dy: place.minY), says))
+            }
+        }
+        return places.filter { !$0.1.isEmpty }
+    }
+
+    /// Nothing for a part that isn't there any more.
+    private static func words(of part: Part, on face: FleetCard) -> String? {
+        switch part {
+        case .doing: face.lines > 0 ? face.doing : nil
+        case .changed: face.changed?.about
+        case .server(let index): face.servers.indices.contains(index) ? face.servers[index].about : nil
+        }
+    }
+}
+
+extension FleetSpot {
+    /// Where it is in the map's view.
+    func place(under camera: FleetCamera) -> CGRect {
+        CGRect(x: x + camera.x, y: y + camera.y, width: w, height: h)
+    }
+}
+
+/// Measures the map's texts for the core. It is asked in the middle of the calls
+/// above.
+private final class SystemRuler: FleetRuler {
+    func head(text: String, isBold: Bool) -> Double {
+        width(of: text, in: .systemFont(ofSize: FleetSize.head, weight: isBold ? .semibold : .regular))
+    }
+
+    func chip(text: String) -> Double {
+        let size = FleetSize.chip
+        return width(of: text, in: NSFont(name: Font.geistName(.regular), size: size) ?? .systemFont(ofSize: size))
+    }
+
+    private func width(of text: String, in font: NSFont) -> Double {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+}
+
+/// The sizes of the texts that the core places things by.
+enum FleetSize {
+    /// A project's name, px of the map.
+    static let head: CGFloat = 11
+    static let chip: CGFloat = 13
+}

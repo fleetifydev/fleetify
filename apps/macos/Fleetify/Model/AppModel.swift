@@ -21,11 +21,13 @@ final class AppModel {
     private(set) var chat: ChatModel?
     /// Follows that chat's composer, also while the window is closed.
     @ObservationIgnored private var composing: Task<Void, Never>?
-    private(set) var activity = FleetActivity(agents: 0, isWorking: false)
+    private(set) var activity = FleetActivity(agents: 0, isWorking: false, isOnMap: false, hasFleet: true)
     private(set) var account: Account
     private(set) var theme: ThemeMode
     private(set) var fleetView: FleetView
     private(set) var start = Start.pending
+    /// Fleet's map, while it shows.
+    @ObservationIgnored var fleetMap: FleetMapModel?
 
     private(set) var isSidebarOpen = true
     var sidebarWidth: CGFloat = 256
@@ -190,6 +192,11 @@ final class AppModel {
             fleetView = view
         }
         show(.fleet)
+    }
+
+    /// The page is Fleet's map, not Fleet's chat nor what says that there is none.
+    var showsMap: Bool {
+        start == .up && chat == nil && here.page == .fleet && fleetView == .map && activity.hasFleet && activity.isOnMap
     }
 
     // MARK: How it looks
