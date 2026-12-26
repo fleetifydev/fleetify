@@ -63,6 +63,9 @@ struct Shell: View {
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
                 }
+                if let tour = model.tour {
+                    TourView(tour: tour, window: window.size)
+                }
                 if let palette = model.palette {
                     PaletteView(app: model, palette: palette, window: window.size)
                         .id(ObjectIdentifier(palette))
@@ -90,6 +93,7 @@ struct Shell: View {
                 if model.isSidebarOpen {
                     Sidebar(model: model)
                         .frame(width: model.sidebarWidth)
+                        .tourSpot(.sidebar, in: model.spots)
                 }
                 PageArea(model: model, window: window.width)
             }

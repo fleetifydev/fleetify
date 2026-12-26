@@ -129,6 +129,7 @@ jobs:
           export FLEETIFY_HOME="$RUNNER_TEMP/empty-home"
           mkdir -p "$FLEETIFY_HOME/app-data"
           echo '{"theme":"dark"}' > "$FLEETIFY_HOME/app-data/ui-state.json"
+          echo '{"tourComplete":true}' > "$FLEETIFY_HOME/app-data/fleet.config.json"
           start
           scripts/native/macos-pictures/pictures.sh empty "$RUNNER_TEMP/pictures"
           kill -0 "$app"

@@ -104,6 +104,7 @@ struct ComposerView: View {
             composer.place = $0
             height = $0.height
         }
+        .tourSpot(.composer, in: app.spots)
         .modifier(OverMap(map: map, cover: .composer))
     }
 
