@@ -26,7 +26,7 @@ struct Sidebar: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                     model.rows.viewport = $0
                 }
-                AccountRow(model: model)
+                AccountRow(model: model) {}
             }
             .frame(width: width)
             Rectangle().fill(look.sidebarLine).frame(width: 1)
@@ -63,21 +63,22 @@ private struct ResizeEdge: View {
     }
 }
 
+/// Where the window's buttons end, in the sidebar's top row.
+let topRowLead: CGFloat = 80
+
 /// Beside the window's buttons: hide the sidebar, back and forward, and the two
 /// views of Fleet. The window moves by the rest of it.
 private struct TopRow: View {
     let model: AppModel
     let width: CGFloat
 
-    /// Where the window's buttons end.
-    private static let lead: CGFloat = 80
     private static let trail: CGFloat = 12
 
     var body: some View {
         HStack(spacing: 0) {
             TopButton("Hide sidebar") { model.toggleSidebar() } label: { SidebarGlyph() }
             // In a narrow sidebar they make room for the switch.
-            if width - Self.lead - Self.trail > 133 {
+            if width - topRowLead - Self.trail > 133 {
                 TopButton("Back") { model.goBack() } label: { Icon(.chevronLeft, 20, stroke: 1.75) }
                     .disabled(!model.here.canGoBack)
                 TopButton("Forward") { model.goForward() } label: { Icon(.chevronRight, 20, stroke: 1.75) }
@@ -86,7 +87,7 @@ private struct TopRow: View {
             Spacer(minLength: 0)
             ViewSwitch(model: model)
         }
-        .padding(.leading, Self.lead)
+        .padding(.leading, topRowLead)
         .padding(.trailing, Self.trail)
         .frame(height: 44)
         .background(DragArea())
@@ -94,22 +95,29 @@ private struct TopRow: View {
 }
 
 /// One of its buttons (`.side-icon`).
-private struct TopButton<Label: View>: View {
+struct TopButton<Label: View>: View {
     let name: String
+    let hint: String
     let action: @MainActor () -> Void
     @ViewBuilder let label: Label
 
     @Environment(\.look) private var look
     @Environment(\.isEnabled) private var isEnabled
 
-    init(_ name: String, action: @escaping @MainActor () -> Void, @ViewBuilder label: () -> Label) {
+    init(
+        _ name: String,
+        hint: String? = nil,
+        action: @escaping @MainActor () -> Void,
+        @ViewBuilder label: () -> Label
+    ) {
         self.name = name
+        self.hint = hint ?? name
         self.action = action
         self.label = label()
     }
 
     var body: some View {
-        Press(name, radius: 7, ring: .own, hint: name, action: action) { isHovered in
+        Press(name, radius: 7, ring: .own, hint: hint, action: action) { isHovered in
             label
                 .foregroundStyle(isHovered ? look.high : look.ink(isEnabled ? 0.82 : 0.38))
                 .frame(width: 28, height: 28)
@@ -188,8 +196,8 @@ private struct Pages: View {
     }
 }
 
-/// A row of the sidebar's top part.
-private struct PageRow<Symbol: View>: View {
+/// A row of the sidebar's top part, or of the settings'.
+struct PageRow<Symbol: View>: View {
     let name: String
     let isActive: Bool
     let count: Int

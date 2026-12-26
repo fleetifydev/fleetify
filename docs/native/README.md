@@ -656,7 +656,18 @@ CI has built the app on one, started it and kept pictures of its window
    - the menus over the row: none is cut off, each closes with a press beside it and
      with Escape, a long list scrolls in itself, and the branches' field has the
      keyboard as it opens.
-9. The effects, next.
+9. The settings, with ⌘,. Most likely to be off:
+   - the page over a chat: nothing of the chat shows, its I-beam doesn't come through,
+     and after Escape the keyboard is back in the composer and the chat where it was;
+   - "Bypass" in the run panel while it is locked: General opens, scrolls to its switch
+     and lights it up;
+   - switches: the thumb's way, and the ring around one with Keyboard navigation on;
+   - General → "Default workspace folder", and Diagnostics → "Export logs", which open
+     the system's windows;
+   - Rules → "Edit": the field has the keyboard, its lines are as far apart as the
+     text's before, quotes stay straight, and a long text scrolls in it;
+   - Account: a device's menu at the end of the list stays in the window.
+10. The effects, next.
 
 ### The effects in SwiftUI
 

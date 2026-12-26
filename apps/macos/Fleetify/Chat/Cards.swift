@@ -61,12 +61,12 @@ private struct PageSection: View {
                 Line("\(pages.count)", Typography.Size.s10_5, spacing: 0.05)
             }
             .foregroundStyle(look.dim)
-            ForEach(Array(pages.enumerated()), id: \.offset) { PageRow(page: $1) }
+            ForEach(Array(pages.enumerated()), id: \.offset) { WebPageRow(page: $1) }
         }
     }
 }
 
-private struct PageRow: View {
+private struct WebPageRow: View {
     let page: WebPage
 
     @Environment(\.look) private var look

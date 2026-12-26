@@ -1,6 +1,6 @@
 //! The diagnostics zip a user attaches to a bug report, and the log folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::logging;
 
@@ -12,6 +12,37 @@ pub fn default_downloads_dir() -> Option<PathBuf> {
         .map(PathBuf::from)?;
     let downloads = home.join("Downloads");
     downloads.is_dir().then_some(downloads)
+}
+
+/// Where the zip goes unless the user picks another place: a folder, and a
+/// name with the time in it.
+pub fn suggested_zip() -> (PathBuf, String) {
+    let folder = default_downloads_dir().unwrap_or_else(fleetify_core::user_home);
+    let now = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    (folder, format!("fleetify-diagnostics-{now}.zip"))
+}
+
+/// The folder with the logs to save.
+///
+/// # Errors
+///
+/// When there is none, in words for the user.
+pub fn logs_to_save() -> Result<&'static Path, String> {
+    logging::logs_dir().ok_or_else(|| "logging not initialised".to_owned())
+}
+
+/// Saves the logs and what this computer is to a zip at `out`, for the app's
+/// `version`. It says that it did, and where.
+///
+/// # Errors
+///
+/// When it can't be written, in words for the user.
+pub fn save_zip(logs: &Path, out: &Path, version: &str) -> Result<String, String> {
+    let bytes = write_diagnostics_zip(logs, out, build_system_info(version))?;
+    #[expect(clippy::cast_precision_loss, reason = "shown with two decimals")]
+    let size = bytes as f64 / (1024.0 * 1024.0);
+    let out = out.display();
+    Ok(format!("Saved diagnostics bundle ({size:.2} MB) — {out}"))
 }
 
 /// Opens the log folder in the file manager.
@@ -42,6 +73,14 @@ pub fn build_system_info(version: &str) -> serde_json::Value {
         "family": std::env::consts::FAMILY,
         "captured_at": chrono::Utc::now().to_rfc3339(),
     })
+}
+
+/// What this computer is, for the user to paste somewhere. `language` is the
+/// one that the app shows itself in.
+pub fn info_to_copy(version: &str, language: Option<String>) -> String {
+    let mut info = build_system_info(version);
+    info["language"] = language.into();
+    format!("{info:#}")
 }
 
 /// Walk the log dir, copy every `fleetify.log.*` file into the zip

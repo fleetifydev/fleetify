@@ -11,6 +11,7 @@ enum Glyph: String {
     case bookmarkCheck = "bookmark-check"
     case bot
     case box
+    case bug
     case chartColumn = "chart-column"
     case chartNoAxesColumn = "chart-no-axes-column"
     case check
@@ -23,9 +24,11 @@ enum Glyph: String {
     case clock
     case codeXml = "code-xml"
     case copy
+    case cpu
     case download
     case ellipsis
     case externalLink = "external-link"
+    case fileCode = "file-code"
     case fileText = "file-text"
     case folder
     case folderGit = "folder-git-2"
@@ -47,13 +50,17 @@ enum Glyph: String {
     case monitor
     case moon
     case network
+    case palette
     case panelLeft = "panel-left"
+    case pencil
     case pencilLine = "pencil-line"
     case pin
     case picture = "image"
     case pinOff = "pin-off"
+    case plug
     case plus
     case `repeat`
+    case route
     case scissors
     case search
     case server
@@ -65,8 +72,11 @@ enum Glyph: String {
     case sun
     case triangleAlert = "triangle-exclamation-point"
     case undo = "undo-2"
+    case user
     case userRound = "user-round"
+    case volume = "volume-2"
     case wand = "wand-sparkles"
+    case webhook
     case workflow
     case wrench
     case x

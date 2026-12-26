@@ -122,7 +122,8 @@ impl Rules {
         };
         self.is_saving = true;
         self.error = None;
-        let rules = draft.read(cx).value().to_string();
+        let sent = draft.read(cx).value();
+        let rules = sent.to_string();
         let (client, runtime) = {
             let state = self.state.read(cx);
             (state.client.clone(), state.runtime.clone())
@@ -134,8 +135,10 @@ impl Rules {
                 this.is_saving = false;
                 if let Ok(Ok(rules)) = saved {
                     this.saved = Some(rules.into());
-                    // The user may have cancelled, and started another.
-                    this.draft.take_if(|open| *open == draft);
+                    // The user may have cancelled, and started another, or typed on.
+                    if draft.read(cx).value() == sent {
+                        this.draft.take_if(|open| *open == draft);
+                    }
                 } else if this.draft.as_ref() == Some(&draft) {
                     this.error = Some("Failed to save Fleet rules".into());
                 }

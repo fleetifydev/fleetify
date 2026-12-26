@@ -47,6 +47,42 @@ impl Account {
             letters
         }
     }
+
+    /// What the account's own page calls the user.
+    pub fn full_name(&self) -> &str {
+        let name = self.own_name.as_deref().or(self.email.as_deref());
+        name.unwrap_or("Anonymous")
+    }
+
+    /// The letters that stand for the user on that page: of the account's own
+    /// name, or the first of the address.
+    pub fn full_initials(&self) -> String {
+        let words = self.own_name.as_deref().unwrap_or_default();
+        let letters: String = words
+            .split_whitespace()
+            .take(2)
+            .filter_map(|word| word.chars().next())
+            .collect();
+        let letters = if letters.is_empty() {
+            let email = self.email.as_deref().unwrap_or_default();
+            email.chars().next().unwrap_or('?').to_string()
+        } else {
+            letters
+        };
+        letters.to_uppercase()
+    }
+
+    /// The start and the end of its ID, if it has one.
+    pub fn short_id(&self) -> Option<String> {
+        let id = self.id.as_deref().filter(|id| !id.is_empty())?;
+        let letters: Vec<char> = id.chars().collect();
+        let start: String = letters.iter().take(8).collect();
+        let end: String = letters
+            .iter()
+            .skip(letters.len().saturating_sub(4))
+            .collect();
+        Some(format!("{start}…{end}"))
+    }
 }
 
 pub const PROMISE: &str = "Think it. Your fleet builds it.";
