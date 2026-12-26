@@ -60,7 +60,7 @@ struct Shell: View {
                     OpenMenu(model: model, menu: menu, window: window.size)
                 }
                 if let dialog = model.dialog {
-                    DialogView(model: model, dialog: dialog)
+                    DialogView(dialog: dialog, agreed: model.agree, cancelled: model.cancelDialog)
                         .id(ObjectIdentifier(dialog))
                 }
             }
@@ -195,7 +195,7 @@ private struct PageArea: View {
                 ChatPage(app: model, chat: chat)
             } else {
                 switch model.here.page {
-                case .routines: Notice(notHere: "The Routines page")
+                case .routines: if let routines = model.routines { RoutinesPage(app: model, routines: routines) }
                 case .plugins: if let plugins = model.plugins { PluginsPage(app: model, plugins: plugins) }
                 case .fleet: FleetPage(app: model, window: window)
                 }

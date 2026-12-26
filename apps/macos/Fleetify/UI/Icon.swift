@@ -26,6 +26,7 @@ enum Glyph: String {
     case chevronUp = "chevron-up"
     case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
+    case circleCheck = "circle-check"
     case circleAlert = "circle-exclamation-point"
     case circleDot = "circle-dot"
     case circleCheckBig = "circle-check-big"
@@ -50,6 +51,7 @@ enum Glyph: String {
     case folder
     case folderGit = "folder-git-2"
     case folderOpen = "folder-open"
+    case funnel
     case gauge
     case gitBranch = "git-branch"
     case gitFork = "git-fork"
@@ -85,6 +87,7 @@ enum Glyph: String {
     case pin
     case picture = "image"
     case pinOff = "pin-off"
+    case play
     case plug
     case plus
     case refresh = "refresh-cw"
