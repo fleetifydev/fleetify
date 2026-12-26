@@ -117,7 +117,7 @@ impl From<LoginKind> for AgentLogin {
 }
 
 impl AgentSignIn {
-    fn of(key: &SignInKey, sign_in: &SignIn) -> Self {
+    pub(crate) fn of(key: &SignInKey, sign_in: &SignIn) -> Self {
         let asked = sign_in.asked.clone();
         Self {
             account: key.account.clone(),

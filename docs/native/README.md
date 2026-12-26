@@ -785,7 +785,9 @@ CI has built the app on one, started it and kept pictures of its window
     `app-data/fleet.config.json`: the card's way from one part to the next, and its tip.
 17. Signing in without `FLEETIFY_NOAUTH`: the launch's motion, the browser and the way back, the
     question of the Keychain, the window that grows, and "Log out".
-18. The effects, next.
+18. The first set-up, in a home without `onboardingComplete`: signing in to an agent, a key, GitHub,
+    and the way onto the map as the window grows.
+19. The effects, next.
 
 ### The effects in SwiftUI
 

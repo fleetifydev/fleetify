@@ -11,17 +11,21 @@ struct MainWindow: NSViewRepresentable {
     /// `ONBOARDING_SIZE` there: the screens before the app.
     static let small = CGSize(width: 760, height: 740)
 
-    /// The app in it, once somebody is signed in.
+    /// The app in it, once somebody is signed in, or the first set-up before it.
     let model: AppModel?
+    let setUp: SetUpModel?
     let isLarge: Bool
 
     func makeNSView(context _: Context) -> MainWindowView { MainWindowView(isLarge: isLarge) }
 
-    func updateNSView(_ view: MainWindowView, context _: Context) { view.show(model, isLarge: isLarge) }
+    func updateNSView(_ view: MainWindowView, context _: Context) {
+        view.show(model, setUp: setUp, isLarge: isLarge)
+    }
 }
 
 final class MainWindowView: NSView {
     private var model: AppModel?
+    private var setUp: SetUpModel?
     private var isLarge: Bool
     private let buttons = WindowButtons()
     private var events: Any?
@@ -35,8 +39,8 @@ final class MainWindowView: NSView {
 
     /// The app comes and goes with who is signed in, and the window takes the size
     /// of what is in it.
-    fileprivate func show(_ model: AppModel?, isLarge: Bool) {
-        self.model = model
+    fileprivate func show(_ model: AppModel?, setUp: SetUpModel?, isLarge: Bool) {
+        (self.model, self.setUp) = (model, setUp)
         guard isLarge != self.isLarge else { return }
         self.isLarge = isLarge
         Self.lastFrame = nil
@@ -127,7 +131,24 @@ final class MainWindowView: NSView {
         return true
     }
 
+    /// Where the pointer was, from the window's top left corner.
+    private func place(of event: NSEvent, in window: NSWindow) -> CGPoint {
+        let height = window.contentView?.bounds.height ?? window.frame.height
+        return CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
+    }
+
     private func takes(_ event: NSEvent, in window: NSWindow) -> Bool {
+        if let setUp {
+            switch event.type {
+            case .keyDown: return setUp.takes(key: event)
+            // It writes the rest of its message at once.
+            case .rightMouseDown: setUp.core.finishWriting()
+            case .leftMouseDown: setUp.app.pressed(at: place(of: event, in: window))
+            case .scrollWheel: return setUp.app.scrolled(event, at: place(of: event, in: window))
+            default: break
+            }
+            return false
+        }
         guard let model else { return false }
         if event.type == .keyDown { return model.takes(key: event) }
         if event.type == .magnify { return model.pinched(event) }
@@ -137,8 +158,7 @@ final class MainWindowView: NSView {
             Task { model.rows.endDrag() }
             return false
         }
-        let height = window.contentView?.bounds.height ?? window.frame.height
-        let point = CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
+        let point = place(of: event, in: window)
         if event.type == .scrollWheel { return model.scrolled(event, at: point) || passesOn(event, in: window) }
         model.pressed(at: point, count: event.clickCount)
         // macOS leaves it to the app that a press with Control held is a right one.

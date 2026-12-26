@@ -16,12 +16,7 @@ struct ThemeTab: View {
                 .plain(" follows your operating system's appearance and updates automatically.")
             )
             .frame(maxWidth: Self.intro, alignment: .leading)
-            HStack(spacing: 10) {
-                ForEach([ThemeMode.system, .dark, .light], id: \.self) { mode in
-                    ModeCard(mode: mode, isPicked: app.theme == mode) { app.setTheme(mode) }
-                }
-            }
-            .padding(.bottom, 36)
+            ModeCards(app: app).padding(.bottom, 36)
             SettingHeading("Chat style")
             SettingIntro(
                 .plain("Choose how conversations read. You can also switch from the "), .strong("⋯"),
@@ -38,6 +33,19 @@ struct ThemeTab: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 640, alignment: .leading)
+        }
+    }
+}
+
+/// The themes to pick from.
+struct ModeCards: View {
+    let app: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach([ThemeMode.system, .dark, .light], id: \.self) { mode in
+                ModeCard(mode: mode, isPicked: app.theme == mode) { app.setTheme(mode) }
+            }
         }
     }
 }

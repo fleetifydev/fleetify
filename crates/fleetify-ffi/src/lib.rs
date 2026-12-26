@@ -12,6 +12,7 @@ mod core;
 mod draft;
 mod facts;
 mod feedback;
+mod first_setup;
 mod fleet;
 mod github;
 mod launch;
@@ -61,6 +62,11 @@ pub use draft::{
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
 pub use feedback::{
     feedback_most_pictures, feedback_subjects, FeedbackAbout, FeedbackPicture, FeedbackSubject,
+};
+pub use first_setup::{
+    FirstSetUp, SetUpAgent, SetUpAgentModel, SetUpAsks, SetUpChat, SetUpChoice, SetUpDoes,
+    SetUpGitHub, SetUpLine, SetUpMark, SetUpMessage, SetUpOffer, SetUpRow, SetUpSection,
+    SetUpSyncQuestion, SetUpWords,
 };
 pub use fleet::{
     below::{

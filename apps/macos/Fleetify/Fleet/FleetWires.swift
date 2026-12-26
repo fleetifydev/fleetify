@@ -82,6 +82,7 @@ extension FleetPoint {
 /// The hub's mark and name.
 struct FleetHubView: View {
     let map: FleetMapModel
+    let way: WayIn?
 
     /// The mark, the grid that it is drawn on, and the space to the name, px of
     /// the map.
@@ -135,6 +136,17 @@ struct FleetHubView: View {
                     .offset(x: start - (1 - hub.word) * 6 * k, y: line - 0.65 * size)
             }
             .opacity(hub.opacity)
+            .overlay(alignment: .topLeading) {
+                if let way {
+                    Color.clear
+                        .frame(width: (Self.mark + Self.gap) * k + word, height: Self.mark * k)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            way.lands(on: .map, at: $0)
+                        }
+                        .offset(x: left, y: line - Self.mark / 2 * k)
+                }
+            }
+            .opacity(way?.hasLanded ?? true ? 1 : 0)
             .allowsHitTesting(false)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
