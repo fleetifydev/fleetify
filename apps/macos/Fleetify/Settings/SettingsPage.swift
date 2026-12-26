@@ -11,8 +11,18 @@ struct SettingsPage: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            SettingsSidebar(app: app, settings: settings)
-                .frame(width: app.sidebarWidth)
+            WindowSidebar(app: app, title: "Settings") {
+                app.closeSettings()
+            } rows: {
+                ForEach(SettingsTab.allCases, id: \.self) { tab in
+                    PageRow(tab.rawValue, isActive: tab == settings.tab) {
+                        app.openSettings(tab)
+                    } icon: { _, _ in
+                        Icon(tab.icon, 16)
+                    }
+                }
+            }
+            .frame(width: app.sidebarWidth)
             VStack(spacing: 0) {
                 DragArea().frame(height: 44)
                 ScrollViewReader { place in
@@ -54,56 +64,5 @@ struct SettingsPage: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// The sidebar of what takes the whole window (`layout/page-sidebar.tsx`): the
-/// way back, its name, its parts, and the account.
-private struct SettingsSidebar: View {
-    let app: AppModel
-    let settings: SettingsModel
-
-    @Environment(\.look) private var look
-
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 0) {
-                    TopButton("Back", hint: "Back (Esc)") { app.closeSettings() } label: {
-                        Icon(.chevronLeft, 20, stroke: 1.75)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, topRowLead)
-                .frame(height: 44)
-                .background(DragArea())
-                Line("Settings", 15, .semibold, spacing: -0.01)
-                    .foregroundStyle(look.high)
-                    .padding(EdgeInsets(top: 6, leading: 16, bottom: 10, trailing: 16))
-                ThinScroll {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(SettingsTab.allCases, id: \.self) { tab in
-                            PageRow(tab.rawValue, isActive: tab == settings.tab) {
-                                app.openSettings(tab)
-                            } icon: { _, _ in
-                                Icon(tab.icon, 16)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                }
-                AccountRow(model: app) {
-                    PageRow("Get Help") { app.core.openLink(url: AccountMenu.docs) } icon: { _, _ in
-                        Icon(.circleHelp, 16)
-                    }
-                    PageRow("Give Feedback") { app.notHereYet("Feedback") } icon: { _, _ in
-                        Icon(.messageCircle, 16)
-                    }
-                }
-            }
-            .frame(width: app.sidebarWidth - 1)
-            Rectangle().fill(look.sidebarLine).frame(width: 1)
-        }
-        .background(SidebarSurface())
     }
 }

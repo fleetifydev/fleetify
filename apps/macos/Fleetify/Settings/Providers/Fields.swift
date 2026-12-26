@@ -110,6 +110,8 @@ struct ChoiceShape: Equatable {
     var isLit = false
     /// Only its value and a small arrow show, in a tile that is drawn around it.
     var isBare = false
+    /// With the arrow that a browser draws, on the sidebar's colour.
+    var isPlain = false
 }
 
 /// The field of `Choices`: what is picked, and the list it opens under it.
@@ -147,9 +149,11 @@ struct ChoiceField: View {
         .padding(.leading, shape.before)
         .padding(.trailing, shape.after)
         .frame(maxWidth: shape.isWide ? .infinity : nil, alignment: .leading)
-        .onCard(radius: shape.radius, shape.isFlat ? look.theme.color.surface.card : look.srf, line: edge)
+        .onCard(radius: shape.radius, ground, line: edge)
         .overlay(alignment: .trailing) {
-            Icon(.chevronDown, shape.mark).foregroundStyle(look.dim).padding(.trailing, shape.arrow + 1)
+            Icon(.chevronDown, shape.mark, stroke: shape.isPlain ? 4 : 2)
+                .foregroundStyle(shape.isPlain ? look.high : look.dim)
+                .padding(.trailing, shape.arrow + 1)
         }
     }
 
@@ -169,6 +173,11 @@ struct ChoiceField: View {
                 .frame(width: 8, height: 4)
                 .offset(x: -1, y: 1)
             }
+    }
+
+    private var ground: Color {
+        if shape.isPlain { return look.theme.color.surface.sidebar }
+        return shape.isFlat ? look.theme.color.surface.card : look.srf
     }
 
     private var edge: Color { shape.isLit && isOpen ? look.theme.color.border.strong : look.line }

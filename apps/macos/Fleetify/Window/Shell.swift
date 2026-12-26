@@ -16,15 +16,21 @@ struct Shell: View {
 
     var body: some View {
         GeometryReader { window in
-            let isUnder = model.settings != nil
             ZStack(alignment: .topLeading) {
                 main(window.size)
-                    .environment(\.isUnderneath, isUnder)
-                    // It stays as it is until the settings are closed.
-                    .opacity(isUnder ? 0 : 1)
-                    .disabled(isUnder)
-                    .allowsHitTesting(!isUnder)
-                    .accessibilityHidden(isUnder)
+                    .environment(\.isUnderneath, model.isAway)
+                    .modifier(Kept(isUnder: model.isAway))
+                if let library = model.library {
+                    LibraryPage(app: model, library: library)
+                        // The keyboard stays in the form.
+                        .disabled(library.form != nil)
+                        .modifier(Kept(isUnder: model.settings != nil))
+                    if let form = library.form {
+                        ItemFormView(app: model, form: form, window: window.size.height)
+                            .modifier(Kept(isUnder: model.settings != nil))
+                            .id(ObjectIdentifier(form))
+                    }
+                }
                 if let settings = model.settings {
                     SettingsPage(app: model, settings: settings)
                         // The keyboard stays in the form.
@@ -81,6 +87,19 @@ struct Shell: View {
                     .id(id)
             }
         }
+    }
+}
+
+/// Keeps something as it is while what takes the whole window lies over it.
+private struct Kept: ViewModifier {
+    let isUnder: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isUnder ? 0 : 1)
+            .disabled(isUnder)
+            .allowsHitTesting(!isUnder)
+            .accessibilityHidden(isUnder)
     }
 }
 

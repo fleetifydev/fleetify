@@ -100,6 +100,8 @@ enum Pointer {
     case hand
     /// Over an edge that moves sideways.
     case column
+    /// Over one that moves up and down.
+    case row
 
     @available(macOS 15, *)
     fileprivate var style: PointerStyle {
@@ -107,6 +109,7 @@ enum Pointer {
         case .arrow: .default
         case .hand: .link
         case .column: .columnResize
+        case .row: .rowResize
         }
     }
 }
@@ -125,6 +128,7 @@ extension View {
                 switch (phase, shape) {
                 case (.active, .hand): NSCursor.pointingHand.set()
                 case (.active, .column): NSCursor.resizeLeftRight.set()
+                case (.active, .row): NSCursor.resizeUpDown.set()
                 default: NSCursor.arrow.set()
                 }
             }
