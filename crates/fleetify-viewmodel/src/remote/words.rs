@@ -2,8 +2,8 @@
 //! `components/remote/status.ts`, `remote-prompt-dialog.tsx`).
 
 use fleetify_client::protocol::{
-    ConfigHost, Probe, ProbedAgent, ServerMode, ServerPolicy, ServerSetup, ServerState, SessionRef,
-    SshPrompt, SshPromptKind, WindowsProbe,
+    ConfigHost, Probe, ProbedAgent, Server, ServerMode, ServerPolicy, ServerSetup, ServerState,
+    SessionRef, SshPrompt, SshPromptKind, WindowsProbe,
 };
 use fleetify_client::ClientError;
 use serde_json::Value;
@@ -21,12 +21,11 @@ pub const POLICIES: [(ServerPolicy, &str); 3] = [
     (ServerPolicy::Full, "Full"),
 ];
 
-pub fn mode_name(mode: ServerMode) -> &'static str {
-    named(&MODES, mode)
-}
-
-pub fn policy_name(policy: ServerPolicy) -> &'static str {
-    named(&POLICIES, policy)
+/// What sessions do on a server unless the user says otherwise.
+pub fn defaults(setup: &ServerSetup) -> String {
+    let mode = named(&MODES, setup.default_mode);
+    let policy = named(&POLICIES, setup.policy);
+    format!("New sessions: {mode} · Commands: {policy}")
 }
 
 fn named<T: PartialEq + Copy>(all: &[(T, &'static str)], one: T) -> &'static str {
@@ -34,8 +33,18 @@ fn named<T: PartialEq + Copy>(all: &[(T, &'static str)], one: T) -> &'static str
     all.find(|(id, _)| *id == one).map_or("", |(_, name)| *name)
 }
 
-/// Where a server is: `user@host:port`, or the host of the ssh config.
-pub fn destination(setup: &ServerSetup) -> String {
+/// Where a server is, with its system once that is known.
+pub fn place(server: &Server) -> String {
+    let mut place = destination(&server.setup);
+    let system = server.probe.as_ref().map(system).unwrap_or_default();
+    if !system.is_empty() {
+        place = format!("{place} · {system}");
+    }
+    place
+}
+
+/// `user@host:port`, or the host of the ssh config.
+fn destination(setup: &ServerSetup) -> String {
     let user = setup.user.as_ref().map(|user| format!("{user}@"));
     let user = user.unwrap_or_default();
     if let Some(alias) = &setup.ssh_alias {
@@ -63,10 +72,20 @@ pub fn where_it_is(host: &ConfigHost) -> String {
 
 /// The system of a server, as `Ubuntu 24.04 x86_64`. Empty where it told
 /// nothing.
-pub fn system(probe: &Probe) -> String {
+fn system(probe: &Probe) -> String {
     let parts = [&*probe.os, &*probe.arch];
     let told: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
     told.join(" ")
+}
+
+/// What is said once ssh got in to a server that was tried out.
+pub fn reached(probe: &Probe) -> String {
+    let system = system(probe);
+    if system.is_empty() {
+        "Connected".to_owned()
+    } else {
+        format!("Connected — {system}")
+    }
 }
 
 /// How the connection stands.
@@ -80,6 +99,35 @@ pub fn standing(state: &ServerState) -> Standing {
         ServerState::NeedsYou { .. } => Standing::new(Tone::Pending, "Needs you"),
         ServerState::Error { why, .. } => Standing::new(Tone::Bad, &*why.message),
         ServerState::Disconnected => Standing::new(Tone::Idle, "Not connected"),
+    }
+}
+
+/// What is done with the connection to a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deed {
+    Connect,
+    Disconnect,
+    /// Look again what there is.
+    Probe,
+}
+
+/// What a press on a server's button does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Run(Deed),
+    /// Shows ssh's question that has this ID.
+    Ask(String),
+}
+
+/// The one thing to do about a connection as it stands, under its name.
+pub fn next_step(state: &ServerState) -> (&'static str, Step) {
+    match state {
+        ServerState::Disconnected => ("Connect", Step::Run(Deed::Connect)),
+        ServerState::Error { .. } => ("Retry", Step::Run(Deed::Connect)),
+        ServerState::Connected { .. } => ("Disconnect", Step::Run(Deed::Disconnect)),
+        // Disconnecting stops the attempt.
+        ServerState::Connecting => ("Cancel", Step::Run(Deed::Disconnect)),
+        ServerState::NeedsYou { prompt_id } => ("Open", Step::Ask(prompt_id.clone())),
     }
 }
 

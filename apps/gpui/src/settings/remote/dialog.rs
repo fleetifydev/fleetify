@@ -2,7 +2,7 @@
 //! (`settings/remote/connection-dialog.tsx`).
 
 use fleetify_client::protocol::{ConfigHost, Server, ServerSetup, ServerTest};
-use fleetify_viewmodel::remote::{system, where_it_is, Form, Source, MODES, POLICIES};
+use fleetify_viewmodel::remote::{reached, where_it_is, Form, Source, MODES, POLICIES};
 use gpui::{
     div, prelude::*, px, relative, App, Context, DismissEvent, Div, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, Hsla, SharedString, Task, Window,
@@ -140,8 +140,7 @@ impl ServerDialog {
 
         let asked = servers.read(cx).hosts();
         cx.spawn(async move |this, cx| {
-            // Without an ssh config the fields still work.
-            let Ok(hosts) = asked.await else { return };
+            let hosts = asked.await;
             let _ = this.update(cx, |this, cx| {
                 this.hosts = hosts;
                 let options = to_pick(&this.given, &this.hosts);
@@ -228,9 +227,7 @@ impl ServerDialog {
         let Some(setup) = self.setup(cx) else { return };
         self.is_saving = true;
         let (id, tested) = (self.id.clone(), self.tested.clone());
-        let saved = self.servers.update(cx, |servers, cx| {
-            servers.save(id.as_deref(), setup, tested, cx)
-        });
+        let saved = self.servers.read(cx).save(id, setup, tested);
         // Goes on whether this is still open or not.
         cx.spawn(async move |this, cx| {
             let answer = saved.await;
@@ -254,13 +251,8 @@ impl ServerDialog {
         let Some(setup) = self.setup(cx) else { return };
         self.tested = None;
         self.shows_details = false;
-        let mut tried = setup.clone();
-        if tried.name.is_empty() {
-            // The whole form is checked, and ssh has no use for a name.
-            "test".clone_into(&mut tried.name);
-        }
         let form = self.filled(cx);
-        let answer = self.servers.read(cx).test(tried);
+        let answer = self.servers.read(cx).test(setup.clone());
         self.testing = Some(cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
@@ -389,12 +381,6 @@ impl ServerDialog {
         let (_, tested) = self.tested.as_ref()?;
         let shown = match tested {
             ServerTest::Reached(found) => {
-                let system = system(found);
-                let says = if system.is_empty() {
-                    "Connected".to_owned()
-                } else {
-                    format!("Connected — {system}")
-                };
                 let green: Hsla = gpui::rgb(GREEN).into();
                 div()
                     .flex()
@@ -402,7 +388,7 @@ impl ServerDialog {
                     .gap(px(6.0))
                     .text_color(green)
                     .child(icon(Icon::Check, 13.0))
-                    .child(small_text(says, green).flex_1().min_w_0())
+                    .child(small_text(reached(found), green).flex_1().min_w_0())
             }
             ServerTest::Failed(why) => {
                 let this = cx.weak_entity();

@@ -27,6 +27,12 @@ struct Shell: View {
                     .accessibilityHidden(isUnder)
                 if let settings = model.settings {
                     SettingsPage(app: model, settings: settings)
+                        // The keyboard stays in the form.
+                        .disabled(model.remote?.form != nil)
+                }
+                if let form = model.remote?.form {
+                    ServerFormView(app: model, form: form, window: window.size.height)
+                        .id(ObjectIdentifier(form))
                 }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)

@@ -13,6 +13,7 @@ final class AppModel {
     @ObservationIgnored private let navigation: Navigation
 
     let list = SessionListModel()
+    let servers: ServersModel
 
     /// Where the user is.
     private(set) var here: Whereabouts
@@ -38,7 +39,9 @@ final class AppModel {
     @ObservationIgnored var accountRow = CGRect.zero
     /// The dialogs that are open, each over the one before it. The last shows.
     private var dialogs: [Dialog] = []
-    var dialog: Dialog? { dialogs.last }
+    /// ssh's question, which is over them all.
+    private var question: Dialog?
+    var dialog: Dialog? { question ?? dialogs.last }
     /// The settings, while they take the whole window.
     private(set) var settings: SettingsModel?
 
@@ -62,6 +65,9 @@ final class AppModel {
         account = core.account()
         theme = core.theme()
         fleetView = core.fleetView()
+        servers = ServersModel(core: core)
+        servers.asks = { [weak self] in self?.put($0) }
+        put(servers.now.question)
         showChat()
     }
 
@@ -74,6 +80,7 @@ final class AppModel {
             group.addTask { await self.followActivity() }
             group.addTask { await self.watchStart() }
             group.addTask { await self.askWhoIsHere() }
+            group.addTask { await self.servers.follow() }
         }
     }
 
@@ -241,15 +248,37 @@ final class AppModel {
         dialogs.append(dialog)
     }
 
+    /// Puts a question of ssh's to the user in place of the one before, which
+    /// was answered, or which ssh no longer waits for.
+    private func put(_ next: ServerQuestion?) {
+        let isOver = question != nil && next == nil
+        question = next.map { asked in
+            Dialog(asked) { [servers] in servers.answer(asked.id, $0) }
+        }
+        if next != nil {
+            rows.closeCard()
+            menu = nil
+        }
+        if isOver { dialogClosed() }
+    }
+
     /// Closes the dialog and does what it asked about.
     func agree() {
-        guard let dialog = dialogs.popLast() else { return }
+        guard let dialog = takeDialog() else { return }
         dialog.answer(dialog.typed)
         dialogClosed()
     }
 
     func cancelDialog() {
-        if dialogs.popLast() != nil { dialogClosed() }
+        guard let dialog = takeDialog() else { return }
+        dialog.ssh?.cancelled()
+        dialogClosed()
+    }
+
+    private func takeDialog() -> Dialog? {
+        guard let question else { return dialogs.popLast() }
+        self.question = nil
+        return question
     }
 
     /// The keyboard goes back to the page, once the dialog is gone from it.
@@ -280,7 +309,7 @@ final class AppModel {
         keepName()
         chat?.composer.close()
         chat?.composer.givesKeyboardAway()
-        settings = SettingsModel(core: core, tab: tab, pointsAtBypass: pointsAtBypass)
+        settings = SettingsModel(core: core, servers: servers, tab: tab, pointsAtBypass: pointsAtBypass)
     }
 
     func closeSettings() {
@@ -544,11 +573,14 @@ enum Menu: Equatable {
     /// The models that new sessions can start with, by the button that is here,
     /// in this card.
     case models(by: CGRect, of: CGRect)
+    /// What can be done with the server that has this ID, by the button that is
+    /// here.
+    case server(String, by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
-        case .device(_, let button), .choices(_, let button), .models(let button, _): button
+        case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button): button
         case .session, .draft, .list, .selection, .account: nil
         }
     }
@@ -613,6 +645,8 @@ final class Dialog {
     /// Nothing is asked: it can only be closed.
     let isNotice: Bool
     let hasField: Bool
+    /// ssh asks it. A press beside it doesn't cancel then.
+    let ssh: Ssh?
     /// What the keyboard is on. The button that cancels then takes Return.
     var focus: Part?
     /// What its field holds.
@@ -628,6 +662,7 @@ final class Dialog {
         warnings: [String] = [],
         isNotice: Bool = false,
         field: String? = nil,
+        ssh: Ssh? = nil,
         answer: @escaping (String) -> Void = { _ in }
     ) {
         self.title = title
@@ -639,6 +674,7 @@ final class Dialog {
         self.isNotice = isNotice
         hasField = field != nil
         typed = field ?? ""
+        self.ssh = ssh
         self.answer = answer
         focus = firstFocus
     }
@@ -647,8 +683,21 @@ final class Dialog {
         case field, cancel, agree
     }
 
-    /// What the keyboard is on as it opens.
-    var firstFocus: Part { hasField ? .field : warnings.isEmpty ? .agree : .cancel }
+    /// What a question of ssh's has besides.
+    struct Ssh {
+        /// Dots show for what is typed.
+        var isSecret = false
+        /// What the server's key is known by, and what that is called.
+        var key: String?
+        var keyName: String?
+        var note: String?
+        /// ssh waits for this answer too.
+        let cancelled: () -> Void
+    }
+
+    /// What the keyboard is on as it opens. Trusting a server takes more than
+    /// Return.
+    var firstFocus: Part { hasField ? .field : warnings.isEmpty && ssh == nil ? .agree : .cancel }
 
     /// Moves the keyboard to the next of its parts, or `back` to the one before.
     func turnFocus(back: Bool) {

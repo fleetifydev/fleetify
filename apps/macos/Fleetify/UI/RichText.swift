@@ -80,7 +80,6 @@ final class RichTextView: NSView {
     /// The link under the pointer.
     private var lit: LinkTarget?
     private var pressed: LinkTarget?
-    private var tracking: NSTrackingArea?
 
     init() { super.init(frame: .zero) }
 
@@ -189,13 +188,9 @@ final class RichTextView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let options: NSTrackingArea.Options = [
-            .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect,
-        ]
-        let tracking = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
-        addTrackingArea(tracking)
-        self.tracking = tracking
+        tracksOnce([.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow])
+        // Scrolled away from under the pointer, it may not hear that it left.
+        if !isUnderPointer { light(nil) }
     }
 
     override func mouseMoved(with event: NSEvent) { look(at: event) }

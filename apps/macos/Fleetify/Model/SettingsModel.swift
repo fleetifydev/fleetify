@@ -46,6 +46,7 @@ final class SettingsModel {
         case plugins
         case voice(VoiceModel)
         case routers(RoutersModel)
+        case remote(RemoteModel)
         case rules(RulesModel)
         case diagnostics(DiagnosticsModel)
         /// It comes later.
@@ -55,23 +56,25 @@ final class SettingsModel {
     private(set) var tab: SettingsTab
     private(set) var page: Page
     @ObservationIgnored private let core: Core
+    @ObservationIgnored private let servers: ServersModel
     /// The user is to be shown the switch for the modes that never ask.
     @ObservationIgnored private var pointsAtBypass: Bool
 
-    init(core: Core, tab: SettingsTab, pointsAtBypass: Bool) {
+    init(core: Core, servers: ServersModel, tab: SettingsTab, pointsAtBypass: Bool) {
         self.core = core
+        self.servers = servers
         self.tab = tab
         self.pointsAtBypass = pointsAtBypass
-        page = Self.page(tab, core)
+        page = Self.page(tab, core, servers)
     }
 
     func show(_ tab: SettingsTab) {
         guard tab != self.tab else { return }
         self.tab = tab
-        page = Self.page(tab, core)
+        page = Self.page(tab, core, servers)
     }
 
-    private static func page(_ tab: SettingsTab, _ core: Core) -> Page {
+    private static func page(_ tab: SettingsTab, _ core: Core, _ servers: ServersModel) -> Page {
         switch tab {
         case .account: .account(AccountModel(core: core))
         case .general: .general(GeneralModel(core: core))
@@ -82,7 +85,8 @@ final class SettingsModel {
         case .diagnostics: .diagnostics(DiagnosticsModel(core: core))
         case .routers: .routers(RoutersModel(core: core))
         case .voice: .voice(VoiceModel(core: core))
-        case .remote, .tools: .notHere
+        case .remote: .remote(RemoteModel(core: core, servers: servers))
+        case .tools: .notHere
         }
     }
 

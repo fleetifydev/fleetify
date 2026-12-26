@@ -42,11 +42,10 @@ impl Remote {
             cx.notify();
         })
         .detach();
-        servers.update(cx, RemoteServers::read);
+        servers.read(cx).read();
         let asked = servers.read(cx).hosts();
         cx.spawn(async move |this, cx| {
-            // Without an ssh config there is nothing to offer.
-            let Ok(hosts) = asked.await else { return };
+            let hosts = asked.await;
             let _ = this.update(cx, |this, cx| {
                 this.hosts = hosts.into_iter().map(|host| host.alias).collect();
                 cx.notify();
