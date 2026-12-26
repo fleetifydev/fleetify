@@ -36,6 +36,11 @@ use crate::{clock, js};
 const IDLE: i64 = 24 * 3_600_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "FleetDeskSection")
+)]
 pub enum Section {
     Overview,
     Agents,
@@ -297,6 +302,11 @@ pub enum Sign {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "FleetDeskTone")
+)]
 pub enum Tone {
     #[default]
     Plain,
@@ -346,6 +356,11 @@ pub struct Act {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "FleetDeskActLook")
+)]
 pub enum ActLook {
     #[default]
     Plain,
@@ -547,6 +562,11 @@ impl Block {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "FleetDeskWords")
+)]
 pub enum Text {
     /// At most four lines of it.
     Plain,
@@ -604,6 +624,11 @@ impl Part {
 
 /// How its blocks stand to each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "FleetDeskPartKind")
+)]
 pub enum PartKind {
     /// One under the other.
     Plain,
@@ -695,6 +720,11 @@ pub struct Share {
 
 /// What took time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "FleetDeskTook")
+)]
 pub enum Took {
     Model,
     Tools,

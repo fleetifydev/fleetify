@@ -31,6 +31,7 @@ use state::{
 use top::Top;
 
 pub(crate) mod card;
+pub(crate) mod control;
 pub(crate) mod following;
 pub(crate) mod open;
 pub(crate) mod state;
