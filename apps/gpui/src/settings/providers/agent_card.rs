@@ -53,6 +53,7 @@ pub struct AgentCard {
     is_installing: bool,
     install_error: Option<SharedString>,
     python: Option<Python>,
+    looking: Option<Task<()>>,
     /// The key of [`SDK`].
     key: Entity<InputState>,
     is_saving: bool,
@@ -104,6 +105,7 @@ impl AgentCard {
             is_installing: false,
             install_error: None,
             python: None,
+            looking: None,
             key,
             is_saving: false,
             key_error: None,
@@ -120,9 +122,7 @@ impl AgentCard {
 
     fn turn(&mut self, cx: &mut Context<Self>) {
         self.is_open = !self.is_open;
-        if self.is_open && self.id == SDK {
-            self.look_for_python(cx);
-        }
+        self.look_for_python(cx);
         if !self.is_open {
             // What was typed or read goes with it.
             self.accounts = None;
@@ -132,10 +132,15 @@ impl AgentCard {
         cx.notify();
     }
 
-    fn look_for_python(&self, cx: &mut Context<Self>) {
+    /// Looks for the Python that the package runs on, while the card shows it.
+    pub fn look_for_python(&mut self, cx: &mut Context<Self>) {
+        if !self.is_open || self.id != SDK {
+            return;
+        }
         let state = self.state.read(cx);
         let asked = state.runtime.spawn(installers::check_python_runtime());
-        cx.spawn(async move |this, cx| {
+        // Only the last answer counts.
+        self.looking = Some(cx.spawn(async move |this, cx| {
             let Ok(found) = asked.await else { return };
             let _ = this.update(cx, |this, cx| {
                 let version = found["version"].as_str().unwrap_or_default();
@@ -145,8 +150,7 @@ impl AgentCard {
                 });
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn install(&mut self, cx: &mut Context<Self>) {
@@ -672,7 +676,10 @@ impl AgentCard {
         }
         let refresh = ghost("Refresh status", palette, true, window, cx)
             .child(label("Refresh status"))
-            .on_click(cx.listener(|this, _, _, cx| this.state.read(cx).setup.look(true)));
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.read(cx).setup.look(true);
+                this.look_for_python(cx);
+            }));
         body.child(div().flex().justify_end().child(refresh))
     }
 }

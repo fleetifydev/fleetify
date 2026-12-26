@@ -75,7 +75,7 @@ impl OllamaCard {
         let key = secret("", window, cx);
         cx.observe(&key, |_, _, cx| cx.notify()).detach();
         let (its, id) = (state.clone(), tile.spec.id.clone());
-        let ticks = cx.new(|_| Ticks::new(its, id));
+        let ticks = cx.new(|cx| Ticks::new(its, id, cx));
         cx.observe(&ticks, |_, _, cx| cx.notify()).detach();
         let seen = health.health();
         let is_open = seen.borrow().ollama.opens();
@@ -106,13 +106,22 @@ impl OllamaCard {
     fn follow(mut seen: watch::Receiver<Health>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let kind = |health: &Health| std::mem::discriminant(&health.ollama);
+            let looking = std::mem::discriminant(&OllamaHealth::Looking);
             let mut before = kind(&seen.borrow_and_update());
+            // What it was before it was looked for again.
+            let mut found = before;
             while seen.changed().await.is_ok() {
                 let (now, opens) = {
                     let health = seen.borrow_and_update();
                     (kind(&health), health.ollama.opens())
                 };
                 let is_other = std::mem::replace(&mut before, now) != now;
+                // Each look has it be looked for: one that is still the same
+                // stays as the user left it.
+                let opens = opens && found != now;
+                if now != looking {
+                    found = now;
+                }
                 let told = this.update(cx, |this, cx| {
                     if is_other {
                         this.is_open |= opens;

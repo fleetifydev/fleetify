@@ -2,7 +2,7 @@
 
 use fleetify_client::protocol::ListedModel;
 use fleetify_desktop::providers;
-use fleetify_viewmodel::agents::{Agent, KnownModel};
+use fleetify_viewmodel::agents::{Agent, KnownModel, Lineup};
 use fleetify_viewmodel::settings::providers::{grouped, lists_its_models, turned_over};
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Div, Entity, FontWeight, SharedString, Window,
@@ -24,18 +24,36 @@ const MANY: usize = 12;
 pub struct Ticks {
     state: Entity<AppState>,
     id: String,
-    /// What the user made of it, until it is saved.
+    /// What the user made of it, until it is saved and the lineup says so.
     wanted: Option<Vec<String>>,
     is_saving: bool,
 }
 
 impl Ticks {
-    pub fn new(state: Entity<AppState>, id: String) -> Self {
+    pub fn new(state: Entity<AppState>, id: String, cx: &mut Context<Self>) -> Self {
+        cx.observe(&state, |this, _, cx| this.settle(cx)).detach();
         Self {
             state,
             id,
             wanted: None,
             is_saving: false,
+        }
+    }
+
+    /// Goes by the lineup again once it has what was saved: it comes on its own.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        if self.wanted.is_none() || self.is_saving {
+            return;
+        }
+        let of = |lineup: &Lineup| {
+            let mut agents = lineup.agents.iter();
+            let tile = agents.find(|agent| agent.spec.id == self.id);
+            tile.map(|tile| tile.enabled_models.clone())
+        };
+        let state = self.state.read(cx);
+        if of(state.lineup()) == of(&state.agents.lineup().snapshot()) {
+            self.wanted = None;
+            cx.notify();
         }
     }
 
@@ -65,7 +83,7 @@ impl Ticks {
             let _ = this.update(cx, |this, cx| {
                 this.is_saving = false;
                 if this.wanted.as_ref() == Some(&saved) {
-                    this.wanted = None;
+                    this.settle(cx);
                 } else {
                     this.save(cx);
                 }
@@ -96,7 +114,7 @@ impl Checklist {
         let query = field::field("", window, cx);
         cx.observe(&query, |_, _, cx| cx.notify()).detach();
         let (its, of) = (state.clone(), id.clone());
-        let ticks = cx.new(|_| Ticks::new(its, of));
+        let ticks = cx.new(|cx| Ticks::new(its, of, cx));
         cx.observe(&ticks, |_, _, cx| cx.notify()).detach();
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         Self {
