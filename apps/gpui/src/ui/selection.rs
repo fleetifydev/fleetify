@@ -190,6 +190,24 @@ impl Texts {
     }
 }
 
+impl Texts {
+    /// The same of a page whose texts are all in `lines`, in their order: also
+    /// those that never were on screen, and empty ones.
+    pub fn selected_of<'a>(
+        &self,
+        lines: impl Iterator<Item = (TextKey, &'a str)>,
+    ) -> Option<String> {
+        let inner = self.0.borrow();
+        let (from, to) = inner.ordered().filter(|(from, to)| from != to)?;
+        let lines = lines.filter(|(key, _)| (from.0..=to.0).contains(key));
+        let lines = lines.map(|(key, text)| {
+            let range = part(key, text.len(), from, to);
+            range.and_then(|range| text.get(range)).unwrap_or_default()
+        });
+        Some(lines.collect::<Vec<_>>().join("\n"))
+    }
+}
+
 /// What of the text `key`, which is `len` long, is between two places.
 fn part(key: TextKey, len: usize, from: At, to: At) -> Option<Range<usize>> {
     if key < from.0 || key > to.0 {
