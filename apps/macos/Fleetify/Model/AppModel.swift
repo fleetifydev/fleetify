@@ -941,6 +941,9 @@ enum Menu: Equatable {
     /// The views that can be opened beside a chat, by the button that is here and
     /// so far under it.
     case views(by: CGRect, below: CGFloat)
+    /// What can be done with the terminals beside the chat, by the button that is
+    /// here.
+    case terminal(by: CGRect)
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
@@ -965,7 +968,7 @@ enum Menu: Equatable {
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
-            .serverOf(_, let button), .views(let button, _),
+            .serverOf(_, let button), .views(let button, _), .terminal(let button),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button
@@ -1001,6 +1004,8 @@ extension AppModel {
 /// A page of a menu, which turns to it in place.
 enum MenuPage {
     case main, openIn, export, groupBy, sortBy, appearance
+    /// How large a terminal's letters are.
+    case letters
 }
 
 /// What a session's menu does.

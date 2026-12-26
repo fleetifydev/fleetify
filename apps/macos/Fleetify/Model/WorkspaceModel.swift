@@ -8,6 +8,10 @@ import Observation
 @Observable
 final class WorkspaceModel {
     private(set) var now: WorkspaceLook
+    /// The terminals of each session, for as long as their view is open.
+    private(set) var shells: [String: ShellsModel] = [:]
+    /// How large a terminal's letters are.
+    private(set) var letters: UInt8
     /// The run of an agent that shows, for as long as that one does.
     private(set) var run: Run?
     @ObservationIgnored private let core: Core
@@ -23,6 +27,7 @@ final class WorkspaceModel {
     init(core: Core) {
         self.core = core
         now = own.look()
+        letters = core.terminalLetters()
     }
 
     /// Changes which views are open.
@@ -30,6 +35,26 @@ final class WorkspaceModel {
         change(own)
         let next = own.look()
         if next != now { now = next }
+        if !next.views.contains(.terminal), !shells.isEmpty {
+            for shells in shells.values { shells.closeAll() }
+            shells = [:]
+        }
+    }
+
+    func setLetters(_ size: UInt8) {
+        letters = size
+        core.setTerminalLetters(size: size)
+    }
+
+    /// Has terminals for `session`, and ends those of sessions that are gone.
+    func needShells(
+        of session: String, folder: (@MainActor () -> String?)? = nil, isGone: (String) -> Bool
+    ) {
+        for (id, gone) in shells where id != session && isGone(id) {
+            gone.closeAll()
+            shells[id] = nil
+        }
+        if shells[session] == nil { shells[session] = ShellsModel(core: core, session: session, folder: folder) }
     }
 
     func open(_ view: WorkspaceView) { change { $0.open(view: view) } }
@@ -128,4 +153,9 @@ extension AppModel {
         if !isRepeat { workspace.open(view) }
         return true
     }
+}
+
+extension DraftModel {
+    /// The folder of this computer's that it is to work in.
+    var here: String? { state.folder.flatMap { $0.isHere ? $0.path : nil } }
 }

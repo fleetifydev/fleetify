@@ -18,7 +18,7 @@ final class TerminalModel {
     private(set) var changes = 0
     /// Once it is known how much fits.
     @ObservationIgnored private(set) var screen: TerminalScreen?
-    @ObservationIgnored private var open: ((Start) -> TerminalScreen)?
+    @ObservationIgnored private var open: ((Start) -> TerminalScreen?)?
     @ObservationIgnored private var follows: Task<Void, Never>?
     /// Is told once of the code that the program ended with.
     @ObservationIgnored private var ended: ((Int64?) -> Void)?
@@ -26,7 +26,7 @@ final class TerminalModel {
     /// The smallest that a program starts with.
     private static let least = TerminalSize(columns: 20, rows: 5)
 
-    init(open: @escaping (Start) -> TerminalScreen, ended: @escaping (Int64?) -> Void = { _ in }) {
+    init(open: @escaping (Start) -> TerminalScreen?, ended: @escaping (Int64?) -> Void = { _ in }) {
         self.open = open
         self.ended = ended
     }
@@ -39,7 +39,8 @@ final class TerminalModel {
         let first = TerminalSize(
             columns: max(size.columns, Self.least.columns), rows: max(size.rows, Self.least.rows)
         )
-        let screen = open(Start(size: first, isDark: isDark, ground: ground))
+        // Nothing where it would work is there any more.
+        guard let screen = open(Start(size: first, isDark: isDark, ground: ground)) else { return }
         self.screen = screen
         follows = Task { [weak self] in
             while await screen.next() { self?.changed(screen) }

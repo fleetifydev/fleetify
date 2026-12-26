@@ -8,6 +8,8 @@ struct TerminalPane: NSViewRepresentable {
     let terminal: TerminalModel
     /// It gets the keyboard as it appears.
     var startsFocused = false
+    /// How large its letters are.
+    var letters: UInt8 = 13
 
     @Environment(\.look) private var look
 
@@ -16,6 +18,7 @@ struct TerminalPane: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TerminalSurface, context _: Context) {
+        view.set(letters: CGFloat(letters))
         view.show(terminal.changes, isDark: look.isDark, ground: NSColor(look.theme.color.surface.card))
     }
 }
@@ -79,7 +82,6 @@ final class TerminalSurface: NSView {
     private static let after: CGFloat = 16
     /// What is kept free beside them for the scrollbar.
     private static let beside: CGFloat = 14
-    private static let size: CGFloat = 13
     /// How high a line is, of its letters.
     private static let line: CGFloat = 1.32
     /// How high the thumb is at least, and the room over and under the bar.
@@ -96,6 +98,8 @@ final class TerminalSurface: NSView {
     private var cell = CGSize(width: 8, height: 19)
     /// From a line's top to what its letters stand on.
     private var baseline: CGFloat = 14
+    /// How large the letters are.
+    private var size: CGFloat = 13
     /// Text that an input method is still at.
     private var composed = ""
     private var drag: Drag?
@@ -152,6 +156,14 @@ final class TerminalSurface: NSView {
         needsDisplay = true
     }
 
+    func set(letters: CGFloat) {
+        guard letters != size else { return }
+        size = letters
+        measure()
+        fit()
+        needsDisplay = true
+    }
+
     private func frame() -> TerminalFrame? {
         if known == nil { known = terminal.screen?.frame() }
         return known
@@ -191,10 +203,10 @@ final class TerminalSurface: NSView {
 
     /// How big a letter is, in whole pixels of the screen from line to line.
     private func measure() {
-        let font = Self.font()
+        let usual = font()
         let scale = window?.backingScaleFactor ?? 2
-        let (ascent, descent) = (CTFontGetAscent(font), CTFontGetDescent(font))
-        let letter = CTLineCreateWithAttributedString(NSAttributedString(string: "W", attributes: [.font: font]))
+        let (ascent, descent) = (CTFontGetAscent(usual), CTFontGetDescent(usual))
+        let letter = CTLineCreateWithAttributedString(NSAttributedString(string: "W", attributes: [.font: usual]))
         let width = CGFloat(CTLineGetTypographicBounds(letter, nil, nil, nil))
         // As the web, which rounds what is above the letters' line and what is
         // below it.
@@ -221,7 +233,7 @@ final class TerminalSurface: NSView {
         return byte(color.redComponent) << 16 | byte(color.greenComponent) << 8 | byte(color.blueComponent)
     }
 
-    private static func font(isBold: Bool = false, isSlanted: Bool = false) -> CTFont {
+    private func font(isBold: Bool = false, isSlanted: Bool = false) -> CTFont {
         let font = NSFont.monospacedSystemFont(ofSize: size, weight: isBold ? .semibold : .regular)
         guard isSlanted else { return font as CTFont }
         let slanted = font.fontDescriptor.withSymbolicTraits(.italic)
@@ -277,7 +289,7 @@ final class TerminalSurface: NSView {
         let text = NSAttributedString(
             string: run.text,
             attributes: [
-                .font: Self.font(isBold: run.isBold, isSlanted: run.isSlanted),
+                .font: font(isBold: run.isBold, isSlanted: run.isSlanted),
                 .foregroundColor: color,
                 .ligature: 0,
             ]
