@@ -15,6 +15,7 @@ mod message;
 mod notices;
 mod refusal;
 mod server_chip;
+mod share;
 mod steps;
 pub(crate) mod transcript;
 mod turn;
