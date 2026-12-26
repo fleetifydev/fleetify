@@ -179,6 +179,20 @@ picture settings-rules 2
 # "Add rules", at the end of the card's first row.
 hand click 918 246
 picture settings-rules-edit
+# A server is added that is never started.
+hand click 120 422
+picture settings-tools 2
+hand click 961 157
+picture settings-tools-form
+hand click 512 211
+hand type "files"
+hand click 512 345
+hand type "true"
+hand click 726 647
+picture settings-tools-server 2
+hand click 944 252
+picture settings-tools-menu
+hand key escape
 hand click 120 454
 picture settings-diagnostics
 hand key escape
