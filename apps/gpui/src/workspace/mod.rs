@@ -19,8 +19,8 @@ use fleetify_viewmodel::draft;
 use fleetify_viewmodel::workspace::View;
 use gpui::{
     canvas, div, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Bounds, Context,
-    DismissEvent, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, SharedString,
-    Stateful, Window,
+    DismissEvent, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, ScrollHandle,
+    SharedString, Stateful, Window,
 };
 
 pub use menu::{open_menu, ViewMenu};
@@ -190,6 +190,9 @@ pub struct WorkspacePanel {
     memories: Option<Entity<MemoriesView>>,
     /// The view that showed in the last frame.
     shown: Option<View>,
+    /// How far the tabs are scrolled, and the last that was brought in sight.
+    tabs: ScrollHandle,
+    tab_in_sight: Option<View>,
     /// Where the "+" is.
     more_at: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Entity<ViewMenu>>,
@@ -211,6 +214,8 @@ impl WorkspacePanel {
             tasks: None,
             memories: None,
             shown: None,
+            tabs: ScrollHandle::new(),
+            tab_in_sight: None,
             terminals: HashMap::new(),
             more_at: Rc::default(),
             menu: None,
@@ -399,6 +404,13 @@ impl WorkspacePanel {
     fn bar(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let workspace = self.state.read(cx).workspace.clone();
         let front = workspace.front();
+        if self.tab_in_sight != front {
+            self.tab_in_sight = front;
+            let views = workspace.views();
+            if let Some(at) = views.iter().position(|view| Some(*view) == front) {
+                self.tabs.scroll_to_item(at);
+            }
+        }
         let mut tabs = Vec::new();
         for view in workspace.views() {
             tabs.push(self.tab(*view, front == Some(*view), palette, window, cx));
@@ -493,6 +505,7 @@ impl WorkspacePanel {
                     .min_w_0()
                     .gap(px(4.0))
                     .overflow_x_scroll()
+                    .track_scroll(&self.tabs)
                     .children(tabs),
             )
             .children(more)
