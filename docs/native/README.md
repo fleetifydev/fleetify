@@ -751,7 +751,17 @@ CI has built the app on one, started it and kept pictures of its window
       for a goal, that the map makes room for it, that a long plan scrolls and the map behind it
       doesn't, and that a double click on a task's `×` leaves out only one. Without a planner,
       as in the preview, the box offers a folder for a new agent.
-11. The effects, next.
+11. The Library, from the sidebar. Most likely to be off:
+    - the settings over it, by ⌘, and "Manage in Settings", and Escape back to where it was;
+    - an item's menu, also in the last row of a long list, and its first three rows: Finder
+      with the file selected, the editor, and the path in another app;
+    - a form in a low window: that it scrolls and that Tab brings the next field in sight, the
+      wheel over the text in it, and the corner that makes the text higher;
+    - the list of agents: under its field as that grows by a line, over it near the window's
+      bottom, and the arrow keys, Space and Escape in it;
+    - "Import from file", "Choose folder…" and "Choose file…", and that a press beside the form
+      closes it only while nothing was changed.
+12. The effects, next.
 
 ### The effects in SwiftUI
 
