@@ -664,7 +664,7 @@ struct TickGrid<Model, Mark: View>: View {
 }
 
 /// A browser's own check box, which today's lists have.
-private struct TickBox: View {
+struct TickBox: View {
     let isOn: Bool
 
     var body: some View {

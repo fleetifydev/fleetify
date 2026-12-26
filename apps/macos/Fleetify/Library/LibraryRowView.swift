@@ -242,29 +242,39 @@ struct PluginTile: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-        .onChange(of: address, initial: true) { picture = address.flatMap(Self.read) }
+        .onChange(of: address, initial: true) { picture = address.flatMap(readPluginPicture) }
     }
+}
 
-    /// The picture in an address. One that isn't in it is not loaded, and neither
-    /// is an SVG that names another file.
-    private static func read(_ address: String) -> NSImage? {
-        let kinds = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "tiff", "svg+xml"]
-        guard address.hasPrefix("data:image/"), let comma = address.firstIndex(of: ",") else { return nil }
-        let head = address[..<comma].dropFirst("data:image/".count)
-        guard head.hasSuffix(";base64"), let kind = head.split(separator: ";").first, kinds.contains(String(kind)),
-            let data = Data(base64Encoded: String(address[address.index(after: comma)...]))
-        else { return nil }
-        if kind == "svg+xml" {
-            guard let svg = String(data: data, encoding: .utf8), svgNamesNoFile(svg: svg) else { return nil }
-            return NSImage(data: Data(inPoints(svg).utf8))
-        }
-        return NSImage(data: data)
+/// The picture in an address that a plugin names. One that isn't in it is not
+/// loaded, and neither is an SVG that names another file.
+func readPluginPicture(_ address: String) -> NSImage? {
+    let kinds = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "tiff", "svg+xml"]
+    guard address.hasPrefix("data:image/"), let comma = address.firstIndex(of: ",") else { return nil }
+    let head = address[..<comma].dropFirst("data:image/".count)
+    guard head.hasSuffix(";base64"), let kind = head.split(separator: ";").first, kinds.contains(String(kind)),
+        let data = Data(base64Encoded: String(address[address.index(after: comma)...]))
+    else { return nil }
+    if kind == "svg+xml" {
+        guard let svg = String(data: data, encoding: .utf8), svgNamesNoFile(svg: svg) else { return nil }
+        return readDrawing(data)
     }
+    return readPluginPicture(data)
+}
+
+/// The same from its bytes. A small file can hold a picture that takes gigabytes
+/// once it is drawn: 128 MB is the most here.
+func readPluginPicture(_ data: Data) -> NSImage? { readPicture(data, most: 32 * 1024 * 1024) }
+
+/// A drawing (SVG) that was looked through before.
+func readDrawing(_ data: Data) -> NSImage? {
+    guard let svg = String(data: data, encoding: .utf8) else { return nil }
+    return NSImage(data: Data(inPoints(svg).utf8))
 }
 
 /// A drawing (SVG) that says in points how large it is. AppKit takes "0.86em" for
 /// less than a point, and draws nothing then; to a browser an em is 16 of them.
-func inPoints(_ svg: String) -> String {
+private func inPoints(_ svg: String) -> String {
     guard let start = svg.range(of: "<svg")?.lowerBound, let end = svg[start...].firstIndex(of: ">") else {
         return svg
     }
