@@ -18,7 +18,7 @@ const OUTPUT_CAP: usize = 256 * 1024;
 
 struct PtyEntry {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn std::io::Write + Send>,
+    writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
     // Hold the Child so we can kill it; portable-pty children expose .kill().
     child: Box<dyn portable_pty::Child + Send + Sync>,
     // All output emitted so far (capped tail). Lets a renderer that subscribes
@@ -457,7 +457,7 @@ pub fn spawn_argv(
         id.clone(),
         PtyEntry {
             master: pair.master,
-            writer,
+            writer: Arc::new(Mutex::new(writer)),
             child,
             output,
         },
@@ -536,9 +536,16 @@ pub fn submit_line(id: &str, text: &str) -> Result<(), String> {
 
 /// Send input to a PTY, or to a piped child's stdin.
 pub fn write(id: &str, data: &str) -> Result<(), String> {
-    if let Some(entry) = registry().lock().unwrap().get_mut(id) {
-        return std::io::Write::write_all(&mut entry.writer, data.as_bytes())
-            .map_err(|e| e.to_string());
+    let writer = registry()
+        .lock()
+        .unwrap()
+        .get(id)
+        .map(|entry| entry.writer.clone());
+    if let Some(writer) = writer {
+        // It waits while the program doesn't read, so the registry is free
+        // meanwhile: another PTY goes on, and this one can be killed.
+        let mut writer = writer.lock().unwrap_or_else(|p| p.into_inner());
+        return std::io::Write::write_all(&mut *writer, data.as_bytes()).map_err(|e| e.to_string());
     }
     let mut guard = proc_registry().lock().unwrap();
     let entry = guard

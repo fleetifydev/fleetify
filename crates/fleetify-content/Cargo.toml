@@ -8,6 +8,9 @@ publish.workspace = true
 # Agent output made ready to draw: markdown as a tree, links checked. No I/O and
 # no UI framework (docs/native/adr/0007-content-processing.md).
 [dependencies]
+# What a program writes to a terminal, as lines of letters. Its own programs and
+# files aren't used.
+alacritty_terminal = { version = "0.26", default-features = false }
 markdown = "1"
 percent-encoding = "2"
 regex = "1"

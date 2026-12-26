@@ -38,6 +38,7 @@ pub mod server_folders;
 pub mod servers;
 pub mod session_removal;
 pub mod telemetry;
+pub mod terminal;
 pub mod ui_state;
 pub mod voice;
 
