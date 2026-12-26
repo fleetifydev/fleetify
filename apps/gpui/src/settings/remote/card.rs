@@ -21,7 +21,7 @@ use super::Remote;
 use crate::assets::Icon;
 use crate::settings::parts::{line, small_text, RED};
 use crate::settings::providers::kit::{dot_drawing, pill};
-use crate::terminal::ServerTerminal;
+use crate::terminal;
 use crate::theme::{palette, Palette};
 use crate::ui::dialog::Question;
 use crate::ui::icon::icon;
@@ -122,11 +122,7 @@ impl Remote {
             return;
         };
         let server = (server.id.clone(), server.setup.name.clone());
-        let state = self.state.read(cx);
-        let (overlays, runtime) = (state.overlays.clone(), state.runtime.clone());
-        let terminal = cx.new(|cx| ServerTerminal::new(server, Job::Shell, runtime, window, cx));
-        // It stays: Escape is the terminal's.
-        overlays.update(cx, |overlays, cx| overlays.insist(&terminal, window, cx));
+        terminal::open(&self.state, server, Job::Shell, window, cx);
     }
 
     fn turn_menu(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
