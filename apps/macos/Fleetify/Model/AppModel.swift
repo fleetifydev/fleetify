@@ -20,8 +20,13 @@ final class AppModel {
     /// Where the user is.
     private(set) var here: Whereabouts {
         // The other pages have no panel.
-        didSet { if here.page != .fleet { isPanelOpen = false } }
+        didSet {
+            if here.page != .fleet { isPanelOpen = false }
+            followPlugins()
+        }
     }
+    /// The page of the plugins, while the user is on it.
+    private(set) var plugins: PluginsModel?
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
     /// Follows that chat's composer, also while the window is closed.
@@ -118,7 +123,11 @@ final class AppModel {
     private func watchStart() async {
         do {
             try await core.ready()
+            // The window may have been closed and opened again.
+            guard start != .up else { return }
             start = .up
+            core.startPlugins()
+            followPlugins()
         } catch {
             start = .failed(reason(of: error))
         }
@@ -287,6 +296,14 @@ final class AppModel {
     func panelWidth(in whole: CGFloat) -> CGFloat { panel(as: wantedPanel, in: whole) }
 
     func widenPanel(to width: CGFloat, in whole: CGFloat) { wantedPanel = panel(as: width, in: whole) }
+
+    /// The page of the plugins is there as long as the user is on it.
+    private func followPlugins() {
+        let isThere = here.page == .plugins && here.session == nil && start == .up
+        guard isThere != (plugins != nil) else { return }
+        plugins?.left()
+        plugins = isThere ? PluginsModel(core: core) { [weak self] in self?.tell($0, $1) } : nil
+    }
 
     private func panel(as wanted: CGFloat?, in whole: CGFloat) -> CGFloat {
         fleetPanelWidth(
