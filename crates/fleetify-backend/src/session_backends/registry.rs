@@ -55,7 +55,8 @@ const TAKEN_KEPT: Duration = Duration::from_secs(600 + 3600);
 /// The most commands remembered as taken at once; past it, the oldest goes.
 const MAX_TAKEN: usize = 4096;
 
-/// The longest repository, agent or mode ID a start names, in bytes.
+/// The longest repository, agent, mode or model ID a start or a model switch
+/// names, in bytes.
 pub const MAX_CHOICE_ID_LEN: usize = 200;
 
 /// The longest title a start gives a session, in characters.
@@ -74,6 +75,12 @@ pub fn is_start_session_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
         uuid.get_version() == Some(uuid::Version::Random) && uuid.hyphenated().to_string() == id
     })
+}
+
+/// Whether `id` can be a choice's ([`super::Choice::id`]): not empty, without
+/// control characters, and at most [`MAX_CHOICE_ID_LEN`] bytes.
+pub fn is_choice_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_CHOICE_ID_LEN && !id.chars().any(char::is_control)
 }
 
 /// Middleware over the API routes. A `/sessions/{id}/…` request whose `{id}`
@@ -310,7 +317,8 @@ impl SessionBackends {
     /// Hands `command` to the backend of the session `id`, once it has
     /// checked the command against what the session may do: a send, an
     /// interrupt or a stop needs [`SessionCapabilities::compose`], an answer
-    /// [`SessionCapabilities::answer`], as the backend last said within
+    /// [`SessionCapabilities::answer`], a model switch
+    /// [`SessionCapabilities::model`], as the backend last said within
     /// [`CAPABILITIES_FRESH`] (or says when listed again now), cut to what
     /// the app serves. A command the backend answers is noted as taken
     /// ([`took`](Self::took)).
@@ -491,6 +499,7 @@ fn allows(capabilities: SessionCapabilities, kind: &CommandKind) -> bool {
             capabilities.compose
         }
         CommandKind::Answer { .. } => capabilities.answer,
+        CommandKind::SwitchModel { .. } => capabilities.model,
     }
 }
 
@@ -530,14 +539,16 @@ fn settled<T>(
 }
 
 /// What the app serves for a backend's session, whatever its backend says
-/// it may do: writing to it, interrupting and stopping it (`compose`), and
-/// answering its prompts (`answer`), each when its backend says so. Its
+/// it may do: writing to it, interrupting and stopping it (`compose`),
+/// answering its prompts (`answer`) and switching its model (`model`), each
+/// when its backend says so. Its
 /// routes other than history and stop answer 404
 /// ([`local_session_routes_only`]), so it has no files or memory, and
 /// nothing of it reaches Fleet.
 const SERVED: SessionCapabilities = SessionCapabilities {
     compose: true,
     answer: true,
+    model: true,
     files: false,
     fleet: false,
     memory: false,
@@ -548,6 +559,7 @@ fn served(listed: SessionCapabilities) -> SessionCapabilities {
     SessionCapabilities {
         compose: listed.compose && SERVED.compose,
         answer: listed.answer && SERVED.answer,
+        model: listed.model && SERVED.model,
         files: listed.files && SERVED.files,
         fleet: listed.fleet && SERVED.fleet,
         memory: listed.memory && SERVED.memory,
@@ -566,6 +578,7 @@ fn session_entry(backend: &str, session: BackendSession) -> Value {
         "id": id,
         "title": session.title.into_wire_title(),
         "agent": session.agent,
+        "model": session.model,
         "state": session.state,
         "updated_at": session.updated_at.to_rfc3339(),
         "capabilities": served(session.capabilities),
