@@ -62,6 +62,14 @@ extension AppModel {
             }
             return true
         }
+        if library != nil {
+            if isEscape, held.isEmpty { closeLibrary() } else if key == ",", held == .command {
+                openSettings()
+            } else {
+                return false
+            }
+            return true
+        }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
@@ -107,6 +115,8 @@ extension AppModel {
         if case .server(let id, _) = menu { return takes(key, held, onServer: id) }
         if case .tool(let name, _) = menu { return takes(key, held, onTool: name) }
         if case .card(let id, _) = menu { return takes(key, held, onCard: id) }
+        if case .item(let row, _) = menu { return takes(key, held, onItem: row) }
+        if case .agents = menu, let form = library?.form { return takes(key, held, inAgentsOf: form) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
@@ -151,6 +161,37 @@ extension AppModel {
             // The server may stand otherwise since the keyboard came there.
             guard let action = tools.lit, tools.actions(on: name).contains(action) else { return false }
             act(action, onTool: name)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the menu of an item of the library.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onItem row: LibraryRow) -> Bool {
+        guard held.isEmpty, let library, let sign = key.unicodeScalars.first else { return false }
+        let acts = LibraryAct.all(for: row)
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: library.moveInMenu(of: acts.count, back: true)
+        case NSDownArrowFunctionKey: library.moveInMenu(of: acts.count, back: false)
+        case 13, 3, 32:
+            guard let lit = library.lit, acts.indices.contains(lit) else { return false }
+            act(acts[lit], onItem: row)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the list of the agents that an item can be for.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, inAgentsOf form: LibraryFormModel) -> Bool {
+        guard held.isEmpty, let library, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: library.moveInMenu(of: form.offered.count, back: true)
+        case NSDownArrowFunctionKey: library.moveInMenu(of: form.offered.count, back: false)
+        case 13, 3, 32:
+            // Nothing is typed in the field that had the keyboard before.
+            if let lit = library.lit, form.offered.indices.contains(lit) {
+                pick(agent: form.offered[lit].id, for: form)
+            }
         default: return false
         }
         return true
@@ -266,8 +307,8 @@ extension AppModel {
     /// A press somewhere in the window, before it reaches what is there.
     func pressed(at point: CGPoint, count: Int = 1) {
         if isOnMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
-        if isOnMap, settings == nil { fleetMap?.dock.pressed(at: point) }
-        if settings == nil {
+        if isOnMap, !isAway { fleetMap?.dock.pressed(at: point) }
+        if !isAway {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
             if dialog == nil { composer?.pressed(at: point) }

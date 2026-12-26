@@ -25,7 +25,7 @@ struct PluginsTab: View {
     }
 
     private func lead(_ name: String) -> some View {
-        SettingButton(name, .ghost(look)) { app.leaveSettings(for: .plugins) } content: {
+        SettingButton(name, .ghost(look)) { app.leave(for: .plugins) } content: {
             Line(name, 12.5, .medium)
             Icon(.arrowUpRight, 11)
         }

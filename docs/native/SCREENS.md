@@ -5,9 +5,9 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, the page of a new session, the settings, and Fleet's map and
-> chat with its cards, the control centre, the page of an agent, the panel and the
-> planner.
+> dictation included, the page of a new session, the settings, the Library, and Fleet's
+> map and chat with its cards, the control centre, the page of an agent, the panel and
+> the planner.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -35,7 +35,7 @@ on its own.
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | [written](#fleets-chat-and-going-into-an-agent-on-macos) |
 | Fleet's panel | [written](#fleets-panel) | [written](#fleets-panel-on-macos) |
 | Fleet's planner | [written](#fleets-planner) | [written](#fleets-planner-on-macos) |
-| Library | [written](#library) | to do |
+| Library | [written](#library) | [written](#library-on-macos) |
 | Plugins | [written](#plugins) | to do |
 | Connecting GitHub | [written](#connecting-github) | to do |
 | Routines | [written](#routines) | to do |
@@ -148,8 +148,8 @@ account menu are see-through. The sidebar does what it does in
 opens on macOS today either. The icons, logos and fonts are the files in
 `apps/gpui/assets`.
 
-Pages that aren't here yet say so, and so does what leads to one: Search, Library,
-Settings, Send feedback, Account and Log out.
+Pages that aren't here yet say so, and so does what leads to one: Search, Send feedback
+and Log out.
 
 ### What it leaves out
 
@@ -1150,7 +1150,7 @@ motion, and VoiceOver.
 | Where | What |
 |---|---|
 | `apps/gpui/src/library/mod.rs`, `row.rs` | The page with its own sidebar, its lists, and a row with its menu |
-| `apps/gpui/src/library/store.rs` | The items and the plugins as the whole app knows them |
+| `crates/fleetify-host/src/library.rs`, `apps/gpui/src/library/store.rs` | The items and the plugins as the whole app knows them, and reading a file that the user picked |
 | `apps/gpui/src/library/item_dialog.rs`, `rule_dialog.rs`, `hook_dialog.rs` | The forms: for a prompt, skill, subagent or template, for a rule, and for a hook |
 | `apps/gpui/src/library/agents.rs`, `names.rs`, `scope.rs`, `body.rs`, `kit.rs`, `files.rs` | What the forms are made of: the agents to write for, the name with its slug, everywhere or one folder, the text with its corner, and picking a file or folder |
 | `crates/fleetify-viewmodel/src/library/` | What each list holds, what the forms make of what was typed, and the triggers of each agent's hooks |
@@ -1211,6 +1211,48 @@ Side by side with today's app, at 1500 by 960.
 
 **Not checked:** the system's window to pick a file or folder, a real editor or file
 manager, a trackpad, Windows, Wayland, and a real GPU.
+
+## Library on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/library.rs` | What Swift sees of the lists, of a form as it is filled in, and of a picked file |
+| `apps/macos/Fleetify/Model/LibraryModel.swift` | The section that shows, the search, what is done with an item, and a form with what is typed in it |
+| `apps/macos/Fleetify/Library/LibraryPage.swift`, `LibraryRowView.swift` | The page, its lists, a row with its menu, and a plugin's |
+| `apps/macos/Fleetify/Library/ItemFormView.swift`, `ItemParts.swift` | The forms, and what they are made of |
+| `apps/macos/Fleetify/Sidebar/WindowSidebar.swift` | The sidebar that the library and the settings have |
+
+It is as in [the GPUI app](#library): the lists, what a form makes of what is typed, what it
+lacks and what is saved come from the shared core. The page of what is under it stays as it
+is until the library is closed. The settings open over the library, also from "Manage in
+Settings", and lead back to it.
+
+### What it leaves out
+
+- **The Plugins page,** to which "Browse plugins" leads: it says that it isn't here yet.
+- **Feedback,** which says so too.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#library) differs here too.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos). There: every list, a search that finds something and one
+that doesn't, making an item of each form with its files looked at, a hook for Claude Code,
+one for OpenCode and one for Hermes, changing a prompt, a slug that is wrong and one that is
+taken, a text from a file, a file that is too large, a folder, agents and the rows of a menu
+by keyboard, a press beside a form, deleting, also what is gone already, a file that can't be
+opened or shown, and Escape and ⌘, with a menu, a form and the settings over the library.
+
+The GPUI app was tried again, as its lists use what was moved to the core: a prompt that is
+made, one whose slug is taken, deleting, a row's menu, and a hook for Claude Code that is
+filled in, saved and opened again.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the system's window to
+pick a file or folder, Finder and a real editor, the corner that makes a text higher, a form
+in a low window, typing in the fields, the keyboard's ring, and VoiceOver.
 
 ## Plugins
 

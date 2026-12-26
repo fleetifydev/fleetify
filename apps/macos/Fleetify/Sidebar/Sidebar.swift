@@ -198,11 +198,11 @@ private struct Pages: View {
         }
         PageRow("Routines", isActive: page == .routines) { model.show(.routines) } icon: { _, _ in Icon(.repeat, 16) }
         PageRow("Plugins", isActive: page == .plugins) { model.show(.plugins) } icon: { _, _ in Icon(.store, 16) }
-        PageRow("Library") { model.notHereYet("The Library") } icon: { _, _ in Icon(.library, 16) }
+        PageRow("Library") { model.openLibrary() } icon: { _, _ in Icon(.library, 16) }
     }
 }
 
-/// A row of the sidebar's top part, or of the settings'.
+/// A row of the sidebar's top part, or of what takes the whole window.
 struct PageRow<Symbol: View>: View {
     let name: String
     let isActive: Bool
