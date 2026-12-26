@@ -761,7 +761,15 @@ CI has built the app on one, started it and kept pictures of its window
       bottom, and the arrow keys, Space and Escape in it;
     - "Import from file", "Choose folder…" and "Choose file…", and that a press beside the form
       closes it only while nothing was changed.
-12. The effects, next.
+12. The plugins, from the sidebar. Most likely to be off:
+    - a press on a card and on the button in it, which do different things, also with the
+      keyboard, and the card's colours under the pointer;
+    - the cards of a row, which are as high as the highest, and the row of picks with a wheel, a
+      trackpad and its bar;
+    - the dialogs, which darken the page but not the sidebar, and which a press on the sidebar
+      doesn't close;
+    - installing one that wants a secret: Tab, Return, and what is typed shown as dots.
+13. The effects, next.
 
 ### The effects in SwiftUI
 
