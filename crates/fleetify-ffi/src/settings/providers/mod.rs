@@ -54,6 +54,17 @@ pub enum ProviderTone {
     Pending,
 }
 
+impl From<vm::Tone> for ProviderTone {
+    fn from(tone: vm::Tone) -> Self {
+        match tone {
+            vm::Tone::Good => Self::Good,
+            vm::Tone::Idle => Self::Idle,
+            vm::Tone::Bad => Self::Bad,
+            vm::Tone::Pending => Self::Pending,
+        }
+    }
+}
+
 /// How an agent or a provider stands, in a few words.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ProviderStanding {
@@ -66,12 +77,7 @@ pub struct ProviderStanding {
 impl From<vm::Standing> for ProviderStanding {
     fn from(standing: vm::Standing) -> Self {
         Self {
-            tone: match standing.tone {
-                vm::Tone::Good => ProviderTone::Good,
-                vm::Tone::Idle => ProviderTone::Idle,
-                vm::Tone::Bad => ProviderTone::Bad,
-                vm::Tone::Pending => ProviderTone::Pending,
-            },
+            tone: standing.tone.into(),
             text: standing.text,
             is_busy: standing.is_busy,
         }
