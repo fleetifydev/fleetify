@@ -16,6 +16,12 @@ extension View {
     func moves<Value: Equatable>(_ animation: Animation, with value: Value) -> some View {
         modifier(Moves(animation: animation, value: value))
     }
+
+    /// Fades it in and out, unless motion is reduced. Its place and its size
+    /// change at once meanwhile.
+    func fadesAlone(_ animation: Animation, isShown: Bool) -> some View {
+        modifier(Fades(animation: animation, isShown: isShown))
+    }
 }
 
 private struct ComesIn: ViewModifier {
@@ -47,6 +53,17 @@ private struct Moves<Value: Equatable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+private struct Fades: ViewModifier {
+    let animation: Animation
+    let isShown: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation) { $0.opacity(isShown ? 1 : 0) }
     }
 }
 

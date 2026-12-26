@@ -234,6 +234,8 @@ struct SettingValue: View {
 struct SettingSwitch: View {
     let name: String
     let isOn: Bool
+    /// It has a white knob and its edge whether it is on or off.
+    var isBright = false
     let turn: @MainActor () -> Void
 
     private static let radius: CGFloat = 10.5
@@ -244,12 +246,12 @@ struct SettingSwitch: View {
     var body: some View {
         Press(name, radius: Self.radius, ring: .accent, action: turn) { _ in
             ZStack(alignment: .topLeading) {
-                box(Self.radius).fill(isOn ? rgb(0x40b478) : look.srf2)
-                box(Self.radius).strokeBorder(isOn ? .clear : look.line, lineWidth: 1)
+                box(Self.radius).fill(isOn ? rgb(0x40b478) : isBright ? look.srf : look.srf2)
+                box(Self.radius).strokeBorder(isOn && !isBright ? .clear : look.line, lineWidth: 1)
                 Circle()
-                    .fill(isOn ? .white : look.ghost)
+                    .fill(isOn || isBright ? .white : look.ghost)
                     .frame(width: 15, height: 15)
-                    .shadows(isOn ? [TokenShadow(.black.opacity(0.2), y: 1, blur: 2)] : [], radius: 7.5)
+                    .shadows(isOn || isBright ? [shadow] : [], radius: 7.5)
                     .offset(x: isOn ? 18 : 3, y: 3)
             }
             .frame(width: 36, height: 21)
@@ -259,6 +261,8 @@ struct SettingSwitch: View {
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(isOn ? "On" : "Off")
     }
+
+    private var shadow: TokenShadow { TokenShadow(.black.opacity(isBright ? 0.25 : 0.2), y: 1, blur: 2) }
 }
 
 // MARK: Buttons

@@ -44,6 +44,7 @@ final class SettingsModel {
         case theme
         case providers(ProvidersModel)
         case plugins
+        case routers(RoutersModel)
         case rules(RulesModel)
         case diagnostics(DiagnosticsModel)
         /// It comes later.
@@ -78,7 +79,8 @@ final class SettingsModel {
         case .plugins: .plugins
         case .rules: .rules(RulesModel(core: core))
         case .diagnostics: .diagnostics(DiagnosticsModel(core: core))
-        case .remote, .voice, .routers, .tools: .notHere
+        case .routers: .routers(RoutersModel(core: core))
+        case .remote, .voice, .tools: .notHere
         }
     }
 

@@ -295,11 +295,14 @@ extension View {
 /// row's height.
 struct Wrapped: Layout {
     let gap: CGFloat
+    /// It is as wide as what it holds, not as all the room there is.
+    var isSnug = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let rows = rows(of: subviews, within: proposal.width ?? .infinity)
         let height = rows.reduce(0) { $0 + $1.height } + gap * CGFloat(max(0, rows.count - 1))
-        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0, height: height)
+        let widest = rows.map(\.width).max() ?? 0
+        return CGSize(width: isSnug ? widest : proposal.width ?? widest, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
@@ -325,7 +328,9 @@ struct Wrapped: Layout {
         var rows = [Row()]
         for (nth, view) in subviews.enumerated() {
             let size = view.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
-            if let last = rows.last, !last.parts.isEmpty, last.width + gap + size.width > width { rows.append(Row()) }
+            // What it was just as wide as may have been rounded since.
+            let isFull = rows.last.map { !$0.parts.isEmpty && $0.width + gap + size.width > width + 0.01 }
+            if isFull == true { rows.append(Row()) }
             let at = rows.count - 1
             rows[at].width += size.width + (rows[at].parts.isEmpty ? 0 : gap)
             rows[at].height = max(rows[at].height, size.height)
