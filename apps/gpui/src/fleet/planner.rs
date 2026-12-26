@@ -8,7 +8,9 @@ use std::time::Duration;
 use fleetify_client::protocol::{BatchDispatch, Dispatch, FleetBatch};
 use fleetify_client::Client;
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::fleet::plan::{new_agent, Phase, Preview, PICK_A_FOLDER, PLANNING};
+use fleetify_viewmodel::fleet::plan::{
+    self, highest, Hire, Next, Notice, Order, Phase, Preview, ASKS, PICK_A_FOLDER, PLANNING,
+};
 use fleetify_viewmodel::sessions::SessionListVm;
 use gpui::{
     div, prelude::*, px, relative, rgba, Animation, AnimationExt as _, AnyElement, ClickEvent,
@@ -30,9 +32,6 @@ use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::{label, paragraph, written};
 use fleetify_host::new_session::said;
 
-const NOT_GIVEN: &str = "Couldn't give out the tasks";
-/// How often the agents are asked how far they are.
-const ASKS: Duration = Duration::from_secs(2);
 const COMES: Duration = Duration::from_millis(180);
 /// The box's sides, and a row's.
 const BESIDE: f32 = 2.0 * 13.0;
@@ -41,29 +40,14 @@ const ROW_BESIDE: f32 = 2.0 * 9.0;
 const REMOVE: f32 = 16.0;
 const DOT: f32 = 7.0;
 const GAP: f32 = 7.0;
-/// What of the page stays free over the box, and what it has besides its rows.
-const OVER: f32 = 170.0;
-const LEAST: f32 = 120.0;
-
-/// What the user wants to have done.
-#[derive(Clone, Default)]
-struct Goal {
-    /// Counts them, so that each has a box of its own.
-    nth: usize,
-    text: String,
-}
 
 /// What Fleet does for the user's goals. It goes on while another page shows.
-/// The box is the last goal's; those before it are still given out.
 pub struct Planner {
     runtime: Handle,
     client: Client,
     sessions: SessionListVm,
     overlays: Entity<Overlays>,
-    phase: Phase,
-    goal: Goal,
-    /// Whether the user picks a folder in the system's window.
-    is_picking: bool,
+    plans: plan::Planner,
 }
 
 impl Planner {
@@ -78,30 +62,12 @@ impl Planner {
             client,
             sessions,
             overlays,
-            phase: Phase::Idle,
-            goal: Goal::default(),
-            is_picking: false,
+            plans: plan::Planner::default(),
         }
     }
 
     pub fn is_idle(&self) -> bool {
-        self.phase == Phase::Idle
-    }
-
-    fn turn_to(&mut self, phase: Phase, cx: &mut Context<Self>) {
-        self.phase = phase;
-        cx.notify();
-    }
-
-    fn is_shown(&self, goal: &Goal) -> bool {
-        self.goal.nth == goal.nth
-    }
-
-    /// Shows where `goal` is, unless the box is another one's by now.
-    fn show(&mut self, goal: &Goal, phase: Phase, cx: &mut Context<Self>) {
-        if self.is_shown(goal) {
-            self.turn_to(phase, cx);
-        }
+        self.plans.is_idle()
     }
 
     /// Has Fleet plan `goal`. If it `gives_out` the tasks, the user isn't asked
@@ -113,69 +79,54 @@ impl Planner {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.goal = Goal {
-            nth: self.goal.nth + 1,
-            text: goal.to_owned(),
-        };
-        self.turn_to(Phase::Planning, cx);
-        let (client, goal) = (self.client.clone(), self.goal.clone());
-        let text = goal.text.clone();
-        let planned = self
-            .runtime
-            .spawn(async move { client.plan_fleet(&text).await });
+        let goal = self.plans.start(goal);
+        cx.notify();
+        let (client, asked) = (self.client.clone(), goal.clone());
+        let planned = self.runtime.spawn(async move { asked.plan(&client).await });
         cx.spawn_in(window, async move |this, cx| {
-            let preview = match planned.await {
-                Ok(Ok(plan)) => Preview::from(plan),
+            let plan = match planned.await {
+                Ok(Ok(plan)) => Some(plan),
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "couldn't plan a goal");
-                    Preview::unreached()
+                    None
                 }
                 Err(error) => {
                     tracing::error!(%error, "a plan ended");
-                    Preview::unreached()
+                    None
                 }
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if gives_out && !preview.needs_agent {
-                    // Nobody saw it, so nobody agreed to it.
-                    this.give_out(goal, preview, false, window, cx);
-                } else if gives_out && !this.is_shown(&goal) {
-                    let why = preview.says().unwrap_or_default();
-                    this.tell(NOT_GIVEN, format!("“{}”: {why}", goal.text), window, cx);
-                } else {
-                    this.show(&goal, Phase::Preview(preview), cx);
-                }
+                let next = this.plans.planned(goal, plan, gives_out);
+                this.go_on(next, window, cx);
             });
         })
         .detach();
     }
 
+    fn go_on(&mut self, next: Option<Next>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        match next {
+            Some(Next::GiveOut(order)) => self.give_out(order, window, cx),
+            Some(Next::Tell(notice)) => self.tell(notice, window, cx),
+            None => {}
+        }
+    }
+
     /// Gives the tasks out.
-    fn give_out(
-        &mut self,
-        goal: Goal,
-        preview: Preview,
-        is_approved: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show(&goal, Phase::Planning, cx);
-        let (client, text) = (self.client.clone(), goal.text.clone());
-        let dispatches = preview.dispatches.clone();
+    fn give_out(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let (client, given) = (self.client.clone(), order.clone());
         let given = self
             .runtime
-            .spawn(async move { client.delegate_fleet(&dispatches, &text, is_approved).await });
+            .spawn(async move { given.carry_out(&client).await });
         cx.spawn_in(window, async move |this, cx| {
             let given = match given.await {
                 Ok(given) => given.map_err(said),
                 Err(error) => Err(error.to_string()),
             };
-            let _ = this.update_in(cx, |this, window, cx| match given {
-                Ok(batch) => this.show(&goal, Phase::Tracking(batch), cx),
-                Err(why) => {
-                    this.show(&goal, Phase::Preview(preview), cx);
-                    this.tell(NOT_GIVEN, why, window, cx);
-                }
+            let _ = this.update_in(cx, |this, window, cx| {
+                let notice = this.plans.given(order, given);
+                this.go_on(notice.map(Next::Tell), window, cx);
             });
         })
         .detach();
@@ -183,11 +134,9 @@ impl Planner {
 
     /// Asks for a folder, and has a new agent reach the goal there.
     fn run_in_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_picking {
+        if !self.plans.pick() {
             return;
         }
-        self.is_picking = true;
-        let goal = self.goal.clone();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -200,90 +149,71 @@ impl Planner {
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(_) => Ok(None),
             };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_picking = false;
-                match folder {
-                    // The user went on to another goal, or dropped this one.
-                    _ if !this.is_shown(&goal) => {}
-                    Ok(Some(folder)) => {
-                        this.run_in(goal, &folder.display().to_string(), window, cx);
+            let _ = this.update_in(cx, |this, window, cx| match folder {
+                Ok(folder) => {
+                    let folder = folder.map(|folder| folder.display().to_string());
+                    if let Some(hire) = this.plans.picked(folder) {
+                        this.hire(hire, window, cx);
                     }
-                    Ok(None) => {}
-                    Err(why) => this.tell("Couldn't pick a folder", why, window, cx),
+                }
+                Err(why) => {
+                    let notice = this.plans.not_picked(why);
+                    this.go_on(notice.map(Next::Tell), window, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// Makes an agent in `folder` for `goal`. The user picked it for that, so
-    /// they agreed. If the goal can't be given out, the agent is there for
-    /// another try.
-    fn run_in(&mut self, goal: Goal, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let before = std::mem::replace(&mut self.phase, Phase::Planning);
+    /// Makes an agent for a goal, which then gets it.
+    fn hire(&mut self, hire: Hire, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let (client, new) = (self.client.clone(), new_agent(folder));
+        let (client, new) = (self.client.clone(), hire.clone());
         let made = self
             .runtime
-            .spawn(async move { client.create_session(&new).await });
+            .spawn(async move { new.carry_out(&client).await });
         cx.spawn_in(window, async move |this, cx| {
             let made = match made.await {
                 Ok(made) => made.map_err(said),
                 Err(error) => Err(error.to_string()),
             };
-            let _ = this.update_in(cx, |this, window, cx| match made {
-                Ok(agent) => {
-                    let preview = Preview::for_agent(&agent, &goal.text);
+            let _ = this.update_in(cx, |this, window, cx| {
+                let next = this.plans.made(hire, made.as_ref().map_err(Clone::clone));
+                if let Ok(agent) = made {
                     this.sessions.add(agent);
-                    this.give_out(goal, preview, true, window, cx);
                 }
-                Err(why) => {
-                    this.show(&goal, before, cx);
-                    this.tell("Couldn't start an agent there", why, window, cx);
-                }
+                this.go_on(Some(next), window, cx);
             });
         })
         .detach();
     }
 
-    fn tell(&self, title: &'static str, why: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlays
-            .update(cx, |overlays, cx| overlays.tell(title, why, window, cx));
+    fn tell(&self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlays.update(cx, |overlays, cx| {
+            overlays.tell(notice.title, notice.why, window, cx);
+        });
     }
 
     fn agree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Phase::Preview(preview) = &self.phase {
-            let (goal, preview) = (self.goal.clone(), preview.clone());
-            self.give_out(goal, preview, true, window, cx);
+        if let Some(order) = self.plans.agree() {
+            self.give_out(order, window, cx);
         }
     }
 
     fn leave_out(&mut self, nth: usize, cx: &mut Context<Self>) {
-        if let Phase::Preview(preview) = &mut self.phase {
-            preview.leave_out(nth);
-            cx.notify();
-        }
+        self.plans.leave_out(nth);
+        cx.notify();
     }
 
     /// The user is done with the goal, or drops it.
     fn close(&mut self, cx: &mut Context<Self>) {
-        // What still comes for it has no box any more.
-        self.goal.nth += 1;
-        self.turn_to(Phase::Idle, cx);
-    }
-
-    /// The batch whose agents are still at it.
-    fn unfinished(&self) -> Option<&str> {
-        match &self.phase {
-            Phase::Tracking(batch) if !batch.done => Some(&batch.batch_id),
-            _ => None,
-        }
+        self.plans.close();
+        cx.notify();
     }
 
     fn take(&mut self, asked: &str, batch: FleetBatch, cx: &mut Context<Self>) {
-        if self.unfinished() == Some(asked) {
-            self.turn_to(Phase::Tracking(batch), cx);
-        }
+        self.plans.take(asked, batch);
+        cx.notify();
     }
 }
 
@@ -325,7 +255,7 @@ impl PlanBox {
             scroll: SmoothScroll::default(),
             shows: (0, discriminant(&Phase::Idle)),
             width: 0.0,
-            most: LEAST,
+            most: highest(0.0),
         };
         this.ask_or_rest(cx);
         this
@@ -334,19 +264,19 @@ impl PlanBox {
     /// Takes how wide it is, and where it ends in the window.
     pub fn set_room(&mut self, width: f32, end: f32) {
         self.width = width;
-        self.most = (end - OVER).max(LEAST);
+        self.most = highest(end);
     }
 
     fn ask_or_rest(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let planner = self.planner.read(cx);
-        let shows = (planner.goal.nth, discriminant(&planner.phase));
+        let shows = (planner.plans.nth(), discriminant(planner.plans.phase()));
         if self.shows != shows {
             self.shows = shows;
             // Another list is read from its start.
             self.scroll.reset();
         }
-        let batch = planner.unfinished();
+        let batch = planner.plans.unfinished();
         let batch = batch.filter(|_| self.is_window_seen).map(str::to_owned);
         if self.asks.as_ref().map(|(asked, _)| asked) == batch.as_ref() {
             return;
@@ -631,7 +561,7 @@ impl Render for PlanBox {
         let palette = palette(window, cx);
         let (phase, nth) = {
             let planner = self.planner.read(cx);
-            (planner.phase.clone(), planner.goal.nth)
+            (planner.plans.phase().clone(), planner.plans.nth())
         };
         let content = match &phase {
             Phase::Idle => return div().into_any_element(),
