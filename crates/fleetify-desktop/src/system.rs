@@ -224,3 +224,10 @@ pub fn local_offset(at: i64) -> i64 {
         i64::from(local.offset().fix().local_minus_utc()) * 1000
     })
 }
+
+/// A time, in Unix milliseconds, as the clock on the wall has it: "Thu 14:30".
+pub fn on_the_clock(at: i64) -> String {
+    let at = chrono::DateTime::from_timestamp_millis(at);
+    let at = at.map(|at| at.with_timezone(&chrono::Local));
+    at.map_or_else(String::new, |at| at.format("%a %H:%M").to_string())
+}

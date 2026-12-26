@@ -27,7 +27,7 @@ final class AppModel {
     private(set) var fleetView: FleetView
     private(set) var start = Start.pending
     /// Fleet's map, while it shows.
-    @ObservationIgnored var fleetMap: FleetMapModel?
+    var fleetMap: FleetMapModel?
 
     private(set) var isSidebarOpen = true
     var sidebarWidth: CGFloat = 256

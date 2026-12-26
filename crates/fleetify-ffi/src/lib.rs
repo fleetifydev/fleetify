@@ -60,6 +60,11 @@ pub use fleet::{
         FleetNode, FleetOpening, FleetPiece, FleetPoint, FleetProject, FleetRing, FleetSide,
         FleetSpot, FleetStanding, FleetStation, FleetStir, FleetStroke, FleetWayUp, FleetWiring,
     },
+    top::{
+        fleet_pointer_hints, FleetFact, FleetFactMark, FleetFeedKind, FleetFeedLine, FleetFilter,
+        FleetIsland, FleetKeyRow, FleetLetter, FleetLevel, FleetPassing, FleetRings, FleetStopAll,
+        FleetTop, FleetUnread,
+    },
     work::{
         FleetAsks, FleetBroke, FleetCame, FleetFile, FleetForm, FleetHelped, FleetHelpedCall,
         FleetHelper, FleetHunk, FleetItem, FleetOption, FleetQuestion, FleetQuickReply, FleetReply,

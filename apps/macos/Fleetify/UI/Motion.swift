@@ -19,8 +19,9 @@ extension View {
 
     /// Fades it in and out, unless motion is reduced. Its place and its size
     /// change at once meanwhile. Without an animation it is there or gone.
-    func fadesAlone(_ animation: Animation?, isShown: Bool) -> some View {
-        modifier(Fades(animation: animation, isShown: isShown))
+    /// `hidden` is how strong it still is when it isn't shown.
+    func fadesAlone(_ animation: Animation?, isShown: Bool, hidden: Double = 0) -> some View {
+        modifier(Fades(animation: animation, isShown: isShown, hidden: hidden))
     }
 }
 
@@ -59,11 +60,12 @@ private struct Moves<Value: Equatable>: ViewModifier {
 private struct Fades: ViewModifier {
     let animation: Animation?
     let isShown: Bool
+    let hidden: Double
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.animation(reduceMotion ? nil : animation) { $0.opacity(isShown ? 1 : 0) }
+        content.animation(reduceMotion ? nil : animation) { $0.opacity(isShown ? 1 : hidden) }
     }
 }
 

@@ -17,12 +17,6 @@ final class FleetMapModel {
         case all
     }
 
-    /// Words that stand on the map for a moment.
-    struct Said: Equatable {
-        let text: String
-        let number: Int
-    }
-
     @ObservationIgnored let core: FleetMap
 
     // What it looks like. Each part changes on its own: a frame draws only what
@@ -47,7 +41,13 @@ final class FleetMapModel {
     private(set) var station: FleetSide?
     private(set) var meanwhile: FleetMeanwhile?
     private(set) var wiring = FleetWiring(strokes: [], stations: [], hub: nil, isMoving: false, breathes: false)
-    private(set) var said: Said?
+    /// What stands over it: the island, and while they are open the activity feed
+    /// and the sheet of keys.
+    private(set) var island: FleetIsland?
+    private(set) var feed: [FleetFeedLine]?
+    private(set) var keys: [FleetKeyRow]?
+    /// Where those are in the window.
+    @ObservationIgnored var covers: [FleetCover: CGRect] = [:]
 
     /// For the view that the pointer is on.
     @ObservationIgnored private(set) var hand = FleetHand.open
@@ -74,7 +74,6 @@ final class FleetMapModel {
     /// Something covers the whole map.
     @ObservationIgnored private(set) var isUnderneath = false
     @ObservationIgnored private var welcoming: Task<Void, Never>?
-    @ObservationIgnored private var saying: Task<Void, Never>?
     @ObservationIgnored private var goingOn: Task<Void, Never>?
 
     init(core: Core, isReduced: Bool) {
@@ -91,7 +90,6 @@ final class FleetMapModel {
             group.addTask { await self.lookAround() }
         }
         welcoming?.cancel()
-        saying?.cancel()
         goingOn?.cancel()
     }
 
@@ -125,7 +123,11 @@ final class FleetMapModel {
         let stirred = core.stirred()
         if stirred.moves { isMoving = true }
         if stirred.redraws { isStale = true }
-        if let says = stirred.says { say(says) }
+        if let top = stirred.top {
+            change(\.island, to: top.island)
+            change(\.feed, to: top.feed)
+            change(\.keys, to: top.keys)
+        }
         if let answered = stirred.answered { goOn(from: answered) }
         run()
     }
@@ -204,17 +206,6 @@ final class FleetMapModel {
     /// Whoever reads a part hears of it only when it is another one.
     private func change<Part: Equatable>(_ part: ReferenceWritableKeyPath<FleetMapModel, Part>, to new: Part) {
         if self[keyPath: part] != new { self[keyPath: part] = new }
-    }
-
-    /// Shows words for a moment. Said again while they stand, they only stand
-    /// longer.
-    private func say(_ text: String) {
-        if said?.text != text { said = Said(text: text, number: (said?.number ?? 0) + 1) }
-        saying?.cancel()
-        saying = Task { [weak self] in
-            guard await rest(fleetPace().saidFor) else { return }
-            self?.said = nil
-        }
     }
 
     // MARK: Its view
@@ -301,6 +292,40 @@ final class FleetMapModel {
 
     func recenter() {
         act { $0.recenter() }
+    }
+
+    // MARK: What stands over it
+
+    /// Lets only the sessions in this state stay, or all of them again.
+    func filter(by standing: FleetStanding) {
+        act { $0.filterBy(standing: standing) }
+    }
+
+    func toggleFeed() {
+        act { $0.toggleFeed() }
+    }
+
+    func toggleKeys() {
+        act { $0.toggleKeys() }
+    }
+
+    func goTo(_ session: String) {
+        act { $0.goToSession(sessionId: session) }
+    }
+
+    /// The first press only has the button ask.
+    func pressStopAll() {
+        act { $0.pressStopAll() }
+    }
+
+    func leftStopAll() {
+        act { $0.leftStopAll() }
+    }
+
+    /// Whether some of that is at a point of the map's view.
+    func isUnderCover(_ point: CGPoint) -> Bool {
+        let point = CGPoint(x: point.x + place.minX, y: point.y + place.minY)
+        return covers.values.contains { $0.contains(point) }
     }
 
     // MARK: The keyboard

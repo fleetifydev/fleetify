@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use fleetify_client::protocol::WindowStatus;
 use fleetify_desktop::git;
+use fleetify_desktop::system::on_the_clock;
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::chat::{Live, LiveTone};
 use fleetify_viewmodel::fleet::control::{self, context_bar, Tone};
@@ -21,7 +22,6 @@ use gpui::{
 use gpui_base::motion::transition;
 
 use super::control::parts::{alarm, error, state_sign};
-use super::island::on_the_clock;
 use super::scene::{unix_now, Scene};
 use super::{colored, AMBER, GREEN, RED};
 use crate::assets::{mono, Icon};

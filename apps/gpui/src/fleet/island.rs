@@ -5,16 +5,14 @@
 //! The map calls for a new look at it with every frame it moves by. It is drawn
 //! anew only when what it shows is another.
 
-use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use chrono::{Local, TimeZone};
+use fleetify_desktop::system::on_the_clock;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::CubicBezier;
-use fleetify_viewmodel::fleet::camera::Base;
-use fleetify_viewmodel::fleet::island::{facts, Agent, Counts, Fact, WindowWatch};
+use fleetify_viewmodel::fleet::island::Fact;
 use fleetify_viewmodel::fleet::layout::NodeState;
-use fleetify_viewmodel::fleet::map::CameraMode;
+use fleetify_viewmodel::fleet::passing::{self, Glance, Note};
 use gpui::{
     canvas, div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, Context, Div,
     Entity, EventEmitter, FontWeight, Hsla, Render, SharedString, Stateful, Task,
@@ -41,13 +39,6 @@ pub const RINGS_AT: (f32, f32) = (9.0, (HEIGHT - RINGS) / 2.0);
 /// How wide it is, and in a window of at most so many px.
 const WIDTH: f32 = 560.0;
 const NARROW: (f32, f32) = (1280.0, 460.0);
-
-/// How long a note stands in it, and a fact: one that needs care stays longer.
-const NOTE_STAYS: Duration = Duration::from_millis(3600);
-const FACT_STAYS: Duration = Duration::from_secs(9);
-const URGENT_STAYS: Duration = Duration::from_secs(12);
-/// How long a fact that goes is still drawn.
-const LEAVES: Duration = Duration::from_millis(460);
 
 pub const ROW_COMES: Duration = Duration::from_millis(320);
 const FACT_COMES: Duration = Duration::from_millis(550);
@@ -78,46 +69,12 @@ const SLOT: (f32, f32) = (196.0, 0.46);
 const BADGE: (u32, u32) = (0x00d9_534f, 0x00e5_605c);
 const ARMED: u32 = 0x00f0_8a87;
 
-/// What passes through the island for a moment.
-struct Note {
-    text: SharedString,
-    is_trouble: bool,
-}
-
-/// What it shows of the fleet.
-#[derive(Default, PartialEq)]
-struct Glance {
-    counts: Counts,
-    facts: Vec<Fact>,
-    unread: usize,
-    filter: Option<NodeState>,
-    /// The user holds the camera, so it doesn't follow the work.
-    is_steered: bool,
-}
-
 pub struct Island {
     scene: Entity<Scene>,
-    glance: Glance,
-    windows: WindowWatch,
-    note: Option<Note>,
-    /// The notes that wait for their turn.
-    notes: VecDeque<Note>,
-    noting: Task<()>,
-    turn: usize,
-    /// The turn that `turning` ends, and how long it lasts.
-    timed: Option<(usize, Duration)>,
-    turning: Task<()>,
-    fact: Option<Fact>,
-    /// The fact before it, while that goes.
-    outgoing: Option<Fact>,
-    leaving: Task<()>,
-    /// What the value was before it changed, and how often one did.
-    rolled: Option<String>,
-    rolls: usize,
-    /// How many rows were shown, each of which fades in.
-    rows: usize,
-    /// The next press stops every agent.
-    is_armed: bool,
+    /// What it shows, and for how long.
+    shows: passing::Island,
+    /// Sees to what is due, at the time that comes with it.
+    ticking: Option<(Instant, Task<()>)>,
 }
 
 /// What a press on it asks for.
@@ -134,30 +91,14 @@ impl Island {
     pub fn new(scene: Entity<Scene>, cx: &mut Context<Self>) -> Self {
         cx.observe(&scene, |this, _, cx| this.look(cx)).detach();
         cx.subscribe(&scene, |this, _, Said(what), cx| {
-            let note = Note {
-                text: what.clone(),
-                is_trouble: false,
-            };
-            this.pass_on(note, cx);
+            let has_changed = this.shows.say(what.to_string(), Instant::now());
+            this.settle(has_changed, cx);
         })
         .detach();
         let mut island = Self {
             scene,
-            glance: Glance::default(),
-            windows: WindowWatch::default(),
-            note: None,
-            notes: VecDeque::new(),
-            noting: Task::ready(()),
-            turn: 0,
-            timed: None,
-            turning: Task::ready(()),
-            fact: None,
-            outgoing: None,
-            leaving: Task::ready(()),
-            rolled: None,
-            rolls: 0,
-            rows: 0,
-            is_armed: false,
+            shows: passing::Island::default(),
+            ticking: None,
         };
         island.look(cx);
         island
@@ -174,151 +115,62 @@ impl Island {
 
     /// It shows again, after the control centre.
     pub fn come_back(&mut self, cx: &mut Context<Self>) {
-        self.rows += 1;
-        self.is_armed = false;
+        self.shows.come_back();
         cx.notify();
     }
 
     /// Whether Fleetify's mark breathes in the rings: that is drawn over the
     /// island, which it would have drawn anew all the time.
     pub fn breathes(&self) -> bool {
-        self.note.is_none() && self.glance.counts.working > 0
+        self.shows.breathes()
     }
 
     // ── What it shows ──
 
     fn look(&mut self, cx: &mut Context<Self>) {
-        let now = unix_now();
+        let (at, now) = (unix_now(), Instant::now());
         let scene = self.scene.read(cx);
         let usage = scene.state.read(cx).usage();
         let sessions = scene.stage.sessions().iter().map(|session| &**session);
-        let plans = usage.plans(sessions, now);
-        let agents: Vec<_> = scene
-            .stage
-            .map
-            .sessions()
-            .iter()
-            .filter_map(|of| {
-                let session = scene.stage.session(&of.id)?;
-                let chat = scene.chats.get(&of.id);
-                let shown = chat.map(|chat| &chat.shown.snapshot);
-                Some(Agent {
-                    title: &session.title,
-                    state: of.state,
-                    at: chat
-                        .and_then(|chat| chat.trail.last_at)
-                        .or(Some(of.created_at)),
-                    asked_at: chat.and_then(|chat| chat.trail.asked_at),
-                    live: shown.and_then(|shown| shown.live.as_ref()),
-                    context: shown.and_then(|shown| shown.context),
-                })
-            })
-            .collect();
-        let is_still = scene.stage.map.camera_mode() == CameraMode::Still;
-        let glance = Glance {
-            counts: Counts::of(agents.iter().map(|agent| agent.state)),
-            facts: facts(&agents, &plans, now, &on_the_clock),
-            unread: scene.unread(),
-            filter: scene.stage.filter,
-            is_steered: scene.stage.map.camera_base() == Base::User && !is_still,
+        let plans = usage.plans(sessions, at);
+        let talk_of = |id: &str| {
+            let chat = scene.chats.get(id)?;
+            Some((&chat.shown.snapshot, &chat.trail))
         };
-        for news in self.windows.look(&plans, now, &on_the_clock) {
-            let note = Note {
-                text: news.text.into(),
-                is_trouble: news.is_limit,
-            };
-            self.pass_on(note, cx);
+        let unread = scene.unread();
+        let glance = Glance::of(&scene.stage, talk_of, &plans, unread, at, &on_the_clock);
+        let has_news = self.shows.watch(&plans, at, &on_the_clock, now);
+        let has_changed = self.shows.look(glance, now);
+        self.settle(has_news || has_changed, cx);
+    }
+
+    /// Draws it anew if it changed, and waits for what is due next.
+    fn settle(&mut self, has_changed: bool, cx: &mut Context<Self>) {
+        if has_changed {
+            cx.notify();
         }
-        if self.glance == glance {
+        let due = self.shows.due();
+        if due == self.ticking.as_ref().map(|(at, _)| *at) {
             return;
         }
-        if self.glance.is_steered != glance.is_steered {
-            self.rows += 1;
-        }
-        self.is_armed &= glance.counts.working > 0;
-        self.glance = glance;
-        self.show_fact(cx);
-        cx.notify();
-    }
-
-    /// Shows a note, after those that came before it.
-    fn pass_on(&mut self, note: Note, cx: &mut Context<Self>) {
-        self.notes.push_back(note);
-        if self.note.is_none() {
-            self.next_note(cx);
-        }
-    }
-
-    fn next_note(&mut self, cx: &mut Context<Self>) {
-        self.note = self.notes.pop_front();
-        self.rows += 1;
-        cx.notify();
-        if self.note.is_some() {
-            // The button that asks for the second press goes, and with it what
-            // would say that the pointer left it.
-            self.is_armed = false;
-            self.noting = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(NOTE_STAYS).await;
-                let _ = this.update(cx, Self::next_note);
-            });
-        }
-    }
-
-    /// Takes the fact whose turn it is, and lets the next one follow it.
-    fn show_fact(&mut self, cx: &mut Context<Self>) {
-        let facts = &self.glance.facts;
-        let next = facts.get(self.turn % facts.len().max(1)).cloned();
-        let stays = match &next {
-            Some(fact) if fact.is_urgent => URGENT_STAYS,
-            _ => FACT_STAYS,
-        };
-        if self.timed != Some((self.turn, stays)) {
-            self.timed = Some((self.turn, stays));
-            self.turning = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(stays).await;
+        self.ticking = due.map(|at| {
+            let ticks = cx.spawn(async move |this, cx| {
+                let left = at.saturating_duration_since(Instant::now());
+                cx.background_executor().timer(left).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.turn += 1;
-                    this.show_fact(cx);
+                    this.ticking = None;
+                    let has_changed = this.shows.tick(at.max(Instant::now()));
+                    this.settle(has_changed, cx);
                 });
             });
-        }
-        if self.fact == next {
-            return;
-        }
-        let was = std::mem::replace(&mut self.fact, next);
-        cx.notify();
-        let (Some(was), Some(is)) = (was, &self.fact) else {
-            self.rolled = None;
-            return;
-        };
-        if was.key == is.key {
-            if was.value != is.value {
-                self.rolled = Some(was.value);
-                self.rolls += 1;
-            }
-            return;
-        }
-        self.rolled = None;
-        self.outgoing = Some(was);
-        self.leaving = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LEAVES).await;
-            let _ = this.update(cx, |this, cx| {
-                this.outgoing = None;
-                cx.notify();
-            });
+            (at, ticks)
         });
     }
 
     // ── The fleet, on the left ──
 
     fn rings(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let unread = self.glance.unread;
-        let badge = (unread > 0).then(|| {
-            let count = match unread {
-                10.. => "9+".to_owned(),
-                _ => unread.to_string(),
-            };
-            let says = format!("{unread} new since you last looked · show the activity");
+        let badge = self.shows.unread().map(|(count, says)| {
             let (rest, hovered) = BADGE;
             let badge = pressable("unread", says.clone())
                 .absolute()
@@ -345,7 +197,7 @@ impl Island {
                 }));
             titled(reached(badge), says)
         });
-        let rings = Rings::of(self.glance.counts, window, cx);
+        let rings = Rings::of(self.shows.glance().counts, window, cx);
         let still = (!self.breathes()).then(|| fleetify(palette.high()));
         div()
             .relative()
@@ -364,7 +216,7 @@ impl Island {
         shows: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let is_on = self.glance.filter == Some(state);
+        let is_on = self.shows.glance().filter == Some(state);
         let title = if is_on { "Show every agent" } else { shows };
         let button = pressable(shows, words.to_owned())
             .min_w_0()
@@ -377,7 +229,7 @@ impl Island {
     }
 
     fn headline(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let counts = self.glance.counts;
+        let counts = self.shows.glance().counts;
         let words = counts.headline();
         let line = div().flex().min_w_0().text_color(palette.high());
         if counts.working == 0 {
@@ -396,7 +248,7 @@ impl Island {
     }
 
     fn under(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let counts = self.glance.counts;
+        let counts = self.shows.glance().counts;
         let line = div()
             .flex()
             .min_w_0()
@@ -429,7 +281,7 @@ impl Island {
                 let dot = div().text_color(palette.ghost()).child(label("·"));
                 shown.push(dot.into_any_element());
             }
-            let is_on = self.glance.filter == Some(state);
+            let is_on = self.shows.glance().filter == Some(state);
             let part = self.filters(state, &words, shows, cx);
             let part = part.child(label(words).cut());
             let part = part.hover(|style| style.text_color(palette.high()));
@@ -441,25 +293,25 @@ impl Island {
 
     // ── What to know now, on the right ──
 
-    fn gauge(&self, fact: &Fact, rolls: bool, palette: Palette) -> Div {
+    fn gauge(
+        &self,
+        fact: &Fact,
+        letters: impl Iterator<Item = (char, bool)>,
+        palette: Palette,
+    ) -> Div {
         let color = if fact.is_urgent {
             palette.med()
         } else {
             palette.dim()
         };
-        let before = self.rolled.as_deref().filter(|_| rolls);
-        let mut before = before.map(str::chars);
-        let value = fact.value.chars().enumerate().map(|(nth, letter)| {
-            let is_new = before
-                .as_mut()
-                .is_some_and(|before| before.next() != Some(letter));
+        let value = letters.enumerate().map(|(nth, (letter, rolls))| {
             let letter_of = div().child(label(letter.to_string()).spacing(-0.015).tabular());
-            if !is_new || !letter.is_ascii_digit() {
+            if !rolls {
                 return letter_of.into_any_element();
             }
             let rolling = Animation::new(DIGIT_ROLLS).with_easing(curve(SETTLES));
             let from = 0.7 * FACT_TEXT * FACT_LINE;
-            let name = SharedString::from(format!("digit {nth} {}", self.rolls));
+            let name = SharedString::from(format!("digit {nth} {}", self.shows.rolls()));
             letter_of
                 .relative()
                 .with_animation(name, rolling, move |letter, come| {
@@ -504,9 +356,11 @@ impl Island {
         let shown = transition("quick", to, over(SWAPS, easing::EASE), window, cx);
         let moves = !cx.reduce_motion();
 
-        let fact = self.fact.as_ref().map(|fact| {
+        let fact = self.shows.fact().map(|fact| {
             let mark = fact_mark(fact.mark, palette, window, cx);
-            let gauge = self.gauge(fact, moves, palette).child(mark);
+            let letters = self.shows.letters();
+            let letters = letters.map(|(letter, rolls)| (letter, rolls && moves));
+            let gauge = self.gauge(fact, letters, palette).child(mark);
             let comes = Animation::new(FACT_COMES).with_easing(curve(CROSSFADE));
             let name = SharedString::from(format!("comes {}", fact.key));
             if moves {
@@ -517,10 +371,11 @@ impl Island {
                 gauge.into_any_element()
             }
         });
-        let outgoing = self.outgoing.as_ref().filter(|_| moves).map(|fact| {
+        let outgoing = self.shows.outgoing().filter(|_| moves).map(|fact| {
             let mark = window.with_id("outgoing", |window| {
                 fact_mark(fact.mark, palette, window, cx)
             });
+            let letters = fact.value.chars().map(|letter| (letter, false));
             let goes = Animation::new(FACT_GOES).with_easing(curve(CROSSFADE));
             let name = SharedString::from(format!("goes {}", fact.key));
             div()
@@ -529,7 +384,7 @@ impl Island {
                 .flex()
                 .items_center()
                 .justify_end()
-                .child(self.gauge(fact, false, palette).child(mark))
+                .child(self.gauge(fact, letters, palette).child(mark))
                 .with_animation(name, goes, |gauge, gone| gauge.opacity(1.0 - gone))
         });
         let facts = div()
@@ -554,7 +409,11 @@ impl Island {
             .on_hover(move |is_on, window, cx| {
                 listens(is_on, window, cx);
                 if !*is_on {
-                    let _ = island.update(cx, |island, _| island.is_armed = false);
+                    let _ = island.update(cx, |island, cx| {
+                        if island.shows.disarm() {
+                            cx.notify();
+                        }
+                    });
                 }
             })
             .child(facts)
@@ -585,26 +444,20 @@ impl Island {
                 let state = this.scene.read(cx).state.clone();
                 state.update(cx, |state, cx| state.new_session(cx));
             }));
-        let working = self.glance.counts.working;
-        let stop = (working > 0).then(|| {
-            let (says, looks) = if self.is_armed {
-                let s = if working == 1 { "" } else { "s" };
-                let says = format!("Press again to stop {working} running agent{s}");
-                (says, fades(colored(ARMED), colored(ARMED)))
+        let stop = self.shows.stop().map(|(says, asks)| {
+            let looks = if asks.is_some() {
+                fades(colored(ARMED), colored(ARMED))
             } else {
-                let says = format!("Stop every running agent ({working})");
-                (says, fades(palette.dim(), palette.high()))
+                fades(palette.dim(), palette.high())
             };
             fading("stop all", says, &looks, window, cx)
                 .child(filled_square())
-                .when(self.is_armed, |stop| {
-                    stop.bg(colored(BADGE.0).opacity(0.18))
-                        .child(label(format!("Stop {working}?")))
+                .when_some(asks, |stop, asks| {
+                    stop.bg(colored(BADGE.0).opacity(0.18)).child(label(asks))
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     window.prevent_default();
-                    this.is_armed = !this.is_armed;
-                    if !this.is_armed {
+                    if this.shows.press_stop() {
                         this.scene.update(cx, Scene::stop_all);
                     }
                     cx.notify();
@@ -639,7 +492,7 @@ impl Island {
     // ── Its line ──
 
     fn fleet(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let whole = self.glance.counts.whole();
+        let whole = self.shows.glance().counts.whole();
         let words = div()
             .id("words")
             .flex_1()
@@ -722,12 +575,6 @@ fn filled_square() -> impl IntoElement {
     canvas(|_, _, _| (), draw).flex_none().size(px(11.0))
 }
 
-/// A time as the user's clock has it.
-pub(super) fn on_the_clock(at: i64) -> String {
-    let at = Local.timestamp_millis_opt(at).single();
-    at.map_or_else(String::new, |at| at.format("%a %H:%M").to_string())
-}
-
 /// Fleetify's mark in the rings, while agents work. It moves all the time, so
 /// it is a view of its own over the island.
 pub struct Breath;
@@ -755,19 +602,21 @@ impl Render for Breath {
 impl Render for Island {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
-        let row = match &self.note {
+        let row = match self.shows.note() {
             Some(note) => self.passing(note, palette),
             None => self.fleet(palette, window, cx),
         };
-        let is_steered = self.glance.is_steered;
+        let is_steered = self.shows.glance().is_steered;
         let recenter = is_steered.then(|| self.recenter(palette, cx));
         let row = row.flex_1().min_w_0().h_full().flex().items_center();
         let comes = Animation::new(ROW_COMES).with_easing(curve(easing::EASE_OUT));
         let row = if cx.reduce_motion() {
             row.into_any_element()
         } else {
-            row.with_animation(("row", self.rows), comes, |row, come| row.opacity(come))
-                .into_any_element()
+            row.with_animation(("row", self.shows.rows()), comes, |row, come| {
+                row.opacity(come)
+            })
+            .into_any_element()
         };
         div()
             .id("island")

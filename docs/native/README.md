@@ -713,7 +713,11 @@ CI has built the app on one, started it and kept pictures of its window
       and over the rest, and the menu under a right click;
     - what an agent asks in one: the buttons, `A` and `D`, the digits, Tab into the field
       for an answer of one's own, typing there without the map hearing it, Return to send
-      it and Escape to leave it.
+      it and Escape to leave it;
+    - the island at the top: how its rings grow and its mark breathes while an agent works,
+      how one fact makes way for the next, its buttons under the pointer, the window
+      dragged beside it but not by it, and the wheel over the activity, which doesn't
+      reach the map.
 11. The effects, next.
 
 ### The effects in SwiftUI

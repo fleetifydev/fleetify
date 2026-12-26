@@ -180,7 +180,9 @@ extension AppModel {
             case 53: "escape"
             default: ""
             }
-        guard held.isEmpty || held == .shift || held == .command && name == "enter" else { return false }
+        let typed = name.isEmpty ? event.characters ?? "" : ""
+        let isMeant = held.isEmpty || held == .shift || held == .command && (name == "enter" || typed == "f")
+        guard isMeant else { return false }
         if name == "escape" { return held.isEmpty && map.escape() }
         // Whoever goes through the buttons with Tab still can: `N` does the same.
         let goesThroughButtons = NSApplication.shared.isFullKeyboardAccessEnabled
@@ -193,10 +195,12 @@ extension AppModel {
             // Held, it would go on in what it led to, or open and close a card.
             if event.isARepeat { return true }
         }
-        let typed = name.isEmpty ? event.characters ?? "" : ""
         switch map.key(typed: typed, name: name, withCommand: held == .command, repeats: event.isARepeat) {
         case .unused: return false
         case .used: return true
+        case .finds:
+            notHereYet("Search")
+            return true
         case .opens(let id):
             open(id)
             return true
