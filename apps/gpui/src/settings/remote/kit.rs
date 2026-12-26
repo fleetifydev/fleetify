@@ -136,8 +136,37 @@ pub fn choice<T: Copy + PartialEq + 'static>(
     pick: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> Div {
     let palette = palette(window, cx);
+    let row = one_of(name, options, picked, false, window, cx, pick);
+    div()
+        .mb(px(14.0))
+        .child(over(name, palette))
+        .child(div().flex().child(row))
+}
+
+/// The same in a line with other things, and without its name over it.
+pub fn inline_choice<T: Copy + PartialEq + 'static>(
+    name: &'static str,
+    options: &[(T, &'static str)],
+    picked: T,
+    window: &mut Window,
+    cx: &mut App,
+    pick: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    one_of(name, options, picked, true, window, cx, pick)
+}
+
+fn one_of<T: Copy + PartialEq + 'static>(
+    name: &'static str,
+    options: &[(T, &'static str)],
+    picked: T,
+    is_inline: bool,
+    window: &mut Window,
+    cx: &mut App,
+    pick: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let palette = palette(window, cx);
     let pick = Rc::new(pick);
-    let row = window.with_id(name, |window| {
+    window.with_id(name, |window| {
         let shown: Vec<_> = options
             .iter()
             .map(|(value, name)| {
@@ -154,6 +183,9 @@ pub fn choice<T: Copy + PartialEq + 'static>(
             .map(|(value, name, focus)| {
                 let pick = pick.clone();
                 option(name, value == picked, &focus, palette, window, cx)
+                    .when(is_inline, |option| {
+                        option.py(px(4.0)).px(px(10.0)).text_size(px(11.5))
+                    })
                     .on_click(move |_, window, cx| pick(value, window, cx))
             })
             .collect();
@@ -182,11 +214,7 @@ pub fn choice<T: Copy + PartialEq + 'static>(
                 pick(*value, window, cx);
             })
             .children(options)
-    });
-    div()
-        .mb(px(14.0))
-        .child(over(name, palette))
-        .child(div().flex().child(row))
+    })
 }
 
 fn option(

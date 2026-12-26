@@ -315,7 +315,7 @@ impl Remote {
 }
 
 /// The pill of an error, which takes the lines it needs.
-fn wrapping_pill(standing: &Standing, palette: Palette) -> Div {
+pub(crate) fn wrapping_pill(standing: &Standing, palette: Palette) -> Div {
     let red: Hsla = gpui::rgb(RED).into();
     div()
         .flex()

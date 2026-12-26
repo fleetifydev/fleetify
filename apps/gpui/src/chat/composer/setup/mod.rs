@@ -4,6 +4,7 @@
 mod branches;
 mod history;
 mod parts;
+mod remote;
 mod source;
 
 use std::cell::Cell;
@@ -19,6 +20,7 @@ use gpui::{
 use self::branches::BranchPart;
 use self::history::HistoryPart;
 use self::parts::{chip, mark, menu, words, Is};
+use self::remote::RemotePart;
 use self::source::GitPart;
 use crate::assets::Icon;
 use crate::settings::parts::{filled, line};
@@ -48,6 +50,7 @@ pub struct Setup {
     /// The kind of place the user looks at in the source's menu.
     tab: Source,
     git: GitPart,
+    remote: RemotePart,
     branches: BranchPart,
     history: HistoryPart,
 }
@@ -67,12 +70,21 @@ impl Setup {
             }
         })
         .detach();
+        let servers = state.read(cx).remote.clone();
+        cx.observe(&servers, |this, _, cx| {
+            if this.open == Some(Open::Source) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let folders = servers.read(cx).folders();
         let mut this = Self {
             draft: None,
             open: None,
             menu_at: Rc::default(),
             tab: Source::Local,
             git: GitPart::new(window, cx),
+            remote: RemotePart::new(folders, cx),
             branches: BranchPart::new(window, cx),
             history: HistoryPart::new(window, cx),
             state,
@@ -82,8 +94,7 @@ impl Setup {
         let source = this.state.update(cx, |state, _| state.take_source());
         if let Some(source) = source {
             this.tab = source;
-            this.open = Some(Open::Source);
-            this.read_repositories(cx);
+            this.open_sources(cx);
         }
         this
     }
@@ -101,6 +112,14 @@ impl Setup {
         self.open = (self.open != Some(menu)).then_some(menu);
         cx.notify();
         self.open.is_some()
+    }
+
+    /// Opens the source's menu, or begins anew with what is in it.
+    fn open_sources(&mut self, cx: &mut Context<Self>) {
+        self.open = Some(Open::Source);
+        self.read_repositories(cx);
+        self.read_servers(cx);
+        cx.notify();
     }
 
     /// Changes what the session is going to be.
@@ -191,7 +210,7 @@ impl Setup {
         let chip = chip("source", name, None, is, parts, window, cx).on_click(cx.listener(
             |this, _, _, cx| {
                 if this.toggle(Open::Source, cx) {
-                    this.read_repositories(cx);
+                    this.open_sources(cx);
                 }
             },
         ));
@@ -226,10 +245,10 @@ impl Setup {
             Source::Remote => "Pick remote folder",
             Source::Local | Source::Container => "Pick folder",
         };
-        let which = if source == Source::Git {
-            Icon::Github
-        } else {
-            Icon::FolderOpen
+        let which = match source {
+            Source::Git => Icon::Github,
+            Source::Remote if is_picked => Icon::Server,
+            _ => Icon::FolderOpen,
         };
         let name = place.unwrap_or_else(|| hint.to_owned());
         let color = if is_picked {
@@ -246,9 +265,7 @@ impl Setup {
         let chip = chip("folder", name, None, Is::PLAIN, parts, window, cx).on_click(cx.listener(
             move |this, _, _, cx| {
                 if from_menu {
-                    this.open = Some(Open::Source);
-                    this.read_repositories(cx);
-                    cx.notify();
+                    this.open_sources(cx);
                 } else {
                     this.pick_folder(cx);
                 }
@@ -393,7 +410,9 @@ impl Render for Setup {
         };
         let source = self.source_chip(&draft, palette, window, cx);
         let folder = self.folder_chip(&draft, palette, window, cx);
-        let branches = self.branch_chip(&draft, palette, window, cx);
+        // A folder on a server has no branches here.
+        let is_here = draft.server().is_none();
+        let branches = is_here.then(|| self.branch_chip(&draft, palette, window, cx));
         let history = self.history_chip(&draft, palette, window, cx);
         let title = "Add another folder";
         let plus = vec![mark(Icon::Plus, palette.dim())];
@@ -410,7 +429,7 @@ impl Render for Setup {
         row.on_mouse_down_out(cx.listener(|this, event, _, cx| this.pressed_elsewhere(event, cx)))
             .child(source)
             .child(folder)
-            .child(branches)
+            .children(branches)
             .child(history)
             .child(add)
     }
