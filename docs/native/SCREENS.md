@@ -448,6 +448,7 @@ first is in
 | `apps/gpui/src/draft.rs` | The draft in the window's state: it opens, is set up, clones what is to be cloned, and becomes a session with its first message |
 | `apps/gpui/src/chat/landing.rs` | The line over a composer in the middle of the page, and how both move when the first message comes |
 | `apps/gpui/src/chat/composer/setup/` | The row over the composer: the source, the folder, the branch, the worktree and the history, with their menus |
+| `crates/fleetify-host/src/server_folders.rs`, `crates/fleetify-viewmodel/src/remote/folders.rs`, `run.rs` | The folders of a server to pick one from; which agents run there, and what a server allows them |
 | `apps/gpui/src/chat/composer/starting.rs` | The first message, and what is said when a folder is missing |
 | `apps/gpui/src/fleet/unavailable.rs` | What stands in Fleet's place in a build without it |
 
@@ -455,8 +456,9 @@ first is in
 
 ### What it leaves out
 
-- **The Remote and Container tabs** of the source's menu. They say that they aren't here
-  yet.
+- **The Container tab** of the source's menu. It says that it isn't here yet.
+- **What is attached doesn't show:** a server whose folder is attached to the session gets
+  its tools to the agent, but the composer's "Servers" button isn't here yet.
 
 Also missing is the row over the composer of a session that was started but holds no
 message. Today it shows there too, and changes the folder of a session.
@@ -503,7 +505,7 @@ dialog.
 |---|---|
 | `apps/macos/Fleetify/Chat/LandingPage.swift` | The line over a composer in the middle of the page, and how both move when the first message comes |
 | `apps/macos/Fleetify/NewSession/SetupRow.swift`, `SetupParts.swift` | The row over the composer: the source, the folder, the branch, the worktree and the history; and what the row and its menus are made of |
-| `apps/macos/Fleetify/NewSession/SourceMenu.swift`, `BranchMenu.swift`, `HistoryMenu.swift` | Its menus: where the session works, the branch it starts from, the conversation it goes on with |
+| `apps/macos/Fleetify/NewSession/SourceMenu.swift`, `RemoteTab.swift`, `BranchMenu.swift`, `HistoryMenu.swift` | Its menus: where the session works, here or on a server, the branch it starts from, the conversation it goes on with |
 | `apps/macos/Fleetify/Model/DraftModel.swift` | What they show: a copy of the core's, and what is typed in them |
 | `crates/fleetify-ffi/src/draft/` | What Swift sees of a session that isn't started yet, its lists and its start |
 
@@ -516,8 +518,8 @@ session has, so commands, files, dictation and the run panel work the same.
 
 ### What it leaves out
 
-- **The Remote and Container tabs,** as in [the GPUI app](#a-new-session), and the row
-  over the composer of a session that holds no message.
+- **The Container tab, and what is attached,** as in [the GPUI app](#a-new-session), and
+  the row over the composer of a session that holds no message.
 
 ### What differs on purpose
 
