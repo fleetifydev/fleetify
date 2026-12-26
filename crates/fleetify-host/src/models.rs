@@ -14,6 +14,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::backend_ready::wait_until_bound;
+use crate::side_chat::SideChats;
 use crate::{Host, Link};
 
 /// What every window of the app shares, for as long as the same user is signed
@@ -23,6 +24,7 @@ pub struct ViewModels {
     pub sessions: SessionListVm,
     pub chats: ChatsVm,
     pub agents: AgentsVm,
+    pub side_chats: SideChats,
     /// Whether the agents' models have been asked for once. They are no longer
     /// once nobody has this.
     pub prepared: watch::Receiver<bool>,
@@ -66,6 +68,7 @@ impl Link {
             sessions,
             chats,
             agents,
+            side_chats: SideChats::new(client.clone(), self.handle().clone()),
             prepared,
         }
     }

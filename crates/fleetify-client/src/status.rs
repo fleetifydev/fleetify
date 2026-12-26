@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
+use crate::events::Lines;
 use crate::protocol::StatusChange;
 use crate::transport::{Transport, TransportError};
 
@@ -63,43 +64,13 @@ async fn listen(transport: &dyn Transport, heard: &mpsc::Sender<StatusChange>) -
     };
     let mut lines = Lines::default();
     while let Some(Ok(bytes)) = stream.next().await {
-        for change in lines.read(&bytes) {
+        let events = lines.read(&bytes).into_iter();
+        let changes = events.filter(|event| event.name == "status");
+        for change in changes.filter_map(|event| serde_json::from_str(&event.data).ok()) {
             if heard.send(change).await.is_err() {
                 return true;
             }
         }
     }
     true
-}
-
-/// Reads the stream's events: blocks of `name: value` lines, each block ended
-/// by an empty line.
-#[derive(Default)]
-struct Lines {
-    rest: Vec<u8>,
-    status: bool,
-    data: String,
-}
-
-impl Lines {
-    fn read(&mut self, bytes: &[u8]) -> Vec<StatusChange> {
-        self.rest.extend_from_slice(bytes);
-        let mut changes = Vec::new();
-        while let Some(end) = self.rest.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.rest.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            let line = line.trim_end_matches(['\r', '\n']);
-            if line.is_empty() {
-                let data = std::mem::take(&mut self.data);
-                if std::mem::take(&mut self.status) {
-                    changes.extend(serde_json::from_str(&data).ok());
-                }
-            } else if let Some(name) = line.strip_prefix("event:") {
-                self.status = name.trim_start() == "status";
-            } else if let Some(data) = line.strip_prefix("data:") {
-                self.data.push_str(data);
-            }
-        }
-        changes
-    }
 }

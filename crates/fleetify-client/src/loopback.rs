@@ -13,7 +13,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::transport::{
-    Body, BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
+    Body, BoxFuture, ByteStream, Method, OpenAnswer, Request, Response, Socket, Transport,
+    TransportError,
 };
 
 /// The header that carries the app's own token.
@@ -83,7 +84,12 @@ impl LoopbackTransport {
         Ok((port, (self.tokens)(false).await?))
     }
 
-    async fn exchange(&self, request: Request) -> Result<Response, TransportError> {
+    /// `request` as `http` sends it.
+    async fn call(
+        &self,
+        http: &reqwest::Client,
+        request: Request,
+    ) -> Result<reqwest::RequestBuilder, TransportError> {
         let (port, token) = self.access().await?;
         let url = format!("http://127.0.0.1:{port}{}", request.path);
         let method = match request.method {
@@ -93,8 +99,7 @@ impl LoopbackTransport {
             Method::Patch => reqwest::Method::PATCH,
             Method::Delete => reqwest::Method::DELETE,
         };
-        let mut call = self
-            .http
+        let mut call = http
             .request(method, url)
             .header(API_TOKEN_HEADER, &self.api_token)
             .bearer_auth(token);
@@ -111,25 +116,38 @@ impl LoopbackTransport {
             };
             call = call.header(reqwest::header::CONTENT_TYPE, kind).body(body);
         }
+        Ok(call)
+    }
+
+    async fn exchange(&self, request: Request) -> Result<Response, TransportError> {
+        let call = self.call(&self.http, request).await?;
         let answer = call.send().await.map_err(connection)?;
         let status = answer.status().as_u16();
         let body = answer.bytes().await.map_err(connection)?.to_vec();
         Ok(Response { status, body })
     }
 
-    async fn stream(&self, path: String) -> Result<Box<dyn ByteStream>, TransportError> {
-        let (port, token) = self.access().await?;
-        let answer = self
-            .streams
-            .get(format!("http://127.0.0.1:{port}{path}"))
-            .header(API_TOKEN_HEADER, &self.api_token)
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(connection)?;
-        match answer.status().as_u16() {
-            200..=299 => Ok(Box::new(LoopbackStream(answer))),
+    async fn stream(&self, request: Request) -> Result<OpenAnswer, TransportError> {
+        let call = self.call(&self.streams, request).await?;
+        let call = call.header(reqwest::header::ACCEPT, "text/event-stream");
+        let answer = call.send().await.map_err(connection)?;
+        Ok(OpenAnswer {
+            status: answer.status().as_u16(),
+            body: Box::new(LoopbackStream(answer)),
+        })
+    }
+
+    async fn events(&self, path: String) -> Result<Box<dyn ByteStream>, TransportError> {
+        let request = Request {
+            method: Method::Get,
+            path,
+            query: vec![],
+            body: None,
+            is_slow: false,
+        };
+        let answer = self.stream(request).await?;
+        match answer.status {
+            200..=299 => Ok(answer.body),
             status => Err(TransportError::Refused { status }),
         }
     }
@@ -168,6 +186,10 @@ impl Transport for LoopbackTransport {
         Box::pin(self.exchange(request))
     }
 
+    fn open_answer(&self, request: Request) -> BoxFuture<'_, Result<OpenAnswer, TransportError>> {
+        Box::pin(self.stream(request))
+    }
+
     fn open_socket(&self, path: &str) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>> {
         Box::pin(self.upgrade(path.to_owned()))
     }
@@ -176,7 +198,7 @@ impl Transport for LoopbackTransport {
         &self,
         path: &str,
     ) -> BoxFuture<'_, Result<Box<dyn ByteStream>, TransportError>> {
-        Box::pin(self.stream(path.to_owned()))
+        Box::pin(self.events(path.to_owned()))
     }
 
     fn renew_access(&self) -> BoxFuture<'_, bool> {

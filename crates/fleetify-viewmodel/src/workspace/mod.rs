@@ -4,6 +4,7 @@
 //! runs.
 
 pub mod shells;
+pub mod side_chat;
 
 use std::sync::Arc;
 

@@ -29,8 +29,8 @@ pub(crate) use chat::readable;
 pub use chat::{
     AgentModel, Artifact, AttachedServer, Attachment, Compacted, DispatchPhase, DispatchResult,
     DispatchStream, DispatchStreamKind, ExternalOpen, LoginKind, PermissionPrompt, Question,
-    QuestionOption, QuestionPrompt, RemoteRefusal, SlashCommand, SpawnDraft, SpawnForm, SpawnGap,
-    SpawnStatus,
+    QuestionOption, QuestionPrompt, RemoteRefusal, SideAnswered, SideEvent, SlashCommand,
+    SpawnDraft, SpawnForm, SpawnGap, SpawnStatus,
 };
 pub use command::{
     Answer, Command, CommandFrame, FleetTurn, RosterSession, Send, SentImage, SessionElsewhere,
