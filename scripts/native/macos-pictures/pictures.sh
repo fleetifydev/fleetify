@@ -56,6 +56,15 @@ if [ "$theme" = map ]; then
   picture map-station
   hand key 1
   picture map-selected 2
+  # A press opens a card.
+  hand click 340 262
+  picture map-open 3
+  hand right 340 262
+  picture map-menu
+  hand key escape
+  # Space closes it again.
+  hand key 49
+  sleep 2
   # "H" leads to the hub.
   hand key 4
   picture map-hub 2
