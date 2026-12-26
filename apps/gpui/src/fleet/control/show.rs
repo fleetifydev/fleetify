@@ -69,6 +69,13 @@ impl Control {
         editor.is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// Whether something is typed among the details.
+    fn is_typing_beside(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let tiles = self.tiles.as_ref();
+        self.is_editing(window, cx)
+            || tiles.is_some_and(|tiles| tiles.read(cx).is_typing(window, cx))
+    }
+
     /// Goes to its search field, with all that is in it picked.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| {
@@ -151,7 +158,7 @@ impl Control {
                 let saves = keystroke.key == "s" && keystroke.modifiers.secondary(cx);
                 if saves && this.is_editing(window, cx) {
                     cx.stop_propagation();
-                    this.save_rules(window, cx);
+                    this.save_rules(cx);
                 }
             }))
     }
@@ -422,7 +429,10 @@ impl Control {
             .when(is_on, |row| row.child(self.revealing(cx)))
             .when(!is_on, |row| {
                 row.on_mouse_move(cx.listener(move |this, _, window, cx| {
-                    this.pick(points.clone(), window, cx);
+                    // Another row takes away the field that is typed in.
+                    if !this.is_typing_beside(window, cx) {
+                        this.pick(points.clone(), window, cx);
+                    }
                 }))
             })
             .on_click(

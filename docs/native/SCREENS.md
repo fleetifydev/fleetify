@@ -621,6 +621,11 @@ and four ways to start.
 - **Once a field in the control centre has the keyboard,** it stays open when the pointer
   leaves. Today it closes, and a budget that is typed is lost. It is also lost today while
   another change is still on its way.
+- **While something is typed among the control centre's details,** the pointer over its
+  list picks nothing. Today another row takes the field away, and what is typed next goes
+  to the map as its keys.
+- **A budget that couldn't be set** goes back to the one that applies. Today it stays in
+  its field.
 - **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
   like an empty file, which saving would then put in its place.
 - **The providers' keys** stand in the order of their names.

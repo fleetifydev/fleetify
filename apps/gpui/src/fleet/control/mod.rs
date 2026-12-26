@@ -79,6 +79,10 @@ pub struct Control {
     rules: Known,
     /// Where `FLEET.md` is edited, once it is shown.
     editor: Option<Entity<TextareaState>>,
+    /// Saves it, one time after the other.
+    rules_saves: UnboundedSender<String>,
+    /// What it is to say, until it was saved.
+    saving: Option<String>,
     /// Its last change couldn't be saved.
     has_unsaved: bool,
     /// The folder whose pull request is asked for, and that once it is known.
@@ -132,6 +136,7 @@ impl Control {
             });
             saves
         });
+        let rules_saves = Self::saving_rules(&state, window, cx);
         let ticks = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(TICKS).await;
             if this.update_in(cx, Self::look).is_err() {
@@ -150,6 +155,8 @@ impl Control {
             saves,
             rules: Known::Reading,
             editor: None,
+            rules_saves,
+            saving: None,
             has_unsaved: false,
             pull: None,
             pulling: Task::ready(()),
@@ -373,45 +380,66 @@ impl Control {
 
     /// Keeps what is written but not saved, for when it opens again.
     fn keep_draft(&self, cx: &mut Context<Self>) {
-        let editor = self.editor.as_ref().filter(|_| self.is_edited(cx));
+        // What was read is about to be something else while it is saved.
+        let is_kept = self.saving.is_some() || self.is_edited(cx);
+        let editor = self.editor.as_ref().filter(|_| is_kept);
         let draft = editor.map(|editor| editor.read(cx).value().to_string());
         self.state.update(cx, |state, _| state.rules_draft = draft);
     }
 
-    fn save_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone().filter(|_| self.is_edited(cx)) else {
+    /// Has what is written saved, if `FLEET.md` won't say that already.
+    fn save_rules(&mut self, cx: &Context<Self>) {
+        let (Known::Read(saved), Some(editor)) = (&self.rules, &self.editor) else {
             return;
         };
         let rules = editor.read(cx).value().to_string();
-        let shared = self.state.clone();
-        let state = shared.read(cx);
-        let client = state.client.clone();
-        let sent = rules.clone();
-        let asked = state
-            .runtime
-            .spawn(async move { client.set_fleet_rules(&sent).await });
+        if rules != *self.saving.as_ref().unwrap_or(saved) {
+            self.saving = Some(rules.clone());
+            // It only fails once the app ends.
+            let _ = self.rules_saves.send(rules);
+        }
+    }
+
+    /// Saves what comes, one time after the other so that `FLEET.md` ends up
+    /// with what was written last.
+    fn saving_rules(
+        state: &Entity<AppState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> UnboundedSender<String> {
+        let (saves, mut to_save) = mpsc::unbounded_channel::<String>();
+        let shared = state.clone();
+        let state = state.read(cx);
+        let (client, runtime) = (state.client.clone(), state.runtime.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let saved = asked.await;
-            // It may be closed by now.
-            shared.update(cx, |state, _| {
-                if matches!(saved, Ok(Ok(_))) && state.rules_draft.as_ref() == Some(&rules) {
-                    state.rules_draft = None;
+            while let Some(mut rules) = to_save.recv().await {
+                while let Ok(newer) = to_save.try_recv() {
+                    rules = newer;
                 }
-            });
-            let _ = this.update_in(cx, |this, window, cx| {
-                match saved {
-                    Ok(Ok(rules)) => {
+                let (client, sent) = (client.clone(), rules.clone());
+                let saved = runtime
+                    .spawn(async move { client.set_fleet_rules(&sent).await })
+                    .await;
+                let saved = saved.ok().and_then(Result::ok);
+                // It may be closed by now.
+                shared.update(cx, |state, _| {
+                    let draft = &mut state.rules_draft;
+                    draft.take_if(|draft| saved.is_some() && *draft == rules);
+                });
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.saving.take_if(|saving| *saving == rules);
+                    this.has_unsaved = saved.is_none();
+                    if let Some(rules) = saved {
                         this.rules = Known::Read(rules);
-                        this.has_unsaved = false;
                     }
-                    _ => this.has_unsaved = true,
-                }
-                this.keep_draft(cx);
-                this.look(window, cx);
-                cx.notify();
-            });
+                    this.keep_draft(cx);
+                    this.look(window, cx);
+                    cx.notify();
+                });
+            }
         })
         .detach();
+        saves
     }
 
     /// Asks every so often for the pull request of the branch in `folder`,
@@ -609,7 +637,7 @@ impl Control {
         match deed {
             Deed::OpenAccounts | Deed::OpenProviders => open(Tab::Providers, cx),
             Deed::CheckSignIn => self.state.update(cx, |state, _| state.read_accounts()),
-            Deed::SaveRules => self.save_rules(window, cx),
+            Deed::SaveRules => self.save_rules(cx),
             Deed::Effort(effort) => {
                 self.default.effort = Some(effort.to_owned());
                 self.save_default(window, cx);
