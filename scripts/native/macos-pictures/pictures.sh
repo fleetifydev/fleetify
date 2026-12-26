@@ -363,6 +363,11 @@ hand click 984 632
 picture microphones
 hand key escape
 
+# Who can see the session.
+hand click 952 53
+picture share
+hand key escape
+
 # What is open beside the chat: the list of views, two of them, and the menu.
 hand key . cmd shift
 picture workspace 2
@@ -597,7 +602,7 @@ hand click 600 633
 hand type "Hello"
 hand key 36
 picture server-refusal 8
-hand click 975 53
+hand click 892 53
 picture server-chip
 hand key escape
 curl -fsS -X DELETE "$sessions/$moved" > /dev/null
