@@ -23,11 +23,12 @@ extension View {
 }
 
 /// Opens a page on the web, if `address` leads to one. The address is not the
-/// user's own: another scheme could start a program.
+/// user's own: another scheme could start a program. False where nothing opens.
 @MainActor
-func openPage(_ address: String) {
-    guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased()) else { return }
-    NSWorkspace.shared.open(url)
+@discardableResult
+func openPage(_ address: String) -> Bool {
+    guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased()) else { return false }
+    return NSWorkspace.shared.open(url)
 }
 
 /// A line of text on the web: `Words` with the height that CSS gives it.

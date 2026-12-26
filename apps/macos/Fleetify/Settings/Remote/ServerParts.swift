@@ -101,12 +101,14 @@ struct ServerButton: View {
 struct ErrorBox: View {
     let why: String
     let beside: CGFloat
+    /// Of its words, where that isn't the theme's for errors.
+    var color: Color?
 
     @Environment(\.look) private var look
 
     var body: some View {
         Paragraph(why, 12)
-            .foregroundStyle(look.theme.color.error.text)
+            .foregroundStyle(color ?? look.theme.color.error.text)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 8)
             .padding(.horizontal, beside)
