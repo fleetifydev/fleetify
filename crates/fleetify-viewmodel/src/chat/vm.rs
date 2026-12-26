@@ -161,6 +161,16 @@ impl ChatsVm {
         ChatTranscriptVm { window, transcript }
     }
 
+    /// When the user wrote, in all chats that were open, in Unix milliseconds.
+    pub fn prompted(&self) -> Vec<i64> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let messages = latest.values().flat_map(|chat| chat.messages.iter());
+        messages
+            .filter(|message| message.role == Role::User)
+            .filter_map(|message| clock::parse(&message.timestamp))
+            .collect()
+    }
+
     /// What the agents tell of their accounts.
     pub fn usage(&self) -> &Observable<Usage> {
         &self.usage

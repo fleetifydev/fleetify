@@ -375,6 +375,8 @@ pub struct Typing<'a> {
     pub done_in: Option<i64>,
     /// The session isn't started yet, so no turn can be followed up on.
     pub is_draft: bool,
+    /// It is Fleet itself, under its map.
+    pub is_fleet: bool,
 }
 
 /// What the agent is at, and what the empty field says.
@@ -403,6 +405,7 @@ pub fn voice(chat: &Transcript, typing: Typing<'_>, names: Names<'_>) -> (Presen
         _ => {}
     }
     let line = follow_up.unwrap_or_else(|| match typing.folder {
+        _ if typing.is_fleet => "What should the fleet work on?".to_owned(),
         Some(folder) => format!("What are we working on in {folder}?"),
         None => "What are we working on?".to_owned(),
     });
