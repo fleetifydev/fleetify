@@ -4,12 +4,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fleetify_desktop::events::EventSink;
+use fleetify_desktop::ollama;
+use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
+use tokio::sync::broadcast;
 
 use crate::chat::Chat;
 use crate::composer::dictating::KnownModels;
@@ -87,7 +90,11 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
             "set FLEETIFY_HOME to a folder of its own".into(),
         ));
     }
-    let mut options = HostOptions::new(parts, Arc::new(LoggedEvents));
+    let pulls = broadcast::Sender::new(PULL_EVENTS);
+    let events = AppEvents {
+        pulls: pulls.clone(),
+    };
+    let mut options = HostOptions::new(parts, Arc::new(events));
     // The settings and the log too: by default they are the installed app's.
     let home = fleetify_core::fleetify_home();
     let data_dir = home.join("app-data");
@@ -101,7 +108,10 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         view_models.sessions.clone(),
         remembered.clone(),
     ));
+    let (client, services) = (link.client().clone(), link.services());
     Ok(Arc::new(Core {
+        agent_setup: AgentSetup::new(client, services, link.handle().clone()),
+        pulls,
         link,
         view_models,
         remembered,
@@ -135,6 +145,10 @@ pub struct Core {
     /// What dictation can work with on this computer, for every chat.
     pub(crate) voice_models: KnownModels,
     pub(crate) last_draft: LastDraft,
+    /// What was found of the agents on this computer, and their sign-ins.
+    pub(crate) agent_setup: AgentSetup,
+    /// What the pulls of Ollama's models say.
+    pub(crate) pulls: broadcast::Sender<Value>,
     /// Where the settings are.
     pub(crate) data_dir: PathBuf,
 }
@@ -191,12 +205,22 @@ impl Core {
     }
 }
 
-/// Notes what the desktop services tell the app. Only the names: what comes
-/// with an event may be the user's own.
-struct LoggedEvents;
+/// How many things the pulls of models can say before they are heard.
+const PULL_EVENTS: usize = 1024;
 
-impl EventSink for LoggedEvents {
-    fn emit(&self, event: &str, _payload: Value) {
+/// Takes what the desktop services tell the app, and notes it. Only the names:
+/// what comes with an event may be the user's own.
+struct AppEvents {
+    pulls: broadcast::Sender<Value>,
+}
+
+impl EventSink for AppEvents {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == ollama::PULL_PROGRESS {
+            // Nobody listens while no window shows them.
+            let _ = self.pulls.send(payload);
+            return;
+        }
         tracing::debug!(event, "app event");
     }
 }
