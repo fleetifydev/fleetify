@@ -19,6 +19,7 @@ mod github;
 mod launch;
 mod library;
 mod machine;
+mod memories;
 mod navigation;
 mod palette;
 mod plugins;
@@ -158,6 +159,7 @@ pub use library::{
     LibraryRulePlace, LibraryScope, LibrarySection, LibraryTrigger, LibraryWriting,
 };
 pub use machine::{Editor, FolderChanges};
+pub use memories::{memory_words, MemoryBook, MemoryWords};
 pub use navigation::{Navigation, Page, Whereabouts};
 pub use palette::{Palette, PaletteDoes, PaletteLook, PaletteRow, PaletteSection};
 pub use plugins::{
