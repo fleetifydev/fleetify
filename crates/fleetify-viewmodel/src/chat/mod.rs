@@ -1,5 +1,6 @@
 //! A session's chat.
 
+pub mod about;
 pub mod asking;
 mod board;
 pub mod branches;

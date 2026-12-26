@@ -2,6 +2,7 @@
 //! goes with a message, and what the agent asks of the user.
 
 mod asks;
+mod card;
 mod choices;
 mod dictation;
 mod field;
@@ -44,6 +45,7 @@ use crate::ui::strut;
 use crate::ui::text::label;
 
 use asks::{Asking, Own};
+use card::Card;
 use choices::Choices;
 use dictation::{Dictation, Wave};
 use files::Added;
@@ -83,6 +85,8 @@ pub struct Unsent {
 enum Open {
     Run(RunPanel),
     Menu(Menu),
+    /// What the agent does and did, over its mark.
+    Agent(Card),
 }
 
 /// What became of the last draft that was to be written better.
@@ -205,6 +209,14 @@ impl Composer {
             }
             this.look_at_choices(cx);
             this.look_at_voice(false, cx);
+        })
+        .detach();
+        let overlays = state.read(cx).overlays.clone();
+        cx.observe(&overlays, |this, _, cx| {
+            // The card goes under a dialog.
+            if this.is_card_open() {
+                cx.notify();
+            }
         })
         .detach();
         let models = state.read(cx).voice.clone();
@@ -354,6 +366,7 @@ impl Composer {
                 });
             }
         }
+        self.look_at_work(cx);
         self.look_at_questions(window, cx);
         self.look_at_permission(window, cx);
         // It stays there until the core has carried out `draft_taken`.
@@ -392,6 +405,7 @@ impl Composer {
                 folder: folder.filter(|folder| !folder.is_empty()),
                 done_in: self.done_in,
                 is_draft: self.choices.is_draft(),
+                is_fleet: self.hub.is_some(),
             };
             let names = Names {
                 server: &server,
@@ -406,6 +420,7 @@ impl Composer {
             self.spoke += 1;
         }
         self.mark.update(cx, |mark, cx| mark.show(says.0, cx));
+        self.show_in_card(says.0, cx);
         self.says = says;
         cx.notify();
     }
@@ -509,7 +524,7 @@ impl Composer {
         let tools = is_here.then(|| self.tools(palette, window, cx));
         let primary = self.primary(does, palette, window, cx);
         let primary = self.with_microphones(primary, arrow, palette, window, cx);
-        let presence = presence::button(&self.place, self.says.0, palette, window, cx);
+        let presence = self.presence(palette, window, cx);
         div()
             .flex()
             .items_end()
@@ -625,6 +640,7 @@ impl Composer {
         let shown = self
             .picking(palette, cx)
             .or_else(|| self.run_panel(palette, window, cx))
+            .or_else(|| self.card(palette, window, cx))
             .or_else(|| self.mode_menu(palette, window, cx))?;
         let above = div().absolute().left_0().right_0().bottom(relative(1.0));
         Some(above.child(shown))

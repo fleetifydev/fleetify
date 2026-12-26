@@ -23,6 +23,10 @@ final class ComposerModel {
 
     /// What is open over the composer, at most one.
     private(set) var open: Open?
+    /// The card over the mark while it is open, and how often the user was here
+    /// lately, as it was when it opened.
+    private(set) var card: PresenceCard?
+    private(set) var lately: PresenceCardLately?
     /// The provider whose models the run panel shows, and which of its rows is
     /// open.
     var group: String?
@@ -70,6 +74,8 @@ final class ComposerModel {
 
     enum Open {
         case attach, more, microphones, run
+        /// What the agent does and did.
+        case agent
         /// How Fleet works, under its map.
         case mode
         /// The menus of the row over a composer whose session isn't started yet.
@@ -127,7 +133,15 @@ final class ComposerModel {
         // isn't theirs.
         if next.onMap?.hasTarget == true, open == .run || open == .mode { open = nil }
         for effect in next.effects { tells(effect) }
+        lookAtCard()
         looked()
+    }
+
+    /// Has the card, while it is open, say what the agent did since.
+    private func lookAtCard() {
+        guard open == .agent, let lately else { return }
+        let next = core.card(lately: lately)
+        if next != card { card = next }
     }
 
     /// Has the core do something, which shows at once.
@@ -198,6 +212,10 @@ final class ComposerModel {
             act { $0.refreshModels() }
         }
         if what == .microphones { core.lookForMicrophones() }
+        if what == .agent {
+            let lately = core.lately()
+            (self.lately, card) = (lately, core.card(lately: lately))
+        }
     }
 
     /// Closes what is open. False when nothing is.
@@ -206,6 +224,12 @@ final class ComposerModel {
         guard open != nil else { return false }
         open = nil
         return true
+    }
+
+    /// Puts something to ask in the field, for the user to send.
+    func ask(_ words: String) {
+        pick { act { $0.write(text: words) } }
+        focus()
     }
 
     /// Closes the menu and does what was picked in it.
