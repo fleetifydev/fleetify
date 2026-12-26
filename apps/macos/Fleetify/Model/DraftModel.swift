@@ -1,6 +1,7 @@
 import AppKit
 import FleetifyCore
 import Observation
+import UniformTypeIdentifiers
 
 /// A session that isn't started yet, as a window shows it: a copy of the
 /// core's, and what is typed in the menus of the row over its composer.
@@ -19,6 +20,10 @@ final class DraftModel {
     /// What the repositories and the conversations are searched for.
     var filter = ""
     var search = ""
+
+    /// The image and the service of the compose file for a container.
+    var image = "" { didSet { typed() } }
+    var service = "" { didSet { typed() } }
 
     @ObservationIgnored weak var composer: ComposerModel?
     /// Does what follows once its start came to an end.
@@ -88,6 +93,41 @@ final class DraftModel {
         panel.begin { [weak self] answer in
             guard answer == .OK, let folder = panel.urls.first else { return }
             self?.work(in: folder.folderPath)
+        }
+    }
+
+    /// Asks for the folder that a container is to have. The menu stays open.
+    func askForMount() {
+        ask(for: nil) { [weak self] path in self?.act { $0.mountFolder(path: path) } }
+    }
+
+    /// Asks for the Dockerfile, or for the compose file.
+    func askForContainerFile(isCompose: Bool) {
+        ask(for: isCompose ? [.yaml] : []) { [weak self] path in self?.act { $0.pickContainerFile(path: path) } }
+    }
+
+    /// Asks for a file of these types, of any without them, or for a folder.
+    private func ask(for types: [UTType]?, then take: @escaping @MainActor (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = types != nil
+        panel.canChooseDirectories = types == nil
+        if let types, !types.isEmpty { panel.allowedContentTypes = types }
+        panel.begin { answer in
+            guard answer == .OK, let picked = panel.urls.first else { return }
+            take(picked.folderPath)
+        }
+    }
+
+    private func typed() {
+        act { $0.typeContainer(image: image, service: service) }
+    }
+
+    /// Has a compose file written that has the image and a container for the
+    /// agent.
+    func writeComposeFile() {
+        Task {
+            if let service = await core.writeComposeFile() { self.service = service }
+            look()
         }
     }
 
