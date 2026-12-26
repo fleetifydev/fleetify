@@ -390,9 +390,11 @@ struct Changes {
 impl Core {
     /// Looks once at what the sources of the plugins have now, puts in the
     /// updates that need no asking, and installs the plugin for GitHub if it is
-    /// missing.
+    /// missing. The backend hears which GitHub sign-in the user chose.
     pub fn start_plugins(&self) {
         self.plugins.start();
+        let github = self.github.clone();
+        self.link.handle().spawn(async move { github.tell().await });
     }
 
     /// Opens the page of the plugins, and reads all of it again.
