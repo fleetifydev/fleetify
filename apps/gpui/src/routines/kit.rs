@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleetify_client::protocol::{Persona, Session};
+use fleetify_client::protocol::Persona;
 use fleetify_desktop::system::local_offset;
-use fleetify_viewmodel::agents::{models, modes};
-use fleetify_viewmodel::routines::{labels, Book, Routine, Run, Schedule, Status, Target};
+use fleetify_viewmodel::routines::facts::{Facts, Tint};
+use fleetify_viewmodel::routines::{labels, Book, Routine, Run, Schedule, Status};
 use gpui::{
     canvas, div, prelude::*, px, relative, AnyElement, App, Context, Div, Entity, FontWeight, Hsla,
     MouseButton, SharedString, Stateful, TransformationMatrix, Window,
@@ -65,98 +65,28 @@ impl Scene {
 }
 
 /// What a routine works with.
-pub struct Facts {
-    /// The agent, and its model in words.
-    pub agent: String,
-    pub model: String,
-    /// What its agent may do without asking.
-    mode: Option<(Tint, String)>,
-    /// The ready-made agent it starts as.
-    pub persona: Option<String>,
-    /// The user's session it works in.
-    pub session: Option<Arc<Session>>,
-    /// The folder it works in.
-    pub folder: String,
+pub fn facts_of(routine: &Routine, personas: &[Persona], state: &AppState) -> Facts {
+    Facts::of(routine, personas, state.lineup(), |id| {
+        state.session_row(id)
+    })
 }
 
-impl Facts {
-    pub fn of(routine: &Routine, personas: &[Persona], state: &AppState) -> Self {
-        let session = routine
-            .resume_session_id
-            .as_ref()
-            .filter(|_| routine.target == Target::Resume)
-            .and_then(|id| state.session_row(id));
-        // A session of the user's has its own agent, and its own folder.
-        let folder = match (&session, routine.target) {
-            (Some(session), _) => &*session.project_path,
-            (None, Target::New) => &routine.project_path,
-            (None, Target::Resume) => "",
-        };
-        let (agent, model, mode) = match &session {
-            Some(session) => (
-                &session.tool,
-                session.model_name.as_deref(),
-                &session.permission_mode,
-            ),
-            None => (
-                &routine.provider,
-                Some(&*routine.model_id),
-                &routine.permission_mode,
-            ),
-        };
-        let lineup = state.lineup();
-        let all = modes::permission_of(&lineup.agents, agent).modes();
-        let mode = modes::current(&all, mode);
-        let persona = routine.agent_template.as_deref();
-        let persona = persona.filter(|_| lineup.features.personas && session.is_none());
-        let persona = persona.and_then(|id| personas.iter().find(|persona| persona.id == id));
-        Self {
-            model: models::label(&lineup.groups(agent, &[]), agent, model),
-            agent: agent.clone(),
-            mode: mode.map(|mode| (Tint::of_mode(&mode.id), mode.label.clone())),
-            persona: persona.map(|persona| format!("{} {}", persona.icon, persona.name)),
-            folder: folder.to_owned(),
-            session,
-        }
-    }
-}
-
-/// The colours of a small sign.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tint {
-    Neutral,
-    Blue,
-    Purple,
-    Orange,
-    Yellow,
-}
-
-impl Tint {
-    fn of_mode(mode: &str) -> Self {
-        match mode {
-            "bypassPermissions" | "auto" => Self::Yellow,
-            "plan" => Self::Blue,
-            _ => Self::Neutral,
-        }
-    }
-
-    /// Its ground, and its words.
-    fn colors(self, palette: Palette) -> [Hsla; 2] {
-        let (ground, shown, text) = match self {
-            Self::Neutral => return [filled(palette), palette.low()],
-            Self::Blue => (0x3b_82_f6, 0.12, GOES_ON),
-            Self::Purple => (0xa8_55_f7, 0.12, 0xc4_b5_fd),
-            Self::Orange => (0xfb_92_3c, 0.12, UNEASY),
-            Self::Yellow => (NEEDS_USER, 0.14, NEEDS_USER),
-        };
-        let ground: Hsla = gpui::rgb(ground).into();
-        [ground.opacity(shown), gpui::rgb(text).into()]
-    }
+/// The ground of a small sign, and its words.
+fn colors(tint: Tint, palette: Palette) -> [Hsla; 2] {
+    let (ground, shown, text) = match tint {
+        Tint::Neutral => return [filled(palette), palette.low()],
+        Tint::Blue => (0x3b_82_f6, 0.12, GOES_ON),
+        Tint::Purple => (0xa8_55_f7, 0.12, 0xc4_b5_fd),
+        Tint::Orange => (0xfb_92_3c, 0.12, UNEASY),
+        Tint::Yellow => (NEEDS_USER, 0.14, NEEDS_USER),
+    };
+    let ground: Hsla = gpui::rgb(ground).into();
+    [ground.opacity(shown), gpui::rgb(text).into()]
 }
 
 /// A small sign, to put its words into.
 fn sign(tint: Tint, palette: Palette) -> Div {
-    let [ground, text] = tint.colors(palette);
+    let [ground, text] = colors(tint, palette);
     div()
         .flex()
         .items_center()
@@ -179,45 +109,23 @@ pub fn chip(tint: Tint, text: impl Into<SharedString>, palette: Palette) -> Div 
 /// The signs under a routine's name.
 pub fn chips(routine: &Routine, facts: &Facts, scene: &Scene) -> Div {
     let palette = scene.palette;
-    let runs = scene.book.live_run(&routine.id).map(|run| {
-        if run.needs_user {
-            return chip(Tint::Yellow, run.status_label().to_owned(), palette);
-        }
-        sign(Tint::Blue, palette)
+    let all = facts.chips(routine, &scene.book).into_iter().map(|told| {
+        let [_, text] = colors(told.tint, palette);
+        sign(told.tint, palette)
             .flex_none()
-            .child(loader(9.0, gpui::rgb(GOES_ON).into()))
-            .child(label("Running"))
+            .children(told.is_live.then(|| loader(9.0, text)))
+            .child(label(told.says))
     });
-    let paused = (!routine.is_enabled).then(|| chip(Tint::Orange, "Paused", palette));
-    let works_in = match routine.target {
-        Target::New => chip(Tint::Blue, "New session", palette),
-        Target::Resume => chip(Tint::Purple, "Resume session", palette),
-    };
-    let mode = facts.mode.clone();
-    let mode = mode.map(|(tint, mode)| chip(tint, mode, palette));
-    let has_worktree = routine.target == Target::New && routine.use_worktree;
-    let worktree = has_worktree.then(|| chip(Tint::Neutral, "Worktree", palette));
-    let persona = facts.persona.clone();
-    let persona = persona.map(|persona| chip(Tint::Neutral, persona, palette));
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(px(4.0))
-        .children(runs)
-        .children(paused)
-        .child(works_in)
-        .children(mode)
-        .children(worktree)
-        .children(persona)
+    div().flex().flex_wrap().gap(px(4.0)).children(all)
 }
 
 /// How a run stands. A long reason ends in "…".
 pub fn standing(run: &Run, palette: Palette) -> Div {
-    let (tint, dot) = match run.status {
-        Status::Running if run.needs_user => (Tint::Yellow, NEEDS_USER),
-        Status::Running => (Tint::Blue, GOES_ON),
-        Status::Ok => (Tint::Neutral, WENT_WELL),
-        Status::Error => (Tint::Orange, RED),
+    let dot = match run.status {
+        Status::Running if run.needs_user => NEEDS_USER,
+        Status::Running => GOES_ON,
+        Status::Ok => WENT_WELL,
+        Status::Error => RED,
     };
     let dot = div()
         .flex_none()
@@ -225,7 +133,7 @@ pub fn standing(run: &Run, palette: Palette) -> Div {
         .rounded_full()
         .bg(gpui::rgb(dot));
     let says = label(run.status_label().to_owned()).cut();
-    sign(tint, palette)
+    sign(run.tint(), palette)
         .min_w_0()
         .child(dot)
         .child(div().flex().min_w_0().child(says))
@@ -353,7 +261,7 @@ pub fn runs_when(routine: &Routine, room: f32, palette: Palette, cx: &App) -> Di
         Schedule::Manual => (Tint::Purple, "EVENT"),
         _ => (Tint::Blue, "SCHEDULE"),
     };
-    let [ground, text] = tint.colors(palette);
+    let [ground, text] = colors(tint, palette);
     let badge = div()
         .flex()
         .flex_none()

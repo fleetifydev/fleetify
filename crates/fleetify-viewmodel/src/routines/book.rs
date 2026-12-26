@@ -33,6 +33,14 @@ impl Book {
         self.runs.iter().find(|run| run.id == id)
     }
 
+    /// The routines with `query` in their name or description.
+    pub fn found(&self, query: &str) -> Vec<&Arc<Routine>> {
+        let query = query.trim().to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        let fits = |routine: &&Arc<Routine>| has(&routine.name) || has(&routine.description);
+        self.routines.iter().filter(fits).collect()
+    }
+
     /// The runs of a routine, the newest first.
     pub fn runs_of<'a>(&'a self, routine_id: &str) -> impl Iterator<Item = &'a Arc<Run>> + use<'a> {
         let routine_id = routine_id.to_owned();

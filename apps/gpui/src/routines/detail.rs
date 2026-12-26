@@ -4,17 +4,17 @@ use std::sync::Arc;
 
 use fleetify_client::protocol::Session;
 use fleetify_desktop::system::local_offset;
+use fleetify_viewmodel::routines::facts::{last_was, of_session, Facts, LATEST};
 use fleetify_viewmodel::routines::form::last_used;
-use fleetify_viewmodel::routines::{labels, upcoming, Routine, Run, Status, Target};
+use fleetify_viewmodel::routines::{labels, upcoming, Routine, Run, Target};
 use fleetify_viewmodel::sessions::list::folder_name;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, Context, Div, FontWeight, SharedString, Window,
 };
 
-use super::card::LATEST;
 use super::kit::{
-    aside, back, chip, chips, fact, figure, fitting, next_run, over_page, panel, panel_head,
-    round_mark, runs_on, runs_when, stat, stop_mark, success_color, Facts, Pill, Scene, Tint,
+    aside, back, chip, chips, fact, facts_of, figure, fitting, next_run, over_page, panel,
+    panel_head, round_mark, runs_on, runs_when, stat, stop_mark, success_color, Pill, Scene,
 };
 use super::{RoutinesPage, View};
 use crate::assets::{mono, Icon};
@@ -43,7 +43,7 @@ impl RoutinesPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = scene.palette;
-        let facts = Facts::of(routine, &self.personas, self.state.read(cx));
+        let facts = facts_of(routine, &self.personas, self.state.read(cx));
         let runs: Vec<_> = scene.book.runs_of(&routine.id).cloned().collect();
         let back = back("Back to Routines", palette, window, cx)
             .on_click(cx.listener(|this, _, _, cx| this.show(View::List, cx)));
@@ -162,13 +162,8 @@ impl RoutinesPage {
                 .child(panel_head("Resumes session", None, palette))
                 .child(high(17.25, gone, palette));
         };
-        let tint = match &*session.status {
-            "running" => Tint::Blue,
-            "waiting" => Tint::Orange,
-            "error" => Tint::Yellow,
-            _ => Tint::Neutral,
-        };
-        let stands = chip(tint, session.status.clone(), palette).into_any_element();
+        let stands = of_session(&session.status);
+        let stands = chip(stands.tint, stands.says, palette).into_any_element();
         let mut all = vec![div().child(self.leads_to(session, palette, window, cx))];
         if !session.project_path.is_empty() {
             let folder = folder_name(&session.project_path).to_owned();
@@ -340,13 +335,6 @@ fn figures(routine: &Routine, runs: &[Arc<Run>], room: f32, scene: &Scene, cx: &
     let of_none = if average.is_none() { "no data" } else { "" };
     let last = runs.first();
     let last_at = last.map_or_else(none, |run| is_known(scene.past(run.started_at)));
-    let last_was = match last.map(|run| (run.status, run.needs_user)) {
-        None => "never",
-        Some((Status::Running, true)) => "needs you",
-        Some((Status::Running, false)) => "running",
-        Some((Status::Ok, _)) => "ok",
-        Some((Status::Error, _)) => "error",
-    };
     let next = next_run(routine, 12.5, scene, cx);
     let count = fitting(room, 130.0, GAP).min(6);
     let across = (room + GAP) / f32::from(count) - GAP;
@@ -361,7 +349,10 @@ fn figures(routine: &Routine, runs: &[Arc<Run>], room: f32, scene: &Scene, cx: &
             told((share, success_color(success, palette)), of.to_owned()),
         ),
         ("Avg duration", told(took, of_none.to_owned())),
-        ("Last run", told(last_at, last_was.to_owned())),
+        (
+            "Last run",
+            told(last_at, last_was(last.map(|run| &**run)).to_owned()),
+        ),
         ("Next run", next.into_any_element()),
     ];
     div()
