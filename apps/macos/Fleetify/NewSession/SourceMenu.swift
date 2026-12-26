@@ -159,8 +159,7 @@ private struct GitTab: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: 240)
             Press("Connect GitHub", radius: 6) {
-                composer.close()
-                app.notHereYet("Connecting GitHub")
+                app.connectGitHub()
             } content: { _ in
                 Line("Connect GitHub", 11, .semibold)
                     .foregroundStyle(look.high)

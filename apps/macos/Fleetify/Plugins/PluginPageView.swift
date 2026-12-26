@@ -276,9 +276,9 @@ private struct PluginServers: View {
             HStack(spacing: 8) {
                 if let standing { StandingPill(standing: standing) }
                 if server.connection == .signedOut {
-                    MainButton(connect) { app.connectGitHub() }
+                    MainButton(connect) { app.connectGitHub(for: server.name) }
                 } else {
-                    QuietButton("Manage") { app.connectGitHub() }
+                    QuietButton("Manage") { app.connectGitHub(for: server.name) }
                 }
             }
         } else if server.isWaiting {

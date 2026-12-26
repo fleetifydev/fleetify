@@ -310,7 +310,7 @@ private struct SignInMark: View {
             button("Retry", hint: "Couldn't check its connections: \(why)") { plugins.core.retryServers() }
         case .connect(let server, let isGithub, let error):
             button("Connect", hint: error ?? "Connect \(server)") {
-                if isGithub { app.connectGitHub() } else { plugins.connect(server) }
+                if isGithub { app.connectGitHub(for: server) } else { plugins.connect(server) }
             }
         }
     }

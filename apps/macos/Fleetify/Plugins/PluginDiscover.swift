@@ -233,11 +233,6 @@ private struct KindPill: View {
 
 // MARK: The cards
 
-extension AppModel {
-    /// Has the user sign in to GitHub.
-    func connectGitHub() { notHereYet("Connecting GitHub") }
-}
-
 extension PluginsModel {
     /// What the button on a plugin's card does.
     fileprivate func follow(_ card: PluginCard) {
