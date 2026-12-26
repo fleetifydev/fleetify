@@ -74,6 +74,8 @@ final class AppModel {
     private(set) var palette: PaletteModel?
     /// Where the user writes to the people behind Fleetify, over all of it.
     private(set) var feedback: FeedbackModel?
+    /// A terminal on a server, over all of it.
+    private(set) var terminal: ServerTerminalModel?
     /// The tour of the first launch, over all of it, and where its parts are.
     private(set) var tour: TourModel?
     @ObservationIgnored let spots = TourSpots()
@@ -81,7 +83,7 @@ final class AppModel {
     private(set) var syncQuestion: SetUpSyncQuestion?
     /// One of these has the keyboard.
     var isUnderForm: Bool {
-        gitHub != nil || palette != nil || feedback != nil || tour != nil || syncQuestion != nil
+        gitHub != nil || palette != nil || feedback != nil || terminal != nil || tour != nil || syncQuestion != nil
     }
     /// The way from the first set-up into the app, while it takes.
     var wayIn: WayIn?
@@ -588,6 +590,18 @@ final class AppModel {
         }
     }
 
+    /// Opens a terminal on the server `id`, which the user calls `name`.
+    func openTerminal(on id: String, name: String, for job: TerminalJob) {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        terminal = ServerTerminalModel(core: core, id: id, name: name, job: job) { [weak self] in
+            self?.terminal = nil
+            self?.dialogClosed()
+        }
+    }
+
     // MARK: The library
 
     func openLibrary() {
@@ -965,7 +979,7 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+        terminal ?? feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }
 }
 
