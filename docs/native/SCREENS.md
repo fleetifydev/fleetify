@@ -5,7 +5,7 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, the page of a new session, and the first six pages of the settings.
+> dictation included, the page of a new session, and seven of the settings' pages.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -28,7 +28,7 @@ on its own.
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
-| Settings | [written](#settings) | [six of eleven pages](#settings-on-macos) |
+| Settings | [written](#settings) | [seven of eleven pages](#settings-on-macos) |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
@@ -1561,6 +1561,8 @@ Of Tools & MCPs: a real service, and a client of the user's own.
 | `apps/macos/Fleetify/Settings/GeneralTab.swift` | General. The warning before Bypass permissions is a dialog of the window's (`UI/DialogView.swift`) |
 | `apps/macos/Fleetify/Settings/AccountTab.swift` | Account, with the computers and browsers that are signed in, and their menu |
 | `apps/macos/Fleetify/Settings/ThemeTab.swift`, `OtherTabs.swift` | Theme; Plugins, Rules and Diagnostics |
+| `apps/macos/Fleetify/Settings/Providers/` | Providers: the page (`ProvidersPage.swift`), what new sessions start with and its picker (`ModelPicker.swift`), the agents (`AgentCards.swift`, `SignIn.swift`), the providers with a key and Cloudflare (`ProviderCards.swift`), Ollama (`OllamaCards.swift`), the accounts of all (`AccountRows.swift`), and what the cards are made of (`CardParts.swift`, `Fields.swift`) |
+| `apps/macos/Fleetify/Model/Providers/` | What those cards show, what is typed in them, and what they wait for |
 | `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
 | `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
 | `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
@@ -1574,7 +1576,7 @@ back, and the row says why.
 
 ### What it leaves out
 
-- **Providers, Remote, Voice, Routers and Tools & MCPs.** Each says that it comes later.
+- **Remote, Voice, Routers and Tools & MCPs.** Each says that it comes later.
 - **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
   of all". They say that they aren't here yet, because the page to sign in again isn't.
 - **Feedback,** which says so too.
@@ -1585,13 +1587,17 @@ back, and the row says why.
 
 ### What differs on purpose
 
-What differs in [the GPUI app](#settings) in General, Account, Theme, Rules and
-Diagnostics does here too: the keyboard's ring, the scroll bar, what "Copy diagnostic
-info" has, the drawn dots, a `FLEET.md` that can't be read, and what is typed while it
-is being saved. Arrows and "⋯" are Geist's here too. The dialog that saves the logs has
-the system's title.
+What differs in [the GPUI app](#settings) in General, Account, Theme, Providers, Rules
+and Diagnostics does here too: the keyboard's ring, the scroll bar, what "Copy
+diagnostic info" has, the drawn dots, a `FLEET.md` that can't be read, what is typed
+while it is being saved, and all that is said there of Providers. Arrows and "⋯" are
+Geist's here too. The dialog that saves the logs has the system's title.
 
-A device's menu stays in the window, and closes when the page is scrolled.
+A device's menu stays in the window, and closes when the page is scrolled. So do the
+picker of the model and the lists of sizes and of model providers.
+
+A key's field is the system's own. macOS keeps other programs from reading what is typed
+into it, and doesn't let it be copied.
 
 ### Checked
 
@@ -1604,8 +1610,22 @@ typed on meanwhile, and unreadable; the logs saved, to a folder that isn't there
 their page was left, and when the backend didn't start; the account, a list of
 devices and a sign-out that can't be reached; and leaving for Plugins.
 
+Of Providers, the same way, with stand-ins for two agents: the model for new sessions
+picked, its effort, and both cleared; the agents, one turned off, on and made the
+default, a sign-in that fails and is cancelled, an account that is added, made the main
+one after the question, and deleted; the look for agents after a while in another app;
+the Python that the Antigravity SDK needs, also once it comes or goes; a provider's
+models ticked one after the other; keys that can't be tried or saved, of a provider, an
+account, Cloudflare and Ollama, which stay in their fields; and a pull that fails. With
+a stand-in for Ollama: its models found, offered and not, one pulled while the card was
+closed, one cancelled, one deleted after that had failed once, a closed card that stays
+closed when the providers are asked again, and an Ollama that starts to want a key.
+
 **Not checked:** all that needs a Mac and CI's pictures don't show: the pointer and the
 keyboard on the page, the way to the switch from the run panel, the system's windows
 for a folder and for the logs, the sound, and the keyboard's way back into the
 composer. A real account's devices, their menu, renaming one and signing one out. A
-setting that can't be saved: only by reading.
+setting that can't be saved: only by reading. Of Providers: a key that is saved, and
+with it replacing one and "Disconnect"; installing an agent or Ollama; a sign-in that
+succeeds, or that asks for a code; the form for a model provider's key; and how the
+lists of sizes and of model providers lie over the page.

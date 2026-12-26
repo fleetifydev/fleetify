@@ -666,7 +666,15 @@ CI has built the app on one, started it and kept pictures of its window
      the system's windows;
    - Rules → "Edit": the field has the keyboard, its lines are as far apart as the
      text's before, quotes stay straight, and a long text scrolls in it;
-   - Account: a device's menu at the end of the list stays in the window.
+   - Account: a device's menu at the end of the list stays in the window;
+   - Providers: the picker under "Sessions Default" ends where the card does, its search
+     field has the keyboard as it opens, and pressing a row doesn't take it away;
+   - Providers: a key's field keeps the keyboard and what is typed when the eye shows it
+     and hides it again, and the buttons beside a field are as high as it is;
+   - Providers: the list of sizes under "Download a model", also at the window's bottom,
+     where it opens upwards, and its arrow keys and Return;
+   - Providers: a sign-in, an installation and a pull that goes on while its card is
+     closed.
 10. The effects, next.
 
 ### The effects in SwiftUI

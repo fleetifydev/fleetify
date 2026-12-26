@@ -43,6 +43,7 @@ struct SettingsPage: View {
             case .account(let account): AccountTab(app: app, account: account)
             case .general(let general): GeneralTab(app: app, settings: settings, general: general, place: place)
             case .theme: ThemeTab(app: app)
+            case .providers(let providers): ProvidersPage(app: app, providers: providers)
             case .plugins: PluginsTab(app: app)
             case .rules(let rules): RulesTab(rules: rules)
             case .diagnostics(let diagnostics): DiagnosticsTab(diagnostics: diagnostics)

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use fleetify_client::protocol::KeyProvider;
 use fleetify_client::Client;
-use fleetify_desktop::providers;
 use fleetify_host::agent_setup::{AgentSetup, SignIns};
+use fleetify_host::provider_changes::add_agent_key;
 use fleetify_viewmodel::settings::providers::typed_to_sign_in;
 use fleetify_viewmodel::settings::sign_in::{Phase, SignIn, SignInKey};
 use gpui::{
@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::kit::{
-    clear, plain, primary, prose, redrawn_by, secret, slim, typed, why, words, wrong, Boxed, Copied,
+    clear, plain, primary, prose, redrawn_by, secret, slim, typed, words, wrong, Boxed, Copied,
 };
 use super::select::{Select, Shape};
 use crate::assets::{mono, Icon};
@@ -538,42 +538,22 @@ impl KeyForm {
         self.is_busy = true;
         self.error = None;
         cx.notify();
-        let (client, of) = (self.needs.client.clone(), self.of.clone());
-        let saved = self.needs.runtime.spawn(async move {
-            let (agent, account) = (of.agent, of.account);
-            let saved =
-                providers::agent_add_provider_key(agent.clone(), provider, key, account.clone())
-                    .await;
-            if saved["ok"] != true {
-                return Err(Some(saved));
-            }
-            // Where nobody can say, the key counts as good.
-            match client.agent_sign_in(&agent, account.as_deref()).await {
-                Ok(now) if !now.authenticated => Err(None),
-                _ => Ok(()),
-            }
-        });
+        let (client, setup) = (self.needs.client.clone(), self.needs.setup.clone());
+        let (of, name) = (self.of.clone(), self.name.clone());
+        let saved = self
+            .needs
+            .runtime
+            .spawn(async move { add_agent_key(&client, &setup, of, &name, provider, key).await });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(saved) = saved.await else { return };
+            let saved = saved.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
                 match saved {
                     Ok(()) => {
                         clear(&this.key, window, cx);
-                        this.needs.setup.signed_in(this.of.clone());
                         cx.emit(KeyTaken);
                     }
-                    Err(Some(answer)) => {
-                        let otherwise = format!("{} didn't accept the key.", this.name);
-                        this.error = Some(why(&answer, &otherwise));
-                    }
-                    Err(None) => {
-                        let error = format!(
-                            "The key was saved, but {} still has no provider. Try another key.",
-                            this.name
-                        );
-                        this.error = Some(error.into());
-                    }
+                    Err(why) => this.error = Some(why.into()),
                 }
                 cx.notify();
             });

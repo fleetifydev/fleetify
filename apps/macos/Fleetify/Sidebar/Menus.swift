@@ -49,6 +49,8 @@ struct OpenMenu: View {
                 .padding(.bottom, window.height - row.minY + 6)
                 .frame(width: window.width, height: window.height, alignment: .bottomLeading)
         case .device(let which, let button): device(which, by: button)
+        case .choices(let open, let field): choices(open, by: field)
+        case .models(_, let card): models(under: card)
         }
     }
 
@@ -59,6 +61,35 @@ struct OpenMenu: View {
                 model.menuFrame = $0
             }
             .offset(x: button.maxX - DeviceMenu.width, y: min(button.maxY + 4, window.height - menu.height - 8))
+    }
+
+    /// Under its field, or over it where there is no room under it.
+    private func choices(_ open: OpenChoices, by field: CGRect) -> some View {
+        let under = window.height - field.maxY
+        let opensUp = under < ChoiceList.most && field.minY > under
+        let room = (opensUp ? field.minY : under) - 8
+        return ChoiceList(app: model, open: open, field: field, room: room)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .padding(.leading, field.minX)
+            .padding(opensUp ? .bottom : .top, opensUp ? window.height - field.minY + 2 : field.maxY + 2)
+            .frame(width: window.width, height: window.height, alignment: opensUp ? .bottomLeading : .topLeading)
+    }
+
+    /// At the right end of the card with its button, under it.
+    @ViewBuilder
+    private func models(under card: CGRect) -> some View {
+        if case .providers(let providers) = model.settings?.page {
+            ModelPicker(picking: providers.standard)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .comesIn(Motion.Easing.easeOut.animation(0.14), from: CGSize(width: 0, height: 4))
+                .padding(.trailing, window.width - card.maxX)
+                .padding(.top, card.maxY + 6)
+                .frame(width: window.width, height: window.height, alignment: .topTrailing)
+        }
     }
 
     private func context(at point: CGPoint, @ViewBuilder _ content: () -> some View) -> some View {

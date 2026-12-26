@@ -42,6 +42,7 @@ final class SettingsModel {
         case account(AccountModel)
         case general(GeneralModel)
         case theme
+        case providers(ProvidersModel)
         case plugins
         case rules(RulesModel)
         case diagnostics(DiagnosticsModel)
@@ -73,10 +74,11 @@ final class SettingsModel {
         case .account: .account(AccountModel(core: core))
         case .general: .general(GeneralModel(core: core))
         case .theme: .theme
+        case .providers: .providers(ProvidersModel(core: core))
         case .plugins: .plugins
         case .rules: .rules(RulesModel(core: core))
         case .diagnostics: .diagnostics(DiagnosticsModel(core: core))
-        case .providers, .remote, .voice, .routers, .tools: .notHere
+        case .remote, .voice, .routers, .tools: .notHere
         }
     }
 
