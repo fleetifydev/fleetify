@@ -7,7 +7,7 @@
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, the Library, and Fleet's
 > map and chat with its cards, the control centre, the page of an agent, the panel and
-> the planner. Of the plugins it has the lists, not yet a plugin's own page.
+> the planner, and the plugins with a page for each.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -36,7 +36,7 @@ on its own.
 | Fleet's panel | [written](#fleets-panel) | [written](#fleets-panel-on-macos) |
 | Fleet's planner | [written](#fleets-planner) | [written](#fleets-planner-on-macos) |
 | Library | [written](#library) | [written](#library-on-macos) |
-| Plugins | [written](#plugins) | [the lists](#plugins-on-macos) |
+| Plugins | [written](#plugins) | [written](#plugins-on-macos) |
 | Connecting GitHub | [written](#connecting-github) | to do |
 | Routines | [written](#routines) | to do |
 | Command palette, feedback | [written](#command-palette-and-feedback) | to do |
@@ -1261,6 +1261,7 @@ in a low window, typing in the fields, the keyboard's ring, and VoiceOver.
 | `apps/gpui/src/plugins/mod.rs` | The page |
 | `apps/gpui/src/plugins/browse.rs`, `card.rs` | Discover: the search, the kinds, the sections and their cards |
 | `apps/gpui/src/plugins/installed.rs`, `sources.rs` | What is installed, and where plugins come from |
+| `crates/fleetify-host/src/plugin_sign_ins.rs` | How the servers of the plugins stand, and waiting for the user while they sign in to one |
 | `apps/gpui/src/plugins/detail.rs`, `info.rs`, `connections.rs`, `secrets.rs` | The page of one plugin with its tabs, the card beside them, the sign-ins of its servers, and its secrets |
 | `apps/gpui/src/plugins/prose.rs`, `changelog.rs` | A README and a changelog, which whoever makes the plugin writes |
 | `apps/gpui/src/plugins/install_dialog.rs`, `review.rs`, `uninstall_dialog.rs`, `source_dialog.rs`, `kit.rs` | The dialogs: installing, what a plugin brings beyond its listing, uninstalling, and adding a source |
@@ -1344,24 +1345,30 @@ another host, a trackpad, Windows, Wayland, and a real GPU.
 
 | Where | What |
 |---|---|
-| `crates/fleetify-ffi/src/plugins.rs` | What Swift sees of the plugins, the sources and an install as it goes on |
+| `crates/fleetify-ffi/src/plugins/mod.rs`, `page.rs` | What Swift sees of the plugins, the sources, an install as it goes on, and a plugin's page |
 | `apps/macos/Fleetify/Model/PluginsModel.swift` | The view that shows, the search, what is done with a plugin or a source, and the dialogs |
 | `apps/macos/Fleetify/Plugins/PluginsPage.swift`, `PluginDiscover.swift` | The page: what is installed, the sources, and what there is to discover |
 | `apps/macos/Fleetify/Plugins/PluginDialogs.swift`, `PluginParts.swift` | Installing, uninstalling, adding a source, an update with more in it than it says, and what all of it is made of |
+| `apps/macos/Fleetify/Model/PluginPageModel.swift` | A plugin's page: its tab, its secrets, and the pictures of its texts |
+| `apps/macos/Fleetify/Plugins/PluginPageView.swift`, `PluginPageParts.swift` | Its head with the sign-ins of its servers, the card beside it, and its tabs |
+| `apps/macos/Fleetify/Plugins/PluginProse.swift` | A README and a changelog, which whoever makes the plugin writes |
 
 It is as in [the GPUI app](#plugins), whose store both share. As the app starts it looks what
 the sources have, puts in the updates that need no asking, and installs the plugin for GitHub
 if it is missing. ⌘K leads to the search while there is one, and Escape closes a dialog.
+The page of a plugin, and what is typed for its secrets, stay while the window is closed.
 
 ### What it leaves out
 
-- **A plugin's own page,** with its README, changelog, secrets and the sign-ins of its servers.
-  What leads there says that it isn't here yet, "Connect" on the card of GitHub included.
-- **"Connect" beside an installed plugin,** which comes with that page.
+- **Connecting GitHub:** "Connect" and "Manage" of its server say that it isn't here yet.
+- **Selecting text** in a README or a changelog, as in [the GPUI app](#plugins).
 
 ### What differs on purpose
 
-What differs in [the GPUI app](#plugins) differs here too, as far as it is here.
+What differs in [the GPUI app](#plugins) differs here too, but for *emphasis*, which is
+slanted. Also:
+
+- **A GIF or a WebP** in a README stands still, as in the chat.
 
 ### Checked
 
@@ -1374,12 +1381,21 @@ off, reading again and removing a source, a dialog that is busy or filled in, a 
 going elsewhere while an install goes on, a chat and the Library over the page, and the window
 closed and opened again.
 
-The GPUI app was tried again, as its store moved to the host: what is installed, the sources,
-turning a plugin off, an update that the user has to agree to, uninstalling, and a search.
+Of a plugin's page: one that isn't installed and one that is, one that no source tells of, a
+server that wants a sign-in and one that refuses it, updates that need no asking, secrets that
+are typed, saved, saved with nothing changed and cleared, also with the window closed
+meanwhile, uninstalling from the page, how a README is read, and a picture on this computer,
+which isn't fetched. Waiting for a sign-in, giving it up, and leaving the page meanwhile were
+tried in the shared core with a stand-in for the backend.
+
+The GPUI app was tried again, as its store and the sign-ins moved to the host: what is
+installed, the sources, turning a plugin off, an update that the user has to agree to,
+uninstalling, a search, a plugin's page, and a sign-in that is refused, there and in its row.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show: the pointer over the cards
 and their buttons, the row of picks as it scrolls, the dialogs, a notice of changes that were
-moved, typing in the fields, the keyboard's ring, and VoiceOver.
+moved, a sign-in that goes through, a README with a table, code or pictures, typing in the
+fields, the keyboard's ring, and VoiceOver.
 
 ## Connecting GitHub
 
