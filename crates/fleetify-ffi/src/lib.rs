@@ -59,6 +59,11 @@ pub use settings::{
     },
     diagnostics::{LogsPlace, Outcome},
     general::{AppSettings, AppSwitch, Elsewhere, ElsewhereAgent, ElsewhereSwitch, Sending},
+    mcp::{
+        McpBundle, McpBundleAnswer, McpBundleReading, McpBundleSetting, McpForm, McpKind,
+        McpKindChoice, McpPair, McpServerCard, McpServerEdit, McpServerTool, McpServersState,
+        McpServersUpdates, McpSignIn, McpSignInStart,
+    },
     providers::{
         accounts::{AccountAddition, AccountDeletion, ProviderAccount},
         agents::{
