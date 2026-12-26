@@ -8,6 +8,7 @@ mod contents;
 mod updates;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use fleetify_client::protocol::{
     CatalogPlugin, PluginBackup, PluginDetail, PluginInstall, PluginManifest, PluginReview,
@@ -32,12 +33,12 @@ use crate::js::trim;
 const BACKUP_DAYS: i64 = 30;
 
 /// What is known of the plugins.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Plugins {
-    /// Nothing until they are read.
-    installs: Option<Vec<PluginInstall>>,
-    sources: Option<Vec<PluginSource>>,
-    catalog: Option<Vec<CatalogPlugin>>,
+    /// Nothing until they are read. Shared with whoever has a copy of this.
+    installs: Option<Arc<[PluginInstall]>>,
+    sources: Option<Arc<[PluginSource]>>,
+    catalog: Option<Arc<[CatalogPlugin]>>,
     /// Why updates that nobody asked for wait for the user, by install.
     held: HashMap<String, Vec<String>>,
     /// Why updates that the user asked for didn't work, by install.
@@ -76,15 +77,15 @@ pub struct Notice {
 
 impl Plugins {
     pub fn list_installs(&mut self, installs: Vec<PluginInstall>) {
-        self.installs = Some(installs);
+        self.installs = Some(installs.into());
     }
 
     pub fn list_sources(&mut self, sources: Vec<PluginSource>) {
-        self.sources = Some(sources);
+        self.sources = Some(sources.into());
     }
 
     pub fn list_catalog(&mut self, catalog: Vec<CatalogPlugin>) {
-        self.catalog = Some(catalog);
+        self.catalog = Some(catalog.into());
     }
 
     /// Whether the lists were read at all: one with nothing in it says no more

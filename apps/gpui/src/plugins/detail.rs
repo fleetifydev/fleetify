@@ -355,7 +355,7 @@ impl DetailPage {
             let updates = primary(&says, true, palette, window, cx);
             let updates = updates.on_click(cx.listener(move |this, _, _, cx| {
                 this.store
-                    .update(cx, |store, cx| store.update(id.clone(), None, cx));
+                    .update(cx, |store, cx| store.update(&id, None, cx));
             }));
             all.push(updates.into_any_element());
         }
@@ -511,7 +511,7 @@ impl DetailPage {
                 let id = id.clone();
                 let done = this
                     .store
-                    .update(cx, |store, cx| store.let_update(id, !is_on, cx));
+                    .update(cx, |store, cx| store.let_update(&id, !is_on, cx));
                 let title = format!("Couldn't change how {name} is updated");
                 tell_failure(&this.state, title, done, window, cx);
             }));
