@@ -91,12 +91,14 @@ struct FleetHubView: View {
     private static let name = "Fleetify"
     private static let size: CGFloat = 21
     private static let spacing: CGFloat = -0.025
-    /// How wide the name is, in parts of its size.
-    private static let width: CGFloat = {
-        let font = NSFont.systemFont(ofSize: 100, weight: .bold)
+
+    /// How wide the name is. The system's font sets its letters further apart the
+    /// smaller they are, so it is no part of the size.
+    private static func width(at size: CGFloat) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: size, weight: .bold)
         let width = (name as NSString).size(withAttributes: [.font: font]).width
-        return width / 100 + spacing * CGFloat(name.count)
-    }()
+        return width + spacing * size * CGFloat(name.count)
+    }
 
     @Environment(\.look) private var look
 
@@ -104,7 +106,7 @@ struct FleetHubView: View {
         if let hub = map.wiring.hub {
             let k = map.camera.zoom * hub.scale
             let size = Self.size * k
-            let word = Self.width * size
+            let word = Self.width(at: size)
             let left = hub.middle.x * map.camera.zoom - ((Self.mark + Self.gap) * k + word) / 2
             // The mark and the name have one middle, a little over the hub's.
             let line = hub.middle.y * map.camera.zoom - k
@@ -127,8 +129,8 @@ struct FleetHubView: View {
                     .foregroundStyle(look.high)
                     .fixedSize()
                     // It is wiped in, from its start.
-                    .frame(width: hub.word < 1 ? word * hub.word : word + 2, height: 1.3 * size, alignment: .leading)
-                    .clipped()
+                    .frame(width: word * hub.word, height: 1.3 * size, alignment: .leading)
+                    .clipShape(Rectangle().inset(by: hub.word < 1 ? 0 : -size))
                     .opacity(hub.word)
                     .offset(x: start - (1 - hub.word) * 6 * k, y: line - 0.65 * size)
             }
