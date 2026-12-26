@@ -93,4 +93,11 @@ hand key escape
 hand click 955 632
 picture more-menu
 hand key escape
+# The arrow comes beside the microphone, which isn't pressed itself: macOS would
+# ask whether the app may listen.
+hand over 977 632
+picture microphone
+hand click 984 632
+picture microphones
+hand key escape
 rm "$out/hand"

@@ -120,10 +120,12 @@ final class AppModel {
     private func showChat() {
         guard chat?.session != here.session else { return }
         keepName()
+        chat?.composer.stopListening()
         chat = here.session.map { ChatModel(core: core, session: $0) }
         chat?.composer.tells = { [weak self, weak chat] effect in
             switch effect {
             case .sent: chat?.scroll.goToEnd()
+            case .heard: chat?.composer.focus()
             case .newSession: self?.newSession()
             case .openRunPanel: chat?.composer.show(.run)
             case .notHere(let what): self?.notHereYet(what)

@@ -17,6 +17,13 @@ doctest = false
 
 [dependencies]
 fleetify-backend.workspace = true
+fleetify-desktop.workspace = true
 fleetify-ffi.workspace = true
 fleetify-host.workspace = true
 uniffi.workspace = true
+
+[features]
+default = ["local-whisper"]
+# Speech to text on this computer, as in src-tauri. It builds whisper.cpp, which
+# takes CMake, a C++ compiler and libclang.
+local-whisper = ["fleetify-desktop/local-whisper"]

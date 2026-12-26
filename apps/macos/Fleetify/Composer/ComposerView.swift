@@ -17,6 +17,7 @@ struct ComposerView: View {
     private static let side: CGFloat = 16
 
     @Environment(\.look) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var width: CGFloat { max(0, min(page.width - 2 * Self.side, Self.most)) }
 
@@ -70,7 +71,7 @@ struct ComposerView: View {
         HStack(alignment: .bottom, spacing: 2) {
             PresenceButton(app: app, composer: composer)
                 .padding(.bottom, 2)
-            ComposerField(composer: composer, width: max(0, width - 148))
+            ComposerField(composer: composer, width: max(0, width - 152 - composer.arrow))
             // A menu that is wider than what is free beside it moves back.
             let free = (page.width - width) / 2 + 89
             Tool(composer: composer, which: .attach, title: "Attach, mention a file, run a command", icon: .plus) {
@@ -82,9 +83,14 @@ struct ComposerView: View {
                 MoreMenu(app: app, composer: composer)
             }
             .padding(.bottom, 2)
-            PrimaryButton(composer: composer)
+            EndButton(composer: composer, page: page, free: (page.width - width) / 2 + 9)
+                .padding(.leading, 4)
         }
         .padding(8)
+        // Without a dictation to start the arrow is gone at once.
+        .animation(
+            composer.hasArrow && !reduceMotion ? Motion.Easing.glide.animation(0.18) : nil, value: composer.arrow
+        )
     }
 }
 

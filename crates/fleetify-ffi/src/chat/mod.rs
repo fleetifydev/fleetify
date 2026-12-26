@@ -9,7 +9,7 @@ use std::task::Poll;
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_host::session_removal::is_terminal_linked;
-use fleetify_host::ViewModels;
+use fleetify_host::ui_state::UiStateStore;
 use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
@@ -17,7 +17,9 @@ use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
+use crate::composer::dictating::KnownModels;
 use crate::composer::{Composer, Links};
+use crate::core::Core;
 use crate::updates::Updates;
 use details::StepDetail;
 use known::Known;
@@ -39,16 +41,15 @@ pub struct Chat {
     /// The servers attached to the session, once they were asked for.
     servers: watch::Receiver<Vec<Attachment>>,
     client: Client,
+    remembered: UiStateStore,
+    voice_models: KnownModels,
     runtime: Handle,
 }
 
 impl Chat {
-    pub(crate) fn open(
-        models: &ViewModels,
-        session_id: &str,
-        client: Client,
-        runtime: Handle,
-    ) -> Self {
+    pub(crate) fn open(core: &Core, session_id: &str) -> Self {
+        let models = &core.view_models;
+        let (client, runtime) = (core.link.client().clone(), core.link.handle().clone());
         let (tell, servers) = watch::channel(Vec::new());
         let (asked, chats, id) = (client.clone(), models.chats.clone(), session_id.to_owned());
         runtime.spawn(async move {
@@ -64,6 +65,8 @@ impl Chat {
             agents: models.agents.clone(),
             servers,
             client,
+            remembered: core.remembered.clone(),
+            voice_models: core.voice_models.clone(),
             runtime,
         }
     }
@@ -122,6 +125,8 @@ impl Chat {
             agents: self.agents.clone(),
             servers: self.servers.clone(),
             client: self.client.clone(),
+            remembered: self.remembered.clone(),
+            models: self.voice_models.clone(),
             runtime: self.runtime.clone(),
         }))
     }

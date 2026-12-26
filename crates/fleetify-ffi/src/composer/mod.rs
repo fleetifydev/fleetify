@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
 use fleetify_client::Client;
+use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches;
+use fleetify_host::ui_state::UiStateStore;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
@@ -33,6 +35,7 @@ use tokio::time::sleep;
 use crate::updates::Updates;
 use asking::Asking;
 use choices::Choices;
+use dictating::{Dictation, KnownModels};
 use files::Added;
 use picking::Picking;
 use sending::{Enhanced, Unsent};
@@ -40,6 +43,7 @@ use state::{ComposerChoices, ComposerEffect, ComposerState, ComposerText};
 
 mod asking;
 mod choices;
+pub(crate) mod dictating;
 mod files;
 mod picking;
 mod sending;
@@ -68,6 +72,9 @@ pub(crate) struct Links {
     /// The servers attached to the session, once they were asked for.
     pub servers: watch::Receiver<Vec<Attachment>>,
     pub client: Client,
+    /// The settings of dictation, and what it can work with.
+    pub remembered: UiStateStore,
+    pub models: KnownModels,
     pub runtime: Handle,
 }
 
@@ -114,6 +121,7 @@ struct Now {
     plugins: Vec<PluginCommand>,
 
     enhanced: Enhanced,
+    dictation: Dictation,
     git: Git,
     effects: Vec<ComposerEffect>,
 }
@@ -133,6 +141,7 @@ enum Came {
         written: Result<String, EnhanceError>,
     },
     Git(Git),
+    Microphones(Vec<VoiceDevice>),
 }
 
 /// Where what comes is left, and whoever waits is told.
@@ -148,6 +157,11 @@ impl Door {
     fn leave(&self, what: Came) {
         // Nobody is there any more once the composer is gone.
         let _ = self.came.send(what);
+        self.knock();
+    }
+
+    /// Has the composer looked at once more.
+    fn knock(&self) {
         self.changed.send_replace(());
     }
 
@@ -169,7 +183,7 @@ impl Composer {
             changed: watch::Sender::new(()),
             asks_git: Arc::default(),
         };
-        let now = Now {
+        let mut now = Now {
             links: links.clone(),
             door,
             came,
@@ -194,9 +208,11 @@ impl Composer {
             dismissed: None,
             plugins: Vec::new(),
             enhanced: Enhanced::default(),
+            dictation: Dictation::default(),
             git: Git::default(),
             effects: Vec::new(),
         };
+        now.look_at_voice();
         Self {
             now: Mutex::new(now),
             links,
@@ -353,6 +369,42 @@ impl Composer {
         self.now().compact();
     }
 
+    /// The microphone's button: starts to listen, or writes down what was said.
+    pub fn dictate(&self) {
+        self.now().dictate();
+    }
+
+    /// The system doesn't let the app listen, which it says.
+    pub fn cant_listen(&self) {
+        self.now().cant_listen();
+    }
+
+    /// Closes the microphone and forgets what it heard.
+    pub fn stop_listening(&self) {
+        self.now().dictation.stop_listening();
+    }
+
+    /// The user has read why a dictation didn't work.
+    pub fn forget_why(&self) {
+        self.now().dictation.forget_why();
+    }
+
+    /// The app is in front again: there may be other settings for dictation, and
+    /// other models.
+    pub fn look_at_voice(&self) {
+        self.now().look_at_voice();
+    }
+
+    /// The menu of microphones opened.
+    pub fn look_for_microphones(&self) {
+        self.now().look_for_microphones();
+    }
+
+    /// Without one it is the system's own.
+    pub fn pick_microphone(&self, id: Option<String>) {
+        self.now().pick_microphone(id);
+    }
+
     /// Adds the files at `paths`.
     pub fn attach(&self, paths: Vec<String>) {
         self.now().attach(paths);
@@ -475,12 +527,14 @@ impl Now {
         let before = std::mem::replace(&mut self.seen, now);
         self.look_at_choices();
         self.look_at_chat(&before);
+        self.look_at_dictation();
         self.forget();
         let (presence, says) = self.voice();
         let context = self.context();
         let percent = context.percent();
         let running = self.seen.turn.running;
         let is_written = std::mem::take(&mut self.is_written);
+        let does = self.does();
         ComposerState {
             written: is_written.then(|| ComposerText {
                 text: self.text.clone(),
@@ -489,7 +543,7 @@ impl Now {
             effects: std::mem::take(&mut self.effects),
             presence,
             says,
-            does: self.does(),
+            does,
             is_running: running,
             is_locked: self.is_locked(),
             marks: marked(&self.text, &self.mentioned)
@@ -503,6 +557,7 @@ impl Now {
             picking: self.picking.as_ref().and_then(Picking::shown),
             enhanced: self.enhanced.shown(),
             can_enhance: self.can_enhance(),
+            dictation: self.dictation(does),
             context_percent: percent,
             context: context.words(),
             can_compact: percent >= COMPACTS_FROM
@@ -522,6 +577,7 @@ impl Now {
                 Came::Plugins(plugins) => self.plugins = plugins,
                 Came::Enhanced { draft, written } => self.take_enhanced(draft, written),
                 Came::Git(git) => self.git = git,
+                Came::Microphones(listed) => self.take_microphones(listed),
             }
         }
     }
@@ -576,6 +632,7 @@ impl Now {
             self.done_in = None;
         }
         self.enhanced.forget(now);
+        self.dictation.forget(now);
     }
 
     /// The words for what the agent is at.

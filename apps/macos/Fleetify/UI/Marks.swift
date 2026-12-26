@@ -21,12 +21,38 @@ struct Spinner: NSViewRepresentable {
     }
 }
 
+/// Lucide's turning arc (`Loader2` with `animate-spin`), drawn as its icons are.
+struct Loader: NSViewRepresentable {
+    let size: CGFloat
+    let stroke: CGFloat
+    let color: Color
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeNSView(context _: Context) -> SpinnerView { SpinnerView(part: 0.8, ring: 0, period: 1) }
+
+    func updateNSView(_ view: SpinnerView, context _: Context) {
+        let unit = size / 24
+        view.show(size: size, stroke: stroke * unit, inset: 3 * unit, color: NSColor(color), turns: !reduceMotion)
+    }
+
+    func sizeThatFits(_: ProposedViewSize, nsView _: SpinnerView, context _: Context) -> CGSize? {
+        CGSize(width: size, height: size)
+    }
+}
+
 final class SpinnerView: NSView {
+    /// How strong the ring under the arc is, and how long a turn takes.
+    private let strength: CGFloat
+    private let period: Double
     private let ring = CAShapeLayer()
     private let arc = CAShapeLayer()
     private var turns = false
 
-    init() {
+    /// The arc is `part` of the way around.
+    init(part: CGFloat = 0.28, ring strength: CGFloat = 0.18, period: Double = 0.9) {
+        self.strength = strength
+        self.period = period
         super.init(frame: .zero)
         wantsLayer = true
         for part in [ring, arc] {
@@ -34,15 +60,18 @@ final class SpinnerView: NSView {
             layer?.addSublayer(part)
         }
         arc.lineCap = .round
-        arc.strokeEnd = 0.28
+        arc.strokeEnd = part
     }
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError("made in code only") }
 
-    func show(size: CGFloat, stroke: CGFloat, color: NSColor, turns: Bool) {
+    /// The middle of its line is `inset` from the edge; without one its outside
+    /// is on it.
+    func show(size: CGFloat, stroke: CGFloat, inset: CGFloat? = nil, color: NSColor, turns: Bool) {
         let around = CGRect(x: 0, y: 0, width: size, height: size)
-        let path = CGPath(ellipseIn: around.insetBy(dx: stroke / 2, dy: stroke / 2), transform: nil)
+        let inset = inset ?? stroke / 2
+        let path = CGPath(ellipseIn: around.insetBy(dx: inset, dy: inset), transform: nil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for part in [ring, arc] {
@@ -51,7 +80,7 @@ final class SpinnerView: NSView {
             part.path = path
             part.lineWidth = stroke
         }
-        ring.strokeColor = color.withAlphaComponent(color.alphaComponent * 0.18).cgColor
+        ring.strokeColor = color.withAlphaComponent(color.alphaComponent * strength).cgColor
         arc.strokeColor = color.cgColor
         CATransaction.commit()
         self.turns = turns
@@ -73,7 +102,7 @@ final class SpinnerView: NSView {
         let turn = CABasicAnimation(keyPath: "transform.rotation.z")
         turn.fromValue = 0
         turn.toValue = -2 * Double.pi
-        turn.duration = 0.9
+        turn.duration = period
         turn.repeatCount = .infinity
         arc.add(turn, forKey: "turn")
     }
