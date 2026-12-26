@@ -10,6 +10,7 @@ pub struct CodeRun {
     pub color: Option<u32>,
     pub is_bold: bool,
     pub is_italic: bool,
+    pub is_underlined: bool,
     pub is_struck: bool,
 }
 
@@ -23,6 +24,7 @@ pub fn color_code(text: &str, language: &str, is_dark: bool) -> Vec<Vec<CodeRun>
         color: stretch.map(|stretch| stretch.color),
         is_bold: stretch.is_some_and(|stretch| stretch.is_bold),
         is_italic: stretch.is_some_and(|stretch| stretch.is_italic),
+        is_underlined: stretch.is_some_and(|stretch| stretch.is_underlined),
         is_struck: stretch.is_some_and(|stretch| stretch.is_struck),
     };
     let lines = text.split('\n').map(|line| {
