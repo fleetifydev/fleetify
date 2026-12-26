@@ -674,7 +674,12 @@ CI has built the app on one, started it and kept pictures of its window
    - Providers: the list of sizes under "Download a model", also at the window's bottom,
      where it opens upwards, and its arrow keys and Return;
    - Providers: a sign-in, an installation and a pull that goes on while its card is
-     closed.
+     closed;
+   - Remote: in the form Tab stays inside it, the arrow keys move "Server", "New
+     sessions" and "Commands", Return saves, and Escape leaves it, or only the list of
+     hosts while that is open;
+   - Remote: a server whose key ssh doesn't know yet. "Cancel" has the keyboard, so that
+     Return doesn't trust it. With a password, the field has it.
 10. The effects, next.
 
 ### The effects in SwiftUI
