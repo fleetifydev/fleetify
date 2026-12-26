@@ -20,6 +20,21 @@ struct WorkspacePanel: View {
                 switch workspace.now.front {
                 case nil: LaunchList(app: app, window: window)
                 case .agent: AgentPane(app: app, chat: chat).modifier(ViewComes())
+                case .terminal:
+                    Group {
+                        if let shells = app.shells {
+                            TerminalsPane(app: app, shells: shells).id(shells.session)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .modifier(ViewComes())
+                    .onChange(of: chat.session, initial: true) {
+                        let draft = chat.draft
+                        workspace.needShells(of: chat.session, folder: { [weak draft] in draft?.here }) {
+                            app.sessions.facts(sessionId: $0) == nil
+                        }
+                    }
                 case .some(let view):
                     EmptyPane(
                         icon: view.icon, title: workspaceViewMissing(view: view),
@@ -78,6 +93,7 @@ private struct WorkspaceBar: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { more = $0 }
             }
             Spacer(minLength: 0)
+            if now.front == .terminal { TerminalOptions(app: app) }
             WorkspaceButton(
                 name: now.isWide ? "Back to the side" : "Full size", icon: now.isWide ? .minimize : .maximize,
                 size: 15, isOn: now.isWide
@@ -91,6 +107,21 @@ private struct WorkspaceBar: View {
         .frame(height: 43)
         .padding(.bottom, 1)
         .overlay(alignment: .bottom) { look.line.frame(height: 1) }
+    }
+}
+
+/// The button of the terminals' menu.
+private struct TerminalOptions: View {
+    let app: AppModel
+
+    @State private var place = CGRect.zero
+
+    var body: some View {
+        let isOpen = if case .terminal = app.menu { true } else { false }
+        WorkspaceButton(name: "Terminal options", icon: .ellipsis, size: 16, isOn: isOpen) {
+            app.turnTerminalMenu(by: place)
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { place = $0 }
     }
 }
 

@@ -111,6 +111,15 @@ extension AppModel {
                 return true
             }
         }
+        if isEscape, held.isEmpty, let shells, shells.renamed != nil, field != nil {
+            shells.leaveName()
+            return true
+        }
+        if event.window?.firstResponder is TerminalSurface, menu == nil {
+            // Every key is the terminal's, Escape among them, but the app's own.
+            guard held.contains(.command), !["a", "c", "k", "v"].contains(key) else { return false }
+            return shortcut(key, held, isRepeat: event.isARepeat)
+        }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
