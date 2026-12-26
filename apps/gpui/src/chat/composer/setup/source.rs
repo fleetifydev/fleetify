@@ -1,5 +1,5 @@
 //! The menu that says where the session works: in a folder, in a clone of a
-//! repository, or on a server (`chat/git-source-tab.tsx`).
+//! repository, on a server, or in a container (`chat/git-source-tab.tsx`).
 
 use std::time::Duration;
 
@@ -179,7 +179,8 @@ impl Setup {
         let content = match self.tab {
             Source::Git => self.git_tab(palette, window, cx).into_any_element(),
             Source::Remote => self.remote_tab(palette, window, cx).into_any_element(),
-            Source::Local | Source::Container => self.local_tab(palette, window, cx),
+            Source::Container => self.container_tab(palette, window, cx),
+            Source::Local => self.local_tab(palette, window, cx),
         };
         div().child(strip).child(content)
     }
@@ -223,12 +224,9 @@ impl Setup {
                 .on_hover(hover.listen())
                 .child(words(name, TEXT, weight, color))
                 .children(under)
-                .on_click(cx.listener(move |this, _, window, cx| match to {
-                    Source::Local | Source::Git | Source::Remote => {
-                        this.tab = to;
-                        this.open_sources(cx);
-                    }
-                    Source::Container => this.not_here_yet("Starting in a container", window, cx),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = to;
+                    this.open_sources(cx);
                 }))
         })
     }

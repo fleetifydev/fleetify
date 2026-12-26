@@ -9,17 +9,19 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
-    AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment, Attempted, CatalogCheck,
-    CatalogPlugin, Cloned, ConfigHost, Deleted, Dispatch, ElsewhereQuestion, ElsewhereSwitch,
-    ElsewhereSwitches, Features, FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FoundFile,
-    FoundOllama, FoundProviders, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks,
-    LibraryDraft, LibraryItem, ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics,
-    NewAccount, NewSession, OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange,
-    PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall, PluginOrder,
-    PluginSecret, PluginSecrets, PluginShown, PluginSource, RemoteBranches, RoutingModels,
-    RoutingSummary, Rules, ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace,
-    ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest, Session, SessionChange,
-    SessionDetail, Stopped, Switched, TestAnswer, ToAttach, TokenCheck, UserMemory,
+    AgentInside, AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment, Attempted,
+    CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder, Deleted,
+    Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
+    ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetBatch,
+    FleetPlan, FleetSnapshot, FoundFile, FoundOllama, FoundProviders, KeptAgentMode,
+    KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels, McpBundle,
+    McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels,
+    Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone,
+    PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource,
+    RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerFolder,
+    ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest,
+    Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer, ToAttach, TokenCheck,
+    UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -828,6 +830,57 @@ impl Client {
     pub async fn probe_server(&self, id: &str) -> Result<(), ClientError> {
         let path = format!("{}/probe", server_path(id));
         self.call_slowly(path, None).await.map(done)
+    }
+
+    /// Whether Docker can be used here.
+    pub async fn docker_status(&self) -> Result<DockerStatus, ClientError> {
+        let path = "/api/docker/status".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// The containers that run.
+    pub async fn docker_containers(&self) -> Result<Vec<DockerContainer>, ClientError> {
+        let path = "/api/docker/containers".to_owned();
+        let answer: DockerContainers = self.call(Method::Get, path, vec![], None).await?;
+        Ok(answer.containers)
+    }
+
+    /// The images on this computer.
+    pub async fn docker_images(&self) -> Result<Vec<DockerImage>, ClientError> {
+        let path = "/api/docker/images".to_owned();
+        let answer: DockerImages = self.call(Method::Get, path, vec![], None).await?;
+        Ok(answer.images)
+    }
+
+    /// What is in the folder `path` of a container.
+    pub async fn container_folder(
+        &self,
+        container: &str,
+        path: &str,
+    ) -> Result<ContainerFolder, ClientError> {
+        let body = json!({ "container_id": container, "path": path });
+        let to = "/api/docker/list-dir".to_owned();
+        self.call(Method::Post, to, vec![], Some(body)).await
+    }
+
+    /// Whether the program `agent` is in a container.
+    pub async fn container_has(&self, container: &str, agent: &str) -> Result<bool, ClientError> {
+        let body = json!({ "container_id": container, "agent": agent });
+        let path = "/api/docker/probe-agent".to_owned();
+        let answer: AgentInside = self.call(Method::Post, path, vec![], Some(body)).await?;
+        Ok(answer.present)
+    }
+
+    /// Writes a compose file to `folder` that has `image` and, beside it, a
+    /// container for the agent. One that is there stays, and this fails.
+    pub async fn write_compose_file(
+        &self,
+        folder: &str,
+        image: &str,
+    ) -> Result<ComposeFile, ClientError> {
+        let body = json!({ "dir": folder, "image": image });
+        let path = "/api/docker/compose-scaffold".to_owned();
+        self.call(Method::Post, path, vec![], Some(body)).await
     }
 
     /// The hosts of the user's `~/.ssh/config` that aren't saved yet.

@@ -17,6 +17,7 @@ struct SetupRow: View {
         Wrapped(gap: 6) {
             source
             folder
+            if let chip = draft.state.container { ContainerChipView(composer: composer, draft: draft, chip: chip) }
             if !draft.state.isOnServer {
                 BranchChip(app: app, composer: composer, draft: draft, window: window)
                     .zIndex(composer.open == .branches ? 1 : 0)
@@ -55,7 +56,7 @@ struct SetupRow: View {
 
     @ViewBuilder private var folder: some View {
         let state = draft.state
-        let isFromMenu = state.source == .git || state.source == .remote
+        let isFromMenu = state.source != .local
         let hint =
             switch state.source {
             case .git: "Select repo"
@@ -67,6 +68,7 @@ struct SetupRow: View {
             switch state.source {
             case .git: .github
             case .remote where state.place != nil: .server
+            case .container: .box
             default: .folderOpen
             }
         Chip(name) {

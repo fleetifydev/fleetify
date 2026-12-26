@@ -14,6 +14,7 @@ pub mod backend;
 pub mod backend_ready;
 pub mod branches;
 pub mod chat_export;
+pub mod containers;
 pub mod environment;
 pub mod feedback;
 pub mod first_setup;
