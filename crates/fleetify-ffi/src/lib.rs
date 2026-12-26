@@ -42,6 +42,7 @@ pub use chat::{
         LiveAnswer, MaybeMention,
     },
     reads::{ChatReads, ChatStyle, ChatView},
+    server::{RefusalFix, RefusalLook, ServerChip, ServerChipRow, TurnRefusal},
     Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
 pub use chat_export::ExportFormat;
@@ -242,8 +243,8 @@ macro_rules! export_to_swift {
 }
 
 pub use terminal::{
-    terminal_caret, terminal_theme, terminal_title, TerminalButton, TerminalJob, TerminalLink,
-    TerminalPlace, TerminalPress, TerminalScreen, TerminalSize, TerminalTheme,
+    terminal_caret, terminal_theme, terminal_title, TerminalButton, TerminalEnd, TerminalJob,
+    TerminalLink, TerminalPlace, TerminalPress, TerminalScreen, TerminalSize, TerminalTheme,
 };
 pub use tour::{tour_steps, TourSpot, TourStep};
 
