@@ -76,6 +76,8 @@ final class AppModel {
     private(set) var palette: PaletteModel?
     /// Where the user writes to the people behind Fleetify, over all of it.
     private(set) var feedback: FeedbackModel?
+    /// Who can see a session, over all of it.
+    private(set) var sharing: ShareModel?
     /// A terminal on a server, over all of it.
     private(set) var terminal: ServerTerminalModel?
     /// The tour of the first launch, over all of it, and where its parts are.
@@ -85,7 +87,8 @@ final class AppModel {
     private(set) var syncQuestion: SetUpSyncQuestion?
     /// One of these has the keyboard.
     var isUnderForm: Bool {
-        gitHub != nil || palette != nil || feedback != nil || terminal != nil || tour != nil || syncQuestion != nil
+        gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil
+            || tour != nil || syncQuestion != nil
     }
     /// The way from the first set-up into the app, while it takes.
     var wayIn: WayIn?
@@ -595,6 +598,20 @@ final class AppModel {
         }
     }
 
+    /// Shows who can see a session, and copies of it.
+    func share(_ session: String) {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        sharing = ShareModel(core: core, session: session) { [weak self] why in
+            self?.tell("Couldn't copy the session", why)
+        } closed: { [weak self] in
+            self?.sharing = nil
+            self?.dialogClosed()
+        }
+    }
+
     /// Opens a terminal on the server `id`, which the user calls `name`.
     /// `ended` hears of the code that its program ended with.
     func openTerminal(
@@ -810,7 +827,7 @@ final class AppModel {
     }
 
     /// Asks where to, and saves all that was said there.
-    private func export(_ id: String, as format: ExportFormat) {
+    func export(_ id: String, as format: ExportFormat) {
         guard let place = core.exportPlace(sessionId: id, format: format) else { return }
         let panel = NSSavePanel()
         panel.directoryURL = URL(fileURLWithPath: place.folder, isDirectory: true)
@@ -997,7 +1014,7 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        terminal ?? feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+        terminal ?? sharing ?? feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }
 }
 
