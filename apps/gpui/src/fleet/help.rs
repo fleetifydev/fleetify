@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
+use fleetify_viewmodel::fleet::unfold::EASE;
 use gpui::{
     div, prelude::*, px, Animation, AnimationExt as _, Context, Div, Entity, FontWeight, Render,
     SharedString, Window,
 };
 
-use super::open::EASE;
 use super::scene::Scene;
 use super::{small_button, FIND};
 use crate::assets::{mono, Icon};
@@ -47,7 +47,7 @@ impl Help {
     }
 
     fn read(scene: &Scene) -> Open {
-        (scene.has_open_card(), scene.is_feed_open)
+        (scene.stage.has_open_card(), scene.is_feed_open)
     }
 
     fn rows(&self) -> [(&'static str, &'static str); 20] {

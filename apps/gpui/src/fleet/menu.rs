@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use fleetify_client::protocol::Session;
+use fleetify_viewmodel::fleet::unfold::EASE;
 use fleetify_viewmodel::sessions::CommandError;
 use gpui::{
     canvas, div, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, ClipboardItem,
@@ -15,7 +16,6 @@ use gpui::{
 
 use super::colored;
 use super::dive::Inside;
-use super::open::EASE;
 use super::scene::Scene;
 use super::RED;
 use crate::assets::{mono, Icon};
@@ -217,7 +217,7 @@ impl CardMenu {
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.emit(DismissEvent);
                 this.scene.update(cx, |scene, cx| {
-                    if let Some(session) = scene.session(&this.id).cloned() {
+                    if let Some(session) = scene.stage.session(&this.id).cloned() {
                         does(scene, &session, window, cx);
                     }
                 });
@@ -235,7 +235,7 @@ impl CardMenu {
 
     fn rows(&self, session: &Session, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let scene = self.scene.read(cx);
-        let (is_open, is_working) = (scene.is_open(&self.id), scene.works(&self.id));
+        let (is_open, is_working) = (scene.stage.is_open(&self.id), scene.stage.works(&self.id));
         let turn = if is_open {
             Row::new(Icon::ChevronsDownUp, 13.0, "Close card")
         } else {
@@ -352,7 +352,7 @@ impl Render for CardMenu {
         let scene = self.scene.read(cx);
         let (origin, field) = scene.view();
         let title: SharedString = scene.title_of(&self.id);
-        let session = scene.session(&self.id).cloned();
+        let session = scene.stage.session(&self.id).cloned();
         let rows = session.map(|session| self.rows(&session, palette, cx));
         let most = |length: f64, room: f32| px((length as f32 - room).max(0.0));
         let left = (self.at.x - origin.x).min(most(field.w, ROOM.0));

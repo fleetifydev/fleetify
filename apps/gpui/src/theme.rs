@@ -171,5 +171,5 @@ pub fn mixed(under: Color, over: Color, alpha: f32) -> Hsla {
 
 /// A curve of the design's, as a function of time.
 pub fn curve(curve: CubicBezier) -> impl Fn(f32) -> f32 + 'static {
-    gpui_base::animation::cubic_bezier(curve.x1, curve.y1, curve.x2, curve.y2)
+    move |time| curve.at(time)
 }

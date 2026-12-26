@@ -6,6 +6,8 @@ use std::task::Poll;
 
 use fleetify_client::protocol::Session;
 use fleetify_host::session_removal::{is_terminal_linked, worktree_to_stash};
+use fleetify_viewmodel::agents::{AgentsVm, Lineup};
+use fleetify_viewmodel::fleet::on_map;
 use fleetify_viewmodel::sessions::list::{folder_tail, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 
@@ -75,9 +77,13 @@ pub struct FleetActivity {
     pub agents: usize,
     /// One of them works.
     pub is_working: bool,
+    /// Fleet's map has something to show.
+    pub is_on_map: bool,
+    /// This build has Fleet, as far as is known.
+    pub has_fleet: bool,
 }
 
-fn activity(sessions: &SessionListVm) -> FleetActivity {
+fn activity(sessions: &SessionListVm, agents: &AgentsVm) -> FleetActivity {
     let list = sessions.list().snapshot();
     let all = sessions.sessions().snapshot().0;
     let is_agent = |session: &Session| {
@@ -85,11 +91,14 @@ fn activity(sessions: &SessionListVm) -> FleetActivity {
             && !list.options.hidden.contains(&session.id)
             && list.fleet.as_deref() != Some(&*session.id)
     };
+    let is_on_map = on_map(&all, &list).next().is_some();
     FleetActivity {
         agents: all.iter().filter(|session| is_agent(session)).count(),
         is_working: all
             .iter()
             .any(|session| matches!(&*session.status, "running" | "starting")),
+        is_on_map,
+        has_fleet: agents.lineup().snapshot().features.fleet,
     }
 }
 
@@ -97,14 +106,18 @@ fn activity(sessions: &SessionListVm) -> FleetActivity {
 #[derive(uniffi::Object)]
 pub struct FleetActivityUpdates {
     vm: SessionListVm,
+    agents: AgentsVm,
+    lineup: Updates<Lineup>,
     list: Updates<SessionList>,
     sessions: Updates<Sessions>,
     told: Mutex<Option<FleetActivity>>,
 }
 
 impl FleetActivityUpdates {
-    pub(crate) fn of(vm: SessionListVm) -> Self {
+    pub(crate) fn of(vm: SessionListVm, agents: AgentsVm) -> Self {
         Self {
+            lineup: Updates::of(agents.lineup()),
+            agents,
             list: Updates::of(vm.list()),
             sessions: Updates::of(vm.sessions()),
             vm,
@@ -121,18 +134,24 @@ impl FleetActivityUpdates {
         loop {
             // The one says which session is Fleet's own, and may come after
             // the other.
-            let has_changed =
-                poll_fn(
-                    |cx| match (self.list.poll_next(cx), self.sessions.poll_next(cx)) {
-                        (Poll::Ready(None), _) | (_, Poll::Ready(None)) => Poll::Ready(false),
-                        (Poll::Pending, Poll::Pending) => Poll::Pending,
-                        _ => Poll::Ready(true),
-                    },
-                );
+            let has_changed = poll_fn(|cx| {
+                let drained = [
+                    self.list.drain(cx),
+                    self.sessions.drain(cx),
+                    self.lineup.drain(cx),
+                ];
+                if drained.contains(&None) {
+                    Poll::Ready(false)
+                } else if drained.contains(&Some(true)) {
+                    Poll::Ready(true)
+                } else {
+                    Poll::Pending
+                }
+            });
             if !has_changed.await {
                 return None;
             }
-            let now = activity(&self.vm);
+            let now = activity(&self.vm, &self.agents);
             let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
             if told.replace(now) != Some(now) {
                 return Some(now);
@@ -144,5 +163,6 @@ impl FleetActivityUpdates {
     pub fn close(&self) {
         self.list.close();
         self.sessions.close();
+        self.lineup.close();
     }
 }

@@ -562,6 +562,9 @@ fn is_said_by(ask: &str, title: &str) -> bool {
 
 // ── The face ──
 
+/// Of the height that a closed card has for its face, what its text may count on.
+pub const ROOM: f64 = 86.0;
+
 /// What a card says of its session at a moment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {

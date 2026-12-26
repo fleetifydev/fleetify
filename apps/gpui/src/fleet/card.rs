@@ -4,7 +4,7 @@
 
 use fleetify_viewmodel::fleet::face::{
     short, Face, FaceServer, Graphic, Lines, Note, Room, Row, RowTone, Segment, Tick, TickKind,
-    TurnBar, TurnEnd,
+    TurnBar, TurnEnd, ROOM,
 };
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::settings::providers::Tone;
@@ -21,8 +21,6 @@ use crate::ui::mark::loader;
 use crate::ui::text::{closed_up, label, paragraph};
 use crate::ui::tooltip::titled;
 
-/// Of the height that the card has for its face, what its text may count on.
-const ROOM: f64 = 86.0;
 /// The space around the face, px of the map.
 const PADDING: [f32; 2] = [13.0, 12.0];
 /// The letter spacing, in parts of the face's text size, for all of it but

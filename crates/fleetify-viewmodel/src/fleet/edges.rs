@@ -12,6 +12,12 @@ const BOTTOM: f64 = 16.0;
 const CORNER: f64 = 40.0;
 /// Kept clear along the top.
 const SAFE: f64 = 16.0;
+/// A chip's border and padding, its arrow, the space between its parts, and how
+/// wide it gets at most.
+const AROUND: f64 = 20.0;
+pub const ARROW: f32 = 11.0;
+pub const GAP: f32 = 6.0;
+const WIDEST: f64 = 200.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Edge {
@@ -41,6 +47,13 @@ pub struct EdgeChip {
 }
 
 impl EdgeChip {
+    /// How wide a chip is whose name is `name` wide, and what says how many
+    /// `more` there are.
+    pub fn width(name: f64, more: Option<f64>) -> f64 {
+        let more = more.map_or(0.0, |more| f64::from(GAP) + more);
+        (AROUND + f64::from(ARROW + GAP) + name + more).min(WIDEST)
+    }
+
     /// The chip's middle, for one `width` px wide in a view of this `size`,
     /// less what covers its bottom.
     pub fn middle(&self, width: f64, size: Size) -> Point {

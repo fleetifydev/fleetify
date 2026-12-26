@@ -68,6 +68,36 @@ pub struct CubicBezier {
     pub y2: f32,
 }
 
+impl CubicBezier {
+    /// How far along something is after this part of its time. Both go from 0
+    /// to 1.
+    pub fn at(self, time: f32) -> f32 {
+        let time = time.clamp(0.0, 1.0);
+        // The polynomial of a curve from (0, 0) to (1, 1).
+        let along = |one: f32, two: f32, s: f32| {
+            let c = 3.0 * one;
+            let b = 3.0 * (two - one) - c;
+            ((1.0 - c - b) * s + b) * s * s + c * s
+        };
+        // What `x` grows with, so this comes ever closer to where it is `time`.
+        let (mut low, mut high) = (0.0, 1.0);
+        let mut s = time;
+        for _ in 0..32 {
+            let x = along(self.x1, self.x2, s);
+            if (x - time).abs() < 1e-6 {
+                break;
+            }
+            if x < time {
+                low = s;
+            } else {
+                high = s;
+            }
+            s = (low + high) / 2.0;
+        }
+        along(self.y1, self.y2, s).clamp(0.0, 1.0)
+    }
+}
+
 /// How much may move. A hidden or minimised window draws nothing at all,
 /// whatever the level (docs/FLEET_SCENE.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -85,6 +85,23 @@ impl Motion {
         }
     }
 
+    /// Whether the user asks for less motion. What is on its way then is in
+    /// place at once.
+    pub(super) fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+        if !reduced {
+            return;
+        }
+        for moving in self.nodes.values_mut() {
+            moving.at = moving.to;
+            moving.speed = (0.0, 0.0);
+            moving.is_shown = true;
+        }
+        for drawing in self.lines.values_mut() {
+            drawing.is_done = true;
+        }
+    }
+
     /// Takes the map's new placement.
     pub fn lay_out(&mut self, map: &FleetMapVm, now: f64) {
         let Some(placement) = map.placement() else {

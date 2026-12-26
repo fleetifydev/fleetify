@@ -84,59 +84,63 @@ impl Scene {
 
     /// What the commands depend on.
     pub(super) fn standing(&self) -> Standing {
-        let selected = self.selection.session().and_then(|id| {
-            let session = self.session(id)?;
+        let selected = self.stage.selection.session().and_then(|id| {
+            let session = self.stage.session(id)?;
             let about = self.chats.get(id).map(|chat| chat.about());
             Some(Selected {
                 title: self.title_of(id).to_string(),
                 asks_for: about.and_then(|about| about.tool.clone()),
-                is_open: self.is_open(id),
-                is_working: self.works(id),
+                is_open: self.stage.is_open(id),
+                is_working: self.stage.works(id),
                 is_pinned: session.pinned,
                 has_branch: branch(session).is_some(),
             })
         });
         Standing {
             selected,
-            has_open_card: self.has_open_card(),
-            filter: self.filter,
+            has_open_card: self.stage.has_open_card(),
+            filter: self.stage.filter,
             is_feed_open: self.is_feed_open,
-            camera: self.map.camera_mode(),
-            working: self.all_in(NodeState::Working).count(),
+            camera: self.stage.map.camera_mode(),
+            working: self.stage.all_in(NodeState::Working).count(),
         }
     }
 
     /// Carries out a command. One for a session is for the selected one.
     pub(super) fn run(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.now();
+        let now = self.stage.now();
         match order {
             Order::Allow { always } => self.permit_selected(true, always, window, cx),
             Order::Deny => self.permit_selected(false, false, window, cx),
             Order::Dive => self.dive_selected(window, cx),
             Order::OpenPage => self.open_selected(cx),
             Order::Talk => {
-                if let Some(id) = self.selection.session().map(str::to_owned) {
+                if let Some(id) = self.stage.selection.session().map(str::to_owned) {
                     self.reply_to(&id, window, cx);
                 }
             }
             Order::MessageAll => self.write_to_all(window, cx),
             Order::ToggleCard => {
-                if let Some(id) = self.selection.session().map(str::to_owned) {
+                if let Some(id) = self.stage.selection.session().map(str::to_owned) {
                     self.toggle(&id, window, cx);
                 }
             }
             Order::Session(SessionOrder::Stop) => {
-                if let Some(id) = self.selection.session().map(str::to_owned) {
+                if let Some(id) = self.stage.selection.session().map(str::to_owned) {
                     self.stop(&[id], cx);
                 }
             }
             Order::Session(order) => {
-                if let Some(id) = self.selection.session() {
+                if let Some(id) = self.stage.selection.session() {
                     self.order(id, order, cx);
                 }
             }
             Order::CopyBranch => {
-                let session = self.selection.session().and_then(|id| self.session(id));
+                let session = self
+                    .stage
+                    .selection
+                    .session()
+                    .and_then(|id| self.stage.session(id));
                 if let Some(branch) = session.and_then(|session| branch(session)) {
                     self.copy("Branch", branch, cx);
                 }
@@ -145,23 +149,23 @@ impl Scene {
             Order::Previous => self.step_waiting(false, window, cx),
             Order::Back => self.back(window, cx),
             Order::NextFailed => {
-                let failed = self.all_in(NodeState::Failed);
+                let failed = self.stage.all_in(NodeState::Failed);
                 let failed: Vec<_> = failed.map(|session| session.id.clone()).collect();
                 self.next_of(&failed, window, cx);
             }
-            Order::AtWork => self.map.show_work(now),
+            Order::AtWork => self.stage.map.show_work(now),
             Order::Hub => {
                 self.deselect(window, cx);
-                self.map.center_hub(now);
+                self.stage.map.center_hub(now);
             }
             Order::ToggleCards => self.toggle_all(window, cx),
             Order::Only(state) => self.show_only(state, window, cx),
             Order::ToggleFeed => self.toggle_feed(cx),
-            Order::Fit => self.map.fit(now),
+            Order::Fit => self.stage.map.fit(now),
             Order::ToggleZoom => self.toggle_zoom(window, cx),
-            Order::FullSize => self.map.zoom_full(now),
-            Order::ZoomIn => self.map.zoom_by(ZOOM_STEP, now),
-            Order::ZoomOut => self.map.zoom_by(1.0 / ZOOM_STEP, now),
+            Order::FullSize => self.stage.map.zoom_full(now),
+            Order::ZoomIn => self.stage.map.zoom_by(ZOOM_STEP, now),
+            Order::ZoomOut => self.stage.map.zoom_by(1.0 / ZOOM_STEP, now),
             Order::Keys => self.toggle_help(cx),
             Order::Camera(mode) => {
                 self.set_camera_mode(mode, window, cx);

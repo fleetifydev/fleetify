@@ -191,14 +191,15 @@ impl Island {
         let now = unix_now();
         let scene = self.scene.read(cx);
         let usage = scene.state.read(cx).usage();
-        let sessions = scene.sessions().iter().map(|session| &**session);
+        let sessions = scene.stage.sessions().iter().map(|session| &**session);
         let plans = usage.plans(sessions, now);
         let agents: Vec<_> = scene
+            .stage
             .map
             .sessions()
             .iter()
             .filter_map(|of| {
-                let session = scene.session(&of.id)?;
+                let session = scene.stage.session(&of.id)?;
                 let chat = scene.chats.get(&of.id);
                 let shown = chat.map(|chat| &chat.shown.snapshot);
                 Some(Agent {
@@ -213,13 +214,13 @@ impl Island {
                 })
             })
             .collect();
-        let is_still = scene.map.camera_mode() == CameraMode::Still;
+        let is_still = scene.stage.map.camera_mode() == CameraMode::Still;
         let glance = Glance {
             counts: Counts::of(agents.iter().map(|agent| agent.state)),
             facts: facts(&agents, &plans, now, &on_the_clock),
             unread: scene.unread(),
-            filter: scene.filter,
-            is_steered: scene.map.camera_base() == Base::User && !is_still,
+            filter: scene.stage.filter,
+            is_steered: scene.stage.map.camera_base() == Base::User && !is_still,
         };
         for news in self.windows.look(&plans, now, &on_the_clock) {
             let note = Note {

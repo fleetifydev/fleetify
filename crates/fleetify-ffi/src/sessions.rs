@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use fleetify_client::protocol::Session;
 use fleetify_host::session_removal::{self, Removal};
+use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::observe::{ListChange, Update};
 use fleetify_viewmodel::sessions::list::{Entry, GroupBy, ListOptions, Row, SortBy};
 use fleetify_viewmodel::sessions::order::Place;
@@ -20,12 +21,17 @@ use crate::updates::Updates;
 #[derive(uniffi::Object)]
 pub struct SessionList {
     vm: SessionListVm,
+    agents: AgentsVm,
     runtime: Handle,
 }
 
 impl SessionList {
-    pub(crate) fn new(vm: SessionListVm, runtime: Handle) -> Self {
-        Self { vm, runtime }
+    pub(crate) fn new(vm: SessionListVm, agents: AgentsVm, runtime: Handle) -> Self {
+        Self {
+            vm,
+            agents,
+            runtime,
+        }
     }
 
     fn find(&self, id: &str) -> Option<Arc<Session>> {
@@ -56,7 +62,8 @@ impl SessionList {
 
     /// Gets what all the agents do together, now and whenever it changes.
     pub fn subscribe_activity(&self) -> Arc<FleetActivityUpdates> {
-        Arc::new(FleetActivityUpdates::of(self.vm.clone()))
+        let agents = self.agents.clone();
+        Arc::new(FleetActivityUpdates::of(self.vm.clone(), agents))
     }
 
     /// What is known of a session now, listed or not.

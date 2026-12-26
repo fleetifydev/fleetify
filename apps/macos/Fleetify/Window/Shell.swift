@@ -127,7 +127,7 @@ private struct PageArea: View {
                         .foregroundStyle(look.dim)
                         .frame(width: 22, height: 22)
                 }
-                .padding(.leading, chat == nil ? 84 : 100)
+                .padding(.leading, chat == nil && !model.showsMap ? 84 : 100)
                 .frame(height: 44)
             }
             if let chat {
@@ -135,6 +135,11 @@ private struct PageArea: View {
                     .padding(.leading, model.isSidebarOpen ? 16 : 136)
                     .padding(.trailing, 18)
                     .id(ObjectIdentifier(chat))
+            }
+            if model.showsMap {
+                FleetHeader(app: model)
+                    .padding(.leading, model.isSidebarOpen ? 16 : 136)
+                    .padding(.trailing, 18)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -155,7 +160,7 @@ private struct PageArea: View {
                 switch model.here.page {
                 case .routines: Notice(notHere: "The Routines page")
                 case .plugins: Notice(notHere: "The Plugins page")
-                case .fleet: FleetPage(view: model.fleetView)
+                case .fleet: FleetPage(app: model)
                 }
             }
         }
@@ -165,18 +170,30 @@ private struct PageArea: View {
 /// Fleet as its map or as its chat. One fades into the other: it leaves a
 /// little smaller and softer, the other comes from a touch larger.
 private struct FleetPage: View {
-    let view: FleetView
+    let app: AppModel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            Notice(notHere: view == .map ? "Fleet's map" : "Fleet's chat")
-                .id(view)
-                .transition(reduceMotion ? .identity : .swap)
+        if app.activity.hasFleet {
+            ZStack {
+                if app.showsMap {
+                    FleetMapPage(app: app).transition(change)
+                } else if app.fleetView == .map {
+                    Notice(notHere: "Fleet's empty map").transition(change)
+                } else {
+                    Notice(notHere: "Fleet's chat").transition(change)
+                }
+            }
+            .moves(.default, with: app.fleetView)
+        } else {
+            // In the middle of what is below the window's top row.
+            FleetUnavailable()
+                .padding(.top, FleetHeader.height)
         }
-        .moves(.default, with: view)
     }
+
+    private var change: AnyTransition { reduceMotion ? .identity : .swap }
 }
 
 extension AnyTransition {
