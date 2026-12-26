@@ -5,6 +5,19 @@ use serde_json::Value;
 
 use super::docker::ContainerRecipe;
 
+/// What a folder has changed (`/api/fs/git/diff`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GitDiff {
+    /// A unified diff.
+    pub diff: String,
+    /// `working`, `branch` or `empty`.
+    pub scope: Option<String>,
+    pub base_branch: Option<String>,
+    /// How many new files are too many to be in it.
+    pub untracked_left: usize,
+}
+
 /// The end of what a command wrote that an agent left running.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct TaskOutput {

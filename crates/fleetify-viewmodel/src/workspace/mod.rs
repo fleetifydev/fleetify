@@ -3,6 +3,7 @@
 //! `workspace/panel-views.tsx`). One for all sessions, for as long as the app
 //! runs.
 
+pub mod changes;
 pub mod memories;
 pub mod shells;
 pub mod side_chat;

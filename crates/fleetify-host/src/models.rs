@@ -14,6 +14,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::backend_ready::wait_until_bound;
+use crate::session_changes::Viewed;
 use crate::session_tasks::SessionTasks;
 use crate::side_chat::SideChats;
 use crate::{Host, Link};
@@ -27,6 +28,8 @@ pub struct ViewModels {
     pub agents: AgentsVm,
     pub side_chats: SideChats,
     pub tasks: SessionTasks,
+    /// The changed files that the user has looked at.
+    pub viewed: Viewed,
     /// Whether the agents' models have been asked for once. They are no longer
     /// once nobody has this.
     pub prepared: watch::Receiver<bool>,
@@ -76,6 +79,7 @@ impl Link {
             sessions,
             chats,
             tasks,
+            viewed: Viewed::default(),
             agents,
             side_chats: SideChats::new(client.clone(), self.handle().clone()),
             prepared,
