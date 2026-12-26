@@ -27,6 +27,12 @@ const RUN: [(&str, &str); 15] = [
     ("pi-agent", "Pi"),
 ];
 
+/// What the agent `id` is called on a server, where it has a program there.
+pub(super) fn name_there(id: &str) -> Option<&'static str> {
+    let known = RUN.iter().find(|(known, _)| *known == id);
+    known.map(|(_, name)| *name)
+}
+
 const NO_ANTIGRAVITY: &str =
     "Antigravity can't run on a server. Pick another agent for this session, or run it here.";
 const NO_AUTO: &str = "Auto can't run on a server yet. Pick an agent for this session.";
