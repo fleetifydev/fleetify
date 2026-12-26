@@ -35,6 +35,16 @@ struct WorkspacePanel: View {
                             app.sessions.facts(sessionId: $0) == nil
                         }
                     }
+                case .changes:
+                    Group {
+                        if let changes = workspace.changes, changes.session == chat.session {
+                            ChangesPane(app: app, chat: chat, changes: changes).id(ObjectIdentifier(changes))
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .modifier(ViewComes())
+                    .onChange(of: chat.session, initial: true) { workspace.needChanges(of: chat.session) }
                 case .memories:
                     Group {
                         if let memories = workspace.memories, memories.session == chat.session {

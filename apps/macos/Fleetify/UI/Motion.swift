@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension TokenCurve {
+    /// How far it is at `time`, both from 0 to 1.
+    func value(at time: Double) -> Double {
+        let start = UnitPoint(x: x1, y: y1), end = UnitPoint(x: x2, y: y2)
+        return UnitCurve.bezier(startControlPoint: start, endControlPoint: end).value(at: time)
+    }
+}
+
 extension View {
     /// Has it come in as it appears, over `animation`: from nothing, `offset`
     /// away and `scale` times its size. With reduced motion it is just there.

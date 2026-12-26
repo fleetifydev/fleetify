@@ -56,6 +56,11 @@ struct OpenMenu: View {
         case .terminal(let button):
             let left = button.maxX - TerminalMenu.width
             context(at: CGPoint(x: left, y: button.maxY + 4), width: TerminalMenu.width) { TerminalMenu(app: model) }
+        case .changes(let which, let button):
+            let left = max(button.maxX - ChangesMenu.width, 8)
+            context(at: CGPoint(x: left, y: button.maxY + 4), width: ChangesMenu.width) {
+                ChangesMenu(app: model, which: which)
+            }
         case .views(let button, let below):
             let left = button.maxX - ViewsMenu.width
             context(at: CGPoint(x: left, y: button.maxY + below), width: ViewsMenu.width) { ViewsMenu(app: model) }

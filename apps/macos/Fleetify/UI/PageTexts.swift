@@ -48,6 +48,15 @@ final class PageTexts {
     /// Scrolls the page by so much, while the pointer is past its edge.
     var scroll: (CGFloat) -> Void = { _ in }
 
+    /// The text between two places, on a page that keeps only what is in sight.
+    var whole: ((End, End) -> String?)?
+
+    /// A place in a text of the page.
+    struct End {
+        let path: TextPath
+        let index: Int
+    }
+
     private weak var area: SelectionAreaView?
     private var texts: [ObjectIdentifier: RichTextView] = [:]
     private var by = By.letters
@@ -190,7 +199,11 @@ final class PageTexts {
 
     /// Its texts, each on lines of its own.
     var selected: String? {
-        guard isAnySelected else { return nil }
+        guard let range, isAnySelected else { return nil }
+        if let whole {
+            let (from, to) = comesBefore(order())(range.1, range.0) ? (range.1, range.0) : range
+            return whole(End(path: from.path, index: from.index), End(path: to.path, index: to.index))
+        }
         let parts = parts()
         return parts.isEmpty ? nil : parts.map { $0.words(in: $1) }.joined(separator: "\n")
     }

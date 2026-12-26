@@ -140,6 +140,9 @@ extension AppModel {
             if isEscape, held.isEmpty {
                 // It is for nothing in the chat beside.
                 if let editor { workspace.memories?.cancel(editor) }
+                if workspace.now.front == .changes, let changes = workspace.changes, changes.isSearching {
+                    changes.turnSearch()
+                }
                 return true
             }
             if held == .command, event.keyCode == 36 || event.keyCode == 76, let editor {
