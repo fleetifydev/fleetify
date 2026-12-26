@@ -2,6 +2,7 @@
 
 mod agent;
 mod launch;
+mod memories;
 mod menu;
 mod selecting;
 mod side_chat;
@@ -25,6 +26,7 @@ use gpui::{
 pub use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
+use self::memories::MemoriesView;
 use self::side_chat::SideChatView;
 use self::tasks::TasksView;
 use self::terminals::Terminals;
@@ -104,6 +106,33 @@ pub fn head_button(
     titled(button, name)
 }
 
+/// A button with words (`.sd-btn`), 26 px high.
+pub fn small_button(
+    id: &'static str,
+    says: &'static str,
+    is_primary: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let button = pressable(id, says)
+        .flex_none()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(7.0))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(label(says));
+    if is_primary {
+        return button
+            .bg(palette.high())
+            .text_color(hsla(palette.theme.color.surface.card));
+    }
+    button
+        .bg(palette.fg(0.08))
+        .text_color(palette.high())
+        .hover(|button| button.bg(palette.fg(0.13)))
+}
+
 /// A view's place without anything in it.
 pub fn empty(which: Icon, title: &str, text: &str, palette: Palette) -> Div {
     div()
@@ -158,6 +187,9 @@ pub struct WorkspacePanel {
     side_chat: Option<Entity<SideChatView>>,
     /// For as long as they show.
     tasks: Option<Entity<TasksView>>,
+    memories: Option<Entity<MemoriesView>>,
+    /// The view that showed in the last frame.
+    shown: Option<View>,
     /// Where the "+" is.
     more_at: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Entity<ViewMenu>>,
@@ -177,6 +209,8 @@ impl WorkspacePanel {
             agent: None,
             side_chat: None,
             tasks: None,
+            memories: None,
+            shown: None,
             terminals: HashMap::new(),
             more_at: Rc::default(),
             menu: None,
@@ -195,6 +229,7 @@ impl WorkspacePanel {
             self.agent = None;
             self.side_chat = None;
             self.tasks = None;
+            self.memories = None;
         }
     }
 
@@ -220,6 +255,12 @@ impl WorkspacePanel {
         self.tasks.get_or_insert_with(make).clone()
     }
 
+    fn memories(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<MemoriesView> {
+        let (state, session) = (&self.state, &self.session);
+        let make = || cx.new(|cx| MemoriesView::new(state.clone(), session, window, cx));
+        self.memories.get_or_insert_with(make).clone()
+    }
+
     /// Gives the keyboard to the field of the side chat.
     pub fn ask_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let side_chat = self.side_chat(window, cx);
@@ -234,6 +275,9 @@ impl WorkspacePanel {
         }
         // It is still drawn while it slides away.
         let is_there = state.workspace.is_open() || state.workspace_takes > 0.0;
+        if !is_there || state.workspace.front().is_none() {
+            self.shown = None;
+        }
         if !is_there || state.workspace.front() != Some(View::Tasks) {
             self.tasks = None;
         }
@@ -409,6 +453,13 @@ impl WorkspacePanel {
                     options.map(IntoElement::into_any_element)
                 })
             }
+            Some(View::Memories) => {
+                let memories = self.memories(window, cx);
+                memories.update(cx, |memories, cx| {
+                    let options = memories.options(palette, cx);
+                    options.map(IntoElement::into_any_element)
+                })
+            }
             _ => None,
         };
         let is_wide = workspace.is_wide();
@@ -460,8 +511,15 @@ impl WorkspacePanel {
         let Some(view) = self.state.read(cx).workspace.front() else {
             return launch::list(&self.state, palette, window, cx).into_any_element();
         };
+        if self.shown.replace(view) != Some(view) {
+            if let Some(memories) = self.memories.as_ref().filter(|_| view == View::Memories) {
+                memories.read(cx).come_back();
+            }
+        }
         let shown = if view == View::Terminal {
             self.terminals(cx).into_any_element()
+        } else if view == View::Memories {
+            self.memories(window, cx).into_any_element()
         } else if view == View::Tasks {
             self.tasks(cx).into_any_element()
         } else if view == View::SideChat {
