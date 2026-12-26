@@ -6,6 +6,7 @@
 //! is the only one: a window that falls behind gets a fresh whole instead of
 //! everything it missed.
 
+mod changes;
 mod chat;
 mod chat_export;
 mod code;
@@ -35,6 +36,10 @@ mod tour;
 mod updates;
 mod workspace;
 
+pub use changes::{
+    code_columns, searched_parts, ChangeFile, ChangeLine, ChangePaint, ChangeRow, ChangeSide,
+    ChangesBook, ChangesFound, ChangesLook, SearchedPart,
+};
 pub use chat::{
     cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
