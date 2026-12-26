@@ -1,5 +1,6 @@
 //! The Fleet map: every project's sessions around one hub.
 
+pub mod answer;
 pub mod ask;
 pub mod bar;
 pub mod camera;
@@ -33,6 +34,19 @@ use fleetify_client::protocol::Session;
 use crate::sessions::SessionList;
 
 pub use map::FleetMapVm;
+
+/// The branch of a session that has a worktree of its own.
+pub fn branch(session: &Session) -> Option<&str> {
+    let branch = session.worktree_branch.as_deref();
+    branch.filter(|branch| !branch.is_empty())
+}
+
+/// The folder that a session works in.
+pub fn folder(session: &Session) -> Option<&str> {
+    let folder = session.worktree_path.as_ref();
+    let folder = folder.unwrap_or(&session.project_path);
+    Some(folder.as_str()).filter(|folder| !folder.is_empty())
+}
 
 /// Those of `sessions` that are on the map: not Fleet's own, and none that is
 /// archived or wasn't given a task yet.
