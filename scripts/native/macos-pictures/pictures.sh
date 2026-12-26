@@ -68,18 +68,7 @@ if [ "$theme" = map ]; then
   # "H" leads to the hub.
   hand key 4
   picture map-hub 2
-  # There is no agent here to answer, so this session fails.
-  hand key 1 cmd
-  sleep 2
-  hand click 600 633
-  hand type "Hello"
-  hand key 36
-  sleep 5
-  # Escape in a field doesn't lead out of a chat, but Fleet's row does.
-  hand click 120 159
-  hand over 640 640
-  picture map-failed 4
-  # The end of the island, where its buttons are.
+  # The island's button for the activity. Elsewhere the island opens.
   hand over 820 60
   picture map-island
   hand over 640 640
@@ -89,8 +78,21 @@ if [ "$theme" = map ]; then
   hand key 44 shift
   picture map-keys
   hand key escape
-  hand scroll 640 400 2000
-  picture map-chip 2
+  # ⌘K opens the island, ⌘ with a digit goes to a section, and down to a row.
+  hand key 40 cmd
+  picture map-control 2
+  hand key 2 cmd
+  picture map-control-agents
+  hand key 124
+  picture map-control-actions
+  hand key 22 cmd
+  hand key 125
+  picture map-control-rules
+  hand type "zoom"
+  picture map-control-search
+  hand key escape
+  hand key escape
+  picture map-control-closed 2
   rm "$out/hand"
   exit
 fi
