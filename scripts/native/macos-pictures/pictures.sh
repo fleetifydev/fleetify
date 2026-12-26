@@ -204,7 +204,7 @@ if [ "$theme" = light ]; then
   picture routine-run 2
   hand click 380 93
   picture routine 2
-  hand click 957 110
+  hand click 928 152
   picture routine-delete
   hand key escape
   # The form. Nothing here is saved.
@@ -431,6 +431,27 @@ hand scroll 640 400 700
 picture plugins-middle
 hand scroll 640 400 4000
 picture plugins-end
+
+# The palette, and feedback that isn't sent.
+hand click 64 127
+picture palette 2
+hand type "upgrade"
+picture palette-found
+# The arrow down, then Return.
+hand key 125
+hand key 36
+hand type "Add the new settings"
+picture palette-task
+hand key escape
+hand key escape
+hand key , cmd
+sleep 1
+hand click 88 647
+sleep 1
+hand type "The sidebar is quick."
+picture feedback
+hand key escape
+hand key escape
 
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
