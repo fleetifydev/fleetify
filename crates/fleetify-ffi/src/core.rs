@@ -14,6 +14,7 @@ use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::plugins::PluginStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::router_services::RouterServices;
+use fleetify_host::routines::{Routines, Running};
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
@@ -136,6 +137,13 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         remembered.clone(),
         link.handle().clone(),
     );
+    let routines = Routines::new(
+        client.clone(),
+        &view_models,
+        remembered.clone(),
+        link.handle().clone(),
+    );
+    let runs = routines.start(link.started());
     let followed = follow_github(github.clone(), plugins.clone(), mcp.clone());
     link.handle().spawn(followed);
     let core = Core {
@@ -144,6 +152,8 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         servers: RemoteServers::new(client.clone(), link.handle().clone()),
         plugins,
         github,
+        routines,
+        runs: Mutex::new(Some(runs)),
         mcp,
         library: LibraryStore::new(client.clone(), link.handle().clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
@@ -223,6 +233,10 @@ pub struct Core {
     pub(crate) plugins: PluginStore,
     /// The sign-in to GitHub.
     pub(crate) github: GitHubSetup,
+    /// The user's routines.
+    pub(crate) routines: Routines,
+    /// Runs them. `None` once the core was shut down.
+    runs: Mutex<Option<Running>>,
     /// What the user wrote for the agents.
     pub(crate) library: LibraryStore,
     /// The models that write down speech on this computer.
@@ -293,6 +307,13 @@ impl Core {
     /// Ends the core as the app quits. It blocks, for 10 s at most, so it
     /// doesn't belong on the main thread. A second call does nothing.
     pub fn shutdown(&self) {
+        // No routine begins while the backend ends.
+        drop(
+            self.runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
         let host = self
             .host
             .lock()

@@ -17,6 +17,7 @@ mod library;
 mod machine;
 mod navigation;
 mod plugins;
+mod routines;
 mod running;
 mod sessions;
 mod settings;
@@ -131,6 +132,12 @@ pub use plugins::{
     PluginScopeRow, PluginSecretField, PluginSecretKept, PluginSecretsSaved, PluginServer,
     PluginServerRow, PluginShelves, PluginSourceRow, PluginUpdateReview, PluginUpdates,
     PluginsLook,
+};
+pub use routines::{
+    RoutineBook, RoutineCard, RoutineChip, RoutineFact, RoutineGroup, RoutineLead, RoutineLook,
+    RoutinePlace, RoutinePreset, RoutineRunLook, RoutineRunMessage, RoutineRunPage, RoutineRunPart,
+    RoutineRunRow, RoutineRunShown, RoutineSession, RoutineStanding, RoutineTemplate, RoutineTint,
+    RoutineUpcoming, RoutinesLook,
 };
 pub use sessions::{
     SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,
