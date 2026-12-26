@@ -2305,14 +2305,20 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   soon as another session opens. They end with their view, with the session, and with the
   app. In code they are `workspace/shells.rs` and `Terminal` as in
   [a terminal](#a-terminal).
+- **The side chat** (`workspace/panes/side-chat-view.tsx`) asks about the session beside
+  its chat. The session's own agent answers each question once, and nothing goes into the
+  chat. Each session has its own for as long as the user is signed in, also while another
+  one shows (`crates/fleetify-host/src/side_chat.rs`). The answer is read as it is
+  written, over a transport that streams what a request is answered with
+  (`Transport::open_answer`).
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
   where today it closes them, which ends what runs in them. A view that is open already
   comes to the front.
 
-**Left out:** changes, the browser, files, tasks, memories and the side chat, which say so
-in their place; how many lines the branch changed, how many agents work and the dev
+**Left out:** changes, the browser, files, tasks and memories, which say so in their
+place; how many lines the branch changed, how many agents work and the dev
 server's address beside a view's name, and finding that address in a terminal's output;
 the workspace inside an agent on Fleet's map; and in the chat's head the session's
 details.
@@ -2321,9 +2327,11 @@ details.
 menu. Without today's: an agent's run while it works, failed, with sample text in it, and
 "Full size"; and terminals: two of them, one that ends and starts again, one renamed,
 larger letters, another session and back, and one on a server that a stand-in for `ssh` is.
+The side chat beside today's, in both themes: empty, an answer, a failure; and one that is
+stopped, a long one that is followed, and two lines in the field.
 The macOS app's models without a window.
 
-**Not checked:** an agent's run with a real agent, one that is a session of its own, and
+**Not checked:** an agent's run and a side chat with a real agent, one that is a session of its own, and
 the macOS app beyond CI's pictures.
 
 ## Sharing a session
