@@ -13,10 +13,12 @@ struct RichText: NSViewRepresentable {
     @Environment(\.textPath) private var path
     @Environment(\.pageTexts) private var texts
     @Environment(\.followLink) private var follow
+    @Environment(\.isUnderneath) private var isUnderneath
 
     func makeNSView(context _: Context) -> RichTextView { RichTextView() }
 
     func updateNSView(_ view: RichTextView, context _: Context) {
+        view.isHidden = isUnderneath
         view.follow = follow
         view.show(content, wash: wash(look, isOnSurface: isOnSurface))
         view.join(texts, at: path)
@@ -45,10 +47,12 @@ struct WideText: NSViewRepresentable {
     @Environment(\.textPath) private var path
     @Environment(\.pageTexts) private var texts
     @Environment(\.followLink) private var follow
+    @Environment(\.isUnderneath) private var isUnderneath
 
     func makeNSView(context _: Context) -> WideTextView { WideTextView() }
 
     func updateNSView(_ view: WideTextView, context _: Context) {
+        view.isHidden = isUnderneath
         view.text.follow = follow
         view.text.show(content, wash: wash(look, isOnSurface: isOnSurface))
         view.text.join(texts, at: path)
@@ -202,7 +206,8 @@ final class RichTextView: NSView {
         light(link(event))
         // What is tracked reaches past the text, over what is beside it.
         guard seenRect.contains(convert(event.locationInWindow, from: nil)) else { return }
-        (lit == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
+        let cursor: NSCursor = lit != nil ? .pointingHand : texts == nil ? .arrow : .iBeam
+        cursor.set()
     }
 
     override func mouseExited(with _: NSEvent) { light(nil) }

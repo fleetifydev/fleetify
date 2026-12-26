@@ -35,7 +35,9 @@ final class ComposerModel {
 
     /// Does what the core can't.
     @ObservationIgnored var tells: (ComposerEffect) -> Void = { _ in }
-    /// Whether a dialog is open over the page, which then has the keyboard.
+    /// Shows the user the switch for the modes that never ask.
+    @ObservationIgnored var leadsToBypass: () -> Void = {}
+    /// Whether something is open over the page that has the keyboard then.
     @ObservationIgnored var isUnderDialog: () -> Bool = { false }
     /// The field gets the keyboard once the dialog is closed.
     @ObservationIgnored private var waitsForKeyboard = false
@@ -127,7 +129,15 @@ final class ComposerModel {
         if !waitsForKeyboard { field?.focus() }
     }
 
-    /// A dialog closed.
+    /// Something takes the whole window. The field gets the keyboard back after
+    /// it, if it has it now.
+    func givesKeyboardAway() {
+        guard let field, let window = field.window, window.firstResponder === field else { return }
+        waitsForKeyboard = true
+        window.makeFirstResponder(nil)
+    }
+
+    /// A dialog closed, or the field shows again.
     func dialogClosed() {
         if waitsForKeyboard { focus() }
     }

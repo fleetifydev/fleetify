@@ -86,6 +86,8 @@ private struct FieldText: NSViewRepresentable {
     let color: Color
     let wash: Color
 
+    @Environment(\.isUnderneath) private var isUnderneath
+
     func makeNSView(context _: Context) -> NSScrollView {
         let view = ComposerTextView.make(for: composer)
         let scroll = NSScrollView(frame: .zero)
@@ -97,6 +99,11 @@ private struct FieldText: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context _: Context) {
         guard let view = scroll.documentView as? ComposerTextView else { return }
+        if scroll.isHidden != isUnderneath {
+            // Hidden, it takes neither the keyboard nor a file.
+            scroll.isHidden = isUnderneath
+            if !isUnderneath { Task { composer.dialogClosed() } }
+        }
         view.marks = marks
         view.isEditable = !isLocked
         view.look(color: NSColor(color), wash: NSColor(wash))
@@ -135,25 +142,8 @@ final class ComposerTextView: NSTextView {
         // each part of it is.
         let view = ComposerTextView(usingTextLayoutManager: false)
         view.composer = composer
-        view.drawsBackground = false
-        view.isRichText = false
-        view.importsGraphics = false
-        view.usesFontPanel = false
-        view.allowsUndo = true
-        view.isAutomaticQuoteSubstitutionEnabled = false
-        view.isAutomaticDashSubstitutionEnabled = false
-        view.isAutomaticTextReplacementEnabled = false
-        view.isAutomaticSpellingCorrectionEnabled = false
-        view.isAutomaticTextCompletionEnabled = false
-        view.inlinePredictionType = .no
+        view.keepsToWhatIsTyped()
         view.textContainerInset = NSSize(width: beside, height: above)
-        view.textContainer?.lineFragmentPadding = 0
-        view.textContainer?.widthTracksTextView = true
-        view.isVerticallyResizable = true
-        view.isHorizontallyResizable = false
-        view.minSize = .zero
-        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        view.autoresizingMask = [.width]
         view.setAccessibilityLabel("Message")
         composer.field = view
         view.show(composer.text, caret: composer.caret)

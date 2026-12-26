@@ -16,23 +16,17 @@ struct Shell: View {
 
     var body: some View {
         GeometryReader { window in
+            let isUnder = model.settings != nil
             ZStack(alignment: .topLeading) {
-                look.theme.color.surface.card
-                    .padding(.leading, sidebarWidth)
-                Light(window: window.size)
-                HStack(spacing: 0) {
-                    if model.isSidebarOpen {
-                        Sidebar(model: model)
-                            .frame(width: model.sidebarWidth)
-                    }
-                    PageArea(model: model, window: window.size.width)
-                }
-                if let row = model.rows.dragged {
-                    DraggedTitle(row: row, rows: model.rows)
-                }
-                if let id = model.rows.card {
-                    SessionCard(model: model, id: id, window: window.size)
-                        .id(id)
+                main(window.size)
+                    .environment(\.isUnderneath, isUnder)
+                    // It stays as it is until the settings are closed.
+                    .opacity(isUnder ? 0 : 1)
+                    .disabled(isUnder)
+                    .allowsHitTesting(!isUnder)
+                    .accessibilityHidden(isUnder)
+                if let settings = model.settings {
+                    SettingsPage(app: model, settings: settings)
                 }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
@@ -48,6 +42,29 @@ struct Shell: View {
         .ignoresSafeArea()
         .task { await model.follow() }
         .onChange(of: model.list.entries) { model.sessionsChanged() }
+    }
+
+    /// What is there while nothing takes the whole window.
+    private func main(_ window: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            look.theme.color.surface.card
+                .padding(.leading, sidebarWidth)
+            Light(window: window)
+            HStack(spacing: 0) {
+                if model.isSidebarOpen {
+                    Sidebar(model: model)
+                        .frame(width: model.sidebarWidth)
+                }
+                PageArea(model: model, window: window.width)
+            }
+            if let row = model.rows.dragged {
+                DraggedTitle(row: row, rows: model.rows)
+            }
+            if let id = model.rows.card {
+                SessionCard(model: model, id: id, window: window)
+                    .id(id)
+            }
+        }
     }
 }
 

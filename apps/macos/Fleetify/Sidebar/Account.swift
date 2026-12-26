@@ -3,8 +3,10 @@ import SwiftUI
 
 /// The sidebar's foot (`layout/account-footer.tsx`): who is signed in, and the
 /// menu over it.
-struct AccountRow: View {
+struct AccountRow<Above: View>: View {
     let model: AppModel
+    /// What is over it, under the line.
+    @ViewBuilder let above: Above
 
     @Environment(\.look) private var look
 
@@ -12,7 +14,8 @@ struct AccountRow: View {
         let account = model.account
         let isOpen = model.menu == .account
         VStack(spacing: 0) {
-            Rectangle().fill(look.sidebarLine).frame(height: 1)
+            Rectangle().fill(look.sidebarLine).frame(height: 1).padding(.bottom, 6)
+            above
             Press(account.name, radius: 8) {
                 if isOpen { model.closeMenu() } else { model.open(.account) }
             } content: { isHovered in
@@ -38,7 +41,6 @@ struct AccountRow: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                 model.accountRow = $0
             }
-            .padding(.top, 6)
         }
         .padding(EdgeInsets(top: 6, leading: 6, bottom: 8, trailing: 6))
     }
@@ -50,7 +52,7 @@ struct AccountMenu: View {
 
     @Environment(\.look) private var look
 
-    private static let docs = "https://fleetify.dev/docs"
+    static let docs = "https://fleetify.dev/docs"
     private static let themes: [(mode: ThemeMode, name: String, icon: Glyph)] = [
         (.system, "System", .monitor), (.light, "Light", .sun), (.dark, "Dark", .moon),
     ]
@@ -95,14 +97,17 @@ struct AccountMenu: View {
                 .frame(height: 12.5 * Typography.Body.leading)
                 .padding(EdgeInsets(top: 5, leading: 9, bottom: 4, trailing: 9))
         }
-        run("Settings", .settings, ends: [.key("⌘,")]) { model.notHereYet("Settings") }
-        run("Help", .circleHelp, ends: [.out]) { model.core.openLink(url: Self.docs) }
-        run("Send feedback", .messageCircle) { model.notHereYet("Send feedback") }
+        // The settings have those in their sidebar.
+        if model.settings == nil {
+            run("Settings", .settings, ends: [.key("⌘,")]) { model.openSettings() }
+            run("Help", .circleHelp, ends: [.out]) { model.core.openLink(url: Self.docs) }
+            run("Send feedback", .messageCircle) { model.notHereYet("Send feedback") }
+        }
         let theme = Self.themes.first { $0.mode == model.theme } ?? Self.themes[0]
         MenuRow("Appearance", .icons, icon: theme.icon, ends: [.key(theme.name), .more]) {
             model.menuPage = .appearance
         }
-        run("Account", .userRound) { model.notHereYet("Account") }
+        run("Account", .userRound) { model.openSettings(.account) }
         MenuLine(kind: .icons)
         run("Log out", .logOut) { model.notHereYet("Log out") }
     }
