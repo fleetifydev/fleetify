@@ -3,8 +3,9 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use fleetify_viewmodel::fleet::control::desk::{Held, NOT_SAVED};
+use fleetify_viewmodel::fleet::control::find::Order;
 use fleetify_viewmodel::fleet::control::{Act, ActLook, Deed, Group, Row, Section};
-use fleetify_viewmodel::fleet::map::{CameraMode, ZOOM_STEP};
 use gpui::{
     canvas, div, prelude::*, px, relative, AnyElement, Context, Div, Focusable as _, FontWeight,
     Hsla, KeyDownEvent, MouseButton, Render, Role, SharedString, Stateful, Window,
@@ -68,6 +69,13 @@ impl Control {
         editor.is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// Whether something is typed among the details.
+    fn is_typing_beside(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let tiles = self.tiles.as_ref();
+        self.is_editing(window, cx)
+            || tiles.is_some_and(|tiles| tiles.read(cx).is_typing(window, cx))
+    }
+
     /// Goes to its search field, with all that is in it picked.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| {
@@ -88,13 +96,13 @@ impl Control {
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.has_field(window, cx) {
                     cx.stop_propagation();
-                    this.go(this.section.step(1), window, cx);
+                    this.go(this.desk.section().step(1), window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
                 if this.has_field(window, cx) {
                     cx.stop_propagation();
-                    this.go(this.section.step(-1), window, cx);
+                    this.go(this.desk.section().step(-1), window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -150,7 +158,7 @@ impl Control {
                 let saves = keystroke.key == "s" && keystroke.modifiers.secondary(cx);
                 if saves && this.is_editing(window, cx) {
                     cx.stop_propagation();
-                    this.save_rules(window, cx);
+                    this.save_rules(cx);
                 }
             }))
     }
@@ -188,8 +196,8 @@ impl Control {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let is_on = self.section == section && self.query.is_empty();
-        let badges = self.shown.badges;
+        let is_on = self.desk.is_on(section);
+        let badges = self.desk.shown().badges;
         let ghost = palette.ghost();
         let badge = match section {
             Section::Overview => (badges.urgent > 0).then(|| (badges.urgent, colored(AMBER))),
@@ -238,7 +246,7 @@ impl Control {
         let tabs: Vec<_> = sections
             .map(|(nth, section)| self.tab(nth, section, palette, cx))
             .collect();
-        let results = (!self.query.is_empty()).then(|| {
+        let results = self.desk.results().map(|results| {
             div()
                 .flex()
                 .flex_none()
@@ -249,7 +257,7 @@ impl Control {
                 .text_size(px(NAME))
                 .text_color(palette.low())
                 .child(icon(Icon::Search, 11.0))
-                .child(label(format!("Results for “{}”", self.query.trim())))
+                .child(label(results))
         });
         div()
             .id("tabs")
@@ -271,10 +279,10 @@ impl Control {
     // ── The list ──
 
     fn list(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let picked = self.row().map(|row| row.about.clone());
+        let picked = self.desk.row().map(|row| row.about.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut nth = 0;
-        for (at, group) in self.shown.groups.iter().enumerate() {
+        for (at, group) in self.desk.shown().groups.iter().enumerate() {
             if !group.title.is_empty() {
                 rows.push(self.heading(at, group, palette, cx).into_any_element());
             }
@@ -285,18 +293,13 @@ impl Control {
             }
         }
         if nth == 0 {
-            let says = if self.query.is_empty() {
-                self.section.nothing().to_owned()
-            } else {
-                format!("Nothing matches “{}”", self.query.trim())
-            };
             rows.push(
                 div()
                     .py(px(14.0))
                     .px(px(10.0))
                     .text_size(px(12.0))
                     .text_color(palette.ghost())
-                    .child(label(says))
+                    .child(label(self.desk.nothing()))
                     .into_any_element(),
             );
         }
@@ -357,7 +360,7 @@ impl Control {
             palette.med()
         };
         let fill = is_on.then(|| {
-            if self.act.is_none() {
+            if !self.desk.is_at_acts() {
                 filled(palette)
             } else {
                 palette.srf()
@@ -426,13 +429,16 @@ impl Control {
             .when(is_on, |row| row.child(self.revealing(cx)))
             .when(!is_on, |row| {
                 row.on_mouse_move(cx.listener(move |this, _, window, cx| {
-                    this.pick(points.clone(), window, cx);
+                    // Another row takes away the field that is typed in.
+                    if !this.is_typing_beside(window, cx) {
+                        this.pick(points.clone(), window, cx);
+                    }
                 }))
             })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.pick(picks.clone(), window, cx);
-                    this.leave_acts();
+                    this.desk.leave_acts();
                     this.focus(window, cx);
                     cx.notify();
                     if event.click_count() == 2 {
@@ -478,7 +484,7 @@ impl Control {
             rules: self.editor(palette, window, cx),
             tiles: self.tiles.clone().map(IntoElement::into_any_element),
         };
-        let blocks = sheet.show(&self.shown.blocks, window, cx);
+        let blocks = sheet.show(&self.desk.shown().blocks, window, cx);
         let area = self.details.area("details", window, cx);
         let area = area
             .flex()
@@ -546,11 +552,11 @@ impl Control {
     }
 
     fn actions(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let acts = self.acts();
+        let acts = self.desk.acts();
         if acts.is_empty() {
             return None;
         }
-        let row = self.row().map(|row| format!("{:?}", row.about));
+        let row = self.desk.row().map(|row| format!("{:?}", row.about));
         let row = row.unwrap_or_default();
         let acts: Vec<_> = acts
             .iter()
@@ -572,7 +578,11 @@ impl Control {
             .pb(px(10.0))
             .border_t_1()
             .border_color(line(palette));
-        let saves = self.acts().iter().any(|act| act.does == Deed::SaveRules);
+        let saves = self
+            .desk
+            .acts()
+            .iter()
+            .any(|act| act.does == Deed::SaveRules);
         // Beside the button, as it is out of sight under the editor.
         let trouble = (saves && self.has_unsaved).then(|| {
             div()
@@ -580,7 +590,7 @@ impl Control {
                 .pl(px(4.0))
                 .text_size(px(11.5))
                 .text_color(error(palette))
-                .child(label("FLEET.md couldn't be saved"))
+                .child(label(NOT_SAVED))
         });
         Some(bar.children(acts).children(trouble))
     }
@@ -593,9 +603,8 @@ impl Control {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let is_on = self.act_at() == Some(nth);
-        let asked = self.asked.as_ref();
-        let asks = act.asks && asked.is_some_and(|asked| act.does.is_same(asked));
+        let is_on = self.desk.act_at() == Some(nth);
+        let asks = self.desk.asks(act);
         let strong = hsla(palette.theme.color.border.strong);
         let bad = error(palette);
         let (color, fill, edge) = match act.look {
@@ -655,8 +664,11 @@ impl Control {
             .children(ring)
             .child(label(words))
             .children(key.map(|key| key_chip(key, palette, cx)))
-            .when(self.act.is_some() && !is_on, |act| {
-                act.on_mouse_move(cx.listener(move |this, _, _, cx| this.go_to_act(nth, cx)))
+            .when(self.desk.is_at_acts() && !is_on, |act| {
+                act.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    this.desk.go_to_act(nth);
+                    cx.notify();
+                }))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.press(nth, window, cx)))
     }
@@ -664,28 +676,8 @@ impl Control {
     // ── The foot ──
 
     fn hints(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let row = self.row();
-        let mut hints: Vec<(&str, &str)> = Vec::new();
-        if self.act.is_some() {
-            hints.extend([("←→", "choose"), ("↵", "do it"), ("esc", "back")]);
-        } else {
-            hints.extend([("⇥", "section"), ("↑↓", "move")]);
-            if let Some(row) = row {
-                if !row.acts.is_empty() {
-                    hints.push(("→", "actions"));
-                }
-                if row.primary.is_some() {
-                    hints.push(("↵", "open"));
-                } else if !row.acts.is_empty() {
-                    hints.push(("↵", "do it"));
-                }
-                if row.dive.is_some() {
-                    hints.push(("⌘↵", "dive in"));
-                }
-            }
-        }
         // One that doesn't fit goes to the next line, which is cut off.
-        let hints = hints.into_iter().map(|(key, does)| {
+        let hints = self.desk.hints().into_iter().map(|(key, does)| {
             div()
                 .flex()
                 .flex_none()
@@ -710,27 +702,20 @@ impl Control {
 
     fn foot(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let foot = self.foot;
-        let (sign, says, title) = if foot.mode == CameraMode::Still {
-            let title = "The camera stays where you put it. Click to let it follow what needs you.";
-            (Icon::EyeOff, "Still", title)
-        } else if foot.is_steered {
-            let title = "You are steering. Click to let the camera take over again.";
-            (Icon::Crosshair, "Re-center", title)
-        } else {
-            let title = "The camera follows what needs you. Click to keep it still.";
-            (Icon::Eye, "Following", title)
+        let sign = match foot.held {
+            Held::Still => Icon::EyeOff,
+            Held::Steered => Icon::Crosshair,
+            Held::Following => Icon::Eye,
         };
-        let is_following = foot.mode != CameraMode::Still && !foot.is_steered;
-        let rest = if is_following {
-            palette.high()
-        } else {
-            palette.dim()
+        let rest = match foot.held {
+            Held::Following => palette.high(),
+            Held::Still | Held::Steered => palette.dim(),
         };
-        let mode = shaped("camera", title, rest, palette, window, cx)
+        let mode = shaped("camera", foot.held.hint(), rest, palette, window, cx)
             .px(px(7.0))
             .gap(px(5.0))
             .child(icon(sign, 12.0))
-            .child(label(says))
+            .child(label(foot.held.name()))
             .on_click(cx.listener(|this, _, window, cx| this.turn_camera(window, cx)));
         let zoom = shaped(
             "full size",
@@ -745,7 +730,7 @@ impl Control {
         .font_family(mono(cx))
         .child(label(format!("{}%", foot.zoom)).tabular())
         .on_click(cx.listener(|this, _, window, cx| {
-            this.on_map(window, cx, |scene, now| scene.stage.map.zoom_full(now));
+            this.order(Order::FullSize, window, cx);
         }));
         let mut small = |id, title, sign, size, pressed: Pressed| {
             shaped(id, title, palette.dim(), palette, window, cx)
@@ -758,38 +743,30 @@ impl Control {
             "Zoom out (−)",
             Icon::Minus,
             11.0,
-            |this, window, cx| {
-                this.on_map(window, cx, |scene, now| {
-                    scene.stage.map.zoom_by(1.0 / ZOOM_STEP, now);
-                });
-            },
+            |this, window, cx| this.order(Order::ZoomOut, window, cx),
         );
         let closer = small(
             "zoom in",
             "Zoom in (+)",
             Icon::Plus,
             11.0,
-            |this, window, cx| {
-                this.on_map(window, cx, |scene, now| {
-                    scene.stage.map.zoom_by(ZOOM_STEP, now)
-                });
-            },
+            |this, window, cx| this.order(Order::ZoomIn, window, cx),
         );
         let fit = small(
             "fit",
             "Fit everything (0)",
             Icon::Maximize,
             11.0,
-            |this, window, cx| this.on_map(window, cx, |scene, now| scene.stage.map.fit(now)),
+            |this, window, cx| this.order(Order::Fit, window, cx),
         );
-        let (cards, cards_title) = if foot.has_open_card {
-            (Icon::ChevronsDownUp, "Close every card (C)")
+        let cards = if foot.has_open_card {
+            Icon::ChevronsDownUp
         } else {
-            (Icon::ChevronsUpDown, "Open what needs you (C)")
+            Icon::ChevronsUpDown
         };
-        let cards = small("cards", cards_title, cards, 12.0, |this, window, cx| {
-            this.scene
-                .update(cx, |scene, cx| scene.toggle_all(window, cx));
+        let title = foot.cards_hint();
+        let cards = small("cards", title, cards, 12.0, |this, window, cx| {
+            this.order(Order::ToggleCards, window, cx);
         });
         let activity = small(
             "activity",
@@ -863,31 +840,16 @@ impl Control {
             .child(camera)
     }
 
-    fn on_map(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        does: impl FnOnce(&mut crate::fleet::scene::Scene, f64),
-    ) {
-        self.scene.update(cx, |scene, cx| {
-            let now = scene.stage.now();
-            does(scene, now);
-            scene.wake(window, cx);
-            cx.notify();
-        });
+    fn order(&self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        self.scene
+            .update(cx, |scene, cx| scene.run(order, window, cx));
     }
 
     fn turn_camera(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let foot = self.foot;
-        self.scene.update(cx, |scene, cx| {
-            if foot.mode == CameraMode::Still {
-                scene.set_camera_mode(CameraMode::Follow, window, cx);
-                scene.recenter(window, cx);
-            } else if foot.is_steered {
-                scene.recenter(window, cx);
-            } else {
-                scene.set_camera_mode(CameraMode::Still, window, cx);
-            }
+        let held = self.foot.held;
+        self.scene.update(cx, |scene, cx| match held.turns_to() {
+            Some(mode) => scene.set_camera_mode(mode, window, cx),
+            None => scene.recenter(window, cx),
         });
     }
 }

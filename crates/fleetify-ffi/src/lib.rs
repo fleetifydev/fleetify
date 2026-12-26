@@ -52,6 +52,17 @@ pub use fleet::{
         FleetCard, FleetChanged, FleetGraphic, FleetLines, FleetNote, FleetPlanStep, FleetRow,
         FleetRowTone, FleetServer, FleetTick, FleetTurn, FleetTurnEnd,
     },
+    control::{
+        fleet_limit, fleet_rules_hint, fleet_search_hint,
+        shown::{
+            FleetDesk, FleetDeskAct, FleetDeskAgent, FleetDeskBar, FleetDeskBlock, FleetDeskChip,
+            FleetDeskChoice, FleetDeskControls, FleetDeskCount, FleetDeskFact, FleetDeskGroup,
+            FleetDeskLabel, FleetDeskOption, FleetDeskPart, FleetDeskRow, FleetDeskServer,
+            FleetDeskShare, FleetDeskSign, FleetDeskStat, FleetDeskTab, FleetFoot, FleetFootButton,
+            FleetHeld,
+        },
+        FleetControl, FleetDeskBack, FleetDeskErrand, FleetDeskOutcome,
+    },
     fleet_pace,
     open::{FleetCardFacts, FleetDeed},
     state::{

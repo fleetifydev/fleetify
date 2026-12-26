@@ -318,7 +318,13 @@ impl FleetMap {
 
     /// Answers a permission as [`permit`](Self::permit) does. Says which tool
     /// it was for.
-    fn permitted(&self, id: &str, request: &str, allow: bool, always: bool) -> Option<String> {
+    pub(super) fn permitted(
+        &self,
+        id: &str,
+        request: &str,
+        allow: bool,
+        always: bool,
+    ) -> Option<String> {
         let facts = self.follower.board.facts();
         let vm = &facts.talks.get(id)?.vm;
         let chat = vm.transcript().snapshot();

@@ -108,6 +108,8 @@ struct ChoiceShape: Equatable {
     var isWide = false
     /// Its edge is stronger while its list is open.
     var isLit = false
+    /// Only its value and a small arrow show, in a tile that is drawn around it.
+    var isBare = false
 }
 
 /// The field of `Choices`: what is picked, and the list it opens under it.
@@ -120,31 +122,53 @@ struct ChoiceField: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        Press(choices.name, radius: shape.radius, ring: .accent) {
+        Press(choices.name, radius: shape.isBare ? 2 : shape.radius, ring: .accent) {
             if isOpen { return app.closeMenu() }
             choices.open()
             app.open(.choices(OpenChoices(of: choices, shape: shape), by: frame))
         } content: { _ in
-            VStack(alignment: .leading, spacing: 0) {
-                // As wide as the longest of them.
-                ForEach(choices.options, id: \.id) { option in
-                    line(option.name).fixedSize().frame(height: 0).opacity(0).accessibilityHidden(true)
-                }
-                line(choices.shown)
-            }
-            .foregroundStyle(look.high)
-            .padding(.vertical, shape.above)
-            .padding(.leading, shape.before)
-            .padding(.trailing, shape.after)
-            .frame(maxWidth: shape.isWide ? .infinity : nil, alignment: .leading)
-            .onCard(radius: shape.radius, shape.isFlat ? look.theme.color.surface.card : look.srf, line: edge)
-            .overlay(alignment: .trailing) {
-                Icon(.chevronDown, shape.mark).foregroundStyle(look.dim).padding(.trailing, shape.arrow + 1)
-            }
+            if shape.isBare { bare } else { boxed }
         }
         .fixedSize(horizontal: !shape.isWide, vertical: true)
         .accessibilityValue(choices.shown)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { frame = $0 }
+    }
+
+    private var boxed: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // As wide as the longest of them.
+            ForEach(choices.options, id: \.id) { option in
+                line(option.name).fixedSize().frame(height: 0).opacity(0).accessibilityHidden(true)
+            }
+            line(choices.shown)
+        }
+        .foregroundStyle(look.high)
+        .padding(.vertical, shape.above)
+        .padding(.leading, shape.before)
+        .padding(.trailing, shape.after)
+        .frame(maxWidth: shape.isWide ? .infinity : nil, alignment: .leading)
+        .onCard(radius: shape.radius, shape.isFlat ? look.theme.color.surface.card : look.srf, line: edge)
+        .overlay(alignment: .trailing) {
+            Icon(.chevronDown, shape.mark).foregroundStyle(look.dim).padding(.trailing, shape.arrow + 1)
+        }
+    }
+
+    private var bare: some View {
+        line(choices.shown)
+            .foregroundStyle(look.high)
+            .padding(.trailing, shape.after)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .trailing) {
+                Path { path in
+                    path.move(to: .zero)
+                    path.addLine(to: CGPoint(x: 8, y: 0))
+                    path.addLine(to: CGPoint(x: 4, y: 4))
+                    path.closeSubpath()
+                }
+                .fill(look.dim)
+                .frame(width: 8, height: 4)
+                .offset(x: -1, y: 1)
+            }
     }
 
     private var edge: Color { shape.isLit && isOpen ? look.theme.color.border.strong : look.line }

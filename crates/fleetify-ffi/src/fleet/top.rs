@@ -449,6 +449,16 @@ impl Top {
         self.is_due = true;
     }
 
+    pub fn is_feed_open(&self) -> bool {
+        self.is_feed_open
+    }
+
+    /// The island shows again, after the control centre.
+    pub fn come_back(&mut self) {
+        self.island.come_back();
+        self.is_due = true;
+    }
+
     /// Closes the sheet of keys. False when it wasn't open.
     pub fn close_keys(&mut self) -> bool {
         let was_open = std::mem::take(&mut self.are_keys_open);
@@ -508,9 +518,16 @@ impl FleetMap {
 }
 
 impl FleetMap {
-    fn stop_all(&self, seat: &mut Seat) {
+    pub(super) fn stop_all(&self, seat: &mut Seat) {
         let working = seat.stage.all_in(NodeState::Working);
         let ids: Vec<_> = working.map(|session| session.id.clone()).collect();
+        self.stop_these(seat, &ids);
+    }
+
+    /// Stops those of these agents that work.
+    pub(super) fn stop_these(&self, seat: &mut Seat, ids: &[String]) {
+        let ids = ids.iter().filter(|id| seat.stage.works(id));
+        let ids: Vec<_> = ids.cloned().collect();
         for id in &ids {
             self.stop(id.clone());
         }
