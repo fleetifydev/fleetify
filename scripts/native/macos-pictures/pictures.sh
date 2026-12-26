@@ -154,7 +154,7 @@ picture settings-plugins
 # Nothing here is saved or connected.
 hand click 120 294
 picture settings-remote 2
-hand click 820 159
+hand click 920 159
 picture settings-remote-form
 hand key escape
 # Nothing here saves a key or downloads a model.
