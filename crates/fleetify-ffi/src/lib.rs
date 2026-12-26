@@ -23,6 +23,7 @@ mod routines;
 mod running;
 mod sessions;
 mod settings;
+mod tour;
 mod updates;
 
 pub use chat::{
@@ -213,6 +214,8 @@ macro_rules! export_to_swift {
         $crate::viewmodel::uniffi_reexport_scaffolding!();
     };
 }
+
+pub use tour::{tour_steps, TourSpot, TourStep};
 
 #[doc(hidden)]
 pub use fleetify_content as content;
