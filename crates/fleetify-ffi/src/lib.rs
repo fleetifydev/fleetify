@@ -8,6 +8,7 @@
 
 mod chat;
 mod chat_export;
+mod code;
 mod composer;
 mod core;
 mod draft;
@@ -50,6 +51,7 @@ pub use chat::{
     AgentLook, Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
 pub use chat_export::{ExportFormat, SessionCopy};
+pub use code::{code_language, color_code, CodeRun};
 pub use composer::{
     card::PresenceCard,
     hub::{ComposerOnMap, FleetAccess, FleetLast, FleetModeRow, FleetSays},
