@@ -5,7 +5,7 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, the page of a new session, and eight of the settings' pages.
+> dictation included, the page of a new session, and nine of the settings' pages.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -28,7 +28,7 @@ on its own.
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
-| Settings | [written](#settings) | [eight of eleven pages](#settings-on-macos) |
+| Settings | [written](#settings) | [nine of eleven pages](#settings-on-macos) |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
@@ -1401,7 +1401,7 @@ Windows, Wayland, a real GPU.
 | `apps/gpui/src/settings/appearance.rs`, `rules.rs`, `plugins.rs`, `diagnostics.rs` | Theme, Rules, Plugins, Diagnostics |
 | `apps/gpui/src/settings/providers/` | Providers: what new sessions start with and its picker (`default_model.rs`, `picker.rs`), the agents (`agents.rs`, `agent_card.rs`, `sign_in.rs`), the providers with a key (`models.rs`, `provider_card.rs`, `cloudflare.rs`, `checklist.rs`), Ollama (`ollama.rs`, `ollama_models.rs`), and the accounts of both (`accounts.rs`) |
 | `apps/gpui/src/settings/routers/` | Routers: smart routing (`mod.rs`), what routes and what carries the calls (`role.rs`), and the services with their forms (`service.rs`) |
-| `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models with their downloads, which go on while the page is closed (`models.rs`) |
+| `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models (`models.rs`), whose downloads go on while the page is closed |
 | `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
 | `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
 | `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
@@ -1415,6 +1415,7 @@ Windows, Wayland, a real GPU.
 | `crates/fleetify-viewmodel/src/settings/routers.rs` | What is said of each service, which can be picked, and what saving its form comes to |
 | `crates/fleetify-host/src/router_services.rs` | The services as the whole app knows them: connecting one with the test of its key, and what is put to use |
 | `crates/fleetify-viewmodel/src/settings/voice.rs` | The engines, the languages and the models, and what picking another engine does |
+| `crates/fleetify-host/src/voice.rs` | The Whisper models as the whole app knows them, their downloads, and the keys |
 | `crates/fleetify-host/src/telemetry.rs` | Turning dashboard sync and product analytics on and off |
 | `crates/fleetify-viewmodel/src/settings/devices.rs` | The devices, and what can be done with each |
 
@@ -1567,7 +1568,8 @@ Of Tools & MCPs: a real service, and a client of the user's own.
 | `apps/macos/Fleetify/Settings/Providers/` | Providers: the page (`ProvidersPage.swift`), what new sessions start with and its picker (`ModelPicker.swift`), the agents (`AgentCards.swift`, `SignIn.swift`), the providers with a key and Cloudflare (`ProviderCards.swift`), Ollama (`OllamaCards.swift`), the accounts of all (`AccountRows.swift`), and what the cards are made of (`CardParts.swift`, `Fields.swift`) |
 | `apps/macos/Fleetify/Model/Providers/` | What those cards show, what is typed in them, and what they wait for |
 | `apps/macos/Fleetify/Settings/Routers/`, `Model/RoutersModel.swift` | Routers: the page with smart routing, what routes and what carries the calls (`RoutersPage.swift`), a service with its form (`RouterCardView.swift`), and the choices in a row (`PickRow.swift`) |
-| `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
+| `apps/macos/Fleetify/Settings/Voice/`, `Model/VoiceModel.swift` | Voice: the page with what writes down speech (`VoicePage.swift`), the keys for it (`VoiceKeyView.swift`), and the Whisper models with their downloads (`WhisperModelsView.swift`) |
+| `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md` and the one for the vocabulary, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
 | `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
 | `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
 
@@ -1580,11 +1582,12 @@ back, and the row says why.
 
 ### What it leaves out
 
-- **Remote, Voice and Tools & MCPs.** Each says that it comes later.
+- **Remote and Tools & MCPs.** Each says that it comes later.
 - **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
   of all". They say that they aren't here yet, because the page to sign in again isn't.
 - **Feedback,** which says so too.
-- **Updates, the chat styles and the corner of the `FLEET.md` field,** as in
+- **Updates, the chat styles and the corner of the fields for `FLEET.md` and the
+  vocabulary,** as in
   [the GPUI app](#what-they-leave-out). The app has General's Window section, which that
   one doesn't.
 - **Selecting the text of `FLEET.md`** while it isn't being edited.
@@ -1592,14 +1595,15 @@ back, and the row says why.
 ### What differs on purpose
 
 What differs in [the GPUI app](#settings) in General, Account, Theme, Providers,
-Routers, Rules and Diagnostics does here too: the keyboard's ring, the scroll bar, what
-"Copy diagnostic info" has, the drawn dots, a `FLEET.md` that can't be read, what is
-typed while it is being saved, and all that is said there of Providers and Routers.
+Routers, Voice, Rules and Diagnostics does here too: the keyboard's ring, the scroll
+bar, what "Copy diagnostic info" has, the drawn dots, a `FLEET.md` that can't be read,
+what is typed while it is being saved, and all that is said there of Providers, Routers
+and Voice.
 Arrows and "⋯" are Geist's here too. The dialog that saves the logs has the system's
 title.
 
 A device's menu stays in the window, and closes when the page is scrolled. So do the
-picker of the model and the lists of sizes and of model providers.
+picker of the model and the lists of sizes, of model providers and of languages.
 
 A key's field is the system's own. macOS keeps other programs from reading what is typed
 into it, and doesn't let it be copied.
@@ -1634,6 +1638,12 @@ for the key; what carries the calls; a page left while a service connects; anoth
 service picked, or that one left, while its key is tested; and "Disconnect", also of
 the service that is in use.
 
+Of Voice, the same way, with a keychain of its own and a stand-in for the models: each
+engine picked, a language, the vocabulary, a provider and its models, and all of it
+kept; a key saved, replaced, given up and removed; a model that comes, one that fails
+twice, one that hangs and is cancelled, and one that comes after the settings were
+closed, upon which the composer offers to dictate.
+
 **Not checked:** all that needs a Mac and CI's pictures don't show: the pointer and the
 keyboard on the page, the way to the switch from the run panel, the system's windows
 for a folder and for the logs, the sound, and the keyboard's way back into the
@@ -1642,4 +1652,5 @@ setting that can't be saved: only by reading. Of Providers: a key that is saved,
 with it replacing one and "Disconnect"; installing an agent or Ollama; a sign-in that
 succeeds, or that asks for a code; the form for a model provider's key; and how the
 lists of sizes and of model providers lie over the page. Of Routers: a real service, and
-macOS's own keychain.
+macOS's own keychain. Of Voice: a real model, macOS's own keychain, a key that can't be
+saved, and how the list of languages lies over the page.
