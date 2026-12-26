@@ -745,7 +745,7 @@ pub fn code_block(
         .child(label(name.to_owned()))
         .child(ink.copy_button(text.clone(), window, cx));
     let code = ink
-        .text(coloured(&text, language, ink), true)
+        .text(coloured(&text, language, ink, window, cx), true)
         .wrap(Wrap::Never);
     div()
         .w_full()
