@@ -611,10 +611,10 @@ impl PluginPage {
 
 #[uniffi::export]
 impl Core {
-    /// A picture of a README or a changelog from this address on the web. It is
-    /// fetched apart from the app, and not from the user's own network. None
-    /// where there is none that may be shown.
-    pub async fn plugin_picture(&self, address: String) -> Option<Vec<u8>> {
+    /// The picture at this address on the web, such as one of a README or of an
+    /// account on GitHub. It is fetched apart from the app, and not from the
+    /// user's own network. None where there is none that may be shown.
+    pub async fn picture(&self, address: String) -> Option<Vec<u8>> {
         const KINDS: [&str; 8] = [
             "image/png",
             "image/jpeg",
@@ -630,7 +630,7 @@ impl Core {
             Ok(picture) => picture,
             Err(why) => {
                 // The address may say who the user is.
-                tracing::debug!(why = why.reason(), "a plugin's picture didn't load");
+                tracing::debug!(why = why.reason(), "a picture didn't load");
                 return None;
             }
         };

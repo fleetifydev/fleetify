@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use fleetify_client::protocol::McpBundle;
 use fleetify_client::{Client, ClientError};
 use fleetify_viewmodel::mcp::{refusal, McpServers};
+use fleetify_viewmodel::plugins::uses_github;
 use fleetify_viewmodel::Collation;
 use serde_json::{Map, Value};
 use tokio::runtime::Handle;
@@ -154,6 +155,20 @@ impl McpStore {
                 now.servers.found(&name, found);
             });
         })
+    }
+
+    /// Has the backend look at those that use the GitHub sign-in.
+    pub fn probe_github(&self) {
+        let names: Vec<String> = {
+            let now = self.kept.now.borrow();
+            let all = now.servers.all().iter();
+            let all = all.filter(|server| uses_github(server));
+            all.map(|server| server.name.clone()).collect()
+        };
+        for name in names {
+            // It goes on by itself.
+            drop(self.probe(&name));
+        }
     }
 
     /// Saves a server, a new one or in place of the one with its name.

@@ -20,6 +20,8 @@ struct Shell: View {
                 main(window.size)
                     .environment(\.isUnderneath, model.isAway)
                     .modifier(Kept(isUnder: model.isAway))
+                    // The keyboard stays in what is over it.
+                    .disabled(model.gitHub != nil)
                 if let library = model.library {
                     LibraryPage(app: model, library: library)
                         // The keyboard stays in the form.
@@ -49,6 +51,10 @@ struct Shell: View {
                 if let bundle = model.tools?.bundle {
                     ToolBundleView(bundle: bundle, window: window.size.height)
                         .id(ObjectIdentifier(bundle))
+                }
+                if let gitHub = model.gitHub {
+                    GitHubDialog(gitHub: gitHub, window: window.size.height)
+                        .id(ObjectIdentifier(gitHub))
                 }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)

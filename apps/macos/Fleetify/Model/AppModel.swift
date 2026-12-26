@@ -62,6 +62,8 @@ final class AppModel {
     private(set) var settings: SettingsModel?
     /// The library, while it does. The settings may lie over it.
     private(set) var library: LibraryModel?
+    /// Where the user signs in to GitHub, over all of it.
+    private(set) var gitHub: GitHubModel?
     /// One of them does: what is under it doesn't hear of the user.
     var isAway: Bool { settings != nil || library != nil }
 
@@ -191,7 +193,7 @@ final class AppModel {
             }
         }
         composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
-        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.isAway == true }
+        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.gitHub != nil || self?.isAway == true }
     }
 
     func show(_ page: Page) {
@@ -312,7 +314,7 @@ final class AppModel {
     }
 
     /// Something is open over the page and the sidebar.
-    var isCovered: Bool { menu != nil || dialog != nil || isAway }
+    var isCovered: Bool { menu != nil || dialog != nil || gitHub != nil || isAway }
 
     func open(_ menu: Menu) {
         rows.closeCard()
@@ -427,6 +429,24 @@ final class AppModel {
     private func comeBack() {
         closeSettings()
         closeLibrary()
+    }
+
+    // MARK: GitHub
+
+    /// Has the user sign in to GitHub. The MCP `server` that uses that is looked
+    /// at once they are done.
+    func connectGitHub(for server: String? = nil) {
+        guard gitHub == nil else { return }
+        closeMenu()
+        composer?.givesKeyboardAway()
+        gitHub = GitHubModel(core: core) { [weak self] in
+            guard let gitHub = self?.gitHub else { return }
+            self?.gitHub = nil
+            if let server { gitHub.core.lookAt(server: server) }
+            // What the account may see can have changed without the choice of it.
+            self?.chat?.draft?.act { $0.lookAt(tab: $0.look().tab) }
+            self?.dialogClosed()
+        }
     }
 
     // MARK: The library
@@ -779,7 +799,7 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+        gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }
 }
 

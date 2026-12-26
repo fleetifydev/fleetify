@@ -324,7 +324,7 @@ extension AppModel {
         if !isAway {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
-            if dialog == nil { composer?.pressed(at: point) }
+            if dialog == nil, gitHub == nil { composer?.pressed(at: point) }
         }
         guard let menu, !menuFrame.contains(point) else { return }
         // The account's row closes its menu itself, and so does a button.
