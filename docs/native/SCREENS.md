@@ -233,7 +233,6 @@ These say that they aren't here yet where the user can reach them.
 
 - **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, the
   details panel, split panes, the transcript's outline.
-- **In the head:** the share menu.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
   its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
@@ -2315,8 +2314,8 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
 **Left out:** changes, the browser, files, tasks, memories and the side chat, which say so
 in their place; how many lines the branch changed, how many agents work and the dev
 server's address beside a view's name, and finding that address in a terminal's output;
-the workspace inside an agent on Fleet's map; and in the chat's head sharing a session and
-its details.
+the workspace inside an agent on Fleet's map; and in the chat's head the session's
+details.
 
 **Checked on Linux:** the GPUI app beside today's, dark: the empty list, the tabs and the
 menu. Without today's: an agent's run while it works, failed, with sample text in it, and
@@ -2326,6 +2325,17 @@ The macOS app's models without a window.
 
 **Not checked:** an agent's run with a real agent, one that is a session of its own, and
 the macOS app beyond CI's pictures.
+
+## Sharing a session
+
+`ShareMenu` in `chat/session-details.tsx`, a button in the chat's head: who can see the
+session, and a copy of it as Markdown in the clipboard, or as a file. In the GPUI app it is
+`chat/share.rs`, in the macOS app `Chat/ShareDialog.swift`; both read the whole session, as
+its menu's Export does (`crates/fleetify-host/src/chat_export.rs`), where today's app
+copies the messages that are loaded.
+
+**Checked on Linux:** the GPUI app beside today's, dark, and copying. The macOS app's model
+without a window. **Not checked:** the light theme, and saving a file from here.
 
 ## A session on a server
 
