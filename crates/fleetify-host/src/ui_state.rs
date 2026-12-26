@@ -14,7 +14,7 @@ use fleetify_viewmodel::github::Choice;
 use fleetify_viewmodel::routines::Book;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
-use fleetify_viewmodel::usage::{AccountUse, Runs};
+use fleetify_viewmodel::usage::{AccountUse, Runs, Usage};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
@@ -236,6 +236,24 @@ impl UiStateStore {
 
     pub fn get(&self) -> UiState {
         lock(&self.kept.state).clone()
+    }
+
+    /// Keeps what is used of the agents' plans, and how they ran, for the next
+    /// launch.
+    pub fn remember_usage(&self, usage: &Usage) {
+        let (plans, runs) = (usage.accounts(), usage.runs());
+        // Before the first answer, what was kept isn't in it yet.
+        if plans.is_empty() && runs.is_empty() {
+            return;
+        }
+        self.update(|state| {
+            if !plans.is_empty() && state.plans != plans {
+                state.plans = plans.to_vec();
+            }
+            if !runs.is_empty() && !Arc::ptr_eq(&state.runs, runs) {
+                state.runs = runs.clone();
+            }
+        });
     }
 
     /// Changes the state, and writes it if that made a difference.

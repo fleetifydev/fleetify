@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
@@ -20,6 +20,7 @@ use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::fleet::on_map;
+use fleetify_viewmodel::fleet::pace::ACCOUNTS_HOLD;
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
@@ -55,8 +56,6 @@ const PANEL_LEAST: f32 = 280.0;
 const PANEL_LEAVES: f32 = 360.0 + 24.0;
 /// What stays free between a page and the window's right edge.
 pub const PAGE_GAP: f32 = 8.0;
-/// How long what the agents say of their accounts holds.
-const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// What the window is made from: the core's side of it.
 #[derive(Clone)]
@@ -659,28 +658,6 @@ impl AppState {
                 .update(|state| state.set_list_options(options));
         }
     }
-
-    /// Keeps what is used of the plans, and how the agents ran, for the next
-    /// launch.
-    fn remember_usage(&self) {
-        let plans = self.usage().accounts();
-        // Before the first answer, what was kept isn't in it yet.
-        if !plans.is_empty() {
-            self.remembered.update(|state| {
-                if state.plans != plans {
-                    state.plans = plans.to_vec();
-                }
-            });
-        }
-        let runs = self.usage().runs();
-        if !runs.is_empty() {
-            self.remembered.update(|state| {
-                if !Arc::ptr_eq(&state.runs, runs) {
-                    state.runs = runs.clone();
-                }
-            });
-        }
-    }
 }
 
 /// Says that a screen isn't in this app yet.
@@ -740,7 +717,7 @@ fn follow<S: Snapshot + Default>(
                 this.look_at_draft(cx);
                 this.look_at_fleet();
                 this.remember_list();
-                this.remember_usage();
+                this.remembered.remember_usage(this.usage());
                 kept
             });
             match kept {

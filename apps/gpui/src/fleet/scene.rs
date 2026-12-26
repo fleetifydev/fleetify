@@ -19,7 +19,7 @@ use fleetify_viewmodel::fleet::feed::{feed, unread, Entry, Source, Trail};
 use fleetify_viewmodel::fleet::layout::{NodeState, Placed, Size, TreeSession};
 use fleetify_viewmodel::fleet::map::{CameraMode, Node};
 use fleetify_viewmodel::fleet::pace::{
-    LOADING, LOOK_AROUND, METRICS_EVERY, METRICS_SOON, READ_AGAIN, SAID_FOR, SETTLE, WELCOME_AFTER,
+    LOADING, LOOK_AROUND, METRICS_EVERY, METRICS_SOON, READ_AGAIN, SETTLE, WELCOME_AFTER,
     WELCOME_FOR,
 };
 use fleetify_viewmodel::fleet::stage::{seen_by, Button, MapKey, Stirred, HEAD_TEXT};
@@ -73,7 +73,7 @@ impl Followed {
     }
 }
 
-/// The map said something new.
+/// The map says something.
 pub struct Said(pub SharedString);
 
 impl EventEmitter<Said> for Scene {}
@@ -91,8 +91,6 @@ pub(super) type Stage = fleetify_viewmodel::fleet::stage::Stage<Ruler>;
 pub struct Scene {
     pub state: Entity<AppState>,
     pub stage: Stage,
-    /// What it said a moment ago.
-    said: Option<SharedString>,
     /// What happened, newest first.
     pub feed: Vec<Entry>,
     pub is_feed_open: bool,
@@ -122,7 +120,6 @@ pub struct Scene {
     origin: Point<Pixels>,
     settling: Option<Task<()>>,
     metering: Task<()>,
-    saying: Task<()>,
     welcoming: Task<()>,
     _looks_around: Task<()>,
 }
@@ -153,7 +150,6 @@ impl Scene {
         let mut scene = Self {
             state,
             stage: Stage::new(&locale, reduced, ruler(window, cx)),
-            said: None,
             feed: Vec::new(),
             is_feed_open: false,
             is_help_open: false,
@@ -173,7 +169,6 @@ impl Scene {
             origin: Point::default(),
             settling: None,
             metering: Task::ready(()),
-            saying: Task::ready(()),
             welcoming: Task::ready(()),
             _looks_around: looks_around,
         };
@@ -534,16 +529,7 @@ impl Scene {
 
     /// Says something for a moment.
     pub(super) fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let what = what.into();
-        // Said again while it stands, it only stands longer.
-        if self.said.as_ref() != Some(&what) {
-            self.said = Some(what.clone());
-            cx.emit(Said(what));
-        }
-        self.saying = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAID_FOR).await;
-            let _ = this.update(cx, |this, _| this.said = None);
-        });
+        cx.emit(Said(what.into()));
     }
 
     // ── The pointer ──
