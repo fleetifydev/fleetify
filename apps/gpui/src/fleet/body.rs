@@ -1505,7 +1505,13 @@ impl Cards {
                         .bg(crate::settings::parts::filled(palette))
                         .text_color(palette.high())
                 })
-                .on_click(on_click)
+                .on_click(move |event, window, cx| {
+                    // The second of a double click would be on what took its
+                    // place.
+                    if event.click_count() == 1 {
+                        on_click(event, window, cx);
+                    }
+                })
                 .child(label(if is_sent { "Sent" } else { name }))
         };
         let replies = if state == NodeState::Working || is_writing {
