@@ -371,7 +371,13 @@ hand key f cmd shift
 picture workspace-tabs
 hand click 836 53
 picture workspace-menu
-hand key escape
+# A shell in the session's folder, and one more.
+hand click 736 180
+picture workspace-terminal 3
+hand click 930 53
+picture workspace-terminal-menu
+hand click 850 91
+picture workspace-terminals 3
 hand key . cmd shift
 sleep 1
 
