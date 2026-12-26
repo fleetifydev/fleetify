@@ -253,7 +253,8 @@ impl Render for Feed {
             .rounded(px(12.0))
             .border_1()
             .border_color(hsla(colors.border.strong))
-            .bg(hsla(colors.surface.sidebar).opacity(0.96))
+            // As the palette, it covers what today's blurs.
+            .bg(hsla(colors.surface.sidebar))
             .shadow(vec![cast(
                 gpui::black().opacity(0.7),
                 [0.0, 18.0],

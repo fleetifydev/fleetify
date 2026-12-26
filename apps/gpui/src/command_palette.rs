@@ -668,7 +668,9 @@ impl Render for CommandPalette {
             .rounded(px(RADIUS))
             .border_1()
             .border_color(hsla(color.border.strong))
-            .bg(hsla(color.surface.sidebar).opacity(0.88))
+            // Today it is see-through over a blur, which GPUI can't draw. Sharp, what is
+            // behind it would be read along with the list.
+            .bg(hsla(color.surface.sidebar))
             .shadow(vec![shadow])
             .child(self.top(palette, cx))
             .children(task)

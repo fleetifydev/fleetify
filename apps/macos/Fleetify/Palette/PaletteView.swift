@@ -65,9 +65,9 @@ struct PaletteView: View {
             foot
         }
         .frame(width: min(window.width - 32, Self.width) - 2)
-        .onCard(
-            radius: Self.radius, look.theme.color.surface.sidebar.opacity(0.88), line: look.theme.color.border.strong
-        )
+        // Today it is see-through over a blur. Without that, what is behind it would
+        // be read along with the list.
+        .onCard(radius: Self.radius, look.theme.color.surface.sidebar, line: look.theme.color.border.strong)
         .shadows([shadow], radius: Self.radius)
         // A press on it isn't one on what is around it.
         .contentShape(box(Self.radius))

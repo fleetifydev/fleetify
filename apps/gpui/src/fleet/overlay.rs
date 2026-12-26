@@ -147,7 +147,8 @@ impl Overlay {
             .rounded(px(CHIP_H / 2.0))
             .border_1()
             .border_color(hsla(palette.theme.color.border.strong))
-            .bg(hsla(palette.theme.color.surface.sidebar).opacity(0.92))
+            // As the palette, it covers what today's blurs.
+            .bg(hsla(palette.theme.color.surface.sidebar))
             .hover(|style| style.bg(filled(palette)))
             .shadow(vec![cast(
                 gpui::black().opacity(0.6),
@@ -198,7 +199,7 @@ impl Overlay {
         } else {
             "need you"
         };
-        let pill = pill(palette, 0.92)
+        let pill = pill(palette)
             .gap(px(10.0))
             .text_size(px(TEXT))
             .shadow(vec![cast(
@@ -329,7 +330,7 @@ impl Overlay {
     }
 }
 
-fn pill(palette: Palette, strength: f32) -> Div {
+fn pill(palette: Palette) -> Div {
     div()
         .h(px(30.0))
         .px(px(14.0))
@@ -338,7 +339,8 @@ fn pill(palette: Palette, strength: f32) -> Div {
         .rounded(px(15.0))
         .border_1()
         .border_color(hsla(palette.theme.color.border.strong))
-        .bg(hsla(palette.theme.color.surface.sidebar).opacity(strength))
+        // As the palette, it covers what today's blurs.
+        .bg(hsla(palette.theme.color.surface.sidebar))
         .text_size(px(12.0))
         .text_color(palette.med())
 }
