@@ -729,7 +729,18 @@ CI has built the app on one, started it and kept pictures of its window
       over it, the wheel over the model, the menu over `…`, and the facts of a session with a
       long branch in a narrow window;
     - the page before there is an agent (a new `FLEETIFY_HOME`): its lines, which end at each
-      item and meet in the middle, also as the window gets smaller.
+      item and meet in the middle, also as the window gets smaller;
+    - going into an agent (Return on its card) and out again (Escape): that the map comes
+      closer around the card and its page out of it without a jump or a stutter, that a
+      card's texts stay sharp once the map is back, that the wheel, a press and a pinch on
+      the page don't reach the map behind it, text that is selected there, and the keys:
+      right after coming in, after a press on the page, and after Escape out of its field;
+    - the header there: its buttons and the menu behind `…`, a new name with Return and
+      Escape, and what is cut off with a long branch in a narrow window;
+    - Fleet's chat, by the switch in the sidebar: how the map and the chat take each other's
+      place while the composer glides, that its field has the keyboard then, and the greeting
+      with its ways to start (a new `FLEETIFY_HOME`), whose composer goes down with the first
+      message.
 11. The effects, next.
 
 ### The effects in SwiftUI

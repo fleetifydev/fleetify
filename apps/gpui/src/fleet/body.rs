@@ -9,6 +9,7 @@ use fleetify_tokens::motion::easing;
 use fleetify_tokens::Color;
 use fleetify_viewmodel::chat::{Outgoing, StepStatus};
 use fleetify_viewmodel::fleet::answer::quick_replies;
+use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::face::{Kind, Lines};
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::pace::SENT_FOR;
@@ -26,7 +27,6 @@ use gpui::{
 use gpui_base::motion::{transition, MotionReveal};
 
 use super::cards::Cards;
-use super::dive::Inside;
 use super::questions::Fields;
 use super::scene::Scene;
 use super::{colored, AMBER, GREEN, RED};

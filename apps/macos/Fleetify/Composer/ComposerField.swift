@@ -150,6 +150,8 @@ final class ComposerTextView: NSTextView {
         return view
     }
 
+    override var acceptsFirstResponder: Bool { composer?.isHidden() != true && super.acceptsFirstResponder }
+
     func focus() { window?.makeFirstResponder(self) }
 
     override func viewDidMoveToWindow() {

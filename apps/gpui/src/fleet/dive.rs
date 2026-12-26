@@ -1,291 +1,56 @@
-//! Diving into an agent or into Fleet itself: the camera goes into its card
-//! until that fills the view, and its page comes forward (`useDive` in
-//! `fleet/cockpit.tsx`).
+//! Diving into an agent or into Fleet itself, and out again. The shared
+//! `fleet::dive` says how that looks; this gives it to the views.
 
-use fleetify_tokens::motion::easing;
-use fleetify_tokens::CubicBezier;
-use fleetify_viewmodel::fleet::map::Node;
+use fleetify_viewmodel::fleet::dive::{Inside, Look};
 use gpui::{App, Context, Entity, Window};
 
 use super::scene::Scene;
 use crate::chat::Composer;
-use crate::theme::curve;
-
-/// How the camera speeds up on its way in, and slows down on its way out.
-const DIVES: CubicBezier = bezier(0.55, 0.0, 0.85, 0.25);
-const SURFACES: CubicBezier = bezier(0.15, 0.75, 0.25, 1.0);
-const ARRIVES: CubicBezier = bezier(0.2, 0.8, 0.2, 1.0);
-const LEAVES: CubicBezier = bezier(0.4, 0.0, 1.0, 1.0);
-
-/// Milliseconds: the camera's way in, when the page starts to come and how long
-/// it takes.
-const IN: f64 = 480.0;
-const PAGE_AFTER: f64 = 260.0;
-const PAGE_IN: f64 = 340.0;
-/// The page's way out, and the camera's with when it starts.
-const PAGE_OUT: f64 = 240.0;
-const OUT_AFTER: f64 = 40.0;
-const OUT: f64 = 520.0;
-/// How long another agent's page takes to come where one is already.
-const CHANGES: f64 = 220.0;
-const CHANGES_FROM: f64 = 0.25;
-/// Fleet's composer goes for an agent's own, and comes back a little after.
-const COMPOSER_OUT: f64 = 180.0;
-const COMPOSER_AFTER: f64 = 150.0;
-const COMPOSER_IN: f64 = 250.0;
-/// How much larger the map gets, and how high a card counts at most.
-const ZOOM: (f64, f64) = (1.4, 2.4);
-const HEAD: f64 = 180.0;
-
-const fn bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> CubicBezier {
-    CubicBezier { x1, y1, x2, y2 }
-}
-
-/// How far along something is that started at `from` and takes `long`.
-fn part(now: f64, from: f64, long: f64, along: CubicBezier) -> f64 {
-    let time = ((now - from) / long).clamp(0.0, 1.0);
-    f64::from(curve(along)(time as f32))
-}
-
-fn between(from: f64, to: f64, part: f64) -> f64 {
-    from + (to - from) * part
-}
-
-/// Whose page is in front of the map.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Inside {
-    Fleet,
-    Agent(String),
-}
-
-impl Inside {
-    fn node(&self) -> Node {
-        match self {
-            Self::Fleet => Node::Hub,
-            Self::Agent(id) => Node::Card(id.clone()),
-        }
-    }
-}
-
-/// Where the camera goes to: this point of the view stays where it is while the
-/// map gets this much larger around it.
-#[derive(Clone, Copy)]
-struct Zoom {
-    at: (f64, f64),
-    scale: f64,
-}
-
-pub(super) struct Dive {
-    inside: Inside,
-    zoom: Option<Zoom>,
-    since: f64,
-    /// When the agent in it became another one.
-    changed: Option<f64>,
-    /// It is on its way out.
-    leaves: bool,
-    /// The way in is over: the page can be built.
-    landed: bool,
-    /// Nothing moves on the way in.
-    is_still: bool,
-    /// The composer of the agent in it.
-    writer: Option<Entity<Composer>>,
-}
-
-/// How things look at one moment of a dive. The map is `scale` times as large.
-#[derive(Clone, Copy)]
-pub struct Look {
-    pub scale: f64,
-    pub map: f32,
-    pub page: f32,
-    /// What is on the page, besides how much of the page shows.
-    pub content: f32,
-    pub composer: f32,
-}
-
-impl Look {
-    const NONE: Self = Self {
-        scale: 1.0,
-        map: 1.0,
-        page: 0.0,
-        content: 1.0,
-        composer: 1.0,
-    };
-}
-
-impl Dive {
-    /// How long the whole way takes.
-    fn takes(&self) -> f64 {
-        match (self.leaves, self.zoom.is_some()) {
-            (false, true) => PAGE_AFTER + PAGE_IN,
-            (false, false) => PAGE_IN,
-            (true, true) => OUT_AFTER + OUT,
-            (true, false) => PAGE_OUT,
-        }
-    }
-
-    fn look(&self, now: f64) -> Look {
-        let passed = now - self.since;
-        let most = self.zoom.map_or(1.0, |zoom| zoom.scale);
-        let content = self.changed.map_or(1.0, |at| {
-            between(CHANGES_FROM, 1.0, part(now, at, CHANGES, easing::EASE_OUT))
-        });
-        let is_agent = matches!(self.inside, Inside::Agent(_));
-        if self.is_still {
-            return Look {
-                scale: 1.0,
-                map: 0.0,
-                page: 1.0,
-                content: 1.0,
-                composer: if is_agent { 0.0 } else { 1.0 },
-            };
-        }
-        let look = if self.leaves {
-            let way = part(passed, OUT_AFTER, OUT, SURFACES);
-            // Most of the way it is all there already.
-            const MOST: f64 = 0.45;
-            let near = 1.0 + (most - 1.0) * 0.35;
-            let (scale, map) = if self.zoom.is_none() {
-                (1.0, 1.0)
-            } else if way < MOST {
-                (between(most, near, way / MOST), way / MOST)
-            } else {
-                (between(near, 1.0, (way - MOST) / (1.0 - MOST)), 1.0)
-            };
-            Look {
-                scale,
-                map: map as f32,
-                page: 1.0 - part(passed, 0.0, PAGE_OUT, LEAVES) as f32,
-                content: content as f32,
-                composer: part(passed, COMPOSER_AFTER, COMPOSER_IN, easing::EASE) as f32,
-            }
-        } else {
-            let way = part(passed, 0.0, IN, DIVES);
-            let near = 1.0 + (most - 1.0) * 0.45;
-            let (scale, map) = if self.zoom.is_none() {
-                (1.0, 1.0)
-            } else if way < 0.5 {
-                (between(1.0, near, way * 2.0), 1.0)
-            } else {
-                let rest = way * 2.0 - 1.0;
-                (between(near, most, rest), 1.0 - rest)
-            };
-            let after = if self.zoom.is_some() { PAGE_AFTER } else { 0.0 };
-            Look {
-                scale,
-                map: map as f32,
-                page: part(passed, after, PAGE_IN, ARRIVES) as f32,
-                content: content as f32,
-                composer: 1.0 - part(passed, 0.0, COMPOSER_OUT, easing::EASE) as f32,
-            }
-        };
-        let composer = if is_agent { look.composer } else { 1.0 };
-        Look { composer, ..look }
-    }
-}
 
 impl Scene {
     /// Whose page is in front of the map, also on its way out.
     pub fn inside(&self) -> Option<&Inside> {
-        self.dive.as_ref().map(|dive| &dive.inside)
+        self.front.inside()
     }
 
     /// The same, while the user is in there.
     pub fn dived(&self) -> Option<&Inside> {
-        let dive = self.dive.as_ref().filter(|dive| !dive.leaves);
-        dive.map(|dive| &dive.inside)
+        self.front.dived()
     }
 
     /// Whether the page is where it belongs and can be built.
     pub fn has_landed(&self) -> bool {
-        self.dive.as_ref().is_some_and(|dive| dive.landed)
+        self.front.has_landed()
     }
 
     /// Whether the map can be seen.
     pub fn is_map_seen(&self) -> bool {
-        self.dive
-            .as_ref()
-            .is_none_or(|dive| !dive.landed || dive.leaves)
+        self.front.is_map_seen()
     }
 
     pub fn dive_look(&self) -> Look {
-        let dive = self.dive.as_ref();
-        dive.map_or(Look::NONE, |dive| dive.look(self.stage.now()))
+        self.front.look(self.stage.now())
     }
 
     /// Where the camera is, with how far it is into what the user dives into.
     pub fn camera(&self) -> (f64, f64, f64) {
-        let (x, y, s) = self.stage.map.camera();
-        let Some(zoom) = self.dive.as_ref().and_then(|dive| dive.zoom) else {
-            return (x, y, s);
-        };
-        let k = self.dive_look().scale;
-        let (left, top) = zoom.at;
-        (left + (x - left) * k, top + (y - top) * k, s * k)
+        self.front.camera(&self.stage)
     }
 
-    /// How the camera would go into something. `None` when it isn't to be seen
-    /// on the map.
-    fn zoom_into(&self, inside: &Inside) -> Option<Zoom> {
-        let node = inside.node();
-        let at = self
-            .stage
-            .place(&node)
-            .filter(|_| self.stage.motion.is_shown(&node))?;
-        let (x, y, s) = self.stage.map.camera();
-        let (w, h) = (at.w * s, (at.h * s).min(HEAD));
-        let view = self.stage.field();
-        let fills = (view.w / w).min(view.h / h);
-        Some(Zoom {
-            at: (at.x * s + x + w / 2.0, at.y * s + y + h / 2.0),
-            scale: fills.clamp(ZOOM.0, ZOOM.1),
-        })
-    }
-
-    /// Dives into an agent or into Fleet's conversation. From one agent's page
-    /// to another's only what is on it changes.
+    /// Dives into an agent or into Fleet's conversation.
     pub fn dive(&mut self, inside: Inside, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dived() == Some(&inside) {
-            return;
+        self.stage.set_reduced(cx.reduce_motion());
+        if self.front.dive(&mut self.stage, inside) {
+            self.writer = None;
+            self.stir(window, cx);
+            cx.notify();
         }
-        let (now, is_still) = (self.stage.now(), cx.reduce_motion());
-        let is_seen = self.is_map_seen();
-        let between_agents = matches!(
-            (self.dived(), &inside),
-            (Some(Inside::Agent(_)), Inside::Agent(_))
-        );
-        if let Some(dive) = self.dive.as_mut().filter(|_| between_agents) {
-            dive.inside = inside.clone();
-            dive.changed = (!is_still).then_some(now);
-            dive.writer = None;
-        } else {
-            self.dive = Some(Dive {
-                zoom: self.zoom_into(&inside).filter(|_| is_seen && !is_still),
-                inside: inside.clone(),
-                since: now,
-                changed: None,
-                leaves: false,
-                landed: is_still,
-                is_still,
-                writer: None,
-            });
-        }
-        // Behind the page it stays as it is.
-        self.stage.map.set_behind(true);
-        self.stage.set_hover(None);
-        // What a message or a key is for is what is in front.
-        let node = inside.node();
-        let is_there = self.stage.motion.at(&node).is_some();
-        if self.stage.selection.current() != Some(&node) && (is_there || inside == Inside::Fleet) {
-            self.choose(Some(node), window, cx);
-        }
-        self.wake(window, cx);
-        cx.notify();
     }
 
     /// The page of the agent that the user is inside of has this composer.
     pub fn set_writer(&mut self, writer: Entity<Composer>) {
-        if let Some(dive) = &mut self.dive {
-            dive.writer = Some(writer);
+        if self.inside().is_some() {
+            self.writer = Some(writer);
         }
     }
 
@@ -297,56 +62,24 @@ impl Scene {
         }
         let around = window.context_stack();
         let is_typing = around.iter().any(|context| context.contains("Input"));
-        let writer = self.dive.as_ref().and_then(|dive| dive.writer.as_ref());
+        let writer = self.writer.as_ref();
         is_typing || writer.is_some_and(|writer| writer.read(cx).holds_something())
     }
 
     /// Goes back to the map.
     pub fn surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(inside) = self.dived().cloned() else {
-            return;
-        };
-        if cx.reduce_motion() {
-            return self.end_dive(cx);
-        }
-        let zoom = self.zoom_into(&inside);
-        let now = self.stage.now();
-        if let Some(dive) = &mut self.dive {
-            dive.zoom = zoom;
-            dive.since = now;
-            dive.leaves = true;
-            dive.is_still = false;
-        }
-        self.wake(window, cx);
-        cx.notify();
-    }
-
-    /// The map is there again at once.
-    pub fn end_dive(&mut self, cx: &mut Context<Self>) {
-        if self.dive.take().is_some() {
-            self.stage.map.set_behind(self.talks);
+        self.stage.set_reduced(cx.reduce_motion());
+        if self.front.surface(&mut self.stage) {
+            self.let_go_of_writer();
+            self.stir(window, cx);
             cx.notify();
         }
     }
 
-    /// Goes on with the dive. False while nothing of it moves.
-    pub(super) fn advance_dive(&mut self, now: f64, cx: &mut Context<Self>) -> bool {
-        let Some(dive) = &mut self.dive else {
-            return false;
-        };
-        let is_changing = dive.changed.is_some_and(|at| now - at < CHANGES);
-        if !is_changing {
-            dive.changed = None;
+    /// The page may be gone by now, and its composer with it.
+    pub(super) fn let_go_of_writer(&mut self) {
+        if self.inside().is_none() {
+            self.writer = None;
         }
-        if now - dive.since < dive.takes() {
-            return true;
-        }
-        if dive.leaves {
-            self.end_dive(cx);
-            // The camera catches up with what it missed.
-            return true;
-        }
-        dive.landed = true;
-        is_changing
     }
 }

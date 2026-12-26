@@ -60,7 +60,7 @@ private struct HeadRow: View {
             if let sub = head.sub { small(sub) }
             switch head.who {
             case .fleet(all: nil):
-                FleetLineView(app: app, map: map, window: window)
+                FleetLineView(map: map, window: window)
             case .fleet(all: .some(let count)):
                 small("Your message goes to every working agent (\(count))")
                 Spacer(minLength: 8)
@@ -116,16 +116,26 @@ private struct Token: View {
         case .fleet: LogoMark(size: 14)
         case .picks: EmptyView()
         case .session(_, let standing):
-            Group {
-                // Once it is done, its program's logo says more than a ring.
-                if standing == .done, let tool = head.facts?.tool, !tool.isEmpty {
-                    Logo(tool: tool, size: 14)
-                } else {
-                    DeskState(standing: standing, across: 13)
-                }
-            }
-            .frame(width: 16, height: 16)
+            FleetLead(standing: standing, tool: head.facts?.tool ?? "")
         }
+    }
+}
+
+/// What stands before a session's name: how it stands, or once it is done its
+/// program's logo, which says more than a ring.
+struct FleetLead: View {
+    let standing: FleetStanding
+    let tool: String
+
+    var body: some View {
+        Group {
+            if standing == .done, !tool.isEmpty {
+                Logo(tool: tool, size: 14)
+            } else {
+                DeskState(standing: standing, across: 13)
+            }
+        }
+        .frame(width: 16, height: 16)
     }
 }
 
@@ -157,7 +167,7 @@ private struct MoreButton: View {
 
 /// The branch, what changed, the model, the use and the context. What doesn't
 /// fit is cut off.
-private struct FactsLine: View {
+struct FactsLine: View {
     let facts: FleetBarFacts
     let changes: FolderChanges
 
@@ -181,18 +191,9 @@ private struct FactsLine: View {
             }
             if let files = facts.files { Line(files, 11.5).fixedSize() }
             if let model = facts.model { Line(model, 11.5).fixedSize() }
-            if let live = facts.live {
-                Line(live.text, 11.5)
-                    .foregroundStyle(alarm(live.level) ?? look.dim)
-                    .help(live.text)
-            }
-            if let used = facts.used {
-                Line(used.text, 11.5)
-                    .foregroundStyle(alarm(used.level) ?? look.ghost)
-                    .fixedSize()
-                    .help(used.hint)
-            }
-            if let context = facts.context { meter(context) }
+            if let live = facts.live { LiveFact(live: live) }
+            if let used = facts.used { UsedFact(used: used) }
+            if let context = facts.context { ContextFact(context: context, gap: 4) }
         }
         .foregroundStyle(look.ghost)
         .frame(minWidth: 0, alignment: .leading)
@@ -202,11 +203,45 @@ private struct FactsLine: View {
     private func count(_ text: String, _ color: Color) -> some View {
         Line(text, 11.5, .semibold).monospacedDigit().foregroundStyle(color).fixedSize()
     }
+}
 
-    /// How full its context is.
-    private func meter(_ context: FleetBarContext) -> some View {
-        let calls = alarm(context.level)
-        return HStack(spacing: 4) {
+/// What an agent does at the moment, where that is out of the ordinary.
+struct LiveFact: View {
+    let live: FleetBarLive
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Line(live.text, 11.5)
+            .foregroundStyle(alarm(live.level, look) ?? look.dim)
+            .help(live.text)
+    }
+}
+
+/// How much of a plan it used.
+struct UsedFact: View {
+    let used: FleetBarUse
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Line(used.text, 11.5)
+            .foregroundStyle(alarm(used.level, look) ?? look.ghost)
+            .fixedSize()
+            .help(used.hint)
+    }
+}
+
+/// How full its context is.
+struct ContextFact: View {
+    let context: FleetBarContext
+    let gap: CGFloat
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let calls = alarm(context.level, look)
+        HStack(spacing: gap) {
             Line("ctx", 10.5, isCode: true)
             Capsule()
                 .fill(look.srf2)
@@ -224,13 +259,15 @@ private struct FactsLine: View {
         .fixedSize()
         .help(context.hint ?? "")
     }
+}
 
-    private func alarm(_ level: FleetLevel) -> Color? {
-        switch level {
-        case .enough: nil
-        case .low: FleetInk.amber
-        case .out: look.theme.color.error.text
-        }
+/// The colour of a fact that asks for the user.
+@MainActor
+private func alarm(_ level: FleetLevel, _ look: Look) -> Color? {
+    switch level {
+    case .enough: nil
+    case .low: FleetInk.amber
+    case .out: look.theme.color.error.text
     }
 }
 

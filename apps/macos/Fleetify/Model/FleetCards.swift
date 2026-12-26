@@ -68,7 +68,7 @@ extension FleetMapModel {
     /// Whether an open card's body is at a point of the map's view. It lies over
     /// the view that hears the pointer.
     func isOnBody(_ point: CGPoint) -> Bool {
-        guard !isUnderCover(point) else { return false }
+        guard front.inside == nil, !isUnderCover(point) else { return false }
         return cards.contains { card in
             guard let open = card.open else { return false }
             let place = card.spot.place(under: camera)
@@ -177,7 +177,14 @@ extension AppModel {
         map.run = { [weak self, weak map] errand in
             if let self, let map { run(errand, from: map) }
         }
-        map.talk.prepares { [weak self] in self?.prepare($0) }
+        map.prepares = { [weak self] chat in
+            self?.prepare(chat.composer) { [weak chat] in chat?.scroll.goToEnd() }
+        }
+        map.talk.prepares { [weak map] in map?.prepares($0) }
+        map.talk.stands = { [weak map] in
+            guard let map else { return .page }
+            return map.talks ? .page : map.front.isDived ? .front : .map
+        }
         fleetMap = map
     }
 
@@ -190,8 +197,8 @@ extension AppModel {
         case .used: break
         case .finds: map.dock.search()
         case .opens(let id): open(id)
-        case .talks: notHereYet("Fleet's chat")
-        case .writes: map.talk.composer.focus()
+        case .writes: map.composer?.focus()
+        case .works: notHereYet("The workspace")
         case .starts: newSession()
         }
         return true
@@ -223,10 +230,35 @@ extension AppModel {
     /// Does something with a session from the menu of its card.
     func act(_ deed: FleetDeed, onCard id: String) {
         closeMenu()
-        guard let fleetMap else { return }
+        Task { await carry(deed, on: id) }
+    }
+
+    /// The same, for whoever waits until it is done.
+    func carry(_ deed: FleetDeed, on id: String) async {
+        guard let why = await fleetMap?.carryOut(deed, on: id) else { return }
+        tell("\(deed.name) did not work", why)
+    }
+
+    /// Archives the agent that the user is inside of, which leads back out.
+    func archiveInside(_ cockpit: FleetCockpit) {
+        fleetMap?.say(what: "Archived 1 agent")
+        archive(cockpit.id)
+    }
+
+    /// Has the name of the agent typed in the header, that the user is inside of.
+    func startRenaming(_ cockpit: FleetCockpit) {
+        cockpit.newName = sessions.facts(sessionId: cockpit.id)?.title ?? ""
+    }
+
+    /// Gives it the name that was typed, if one was.
+    func keepName(of cockpit: FleetCockpit) {
+        guard let typed = cockpit.newName else { return }
+        cockpit.newName = nil
+        let (new, id) = (typed.trimmingCharacters(in: .whitespacesAndNewlines), cockpit.id)
+        guard !new.isEmpty, let facts = sessions.facts(sessionId: id), facts.title != new else { return }
         Task {
-            guard let why = await fleetMap.carryOut(deed, on: id) else { return }
-            tell("\(deed.name) did not work", why)
+            guard let why = await fleetMap?.rename(id, new) else { return }
+            tell("Rename did not work", why)
         }
     }
 }
@@ -240,6 +272,7 @@ extension FleetDeed {
         case .fork: "Fork"
         case .pin: "Pin"
         case .unpin: "Unpin"
+        case .reset: "Reset"
         }
     }
 }

@@ -254,7 +254,7 @@ private struct FleetCardBody: View, Equatable {
 
     private var dive: some View {
         Press("Dive in", radius: 7 * scale, hint: "Dive in (Enter)") {
-            app.open(work.id)
+            map.dive(into: .agent(sessionId: work.id))
         } content: { isHovered in
             CardRow(7) {
                 CardLine("Dive in", 13, 19.5)

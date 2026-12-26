@@ -7,10 +7,10 @@ use fleetify_viewmodel::fleet::answer::answered;
 use fleetify_viewmodel::fleet::branch;
 use fleetify_viewmodel::fleet::control::find::{camera_says, Order, SessionOrder, Standing};
 use fleetify_viewmodel::fleet::control::{About, Deed};
+use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::map::CameraMode;
 use gpui::{Context, Window};
 
-use super::dive::Inside;
 use super::scene::Scene;
 
 impl Scene {

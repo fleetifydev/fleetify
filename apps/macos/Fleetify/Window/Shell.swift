@@ -140,7 +140,7 @@ private struct PageArea: View {
                 FleetHeader(app: model)
                     .padding(.leading, model.isSidebarOpen ? 16 : 136)
                     .padding(.trailing, 18)
-                if model.showsMap, let map = model.fleetMap {
+                if model.isOnMap, let map = model.fleetMap {
                     FleetDockView(app: model, map: map, window: window)
                         .id(ObjectIdentifier(map))
                         .padding(.top, FleetDockView.top)
@@ -175,54 +175,20 @@ private struct PageArea: View {
     }
 }
 
-/// Fleet as its map or as its chat. One fades into the other: it leaves a
-/// little smaller and softer, the other comes from a touch larger.
+/// Fleet as its map or as its chat.
 private struct FleetPage: View {
     let app: AppModel
     /// How wide the window is.
     let window: CGFloat
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         if app.activity.hasFleet {
-            ZStack {
-                if app.showsFleet {
-                    FleetMapPage(app: app, window: window).transition(change)
-                } else if app.fleetView == .chat {
-                    Notice(notHere: "Fleet's chat").transition(change)
-                }
-            }
-            .moves(.default, with: app.fleetView)
+            if app.showsFleet { FleetMapPage(app: app, window: window) }
         } else {
             // In the middle of what is below the window's top row.
             FleetUnavailable()
                 .padding(.top, FleetHeader.height)
         }
-    }
-
-    private var change: AnyTransition { reduceMotion ? .identity : .swap }
-}
-
-extension AnyTransition {
-    @MainActor fileprivate static var swap: AnyTransition {
-        .asymmetric(
-            insertion: .modifier(active: Swap(scale: 1.012), identity: Swap())
-                .animation(Motion.Easing.emphasized.animation(0.42).delay(0.05)),
-            removal: .modifier(active: Swap(scale: 0.985), identity: Swap())
-                .animation(Motion.Easing.leave.animation(0.2))
-        )
-    }
-}
-
-private struct Swap: ViewModifier {
-    var scale: CGFloat = 1
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(scale)
-            .blur(radius: scale == 1 ? 0 : 5)
-            .opacity(scale == 1 ? 1 : 0)
     }
 }
 

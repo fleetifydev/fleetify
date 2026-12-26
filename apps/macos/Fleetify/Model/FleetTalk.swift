@@ -18,8 +18,12 @@ final class FleetTalk {
     /// The least that stays free under the map's panels.
     private static let least: CGFloat = 130
 
-    /// Fleet's session may become another one, which has a composer of its own.
-    private(set) var composer: ComposerModel
+    /// Fleet's own chat. Its session may become another one, which has a chat of
+    /// its own.
+    private(set) var chat: ChatModel
+    var composer: ComposerModel { chat.composer }
+    /// Nothing was said in it. Until its messages were read, that isn't known.
+    private(set) var isSilent: Bool
     /// None before there is an agent on the map, or a word from Fleet.
     private(set) var bar: FleetBar?
     /// What git says of the folder that the selected session works in.
@@ -38,8 +42,10 @@ final class FleetTalk {
 
     @ObservationIgnored private let core: Core
     @ObservationIgnored weak var map: FleetMapModel?
-    /// Has the app do for a composer what that can't do itself.
-    @ObservationIgnored private var prepare: (ComposerModel) -> Void = { _ in }
+    /// Has the app do for a chat what that can't do itself.
+    @ObservationIgnored private var prepare: (ChatModel) -> Void = { _ in }
+    /// Where the composer stands by now.
+    @ObservationIgnored var stands: () -> ComposerModel.Stands = { .map }
     /// Follows the composer. That ends with the map.
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var turning: Task<Void, Never>?
@@ -48,21 +54,23 @@ final class FleetTalk {
 
     init(core: Core, map: FleetMap) {
         self.core = core
-        composer = ComposerModel(core: core.fleetChat(map: map).composer(), isOnMap: true)
+        let chat = ChatModel(fleet: core, map: map)
+        self.chat = chat
+        isSilent = chat.composer.state.onMap?.isSilent == true
         welcome = FleetWelcomeModel(core: core)
     }
 
-    /// Has `prepare` see to each composer, before it shows.
-    func prepares(_ prepare: @escaping (ComposerModel) -> Void) {
+    /// Has `prepare` see to each chat, before it shows.
+    func prepares(_ prepare: @escaping (ChatModel) -> Void) {
         self.prepare = prepare
-        prepare(composer)
+        prepare(chat)
     }
 
     // MARK: Time
 
     /// Goes on until the task that calls this is cancelled. After that it is over.
     func follow() async {
-        take(composer)
+        take(chat)
         await welcome.follow()
         following?.cancel()
         turning?.cancel()
@@ -70,19 +78,24 @@ final class FleetTalk {
         composer.stopListening()
     }
 
-    private func take(_ next: ComposerModel) {
+    private func take(_ next: ChatModel) {
         following?.cancel()
-        next.looked = { [weak self, weak next] in
-            if let self, let next, next === composer { composerLooked() }
+        let composer = next.composer
+        composer.looked = { [weak self, weak next] in
+            if let self, let next, next === chat { composerLooked() }
         }
-        next.closesMore = { [weak self] in self?.closePeek() == true }
-        composer = next
-        following = Task { await next.follow() }
+        composer.closesMore = { [weak self] in self?.closePeek() == true }
+        composer.stands = { [weak self] in self?.stands() ?? .map }
+        composer.isHidden = { [weak self] in self?.map?.isInAgent == true }
+        chat = next
+        following = Task { await composer.follow() }
     }
 
     private func composerLooked() {
         // What was sent may have changed the map, and so does Fleet's first word.
         map?.act { _ in }
+        let isSilent = composer.state.onMap?.isSilent == true
+        if isSilent != self.isSilent { self.isSilent = isSilent }
         if composer.state.onMap?.isOver == true { goOver() }
         if peek != nil, !hasWord { closePeek() }
     }
@@ -91,10 +104,10 @@ final class FleetTalk {
     private func goOver() {
         guard let map else { return }
         let before = composer
-        let next = ComposerModel(core: core.fleetChat(map: map.core).composer(), isOnMap: true)
-        next.startsFocused = before.hasKeyboard
+        let next = ChatModel(fleet: core, map: map.core)
+        next.composer.startsFocused = before.hasKeyboard
         prepare(next)
-        next.act { $0.takeOver(before: before.core) }
+        next.composer.act { $0.takeOver(before: before.core) }
         take(next)
     }
 
@@ -115,7 +128,13 @@ final class FleetTalk {
     func show(_ below: FleetBelow) {
         if below.bar != bar { bar = below.bar }
         if bar == nil { closePeek() }
-        ask(of: below.bar?.head?.facts?.folder)
+        watchFolder()
+    }
+
+    /// Asks git of the folder of the session that the user is inside of, or of
+    /// the one that the bar is about.
+    func watchFolder() {
+        ask(of: map?.front.agent?.facts.folder ?? bar?.head?.facts?.folder)
     }
 
     /// Asks git what changed in `folder`, again and again.

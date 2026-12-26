@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use fleetify_client::protocol::Session;
+use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::unfold::EASE;
 use fleetify_viewmodel::fleet::{branch, folder};
 use fleetify_viewmodel::sessions::CommandError;
@@ -16,7 +17,6 @@ use gpui::{
 };
 
 use super::colored;
-use super::dive::Inside;
 use super::scene::Scene;
 use super::RED;
 use crate::assets::{mono, Icon};
