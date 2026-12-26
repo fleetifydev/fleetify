@@ -237,7 +237,7 @@ impl AppState {
         let remote = cx
             .new(|cx| RemoteServers::new(runtime.clone(), client.clone(), account.id.clone(), cx));
         let mcp = cx.new(|cx| McpStore::new(runtime.clone(), client.clone(), cx));
-        let library = cx.new(|_| LibraryStore::new(runtime.clone(), client.clone()));
+        let library = cx.new(|cx| LibraryStore::new(runtime.clone(), client.clone(), cx));
         let plugins = {
             let (runtime, client, mcp) = (runtime.clone(), client.clone(), mcp.clone());
             cx.new(|_| PluginStore::new(runtime, client, mcp))

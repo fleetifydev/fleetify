@@ -484,3 +484,18 @@ pub fn refusal(error: &ClientError) -> String {
     said.or(plain)
         .map_or_else(|| format!("HTTP {status}"), str::to_owned)
 }
+
+/// Whether everything that an SVG refers to is in itself. An entity could hide
+/// what it isn't, so there must be none.
+pub fn names_no_file(svg: &str) -> bool {
+    let mut links = svg.split("href").skip(1);
+    !svg.contains("<!ENTITY")
+        && links.all(|after| {
+            let link = after.trim_start().strip_prefix('=').map(str::trim_start);
+            let link = link.and_then(|link| link.strip_prefix(['"', '\'']));
+            link.is_some_and(|link| {
+                let link = link.trim_start();
+                link.starts_with('#') || link.starts_with("data:image/")
+            })
+        })
+}
