@@ -71,6 +71,16 @@ pub use fleet::{
     dive::{fleet_says, FleetAgent, FleetFront, FleetInside, FleetLook, FleetRunBit},
     fleet_pace,
     open::{FleetCardFacts, FleetDeed},
+    panel::{
+        asks_to_archive_sessions, asks_to_stop_sessions, fleet_panel_width, fleet_panel_words,
+        shown::{
+            FleetAnswered, FleetAsked, FleetCalls, FleetFigures, FleetKept, FleetLogKind,
+            FleetLogLine, FleetMemory, FleetNamed, FleetNews, FleetOwnBranch, FleetPanelLook,
+            FleetPanelPlace, FleetPanelRow, FleetPanelStanding, FleetRemark, FleetRemarkAbout,
+            FleetRouterLine, FleetSessionPage, FleetSpent, FleetTask,
+        },
+        FleetMemoryChange, FleetPanel, FleetPanelWords,
+    },
     state::{
         FleetBox, FleetCamera, FleetCardSpot, FleetChip, FleetCursor, FleetDrawing, FleetEdge,
         FleetFold, FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile,
