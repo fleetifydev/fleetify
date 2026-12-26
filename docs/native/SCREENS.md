@@ -5,7 +5,7 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, and the page of a new session.
+> dictation included, the page of a new session, and the first six pages of the settings.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -28,7 +28,7 @@ on its own.
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
-| Settings | [written](#settings) | to do |
+| Settings | [written](#settings) | [six of eleven pages](#settings-on-macos) |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
@@ -377,8 +377,8 @@ The app has the speech engine for this computer, whisper.cpp, as the other two d
 
 - **What was typed isn't kept** when another chat opens, as today.
 - **What [the GPUI app's](#what-it-leaves-out-2) leaves out** of the composer and under
-  it. What the agent does, other views and styles of the chat, and the setting that
-  allows a mode say that they aren't here yet.
+  it. What the agent does, and other views and styles of the chat, say that they aren't
+  here yet.
 
 ### What differs on purpose
 
@@ -1445,6 +1445,7 @@ and Escape leave them.
   itself, so they look a little different.
 - **A `FLEET.md` that can't be read** is said to be so, with a Retry. Today it
   counts as empty, and saving replaces it.
+- **What is typed while `FLEET.md` is being saved** stays in its field. Today it is lost.
 - **Providers: a key saved since the app started** is tried, and its card says how
   it stands. Today the card says "Not connected" until the next start, because the
   backend tries the keys only as it starts.
@@ -1551,3 +1552,60 @@ an agent or Ollama, a sign-in that succeeds in the browser, a key that is accept
 and Cloudflare's connection. Of Routers: a real service. Of Voice: a model that is
 downloaded to the end. Of Remote: a real server, and one that is lost and tried again.
 Of Tools & MCPs: a real service, and a client of the user's own.
+
+## Settings on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Settings/SettingsPage.swift`, `SettingsParts.swift` | The page over the whole window with its own sidebar, and the cards, rows, switches and buttons that the pages are made of |
+| `apps/macos/Fleetify/Settings/GeneralTab.swift` | General. The warning before Bypass permissions is a dialog of the window's (`UI/DialogView.swift`) |
+| `apps/macos/Fleetify/Settings/AccountTab.swift` | Account, with the computers and browsers that are signed in, and their menu |
+| `apps/macos/Fleetify/Settings/ThemeTab.swift`, `OtherTabs.swift` | Theme; Plugins, Rules and Diagnostics |
+| `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
+| `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
+| `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
+
+The settings open from the account menu, with ⌘, and from a locked permission mode in
+the run panel, which points at the switch that unlocks it. The back button and Escape
+leave them. The chat stays under them as it is, unseen, and hears of neither the
+keyboard nor the pointer meanwhile. A change shows at once and is saved after those
+before it, also when the page is closed meanwhile. One that can't be saved is taken
+back, and the row says why.
+
+### What it leaves out
+
+- **Providers, Remote, Voice, Routers and Tools & MCPs.** Each says that it comes later.
+- **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
+  of all". They say that they aren't here yet, because the page to sign in again isn't.
+- **Feedback,** which says so too.
+- **Updates, the chat styles and the corner of the `FLEET.md` field,** as in
+  [the GPUI app](#what-they-leave-out). The app has General's Window section, which that
+  one doesn't.
+- **Selecting the text of `FLEET.md`** while it isn't being edited.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#settings) in General, Account, Theme, Rules and
+Diagnostics does here too: the keyboard's ring, the scroll bar, what "Copy diagnostic
+info" has, the drawn dots, a `FLEET.md` that can't be read, and what is typed while it
+is being saved. Arrows and "⋯" are Geist's here too. The dialog that saves the logs has
+the system's title.
+
+A device's menu stays in the window, and closes when the page is scrolled.
+
+### Checked
+
+The Swift code against stand-ins, and the models over the real core without a window
+and without a network. There: every page opens, and ⌘, does nothing before the core is
+up; six switches and the folder turned at once are all kept after the page is left at
+once; product analytics, the sound, the sessions in other apps with one agent and what
+Fleet sees of them, off and on; `FLEET.md` written, cancelled while it is being saved,
+typed on meanwhile, and unreadable; the logs saved, to a folder that isn't there, after
+their page was left, and when the backend didn't start; the account, a list of
+devices and a sign-out that can't be reached; and leaving for Plugins.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the pointer and the
+keyboard on the page, the way to the switch from the run panel, the system's windows
+for a folder and for the logs, the sound, and the keyboard's way back into the
+composer. A real account's devices, their menu, renaming one and signing one out. A
+setting that can't be saved: only by reading.
