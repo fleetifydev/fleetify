@@ -29,6 +29,7 @@ use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
 use fleetify_viewmodel::usage::Usage;
+use fleetify_viewmodel::workspace::{View, Workspace};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -110,6 +111,10 @@ pub struct AppState {
     /// Whether Fleet's panel is open beside its page, and how wide the user
     /// made it.
     pub panel_open: bool,
+    /// What is open beside a chat, and how much of the window it takes in this
+    /// frame. It is as wide as Fleet's panel.
+    pub workspace: Workspace,
+    pub workspace_takes: f32,
     pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
     pub panel_takes: f32,
@@ -271,6 +276,8 @@ impl AppState {
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
             panel_open: false,
+            workspace: Workspace::default(),
+            workspace_takes: 0.0,
             panel_width: None,
             panel_takes: 0.0,
             search_open: false,
@@ -562,6 +569,9 @@ impl AppState {
         let here = self.history.here();
         // The other pages have no panel.
         self.panel_open &= here.page == Page::Fleet;
+        if here.session.is_none() && here.page != Page::Fleet {
+            self.workspace.close();
+        }
         let open = here.session.clone();
         self.vm.set_open(open.into_iter().collect());
         cx.notify();
@@ -570,6 +580,35 @@ impl AppState {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
+    }
+
+    /// Changes what is open beside the chat.
+    pub fn change_workspace(
+        &mut self,
+        change: impl FnOnce(&mut Workspace),
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.workspace.clone();
+        change(&mut self.workspace);
+        if self.workspace != before {
+            cx.notify();
+        }
+    }
+
+    /// Whether what is open beside the chat has the sidebar's room too.
+    pub fn has_wide_workspace(&self) -> bool {
+        self.workspace.is_wide() && self.open().is_some()
+    }
+
+    /// Shows the run of the agent `agent` that the one of `session` started.
+    /// Only a chat's own page has a place for it: whether this one has.
+    pub fn open_run(&mut self, session: &str, agent: &str, cx: &mut Context<Self>) -> bool {
+        if self.open().is_none() {
+            return false;
+        }
+        self.chats.look_at(session, agent);
+        self.change_workspace(|workspace| workspace.open(View::Agent), cx);
+        true
     }
 
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {

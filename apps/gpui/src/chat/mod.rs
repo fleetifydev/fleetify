@@ -21,11 +21,13 @@ mod turn;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chrono::{DateTime, Local};
 use fleetify_host::session_removal::is_terminal_linked;
-use fleetify_viewmodel::chat::ChatTranscriptVm;
+use fleetify_viewmodel::chat::{ChatTranscriptVm, Subagent, SubagentStatus};
 use fleetify_viewmodel::draft::{self, Draft};
+use fleetify_viewmodel::workspace::View;
 use gpui::{
     canvas, div, prelude::*, px, App, Context, Entity, Focusable as _, Pixels, StyleRefinement,
     Window,
@@ -65,6 +67,8 @@ pub struct ChatPage {
     column: f32,
     /// It is inside of another page, which has a header of its own.
     is_inside: bool,
+    /// How many agents the chat's own has started, once that is known.
+    agents: Option<usize>,
 }
 
 impl ChatPage {
@@ -133,6 +137,7 @@ impl ChatPage {
                 has_messages && !this.is_landing(cx) && !session.is_some_and(is_terminal_linked);
             this.header
                 .update(cx, |header, cx| header.set_can_clear(can_clear, cx));
+            this.look_for_agents(cx);
             // Its first message docks the composer.
             if this.landing.is_landed() != this.is_landing(cx) {
                 cx.notify();
@@ -185,6 +190,7 @@ impl ChatPage {
             welcome: String::new(),
             chat,
             landing: Landing::new(Place::of_chat(draft.is_some())),
+            agents: None,
             is_measured: false,
             composer_height: Rc::default(),
             width: 0.0,
@@ -255,16 +261,47 @@ impl ChatPage {
     }
 }
 
+impl ChatPage {
+    /// Opens the run of an agent that begins to work, beside the chat.
+    fn look_for_agents(&mut self, cx: &mut Context<Self>) {
+        let agents = {
+            let now = self.transcript.read(cx).transcript();
+            let is_agent = |one: &&Arc<Subagent>| one.kind.as_deref() != Some("local_bash");
+            now.subagents
+                .iter()
+                .filter(is_agent)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let before = self.agents.replace(agents.len());
+        let last = agents.last();
+        let works = last.is_some_and(|one| one.status == SubagentStatus::Running);
+        let begins = works && before.is_some_and(|before| before < agents.len());
+        if begins && !self.is_inside {
+            self.state.update(cx, |state, cx| {
+                state.change_workspace(|workspace| workspace.open(View::Agent), cx);
+            });
+        }
+    }
+}
+
 impl Render for ChatPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = {
             let state = self.state.read(cx);
-            let sidebar = if state.sidebar_open {
+            let sidebar = if state.sidebar_open && !state.has_wide_workspace() {
                 state.sidebar_width
             } else {
                 0.0
             };
-            f32::from(window.viewport_size().width) - sidebar - PAGE_GAP
+            let whole = f32::from(window.viewport_size().width);
+            // Inside an agent on the map nothing is beside it.
+            let beside = if self.is_inside {
+                0.0
+            } else {
+                state.workspace_takes
+            };
+            whole - sidebar - PAGE_GAP - beside
         };
         self.transcript
             .update(cx, |transcript, cx| transcript.set_width(page, cx));
