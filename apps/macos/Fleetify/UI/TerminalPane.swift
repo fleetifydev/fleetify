@@ -12,12 +12,14 @@ struct TerminalPane: NSViewRepresentable {
     var letters: UInt8 = 13
 
     @Environment(\.look) private var look
+    @Environment(\.isUnderneath) private var isUnderneath
 
     func makeNSView(context _: Context) -> TerminalSurface {
         TerminalSurface(terminal, startsFocused: startsFocused)
     }
 
-    func updateNSView(_ view: TerminalSurface, context _: Context) {
+    func updateNSView(_ view: TerminalSurface, context: Context) {
+        view.turn(on: context.environment.isEnabled && !isUnderneath)
         view.set(letters: CGFloat(letters))
         view.show(terminal.changes, isDark: look.isDark, ground: NSColor(look.theme.color.surface.card))
     }
@@ -120,6 +122,7 @@ final class TerminalSurface: NSView {
     private var isScrolling = false
     private var isOver = false
     private var isOverBar = false
+    private var isOn = true
 
     init(_ terminal: TerminalModel, startsFocused: Bool) {
         self.terminal = terminal
@@ -136,7 +139,7 @@ final class TerminalSurface: NSView {
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { isOn }
 
     override func accessibilityValue() -> Any? {
         frame().map { $0.lines.map { line in line.runs.map(\.text).joined() }.joined(separator: "\n") }
@@ -308,6 +311,19 @@ final class TerminalSurface: NSView {
         }
         if run.isStruck {
             context.fill(CGRect(x: at.minX, y: at.minY + baseline - 4, width: at.width, height: 1))
+        }
+    }
+
+    /// Whether it takes keys. Under a dialog, or the settings, it doesn't.
+    func turn(on: Bool) {
+        guard on != isOn else { return }
+        isOn = on
+        if !on, window?.firstResponder === self {
+            // Not while SwiftUI is at its views.
+            Task { [weak self] in
+                guard let self, !self.isOn, self.window?.firstResponder === self else { return }
+                self.window?.makeFirstResponder(nil)
+            }
         }
     }
 
@@ -648,7 +664,7 @@ final class TerminalSurface: NSView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let held = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard window?.firstResponder === self, held == .command else { return false }
+        guard isOn, window?.firstResponder === self, held == .command else { return false }
         // Caps Lock makes them capitals.
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "a": terminal.screen?.selectAll()
@@ -672,6 +688,7 @@ final class TerminalSurface: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard isOn else { return }
         // An input method has its own use for the keys.
         if composed.isEmpty, let key = Self.key(event) {
             _ = terminal.screen?.key(key: key, held: Self.held(event))

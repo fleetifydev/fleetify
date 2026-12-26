@@ -74,6 +74,7 @@ enum Glyph: String {
     case logIn = "log-in"
     case logOut = "log-out"
     case layers
+    case linkHorizontal = "link-horizontal"
     case listTodo = "list-todo"
     case maximize = "maximize-2"
     case messageCircle = "message-circle"
@@ -111,6 +112,7 @@ enum Glyph: String {
     case settings
     case settings2 = "settings-2"
     case shieldAlert = "shield-exclamation-point"
+    case share
     case shieldCheck = "shield-check"
     case sparkles
     case square
