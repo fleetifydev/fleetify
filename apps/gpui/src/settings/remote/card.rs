@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fleetify_client::protocol::{Probe, Server, ServerRemoved, ServerState};
+use fleetify_host::terminal::Job;
 use fleetify_viewmodel::remote::{
     defaults, found, in_use, next_step, place, retry_note, standing, Deed, Step,
 };
@@ -20,7 +21,7 @@ use super::Remote;
 use crate::assets::Icon;
 use crate::settings::parts::{line, small_text, RED};
 use crate::settings::providers::kit::{dot_drawing, pill};
-use crate::state::not_here_yet;
+use crate::terminal::ServerTerminal;
 use crate::theme::{palette, Palette};
 use crate::ui::dialog::Question;
 use crate::ui::icon::icon;
@@ -116,6 +117,18 @@ impl Remote {
         .detach();
     }
 
+    fn open_terminal(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.servers.read(cx).known().get(id) else {
+            return;
+        };
+        let server = (server.id.clone(), server.setup.name.clone());
+        let state = self.state.read(cx);
+        let (overlays, runtime) = (state.overlays.clone(), state.runtime.clone());
+        let terminal = cx.new(|cx| ServerTerminal::new(server, Job::Shell, runtime, window, cx));
+        // It stays: Escape is the terminal's.
+        overlays.update(cx, |overlays, cx| overlays.insist(&terminal, window, cx));
+    }
+
     fn turn_menu(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let card = self.of(id);
         if let Some(menu) = card.menu.take() {
@@ -129,9 +142,7 @@ impl Remote {
             let _ = this.update(cx, |this, cx| match pick {
                 Pick::Edit => this.edit(&of, window, cx),
                 Pick::Probe => this.run(Deed::Probe, &of, cx),
-                Pick::Terminal => {
-                    not_here_yet(&this.state, "The terminal on a server", window, cx);
-                }
+                Pick::Terminal => this.open_terminal(&of, window, cx),
                 Pick::Remove => this.ask_to_remove(&of, window, cx),
             });
         };
