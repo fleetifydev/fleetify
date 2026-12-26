@@ -368,7 +368,10 @@ hand key n cmd
 picture new-session
 hand click 345 365
 picture source-menu
-hand click 375 266
+hand click 418 266
+picture remote-tab 2
+# What a tab holds has a height of its own, and the menu grows upwards.
+hand click 375 190
 picture git-tab 2
 hand click 341 117
 hand key escape
