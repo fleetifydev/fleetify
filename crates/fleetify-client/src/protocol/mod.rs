@@ -46,8 +46,9 @@ pub use frames::{
 };
 pub(crate) use ledger::FleetAnswer;
 pub use ledger::{
-    Activity, FleetSnapshot, FleetSnapshotSession, LastDeed, MemoryItem, NamedRouter,
-    RoutingDecision, RoutingSummary, RoutingTotals, SessionDetail, Todo, UserMemory,
+    Activity, AgentMemory, FleetSnapshot, FleetSnapshotSession, InstructionFile, LastDeed,
+    MemoryFile, MemoryItem, NamedRouter, ProjectNote, RoutingDecision, RoutingSummary,
+    RoutingTotals, SessionDetail, Todo, UserMemory,
 };
 pub use library::{
     HandlerFile, HookDraft, HookMode, HookSpec, LibraryDraft, LibraryItem, LibraryKind,

@@ -10,19 +10,19 @@ use serde_json::{json, Map, Value};
 use crate::events::{Event, Lines};
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
-    AgentInside, AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment, Attempted,
-    CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder, Deleted,
-    Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
+    AgentInside, AgentMemory, AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment,
+    Attempted, CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder,
+    Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
     ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetBatch,
     FleetPlan, FleetSnapshot, FoundFile, FoundOllama, FoundProviders, KeptAgentMode,
     KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels, McpBundle,
     McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels,
     Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone,
     PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe,
-    RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerFolder,
-    ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest,
-    Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TaskOutput,
-    TestAnswer, ToAttach, TokenCheck, UserMemory,
+    ProjectNote, RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server,
+    ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState,
+    ServerTest, Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched,
+    TaskOutput, TestAnswer, ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -339,6 +339,92 @@ impl Client {
         self.call(Method::Delete, user_memory_path(id), vec![], None)
             .await
             .map(done)
+    }
+
+    /// The notes that are kept for the project of a session.
+    pub async fn project_notes(&self, session_id: &str) -> Result<Vec<ProjectNote>, ClientError> {
+        let path = format!("{}/memory", session_path(session_id));
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    pub async fn add_project_note(
+        &self,
+        session_id: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<ProjectNote, ClientError> {
+        let path = format!("{}/memory", session_path(session_id));
+        let body = json!({ "title": title, "content": content });
+        self.call(Method::Post, path, vec![], Some(body)).await
+    }
+
+    pub async fn change_project_note(
+        &self,
+        session_id: &str,
+        note_id: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<ProjectNote, ClientError> {
+        let path = project_note_path(session_id, note_id);
+        let body = json!({ "title": title, "content": content });
+        self.call(Method::Patch, path, vec![], Some(body)).await
+    }
+
+    pub async fn delete_project_note(
+        &self,
+        session_id: &str,
+        note_id: &str,
+    ) -> Result<(), ClientError> {
+        let path = project_note_path(session_id, note_id);
+        self.call(Method::Delete, path, vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// What the agent of a session remembers by itself, and what it is told.
+    pub async fn agent_memory(&self, session_id: &str) -> Result<AgentMemory, ClientError> {
+        let path = format!("{}/agent-memory", session_path(session_id));
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// All of one of those files.
+    pub async fn read_agent_memory(
+        &self,
+        session_id: &str,
+        file: &str,
+    ) -> Result<String, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Read {
+            content: String,
+        }
+        let query = vec![("path", file.to_owned())];
+        let path = agent_memory_file(session_id);
+        let read: Read = self.call(Method::Get, path, query, None).await?;
+        Ok(read.content)
+    }
+
+    pub async fn save_agent_memory(
+        &self,
+        session_id: &str,
+        file: &str,
+        content: &str,
+    ) -> Result<(), ClientError> {
+        let body = json!({ "path": file, "content": content });
+        let path = agent_memory_file(session_id);
+        self.call(Method::Put, path, vec![], Some(body))
+            .await
+            .map(done)
+    }
+
+    /// Deletes one of the agent's own notes.
+    pub async fn delete_agent_memory(
+        &self,
+        session_id: &str,
+        file: &str,
+    ) -> Result<(), ClientError> {
+        let query = vec![("path", file.to_owned())];
+        let path = agent_memory_file(session_id);
+        self.call(Method::Delete, path, query, None).await.map(done)
     }
 
     /// The end of what a command wrote into `file` that an agent left running, or
@@ -1393,6 +1479,15 @@ fn side_event(event: &Event) -> Option<SideEvent> {
 fn session_path(session_id: &str) -> String {
     let id = utf8_percent_encode(session_id, PATH_PART);
     format!("/api/sessions/{id}")
+}
+
+fn project_note_path(session_id: &str, note_id: &str) -> String {
+    let id = utf8_percent_encode(note_id, PATH_PART);
+    format!("{}/memory/{id}", session_path(session_id))
+}
+
+fn agent_memory_file(session_id: &str) -> String {
+    format!("{}/agent-memory/file", session_path(session_id))
 }
 
 fn user_memory_path(id: &str) -> String {
