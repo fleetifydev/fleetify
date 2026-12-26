@@ -40,6 +40,9 @@ pub struct AttachedServer {
 pub struct Attachment {
     /// The `<slug>` of `server_<slug>__<tool>`.
     pub slug: String,
+    /// The folder there that its tools start in. Without it, the usual one.
+    #[serde(default)]
+    pub workdir: Option<String>,
     #[serde(flatten)]
     pub server: AttachedServer,
 }
