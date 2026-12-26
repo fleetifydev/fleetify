@@ -165,7 +165,6 @@ private struct Raised: ViewModifier {
 
     func body(content: Content) -> some View {
         let shadows = [
-            TokenShadow(look.ink(0.07), y: 1, inset: true),
             TokenShadow(.black.opacity(0.6), y: 18, blur: 50, spread: -12),
             TokenShadow(.black.opacity(0.25), y: 2, blur: 6),
         ]
@@ -173,6 +172,9 @@ private struct Raised: ViewModifier {
             .background(
                 UnevenRoundedRectangle(topLeadingRadius: 11, topTrailingRadius: 11, style: .continuous)
                     .fill(isOn ? look.theme.color.surface.sidebar : .clear)
+                    // The light on its edge is under what is in it: a menu that
+                    // opens from there lies over both.
+                    .shadows(isOn ? [TokenShadow(look.ink(0.07), y: 1, inset: true)] : [], radius: 11)
             )
             .shadows(isOn ? shadows : [], radius: 11)
     }

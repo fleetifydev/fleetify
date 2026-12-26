@@ -52,6 +52,7 @@ struct RunPanel: View {
                 if !choices.efforts.isEmpty { effort }
                 if composer.state.contextPercent > 0 { Usage(composer: composer) }
             }
+            .frame(maxWidth: .infinity)
             .padding(.top, 5)
             .padding(.horizontal, 6)
             .padding(.bottom, 6)

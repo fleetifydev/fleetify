@@ -116,7 +116,7 @@ if [ "$theme" = map ]; then
   hand key escape
   picture map-control-closed 2
   # The composer: what Fleet said last, its menus, and whom to mention.
-  hand click 640 517
+  hand click 640 529
   picture map-said 2
   hand key escape
   hand click 390 634

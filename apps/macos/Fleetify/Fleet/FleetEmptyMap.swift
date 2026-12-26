@@ -32,7 +32,10 @@ struct FleetEmptyMap: View {
             starts.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // In a narrow window its end is cut off. It must not make the page wider:
+        // the composer is in the middle of that.
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .clipped()
         .background { EmptyMapLines(places: places) }
         .coordinateSpace(.named(Self.space))
         .padding(.bottom, Self.under)
