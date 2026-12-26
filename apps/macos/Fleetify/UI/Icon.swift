@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The icons in use, by the names of their files in `apps/gpui/assets/icons`.
 enum Glyph: String {
+    case activity
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
@@ -28,7 +29,9 @@ enum Glyph: String {
     case cloud
     case codeXml = "code-xml"
     case copy
+    case cornerDownLeft = "corner-down-left"
     case cpu
+    case crosshair
     case download
     case ellipsis
     case externalLink = "external-link"
@@ -47,6 +50,7 @@ enum Glyph: String {
     case globe
     case history = "rotate-ccw-clock"
     case hardDrive = "hard-drive"
+    case keyboard
     case keyRound = "key-round"
     case library
     case link
