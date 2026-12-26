@@ -101,14 +101,18 @@ private struct WorkspaceBar: View {
         let now = app.workspace.now
         let isMenu = if case .views = app.menu { true } else { false }
         HStack(spacing: 4) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    ForEach(now.views, id: \.self) { view in
-                        WorkspaceTab(workspace: app.workspace, view: view, isFront: now.front == view)
+            ScrollViewReader { place in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) {
+                        ForEach(now.views, id: \.self) { view in
+                            WorkspaceTab(workspace: app.workspace, view: view, isFront: now.front == view)
+                        }
                     }
                 }
+                .scrollIndicators(.never)
+                // The one in front is in sight, also where there is no room for all.
+                .onChange(of: now.front, initial: true) { if let front = now.front { place.scrollTo(front) } }
             }
-            .scrollIndicators(.never)
             // As wide as its tabs, where there is that much room.
             .modifier(AsWideAs(most: .infinity))
             .layoutPriority(1)
