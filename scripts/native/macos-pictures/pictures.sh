@@ -2,10 +2,11 @@
 # Takes pictures of the running macOS app: most who change it have no Mac. CI
 # runs this (.github/workflows/macos-app.yml).
 #
-#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light <folder for the pictures>
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map <folder for the pictures>
 #
 # `dark` fills the app's home with sample sessions, so give it a throwaway one;
-# `light` takes a few of the same pictures of a later start in the light theme.
+# `light` takes a few of the same pictures of a later start in the light theme;
+# `map` those of Fleet's map, of one with FLEETIFY_FLEET_PREVIEW=1.
 # The places it presses are those in a window on a display of 1024 × 768 points.
 set -euo pipefail
 
@@ -30,6 +31,42 @@ fi
 hand click 120 580
 sleep 1
 
+sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
+# A session with this title that works in this folder.
+session() {
+  curl -fsS "$sessions" -H "Content-Type: application/json" \
+    -d "{\"title\":\"$1\",\"project_path\":\"$2\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
+}
+
+if [ "$theme" = map ]; then
+  session "Speed up the search" /usr/local
+  session "Tidy up the icons" /usr/local
+  session "Rename the settings" /opt
+  picture map 6
+  hand over 393 345
+  picture map-card 3
+  hand over 568 338
+  picture map-station
+  hand key 1
+  picture map-selected 2
+  # "H" leads to the hub.
+  hand key 4
+  picture map-hub 2
+  # There is no agent here to answer, so this session fails.
+  hand key 1 cmd
+  sleep 2
+  hand click 600 633
+  hand type "Hello"
+  hand key 36
+  sleep 5
+  hand key escape
+  picture map-failed 4
+  hand scroll 640 400 2000
+  picture map-chip 2
+  rm "$out/hand"
+  exit
+fi
+
 if [ "$theme" = light ]; then
   picture light-window 8
   hand key 1 cmd
@@ -46,10 +83,8 @@ if [ "$theme" = light ]; then
 fi
 
 # The first one made is the first in the list, and the one with the messages.
-sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
 for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
-  curl -fsS "$sessions" -H "Content-Type: application/json" \
-    -d "{\"title\":\"$title\",\"project_path\":\"/tmp\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
+  session "$title" /tmp
 done
 sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
   INSERT INTO messages (id, session_id, role, content, model, timestamp)

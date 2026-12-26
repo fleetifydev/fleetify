@@ -108,10 +108,19 @@ jobs:
           kill -0 "$app"
           kill "$app"
           wait "$app" || true
-          # Once more with what the first run left there, in the light theme.
+          # Once more with what the first run left there, in the light theme and with
+          # Fleet's surfaces, which this repository's build doesn't show by itself.
+          export FLEETIFY_FLEET_PREVIEW=1
           echo '{"theme":"light"}' > "$FLEETIFY_HOME/app-data/ui-state.json"
           start
           scripts/native/macos-pictures/pictures.sh light "$RUNNER_TEMP/pictures"
+          kill -0 "$app"
+          kill "$app"
+          wait "$app" || true
+          # Fleet's map, dark again.
+          echo '{"theme":"dark"}' > "$FLEETIFY_HOME/app-data/ui-state.json"
+          start
+          scripts/native/macos-pictures/pictures.sh map "$RUNNER_TEMP/pictures"
           kill -0 "$app"
           kill "$app"
       # To look at: most who change the app have no Mac.
