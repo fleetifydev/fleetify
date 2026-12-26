@@ -4,6 +4,7 @@
 pub mod account;
 pub mod diagnostics;
 pub mod general;
+pub mod mcp;
 pub mod providers;
 pub mod remote;
 pub mod routers;
@@ -157,5 +158,13 @@ impl Core {
         work: impl Future<Output = T> + Send + 'static,
     ) -> Result<T, JoinError> {
         self.link.handle().spawn(work).await
+    }
+}
+
+/// Why something wasn't done.
+fn said(done: Result<Result<(), String>, JoinError>) -> Option<String> {
+    match done {
+        Ok(done) => done.err(),
+        Err(error) => Some(error.to_string()),
     }
 }

@@ -28,11 +28,21 @@ struct Shell: View {
                 if let settings = model.settings {
                     SettingsPage(app: model, settings: settings)
                         // The keyboard stays in the form.
-                        .disabled(model.remote?.form != nil)
+                        .disabled(model.pageForm != nil)
                 }
                 if let form = model.remote?.form {
                     ServerFormView(app: model, form: form, window: window.size.height)
                         .id(ObjectIdentifier(form))
+                }
+                if let form = model.tools?.form {
+                    ToolFormView(form: form, window: window.size.height)
+                        // The keyboard stays in what is over it.
+                        .disabled(model.tools?.bundle != nil)
+                        .id(ObjectIdentifier(form))
+                }
+                if let bundle = model.tools?.bundle {
+                    ToolBundleView(bundle: bundle, window: window.size.height)
+                        .id(ObjectIdentifier(bundle))
                 }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)

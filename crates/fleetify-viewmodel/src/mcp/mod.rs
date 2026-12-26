@@ -15,7 +15,7 @@ use crate::js::text;
 use crate::settings::providers::{Standing, Tone};
 
 /// What is known of them, by name.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct McpServers {
     all: Vec<McpServer>,
     is_listed: bool,
@@ -101,8 +101,18 @@ pub fn standing(probe: &McpProbe) -> Standing {
 }
 
 /// Whether the app can sign in to a server.
-pub fn takes_sign_in(server: &McpServer) -> bool {
+fn takes_sign_in(server: &McpServer) -> bool {
     matches!(Kind::of(&server.config), Kind::Http | Kind::Sse)
+}
+
+/// Whether the user has to sign in to a server, and can.
+pub fn needs_sign_in(server: &McpServer) -> bool {
+    takes_sign_in(server) && server.status.status == McpStatus::AuthNeeded
+}
+
+/// Whether there may be a sign-in to a server to end.
+pub fn has_sign_in(server: &McpServer) -> bool {
+    takes_sign_in(server) && server.status.status == McpStatus::Connected
 }
 
 /// Whether a sign-in to it came to an end, one way or the other.

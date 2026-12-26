@@ -8,6 +8,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
+use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::ui_state::UiStateStore;
@@ -113,6 +114,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     let (client, services) = (link.client().clone(), link.services());
     let core = Core {
         servers: RemoteServers::new(client.clone(), link.handle().clone()),
+        mcp: McpStore::new(client.clone(), link.handle().clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
         routing: RouterServices::new(client, services, link.handle().clone()),
         whisper: WhisperModels::new(link.handle().clone()),
@@ -155,6 +157,8 @@ pub struct Core {
     pub(crate) routing: RouterServices,
     /// The user's servers, and ssh's questions.
     pub(crate) servers: RemoteServers,
+    /// The MCP servers that every agent gets.
+    pub(crate) mcp: McpStore,
     /// The models that write down speech on this computer.
     pub(crate) whisper: WhisperModels,
     /// What the pulls of Ollama's models say.

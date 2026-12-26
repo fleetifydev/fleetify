@@ -31,6 +31,7 @@ enum Glyph: String {
     case externalLink = "external-link"
     case eye
     case eyeOff = "eye-off"
+    case fileBraces = "file-braces-corner"
     case fileCode = "file-code"
     case fileText = "file-text"
     case folder
@@ -56,6 +57,7 @@ enum Glyph: String {
     case monitor
     case moon
     case network
+    case package
     case palette
     case panelLeft = "panel-left"
     case pencil

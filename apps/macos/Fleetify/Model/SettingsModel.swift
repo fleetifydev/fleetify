@@ -48,9 +48,8 @@ final class SettingsModel {
         case routers(RoutersModel)
         case remote(RemoteModel)
         case rules(RulesModel)
+        case tools(ToolsModel)
         case diagnostics(DiagnosticsModel)
-        /// It comes later.
-        case notHere
     }
 
     private(set) var tab: SettingsTab
@@ -86,7 +85,7 @@ final class SettingsModel {
         case .routers: .routers(RoutersModel(core: core))
         case .voice: .voice(VoiceModel(core: core))
         case .remote: .remote(RemoteModel(core: core, servers: servers))
-        case .tools: .notHere
+        case .tools: .tools(ToolsModel(core: core))
         }
     }
 

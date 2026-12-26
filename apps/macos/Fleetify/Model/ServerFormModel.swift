@@ -4,7 +4,7 @@ import Observation
 /// What a server is added or changed with (`remote/connection-dialog.tsx`).
 @MainActor
 @Observable
-final class ServerFormModel {
+final class ServerFormModel: PageForm {
     /// What became of trying the server out.
     enum Tested: Equatable {
         case reached(String)
