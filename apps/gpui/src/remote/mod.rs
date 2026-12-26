@@ -4,10 +4,11 @@ mod prompt;
 
 use std::future::Future;
 
-use fleetify_client::protocol::{ConfigHost, ServerRemoved, ServerSetup, ServerTest};
+use fleetify_client::protocol::{Attachment, ConfigHost, ServerRemoved, ServerSetup, ServerTest};
 use fleetify_client::Client;
 use fleetify_host::remote_servers::{self, Known};
 use fleetify_host::server_folders::ServerFolders;
+use fleetify_viewmodel::remote::attached::Change;
 use fleetify_viewmodel::remote::{Deed, Servers};
 use gpui::{Context, SharedString, Task};
 use tokio::runtime::Handle;
@@ -61,6 +62,19 @@ impl RemoteServers {
 
     pub fn error(&self) -> Option<SharedString> {
         self.now.error.clone().map(Into::into)
+    }
+
+    /// Changes the servers whose tools the agent of `session` gets.
+    pub fn attach(
+        &self,
+        session: &str,
+        change: Change,
+    ) -> impl Future<Output = Result<Vec<Attachment>, String>> {
+        let (own, session) = (self.servers.clone(), session.to_owned());
+        run(
+            &self.runtime,
+            async move { own.attach(&session, change).await },
+        )
     }
 
     /// Their folders, for one who picks from them.

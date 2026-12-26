@@ -168,12 +168,7 @@ pub fn waving_dot(color: Hsla) -> impl IntoElement {
 
 /// How an agent or a provider stands (`ConnectionStatusPill`).
 pub fn pill(standing: &Standing, palette: Palette) -> Div {
-    let color = match standing.tone {
-        Mood::Good => gpui::rgb(GREEN).into(),
-        Mood::Idle => palette.ghost(),
-        Mood::Bad => gpui::rgb(RED).into(),
-        Mood::Pending => gpui::rgb(AMBER).into(),
-    };
+    let color = color_of(standing.tone, palette);
     let mark = if standing.is_busy {
         loader(12.0, palette.med()).into_any_element()
     } else if standing.tone == Mood::Pending {
@@ -189,6 +184,16 @@ pub fn pill(standing: &Standing, palette: Palette) -> Div {
         .gap(px(7.0))
         .child(mark)
         .child(says.font_weight(FontWeight::MEDIUM))
+}
+
+/// The colour that stands for how something is.
+pub fn color_of(tone: Mood, palette: Palette) -> Hsla {
+    match tone {
+        Mood::Good => gpui::rgb(GREEN).into(),
+        Mood::Idle => palette.ghost(),
+        Mood::Bad => gpui::rgb(RED).into(),
+        Mood::Pending => gpui::rgb(AMBER).into(),
+    }
 }
 
 /// "▸", which turns down once what it stands for is open.

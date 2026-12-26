@@ -13,6 +13,7 @@ mod picking;
 mod presence;
 mod run_panel;
 mod sending;
+mod servers;
 mod setup;
 mod starting;
 mod tray;
@@ -54,6 +55,7 @@ use menus::Menu;
 use picking::Picking;
 use presence::{Mark, Place};
 use run_panel::RunPanel;
+use servers::Attaching;
 use setup::Setup;
 
 pub use hub::Leaves;
@@ -155,6 +157,9 @@ pub struct Composer {
 
     dictation: Dictation,
 
+    /// What goes on in the menu of the servers.
+    attaching: Attaching,
+
     /// What the session is going to work in, until it is started.
     setup: Option<Entity<Setup>>,
     /// The warning that is being written into the chat.
@@ -213,12 +218,14 @@ impl Composer {
         .detach();
         let overlays = state.read(cx).overlays.clone();
         cx.observe(&overlays, |this, _, cx| {
-            // The card goes under a dialog.
-            if this.is_card_open() {
+            // What is open over it goes under a dialog.
+            if this.open.is_some() {
                 cx.notify();
             }
         })
         .detach();
+        let remote = state.read(cx).remote.clone();
+        cx.observe(&remote, |_, _, cx| cx.notify()).detach();
         let models = state.read(cx).voice.clone();
         cx.observe(&models, |this, _, cx| this.look_at_voice(false, cx))
             .detach();
@@ -265,6 +272,7 @@ impl Composer {
             enhanced: Enhanced::No,
             forgets_enhanced: Task::ready(()),
             dictation: Dictation::new(cx),
+            attaching: Attaching::default(),
             setup: None,
             _warns: Task::ready(()),
             git: Git::default(),
@@ -519,7 +527,8 @@ impl Composer {
     ) -> impl IntoElement {
         let does = self.does();
         let arrow = self.arrow_width(does == Does::Listen, window, cx);
-        let field = self.field(arrow, palette, window, cx);
+        let room = arrow + self.servers_width(window, cx);
+        let field = self.field(room, palette, window, cx);
         let is_here = self.hub.is_none();
         let tools = is_here.then(|| self.tools(palette, window, cx));
         let primary = self.primary(does, palette, window, cx);
@@ -641,6 +650,7 @@ impl Composer {
             .picking(palette, cx)
             .or_else(|| self.run_panel(palette, window, cx))
             .or_else(|| self.card(palette, window, cx))
+            .or_else(|| self.servers_menu(palette, window, cx))
             .or_else(|| self.mode_menu(palette, window, cx))?;
         let above = div().absolute().left_0().right_0().bottom(relative(1.0));
         Some(above.child(shown))
