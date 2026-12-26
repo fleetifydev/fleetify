@@ -76,6 +76,11 @@ pub use settings::{
         },
         ProviderStanding, ProviderTone, ProvidersTab,
     },
+    routers::{
+        RouterChoice, RouterDraft, RouterMode, RouterModeChoice, RouterRole, RouterRoleSetting,
+        RouterSaving, RouterService, RouterServiceRole, RouterServicesUpdates, RouterSettings,
+        RouterStanding, RoutingModelChoice, RoutingModelSetting,
+    },
     Account, FleetView, ThemeMode,
 };
 
