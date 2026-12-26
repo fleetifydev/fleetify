@@ -2,11 +2,30 @@
 //! the user agrees, and then it says how far they are (`handleStaffSend` in
 //! `chat/chat-view.tsx`, `plan-preview-card.tsx` and `lib/fleet-hub.ts`).
 
+mod planner;
+
+use std::time::Duration;
+
 use fleetify_client::protocol::{Dispatch, FleetBatch, FleetPlan, NewSession, Session};
 use fleetify_content::directives::neutralize;
 
 use super::turn::FleetMode;
 use crate::sessions::list::folder_name;
+
+pub use planner::{Goal, Hire, Next, Notice, Order, Planner};
+
+/// How often the agents are asked how far they are, while the box is there.
+pub const ASKS: Duration = Duration::from_secs(2);
+
+/// What of the page stays free over the box, and how high its rows may be at
+/// the least.
+const OVER: f32 = 170.0;
+const LEAST: f32 = 120.0;
+
+/// How high the box's rows may be when it ends `end` px under the window's top.
+pub fn highest(end: f32) -> f32 {
+    (end - OVER).max(LEAST)
+}
 
 /// What stands over the composer while the next message is a goal.
 pub const PLANS_NEXT: &str =

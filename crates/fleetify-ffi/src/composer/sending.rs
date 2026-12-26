@@ -239,8 +239,15 @@ impl Now {
             self.sent_it(keeps);
             return true;
         }
-        if self.is_for_planner(text) {
-            return false;
+        if self.plan(text) {
+            self.sent.add(text);
+            // A plan is made of words alone: what was added is still there for
+            // the next message.
+            let files = files.to_vec();
+            self.sent_it(keeps);
+            self.files.splice(0..0, files);
+            self.files.truncate(MOST_FILES);
+            return true;
         }
         let gone = match self.model_now() {
             Ok(gone) => gone,

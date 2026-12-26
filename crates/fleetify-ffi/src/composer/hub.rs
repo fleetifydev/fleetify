@@ -6,12 +6,12 @@ use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, Outgoing, Role};
 use fleetify_viewmodel::draft::{self, FLEET_ID};
 use fleetify_viewmodel::fleet::ask;
 use fleetify_viewmodel::fleet::bar::{Exchange, FleetLine, IDLE};
-use fleetify_viewmodel::fleet::plan::is_goal;
+use fleetify_viewmodel::fleet::plan::{is_goal, PLANS_NEXT};
 use fleetify_viewmodel::fleet::turn::{fleet_turn, invites, FleetMode, FleetOrder, Mention};
 
 use super::files::Added;
 use super::sending::Unsent;
-use super::state::{ComposerEffect, MentionRow};
+use super::state::MentionRow;
 use super::{Composer, Now};
 use crate::fleet::below::Aim;
 
@@ -27,6 +27,9 @@ pub struct ComposerOnMap {
     pub is_silent: bool,
     /// A message goes to agents, and not to Fleet.
     pub has_target: bool,
+    /// Said over the composer while the next message is a goal, unless the box
+    /// of the last one is there.
+    pub plans_next: Option<String>,
     pub mode: FleetModeRow,
     pub modes: Vec<FleetModeRow>,
     /// How the agents run that Fleet starts, once that was read.
@@ -174,13 +177,9 @@ impl MentionRow {
 impl Composer {
     /// Has Fleet do so much with a message on its own.
     pub fn set_fleet_mode(&self, mode: FleetMode) {
-        let mut now = self.now();
-        if mode.plans() {
-            now.effects.push(planner_is_not_here());
-        } else {
-            now.links.remembered.update(|kept| kept.fleet_mode = mode);
-            now.door.knock();
-        }
+        let now = self.now();
+        now.links.remembered.update(|kept| kept.fleet_mode = mode);
+        now.door.knock();
     }
 
     /// Has the agents run so that Fleet starts from now on.
@@ -188,12 +187,6 @@ impl Composer {
         if let Some(map) = &self.links.map {
             map.own.set_access(access.into());
         }
-    }
-}
-
-fn planner_is_not_here() -> ComposerEffect {
-    ComposerEffect::NotHere {
-        what: "Fleet's planner".to_owned(),
     }
 }
 
@@ -259,12 +252,16 @@ impl Now {
         };
         // What is being said would go with the composer.
         let is_other = map.own.id() != self.links.chat.session_id();
+        // One for an agent goes to that agent.
+        let has_target = self.has_target();
+        let plans_next = (on.plans() && !has_target).then(|| PLANS_NEXT.to_owned());
         Some(ComposerOnMap {
             line: exchange.line().into(),
             has_spoken: exchange.has_spoken(),
             is_silent: self.seen.history.loaded && !exchange.has_spoken(),
             last: exchange.into(),
-            has_target: self.has_target(),
+            has_target,
+            plans_next,
             mode: row(on),
             modes: FleetMode::ALL.into_iter().map(row).collect(),
             access: map.own.access().map(Into::into),
@@ -360,13 +357,17 @@ impl Now {
         true
     }
 
-    /// Whether Fleet would plan this message, which the app can't do yet.
-    pub(super) fn is_for_planner(&mut self, text: &str) -> bool {
-        let is_goal = self.links.map.is_some() && is_goal(text, self.fleet_mode());
-        if is_goal {
-            self.effects.push(planner_is_not_here());
+    /// Has Fleet plan what the user wrote, if that is a goal in the mode that
+    /// is on. False when it is none.
+    pub(super) fn plan(&self, text: &str) -> bool {
+        let mode = self.fleet_mode();
+        match &self.links.map {
+            Some(map) if is_goal(text, mode) => {
+                map.planning.plan(text, mode == FleetMode::Auto);
+                true
+            }
+            _ => false,
         }
-        is_goal
     }
 
     /// Adds what goes to Fleet with a message.

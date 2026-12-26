@@ -746,7 +746,11 @@ CI has built the app on one, started it and kept pictures of its window
       page beside it at the panel's widest, the ring of a session that works and the bars of
       one that waits, a session's page and the way back to where the list was, its menu, the
       fields for a question and for what Fleet knows with Return and Escape, and how it comes
-      in when Fleet's page is opened again.
+      in when Fleet's page is opened again;
+    - "Co-pilot" and "Auto" under the composer's field: the note over the composer, and the box
+      for a goal, that the map makes room for it, that a long plan scrolls and the map behind it
+      doesn't, and that a double click on a task's `×` leaves out only one. Without a planner,
+      as in the preview, the box offers a folder for a new agent.
 11. The effects, next.
 
 ### The effects in SwiftUI

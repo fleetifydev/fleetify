@@ -6,7 +6,8 @@
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, and Fleet's map and
-> chat with its cards, the control centre, the page of an agent and the panel.
+> chat with its cards, the control centre, the page of an agent, the panel and the
+> planner.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -33,7 +34,7 @@ on its own.
 | Fleet's map, with the composer under it | [written](#fleets-map) | [the map, its cards and the control centre](#fleets-map-on-macos) |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | [written](#fleets-chat-and-going-into-an-agent-on-macos) |
 | Fleet's panel | [written](#fleets-panel) | [written](#fleets-panel-on-macos) |
-| Fleet's planner | [written](#fleets-planner) | to do |
+| Fleet's planner | [written](#fleets-planner) | [written](#fleets-planner-on-macos) |
 | Library | [written](#library) | to do |
 | Plugins | [written](#plugins) | to do |
 | Connecting GitHub | [written](#connecting-github) | to do |
@@ -771,8 +772,6 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 ### What it leaves out
 
 - **In the control centre:** what the GPUI app leaves out there.
-- **Fleet's planner.** The two modes that plan can't be chosen yet, and a goal that would be
-  planned says so.
 - **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
 - **How the empty map comes in.** All of it is there at once.
 - **Blur** behind what lies over the map.
@@ -1055,8 +1054,9 @@ tasks or a branch of its own, reduced motion, and VoiceOver.
 
 | Where | What |
 |---|---|
-| `crates/fleetify-viewmodel/src/fleet/plan.rs` | Which message is a goal, the plan the user agrees to, and what is said about it |
-| `apps/gpui/src/fleet/planner.rs` | Planning, giving out the tasks and following them, and the box over the composer |
+| `crates/fleetify-viewmodel/src/fleet/plan/mod.rs` | Which message is a goal, the plan the user agrees to, and what is said about it, for both apps |
+| `crates/fleetify-viewmodel/src/fleet/plan/planner.rs` | What follows from what: planning, agreeing, giving out, a new agent, and a newer goal, for both apps |
+| `apps/gpui/src/fleet/planner.rs` | Carrying that out, and the box over the composer |
 | `apps/gpui/src/chat/composer/hub.rs` | The note that the next message is a goal |
 
 In the modes "Co-pilot" and "Auto" a message to Fleet is a goal: Fleet plans which
@@ -1100,8 +1100,50 @@ Side by side with today's app, with a stand-in for the planner.
   with "Auto".
 
 **Not checked:** a real planner, the system's window to pick a folder (a stand-in answered
-for it, also with an error), a goal with something attached, the box in Fleet's chat and on
-the empty map, reduced motion, and a trackpad.
+for it, also with an error), a goal with something attached, the box on the empty map and in
+Fleet's chat once something was said there, reduced motion, and a trackpad.
+
+## Fleet's planner on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/fleet/planner.rs` | Carrying out what the shared planner says, for as long as the app runs, and what Swift sees of it |
+| `crates/fleetify-ffi/src/composer/hub.rs` | Handing a goal from the composer to it, and the note that the next message is one |
+| `apps/macos/Fleetify/Model/FleetPlannerModel.swift` | What the box shows and what can be done in it, on whichever page the user is |
+| `apps/macos/Fleetify/Fleet/FleetPlanBox.swift` | The note and the box over the composer |
+
+It is as in [the GPUI app](#fleets-planner), with the same steps from the shared core. The
+two modes that plan can be chosen under the composer's field. A goal goes on while another
+page shows, or while the window is closed; what goes wrong meanwhile is told wherever the
+user is. How far the agents are is asked only while the box can be seen.
+
+### What it leaves out
+
+- **Fleet's mode in the control centre,** as [on the map](#fleets-map-on-macos).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#fleets-planner) differs here too, but for the box: it grows
+from 98.5 % as it comes in, as today.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with a stand-in for the planner. There: the note, also with
+an agent selected, a plan, leaving out a task, agreeing, the agents waiting, at work, done and
+failed, tasks that are refused, a planner that can't be reached, a goal that no agent fits, no
+folder and a folder for a new agent, a second goal while the first is planned, dropping one,
+"Auto", also with a goal that nobody fits while a newer one shows, a refusal while a chat is
+open, `/help`, and the window closed and opened again.
+
+The GPUI app was tried again, as its planner uses what was moved to the core: a plan, leaving
+out a task, giving out the rest and following it, a long plan that is refused, one in Fleet's
+chat before anything is said there, and a goal that no agent fits.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how the box comes in and
+scrolls, the map making room for it, the system's window to pick a folder, a goal with
+something attached, the box in Fleet's chat and on the empty map, a real planner, reduced
+motion, and VoiceOver.
 
 ## Library
 

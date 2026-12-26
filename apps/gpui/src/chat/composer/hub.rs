@@ -26,7 +26,7 @@ use gpui_base::motion::transition;
 use super::files::Added;
 use super::menus::{item, Menu};
 use super::picking::{surface, Picking};
-use super::{noted, Composer, Open, Unsent};
+use super::{noted, Composer, Open, Unsent, SIDE};
 use crate::assets::Icon;
 use crate::chat::transcript::TranscriptView;
 use crate::fleet::{mark, mention_sign, PlanBox, Scene, Toolbar};
@@ -72,6 +72,9 @@ pub(super) struct Hub {
     pub done_with: Option<String>,
     /// How far the wheel went over the model's button.
     wheeled: f32,
+    /// How much of the page's height is for what else stands over and under the
+    /// composer.
+    beside: f32,
     /// Where the composer and the model's button are in the window.
     place: Rc<Cell<Bounds<Pixels>>>,
     chip: Rc<Cell<Bounds<Pixels>>>,
@@ -87,15 +90,16 @@ impl Hub {
         self.is_docked.then_some(&self.bar)
     }
 
-    /// Notes where the composer is. What Fleet plans is as high as the room
-    /// over it, so that is drawn anew when this changes.
+    /// Notes where the composer is. What Fleet plans is as high as the page has
+    /// room for, so that is drawn anew when this changes.
     pub fn placed(&self, cx: &Context<Composer>) -> impl IntoElement {
         let (place, composer) = (self.place.clone(), cx.weak_entity());
         let planner = self.scene.read(cx).state.read(cx).planner.clone();
         canvas(
             move |bounds, window, cx| {
                 let before = place.replace(bounds);
-                if before.top() != bounds.top() && !planner.read(cx).is_idle() {
+                let is_other = before.top() != bounds.top() || before.size != bounds.size;
+                if is_other && !planner.read(cx).is_idle() {
                     window.defer(cx, move |_, cx| {
                         let _ = composer.update(cx, |_, cx| cx.notify());
                     });
@@ -163,6 +167,7 @@ impl Composer {
             access: state.read(cx).fleet_access.shown(),
             done_with: None,
             wheeled: 0.0,
+            beside: 0.0,
             place: Rc::default(),
             chip: Rc::default(),
         });
@@ -438,13 +443,35 @@ impl Composer {
         cx.notify();
     }
 
+    /// Takes how much of the page's height is for what else stands over and under
+    /// it.
+    pub fn set_beside(&mut self, beside: f32, cx: &mut Context<Self>) {
+        let Some(hub) = self.hub.as_mut().filter(|hub| hub.beside != beside) else {
+            return;
+        };
+        hub.beside = beside;
+        if !self.state.read(cx).planner.read(cx).is_idle() {
+            cx.notify();
+        }
+    }
+
     /// What stands over the composer: the goal that Fleet plans, or that the
     /// next message is one.
-    pub(super) fn planned(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn planned(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let hub = self.hub.as_ref()?;
         let state = self.state.read(cx);
         if !state.planner.read(cx).is_idle() {
-            let (width, end) = (self.width, f32::from(hub.place.get().top()));
+            // Where the composer is at the moment says nothing of the room for it:
+            // before anything was said, it goes down as the box gets higher.
+            let whole = f32::from(window.viewport_size().height);
+            let height = f32::from(hub.place.get().size.height);
+            let end = whole - hub.beside - SIDE - height;
+            let width = self.width;
             hub.plan.update(cx, |plan, _| plan.set_room(width, end));
             return Some(hub.plan.clone().into_any_element());
         }
