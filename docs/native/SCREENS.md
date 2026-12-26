@@ -5,7 +5,7 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, the page of a new session, and ten of the settings' pages.
+> dictation included, the page of a new session, and the settings.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -28,7 +28,7 @@ on its own.
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
-| Settings | [written](#settings) | [ten of eleven pages](#settings-on-macos) |
+| Settings | [written](#settings) | [written](#settings-on-macos) |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
@@ -1571,7 +1571,8 @@ Of Tools & MCPs: a real service, and a client of the user's own.
 | `apps/macos/Fleetify/Settings/Voice/`, `Model/VoiceModel.swift` | Voice: the page with what writes down speech (`VoicePage.swift`), the keys for it (`VoiceKeyView.swift`), and the Whisper models with their downloads (`WhisperModelsView.swift`) |
 | `apps/macos/Fleetify/Settings/Remote/`, `Model/RemoteModel.swift` | Remote: the list of servers (`RemotePage.swift`), a server with its menu (`ServerCard.swift`), the form that adds or changes one (`ServerFormView.swift`, `Model/ServerFormModel.swift`), and what they are made of (`ServerParts.swift`) |
 | `apps/macos/Fleetify/Model/ServersModel.swift` | The servers as the whole app knows them, and ssh's questions, which come over any screen (`UI/DialogView.swift` draws them) |
-| `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md` and the one for the vocabulary, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
+| `apps/macos/Fleetify/Settings/Tools/`, `Model/ToolsModel.swift` | Tools & MCPs: the list of servers and the buttons over it (`ToolsPage.swift`), a server with its menu (`ToolCard.swift`), the form that adds or changes one (`ToolFormView.swift`), what a bundle asks for before it is installed (`ToolBundleView.swift`), both with `Model/ToolFormModel.swift`, and what they are made of (`ToolParts.swift`) |
+| `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, the one for the vocabulary and the one for a server's arguments, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
 | `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
 | `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
 
@@ -1584,14 +1585,13 @@ back, and the row says why.
 
 ### What it leaves out
 
-- **Tools & MCPs.** It says that it comes later.
 - **Remote: the terminal on a server,** and the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
 - **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
   of all". They say that they aren't here yet, because the page to sign in again isn't.
 - **Feedback,** which says so too.
-- **Updates, the chat styles and the corner of the fields for `FLEET.md` and the
-  vocabulary,** as in
+- **Updates, the chat styles and the corner of the fields for `FLEET.md`, the
+  vocabulary and a server's arguments,** as in
   [the GPUI app](#what-they-leave-out). The app has General's Window section, which that
   one doesn't.
 - **Selecting the text of `FLEET.md`** while it isn't being edited.
@@ -1599,10 +1599,11 @@ back, and the row says why.
 ### What differs on purpose
 
 What differs in [the GPUI app](#settings) in General, Account, Theme, Providers,
-Routers, Voice, Remote, Rules and Diagnostics does here too: the keyboard's ring, the
-scroll bar, what "Copy diagnostic info" has, the drawn dots, a `FLEET.md` that can't be
-read, what is typed while it is being saved, and all that is said there of Providers,
-Routers, Voice and Remote.
+Routers, Voice, Remote, Tools & MCPs, Rules and Diagnostics does here too: the
+keyboard's ring, the scroll bar, what "Copy diagnostic info" has, the drawn dots, a
+`FLEET.md` that can't be read, what is typed while it is being saved, and all that is
+said there of Providers, Routers, Voice, Remote and Tools & MCPs. Only the system's
+dialog for a bundle shows bundles alone here, as today's does.
 Arrows and "⋯" are Geist's here too. The dialog that saves the logs has the system's
 title.
 
@@ -1659,6 +1660,15 @@ looked at, renamed and removed; one that can't be reached and one that refuses t
 password, with what ssh wrote; and a question that comes over the chat and over another
 dialog. The password that was typed is in no log.
 
+Of Tools & MCPs, the same way, with servers made for it, here and behind an address: a
+server added after its name and its command were refused, tried, changed with one of its
+tools let run without asking, turned off and deleted; a name that is taken; a client of
+the user's own without its ID; the list read again; a server's menu by its keys; a
+sign-in through to the server's tools, one that the server refuses, one whose page was
+left, and a sign-out; the raw JSON opened; and a bundle that is none, one left, and one
+installed after a setting that was missing and a number that was none. What was typed as
+a secret and the address of the sign-in are in no log.
+
 **Not checked:** all that needs a Mac and CI's pictures don't show: the pointer and the
 keyboard on the page, the way to the switch from the run panel, the system's windows
 for a folder and for the logs, the sound, and the keyboard's way back into the
@@ -1670,4 +1680,6 @@ lists of sizes and of model providers lie over the page. Of Routers: a real serv
 macOS's own keychain. Of Voice: a real model, macOS's own keychain, and a key that can't
 be saved. Of Remote: a real server, one that is lost and tried again, how a card with a
 server, its menu and ssh's questions look, and the way through the form with Tab and the
-arrow keys.
+arrow keys. Of Tools & MCPs: a real service, a client of the user's own, the system's
+window for a bundle, and how a card with a server, its menu, the form of a server with an
+address and a bundle's settings look.

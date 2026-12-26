@@ -680,6 +680,13 @@ CI has built the app on one, started it and kept pictures of its window
      hosts while that is open;
    - Remote: a server whose key ssh doesn't know yet. "Cancel" has the keyboard, so that
      Return doesn't trust it. With a password, the field has it.
+   - Tools & MCPs: "Install an MCP bundle" opens the system's window, which offers only
+     `.mcpb` and `.dxt` files;
+   - Tools & MCPs: in the form Tab goes from field to field and out of the arguments, the
+     two fields of a variable share their row one to two, and a long form scrolls in
+     itself;
+   - Tools & MCPs: "Authenticate" opens the browser, the server says "Checking…" until the
+     sign-in is over, and its tools are counted then.
 10. The effects, next.
 
 ### The effects in SwiftUI
