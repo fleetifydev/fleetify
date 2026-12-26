@@ -8,7 +8,7 @@
 > dictation included, the page of a new session, the settings, the Library, and Fleet's
 > map and chat with its cards, the control centre, the page of an agent, the panel and
 > the planner, the plugins with a page for each, connecting GitHub, the routines, the
-command palette with the feedback dialog, and the first launch's tour.
+command palette with the feedback dialog, the first launch's tour, and signing in and out.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -42,7 +42,7 @@ on its own.
 | Routines | [written](#routines) | [written](#routines-on-macos) |
 | Command palette, feedback | [written](#command-palette-and-feedback) | [written](#command-palette-and-feedback-on-macos) |
 | The first launch's tour | [written](#the-first-launchs-tour) | [written](#the-first-launchs-tour-on-macos) |
-| Splash and signing in | [written](#splash-and-signing-in) | to do |
+| Splash and signing in | [written](#splash-and-signing-in) | [written](#splash-and-signing-in-on-macos) |
 | The first set-up | [written](#the-first-set-up) | to do |
 
 ## Window layout and sidebar
@@ -149,7 +149,7 @@ account menu are see-through. The sidebar does what it does in
 opens on macOS today either. The icons, logos and fonts are the files in
 `apps/gpui/assets`.
 
-What isn't here yet says so: Log out, for one.
+What isn't here yet says so.
 
 ### What it leaves out
 
@@ -1770,6 +1770,43 @@ a keychain that refuses; reduced motion.
 
 **Not checked:** a sign-in at the real server; a sign-out from another device; Windows,
 Wayland, a real GPU, two displays.
+
+## Splash and signing in on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/launch.rs` | The booted core: finding out who is signed in, signing in and out, and what the user's part is made from |
+| `crates/fleetify-ffi/src/core.rs` | What the app shows of one user. It is made at the sign-in and ends at the sign-out |
+| `apps/macos/Fleetify/Model/LaunchModel.swift` | Which screen the app is at |
+| `apps/macos/Fleetify/Launching/LaunchView.swift`, `WelcomeView.swift` | The window's content with the drifting light and the bar about the keychain, and the sign-in screen with the launch's motion |
+| `apps/macos/Fleetify/Window/MainWindow.swift` | The one window, which is small before the app |
+
+It is as in [the GPUI app](#splash-and-signing-in), with the same sign-in and the same waits.
+"Log out" in the account's menu and "Sign out" in the settings lead back to the sign-in
+screen, and "Sign out of all" asks first.
+
+### What it leaves out
+
+- **The bar about an update** over the sign-in screen, as in [the GPUI app](#splash-and-signing-in).
+- **The first set-up.** Until it is here, who signs in for the first time goes straight to the
+  app.
+
+### What differs on purpose
+
+- **The window stays the same one** and only takes another size in the middle of its display, as
+  today. In the GPUI app a new one opens.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with a stand-in for the sign-in server and for the browser: a
+start with nobody signed in, a sign-in that the user breaks off, one that the server refuses,
+one that goes through, a keychain that refuses, signing out, after which nothing of the user is
+left in memory, and signing in again.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the launch's motion, the
+light as it goes, the window's change of size, the Keychain, a sign-in at the real server, a
+sign-out from another device, and VoiceOver.
 
 ## The first set-up
 
