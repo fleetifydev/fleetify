@@ -777,7 +777,8 @@ CI has built the app on one, started it and kept pictures of its window
     question of the Keychain, an account with organizations, "Use GitHub CLI" with its code, and
     that closing the dialog doesn't stop a sign-in.
 14. The routines: a card with its menu, running one now, the page of a run while its agent
-    works, "Needs you" when it asks, and a scheduled one with every window closed.
+    works, "Needs you" when it asks, and a scheduled one with every window closed. In the form:
+    typing in the time with Tab and the arrows, and the folders under their field.
 15. The effects, next.
 
 ### The effects in SwiftUI
