@@ -7,8 +7,8 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+use fleetify_viewmodel::fleet::cockpit::{bits, word, WORKSPACE_HINT};
 use fleetify_viewmodel::fleet::control::find::SessionOrder;
-use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::unfold::EASE;
 use gpui::{
     canvas, div, prelude::*, px, Animation, AnimationExt as _, App, Bounds, ClickEvent, Context,
@@ -338,34 +338,12 @@ impl Cockpit {
         let scene = self.scene.read(cx);
         let state = scene.stage.state_of(&self.id);
         let about = scene.chats.get(&self.id).map(|chat| chat.about());
-        let word = match state {
-            NodeState::Needs => "Needs you",
-            NodeState::Failed => "Failed",
-            NodeState::Working => "Working",
-            NodeState::Done => "Done",
-        };
-        let s = |count: usize| if count == 1 { "" } else { "s" };
-        let mut bits: Vec<(String, Option<Hsla>)> = Vec::new();
-        if let Some(about) = &about {
-            let (steps, failed, files) = (about.steps, about.failed, about.files);
-            if steps > 0 {
-                bits.push((format!("{steps} step{}", s(steps)), None));
-            }
-            if failed > 0 {
-                bits.push((format!("{failed} failed"), Some(colored(RED))));
-            }
-            if let Some(plan) = &about.plan {
-                bits.push((format!("plan {}/{}", plan.done, plan.total), None));
-            }
-            if files > 0 {
-                bits.push((format!("{files} file{} changed", s(files)), None));
-            }
-        }
-        let bits = bits.into_iter().map(|(text, color)| {
+        let bits = about.iter().flat_map(|about| bits(about));
+        let bits = bits.map(|bit| {
             div()
                 .flex_none()
-                .when_some(color, |bit, color| bit.text_color(color))
-                .child(label(text))
+                .when(bit.is_failed, |shown| shown.text_color(colored(RED)))
+                .child(label(bit.text))
                 .into_any_element()
         });
         let small = |shown: Stateful<Div>| shown.text_size(px(11.5)).line_height(px(17.25));
@@ -392,8 +370,7 @@ impl Cockpit {
         };
         let color = faded("status color", color, FADES, window, cx);
         let ground = faded("status ground", ground, FADES, window, cx);
-        const SAYS: &str = "Its workspace (I)";
-        let line = titled(pressable("status", SAYS), SAYS);
+        let line = titled(pressable("status", WORKSPACE_HINT), WORKSPACE_HINT);
         let line = ringed(line, "status ring", 14.0, window, cx)
             .on_hover(hover.listen())
             .max_w_full()
@@ -413,7 +390,7 @@ impl Cockpit {
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(urgent(state).unwrap_or(palette.high()))
-                    .child(label(word)),
+                    .child(label(word(state))),
             )
             .children(parts)
             .on_click(cx.listener(|this, _, window, cx| {
