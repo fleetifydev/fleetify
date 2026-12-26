@@ -773,7 +773,10 @@ CI has built the app on one, started it and kept pictures of its window
       a picture, one that waits for a press, and links;
     - "Connect" of a server that isn't GitHub's: the browser, the way back to the app, and how
       the page goes on once the sign-in went through.
-13. The effects, next.
+13. Connecting GitHub, from the page of GitHub's plugin: the browser and the way back, the
+    question of the Keychain, an account with organizations, "Use GitHub CLI" with its code, and
+    that closing the dialog doesn't stop a sign-in.
+14. The effects, next.
 
 ### The effects in SwiftUI
 
