@@ -3,6 +3,7 @@
 // (docs/native/adr/0005-swift-bridge.md). Needs a Mac with Xcode.
 //
 //   node scripts/native/macos-core.mjs             # debug, for this Mac only
+//   node scripts/native/macos-core.mjs --intel     # debug, for Intel Macs
 //   node scripts/native/macos-core.mjs --release   # release, Apple silicon and Intel
 //
 // It writes to apps/macos/build, which isn't committed:
@@ -47,13 +48,14 @@ export function run(program, args, options = {}) {
 }
 
 /**
- * Builds all of it: for this Mac only, or with `release` for both kinds.
+ * Builds all of it: for this Mac only, with `intel` for Intel Macs only, or with
+ * `release` for both kinds.
  *
- * @param {{ release?: boolean, entry?: string, manifestPath?: string }} [options]
+ * @param {{ release?: boolean, intel?: boolean, entry?: string, manifestPath?: string }} [options]
  */
-export function buildCore({ release = false, entry = "fleetify-macos", manifestPath = path.join(repo, "Cargo.toml") } = {}) {
+export function buildCore({ release = false, intel = false, entry = "fleetify-macos", manifestPath = path.join(repo, "Cargo.toml") } = {}) {
   if (process.platform !== "darwin") throw new Error("this needs a Mac with Xcode");
-  const targets = release ? Object.values(TARGETS) : [TARGETS[process.arch]];
+  const targets = release ? Object.values(TARGETS) : [TARGETS[intel ? "x64" : process.arch]];
   // C code in the core is compiled for the same macOS as the app.
   const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: MACOS };
   // Cargo runs in the repository's root, and the path may be from elsewhere.
@@ -188,9 +190,14 @@ function join(files, to) {
 if (process.argv[1] === import.meta.filename) {
   try {
     const { values } = parseArgs({
-      options: { release: { type: "boolean" }, entry: { type: "string" }, "manifest-path": { type: "string" } },
+      options: {
+        release: { type: "boolean" },
+        intel: { type: "boolean" },
+        entry: { type: "string" },
+        "manifest-path": { type: "string" },
+      },
     });
-    buildCore({ release: values.release, entry: values.entry, manifestPath: values["manifest-path"] });
+    buildCore({ release: values.release, intel: values.intel, entry: values.entry, manifestPath: values["manifest-path"] });
   } catch (error) {
     console.error(`[macos-core] ${error.message}`);
     process.exitCode = 1;

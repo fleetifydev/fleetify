@@ -584,6 +584,11 @@ and Intel, which needs both Rust targets
 for this Mac only, and it refuses to start without `FLEETIFY_HOME`, so that it
 can't open the installed app's database.
 
+Xcode 27 needs Apple silicon and a recent macOS; the app itself runs on Intel Macs and
+on macOS 14 too. For those, `npm run build:macos -- --intel` makes a development build,
+and `.github/workflows/macos-intel.yml` does so on GitHub and keeps the app as
+`macos-app-intel`. Start it by hand, or let a pull request change that file.
+
 ### What to look at first on a Mac
 
 CI has built the app on one, started it and kept pictures of its window
