@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_viewmodel::account::Account;
+use fleetify_viewmodel::chat::turns::{Reads, Style, View};
 use fleetify_viewmodel::fleet::map::CameraMode;
 use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::github::Choice;
@@ -85,6 +86,9 @@ pub struct UiState {
     /// The tasks that agents do again and again, and their runs.
     #[serde(with = "shared")]
     pub routines: Arc<Book>,
+    /// How the chats read, and what shows of the agents' work there.
+    pub chat_style: Style,
+    pub transcript_view: View,
 }
 
 /// Something shared, as what it is of.
@@ -155,6 +159,18 @@ pub enum Grouped {
 }
 
 impl UiState {
+    /// How the user wants to read the chats.
+    pub fn reads(&self) -> Reads {
+        Reads {
+            style: self.chat_style,
+            view: self.transcript_view,
+        }
+    }
+
+    pub fn set_reads(&mut self, reads: Reads) {
+        (self.chat_style, self.transcript_view) = (reads.style, reads.view);
+    }
+
     /// The session list as the user left it.
     pub fn list_options(&self) -> ListOptions {
         ListOptions {

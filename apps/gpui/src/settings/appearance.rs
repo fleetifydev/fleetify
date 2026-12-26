@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use fleetify_host::ui_state::ThemeMode;
+use fleetify_viewmodel::chat::turns::{Reads, Style};
 use gpui::{
     div, prelude::*, px, relative, App, Context, Div, Entity, FontWeight, Hsla, Role, SharedString,
     Toggled, Window,
@@ -10,7 +11,7 @@ use gpui::{
 
 use super::parts::{heading, intro, line, strong, strong_line};
 use crate::assets::Icon;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::button::{faded, pressable, ringed};
 use crate::ui::icon::icon;
@@ -29,27 +30,19 @@ const MODES: [(ThemeMode, &str); 3] = [
     (ThemeMode::Light, "Light"),
 ];
 
-/// How a chat reads. Only the second is in this app so far.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ChatStyle {
-    Reading,
-    Clean,
-    Focused,
-}
-
-const STYLES: [(ChatStyle, &str, &str); 3] = [
+const STYLES: [(Style, &str, &str); 3] = [
     (
-        ChatStyle::Reading,
+        Style::Reading,
         "Reading",
         "Serif text in a narrow column, each turn's steps in one line",
     ),
     (
-        ChatStyle::Clean,
+        Style::Clean,
         "Clean",
         "Sans text with every step shown inline",
     ),
     (
-        ChatStyle::Focused,
+        Style::Focused,
         "Focused",
         "Each turn's work in one \"Worked for…\" card",
     ),
@@ -65,8 +58,9 @@ impl Appearance {
     }
 
     fn styles(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let reads = self.state.read(cx).reads();
         let cards = STYLES.map(|(style, name, hint)| {
-            let on = style == ChatStyle::Clean;
+            let on = style == reads.style;
             let (hover, fill, edge) = window.with_id(name, |window| {
                 let hover = Hover::of("hover", window, cx);
                 let edge = if on {
@@ -118,10 +112,9 @@ impl Appearance {
                         .text_color(palette.low())
                         .child(paragraph(hint)),
                 )
-                .on_click(move |_, window, cx| {
-                    if !on {
-                        not_here_yet(&state, "This chat style", window, cx);
-                    }
+                .on_click(move |_, _, cx| {
+                    let reads = Reads { style, ..reads };
+                    state.update(cx, |state, cx| state.set_reads(reads, cx));
                 })
         });
         div()
@@ -240,18 +233,18 @@ fn mode_preview(mode: ThemeMode) -> Div {
 }
 
 /// A chat in small, in one of the styles (`.csp-prev`).
-fn style_preview(style: ChatStyle, palette: Palette) -> Div {
+fn style_preview(style: Style, palette: Palette) -> Div {
     let faint = |height: f32, width: f32| bar(height, palette.fg(0.1)).w(relative(width));
     let work = match style {
-        ChatStyle::Reading => faint(4.0, 0.46),
-        ChatStyle::Clean => div()
+        Style::Reading => faint(4.0, 0.46),
+        Style::Clean => div()
             .flex()
             .flex_col()
             .gap(px(3.0))
             .child(faint(3.0, 0.55))
             .child(faint(3.0, 0.40))
             .child(faint(3.0, 0.55)),
-        ChatStyle::Focused => div()
+        Style::Focused => div()
             .flex()
             .items_center()
             .gap(px(5.0))
@@ -263,7 +256,7 @@ fn style_preview(style: ChatStyle, palette: Palette) -> Div {
             .child(bar(6.0, palette.fg(0.16)).w(px(6.0)).rounded(px(2.0)))
             .child(bar(3.0, palette.fg(0.12)).w(relative(0.45))),
     };
-    let is_reading = style == ChatStyle::Reading;
+    let is_reading = style == Style::Reading;
     let text = |width: f32| {
         let (height, alpha) = if is_reading { (5.0, 0.22) } else { (4.0, 0.16) };
         bar(height, palette.fg(alpha)).w(relative(width))

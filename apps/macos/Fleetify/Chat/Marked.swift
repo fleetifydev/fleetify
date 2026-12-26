@@ -5,9 +5,9 @@ import SwiftUI
 /// Markdown as the chat shows it (`message/markdown-body.tsx`): `text` as one
 /// block, with the space that it wants around it.
 @MainActor
-func markdown(_ text: String, _ look: Look, isKept: Bool = true) -> Flow {
+func markdown(_ text: String, _ look: Look, _ type: ChatType = .clean, isKept: Bool = true) -> Flow {
     let nodes = isKept ? ReadMarkdown.kept(text) : ReadMarkdown.read(text)
-    let stacked = Stacked(flows: Writer(look: look).blocks(nodes, .page))
+    let stacked = Stacked(flows: Writer(look: look, type: type).blocks(nodes, .page))
     return Flow(top: stacked.top, bottom: stacked.bottom) { stacked }
 }
 
@@ -63,12 +63,10 @@ enum ReadMarkdown {
 @MainActor
 private struct Writer {
     let look: Look
+    let type: ChatType
 
     /// How far a list's items are in.
     static let indent: CGFloat = 20
-    static let size = Typography.Chat.Clean.size
-    static let leading = Typography.Chat.Clean.leading
-    static let gap = Typography.Chat.Clean.gap
 
     /// What a text stands in.
     enum Around { case page, item, quote }
@@ -83,7 +81,7 @@ private struct Writer {
                 rest = rest.dropFirst()
             } else {
                 // Text that stands in no paragraph has no space around it.
-                let color = around == .quote ? look.low : look.high
+                let color = around == .quote ? look.low : type.color(look)
                 flows.append(Flow { paragraph(Array(inline), color) })
                 rest = rest.dropFirst(inline.count)
             }
@@ -93,7 +91,7 @@ private struct Writer {
 
     private func block(_ node: Marked) -> Flow? {
         switch node.kind {
-        case .paragraph: return Flow(bottom: Self.gap) { paragraph(node.inside, look.high) }
+        case .paragraph: return Flow(bottom: type.gap) { paragraph(node.inside, type.color(look)) }
         case .heading(let level): return heading(node, level)
         case .quote:
             let inside = Stacked(flows: blocks(node.inside, .quote))
@@ -117,20 +115,25 @@ private struct Writer {
     }
 
     private func heading(_ node: Marked, _ level: UInt8) -> Flow {
-        typealias Clean = Typography.Chat.Clean
-        let (size, weight, spacing, top, bottom): (CGFloat, Font.Weight, CGFloat, CGFloat, CGFloat) =
+        let sizes = type.headings
+        var (size, weight, spacing, top, bottom): (CGFloat, Font.Weight, CGFloat, CGFloat, CGFloat) =
             switch level {
-            case 1: (Clean.h1, .bold, Typography.Tracking.minus25, 8, 12)
+            case 1: (sizes[0], .bold, Typography.Tracking.minus25, 8, 12)
             // 650 on the web, which only a variable font has. A browser without
             // one takes the next heavier.
-            case 2: (Clean.h2, .bold, -0.018, 24, 10)
-            case 3: (Clean.h3, .semibold, Typography.Tracking.minus10, 18, 8)
+            case 2: (sizes[1], .bold, -0.018, 24, 10)
+            case 3: (sizes[2], .semibold, Typography.Tracking.minus10, 18, 8)
             // The React UI gives these no look of their own.
             default: (Typography.Size.s13, .regular, 0, 0, 0)
             }
+        if type.isSerif, level <= 3 { (weight, spacing) = (.semibold, Typography.Tracking.minus10) }
         let runs = runs(node.inside, TextLook(color: look.high, weight: weight))
         return Flow(top: top, bottom: bottom) {
-            RichText(content: RichContent(runs: runs, size: size, leading: 1.5, spacing: spacing))
+            RichText(
+                content: RichContent(
+                    runs: runs, size: size, leading: 1.5, spacing: spacing, isSerif: type.isSerif
+                )
+            )
         }
     }
 
@@ -152,7 +155,7 @@ private struct Writer {
             }
         }
         let all = Stacked(flows: flows)
-        return Flow(top: all.top, bottom: max(all.bottom, Self.gap)) { all }
+        return Flow(top: all.top, bottom: max(all.bottom, type.gap)) { all }
     }
 
     /// Takes the text that an item starts with, in a paragraph or not.
@@ -166,25 +169,26 @@ private struct Writer {
     /// An item's bullet, or its number, left of it.
     @ViewBuilder
     private func marker(_ number: Int?) -> some View {
+        let color = type.hasPaleMarks ? look.dim : look.high
         if let number {
             Text(verbatim: "\(number). ")
-                .font(.geist(Self.size))
+                .font(type.font)
                 .monospacedDigit()
-                .foregroundStyle(look.dim)
+                .foregroundStyle(color)
                 .fixedSize()
-                .frame(width: Self.indent, height: Self.size * Self.leading, alignment: .trailing)
+                .frame(width: Self.indent, height: type.size * type.leading, alignment: .trailing)
         } else {
-            Circle().fill(look.dim)
+            Circle().fill(color)
                 .frame(width: 5, height: 5)
                 .padding(.leading, 4)
-                .padding(.top, 11)
+                .padding(.top, type.bulletTop)
                 .allowsHitTesting(false)
         }
     }
 
     /// A task with its box, which can't be ticked here.
     private func task(_ isDone: Bool, _ text: [Marked]) -> some View {
-        paragraph(text, look.high)
+        paragraph(text, type.color(look))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, TaskBox.side + 4)
             .overlay(alignment: .topLeading) { TaskBox(isDone: isDone).padding(.top, 6) }
@@ -211,7 +215,12 @@ private struct Writer {
                 case .text(let nodes):
                     let runs = runs(nodes, TextLook(color: color))
                     if !runs.isEmpty {
-                        RichText(content: RichContent(runs: runs, size: Self.size, leading: Self.leading)).place(nth)
+                        RichText(
+                            content: RichContent(
+                                runs: runs, size: type.size, leading: type.leading, isSerif: type.isSerif
+                            )
+                        )
+                        .place(nth)
                     }
                 case .image(let source, let description): MarkedImage(source: source, description: description)
                 }
@@ -273,14 +282,17 @@ private struct Writer {
     }
 
     private func cell(_ runs: [TextRun], isHead: Bool) -> RichContent {
-        guard isHead else { return RichContent(runs: runs, size: Typography.Size.s13, leading: 1.45) }
+        guard isHead else {
+            return RichContent(runs: runs, size: Typography.Size.s13, leading: 1.45, isSerif: type.isSerif)
+        }
         let runs = runs.map { run in
             var run = run
             run.text = run.text.uppercased()
             return run
         }
         return RichContent(
-            runs: runs, size: Typography.Size.s10_5, leading: 1.5, spacing: Typography.Tracking.plus60
+            runs: runs, size: Typography.Size.s10_5, leading: 1.5, spacing: Typography.Tracking.plus60,
+            isSerif: type.isSerif
         )
     }
 }

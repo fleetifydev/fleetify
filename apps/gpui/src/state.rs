@@ -17,6 +17,7 @@ use fleetify_host::routines::Routines;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
+use fleetify_viewmodel::chat::turns::Reads;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::fleet::access::Access;
@@ -98,6 +99,7 @@ pub struct AppState {
     pub pulls: broadcast::Sender<Value>,
     pub runtime: Handle,
     pub remembered: UiStateStore,
+    reads: Reads,
     pub overlays: Entity<Overlays>,
     /// The way in from the first set-up, if the user came by that.
     pub way_in: Option<WayIn>,
@@ -260,6 +262,7 @@ impl AppState {
             routines,
             pulls,
             runtime,
+            reads: remembered.get().reads(),
             remembered,
             overlays,
             way_in: None,
@@ -465,6 +468,17 @@ impl AppState {
 
     pub fn fleet_view(&self) -> FleetView {
         self.remembered.get().fleet_view
+    }
+
+    /// How the user wants to read the chats.
+    pub fn reads(&self) -> Reads {
+        self.reads
+    }
+
+    pub fn set_reads(&mut self, reads: Reads, cx: &mut Context<Self>) {
+        self.reads = reads;
+        self.remembered.update(|state| state.set_reads(reads));
+        cx.notify();
     }
 
     /// Goes to a page.

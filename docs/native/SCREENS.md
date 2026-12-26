@@ -208,6 +208,7 @@ the pointer and the keyboard do in a window. What to look at first is in
 | `apps/gpui/src/chat/transcript.rs`, `message.rs` | The list of messages: which show, how it scrolls and follows, and one message |
 | `apps/gpui/src/chat/markdown.rs`, `code.rs`, `ui/rich.rs`, `ui/selection.rs` | Text: markdown, code, tables, and selecting over all of them |
 | `apps/gpui/src/chat/steps.rs`, `details.rs` | What an agent did, in rows that open |
+| `crates/fleetify-viewmodel/src/chat/turns.rs`, `apps/gpui/src/chat/turn.rs` | The chat's styles and views, and an agent's turn with its steps folded into one line |
 | `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
 | `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
 | `crates/fleetify-viewmodel/src/chat/`, `agents/`, `steps/`, `mentions.rs` | What all of that says, and what a send, an answer or a command does |
@@ -219,6 +220,11 @@ commands, `@` files, pasted and dropped files and images, the model, effort and
 permission line with its panel, earlier messages with the arrow keys, and dictation
 with a menu of microphones.
 
+The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
+Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
+the Normal view, the steps of each turn are folded into "Worked for 42s · 3 steps" under
+its answer. Both choices are kept in `ui-state.json`.
+
 ### What it leaves out
 
 These say that they aren't here yet where the user can reach them.
@@ -229,8 +235,7 @@ These say that they aren't here yet where the user can reach them.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
   its session. A click opens their run in the right panel.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
-  sign-in and a refusing server, images from a host, math, and other views and
-  styles than the default.
+  sign-in and a refusing server, images from a host, and math.
 - **Commands:** `/help`, the saved prompts, and the cards that list skills,
   hooks, commands and MCP servers, a diff or memory files.
 - **In the composer:** sandbox, tools and servers, the limits a server
@@ -260,6 +265,8 @@ These say that they aren't here yet where the user can reach them.
 - **Menus and the run panel** fade and shift as they open, without growing.
 - **The head** covers the text behind it instead of blurring it, as today's does for who
   wants less transparency.
+- **The serif text of Reading** is in the first of the design's fonts that is installed,
+  else in what usually is `serif`: Times New Roman, Liberation Serif, Noto Serif.
 - **Slanted text is upright:** the app's Geist has no italics, and GPUI on Linux
   doesn't slant letters itself.
 - **A tooltip has one line.**
@@ -298,6 +305,9 @@ and calls tools on command.
   model.
 - **The keyboard:** sending, a new line, the queue, stopping, allowing, the
   permission mode, earlier messages.
+- **The styles and views,** dark only: Reading and Focused side by side with today's,
+  with a turn opened and closed, and one that ended without an answer. Verbose, Summary
+  and the cards in the settings without today's beside them.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.
@@ -313,6 +323,7 @@ Claude Code, and dictation with a real microphone or a real service.
 | `apps/macos/Fleetify/Chat/MessageView.swift` | One message, and the answer that is being written |
 | `apps/macos/Fleetify/Chat/Marked.swift`, `Flow.swift` | Markdown, code and tables, and how all of a message's parts follow one another |
 | `apps/macos/Fleetify/Chat/Steps.swift`, `StepDetails.swift` | What an agent did, in rows that open |
+| `apps/macos/Fleetify/Chat/ChatType.swift`, `TurnFold.swift` | The sizes of each of the chat's styles, and a turn with its steps folded into one line |
 | `apps/macos/Fleetify/Chat/Cards.swift`, `Notices.swift` | Cards: files an agent made, pages it read, sign-in, answers to commands |
 | `apps/macos/Fleetify/UI/SetText.swift`, `RichText.swift` | Text set with Core Text: lines as high as CSS makes them, links, code in a line |
 | `apps/macos/Fleetify/UI/PageTexts.swift`, `PageScroll.swift` | Selecting over all of a page's texts, and a page that follows its end |
@@ -321,7 +332,8 @@ Claude Code, and dictation with a real microphone or a real service.
 
 A chat is read here, and followed while the agent works. Its name is changed in the
 head, and the menu there and in the sidebar can empty it. What is written in it is
-[the composer's](#the-composer-on-macos).
+[the composer's](#the-composer-on-macos). It has the styles and views of
+[the GPUI app's chat](#chat).
 
 SwiftUI's `Text` can't be selected across several of them, and it sets its lines by
 the font's own height. So the texts of a message are views of the app's own that draw
@@ -336,6 +348,7 @@ with Core Text, and one object knows them all, in their order.
 
 - **The head** covers the text behind it without a blur, as in the GPUI app.
 - **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
+- **"Show earlier messages"** counts a folded turn as one.
 - **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
 - **A tool row's background shows whole,** as in the GPUI app.
 
@@ -345,7 +358,9 @@ As for [the sidebar](#window-layout-and-sidebar-on-macos): the Swift code agains
 stand-ins, and the model over the real core without a window. There, eight sample
 sessions with 52 messages were opened one after another: their messages, the markdown
 in them, what their tool rows open to, the earlier messages behind the first twelve,
-opening the same session twice, and renaming from the chat's menu.
+opening the same session twice, and renaming from the chat's menu. Later a session was read
+in every style and view: what is folded, what its steps open to, and that the choice is
+kept.
 
 **Fixed on the way:** the core ended the app when something changed in a chat after
 its servers had been told. It asked a finished question once more.
@@ -385,8 +400,7 @@ The app has the speech engine for this computer, whisper.cpp, as the other two d
 
 - **What was typed isn't kept** when another chat opens, as today.
 - **What [the GPUI app's](#what-it-leaves-out-2) leaves out** of the composer and under
-  it. What the agent does, and other views and styles of the chat, say that they aren't
-  here yet.
+  it. What the agent does says that it isn't here yet.
 
 ### What differs on purpose
 
@@ -2008,7 +2022,6 @@ and Escape leave them.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.
-- **Theme:** the chat styles Reading and Focused, which come with the chat's own.
 - **Rules, Voice and Tools & MCPs:** the fields for `FLEET.md`, for the vocabulary and
   for a server's arguments can't be made larger by their corner.
 
@@ -2164,13 +2177,9 @@ back, and the row says why.
 
 - **Remote: the terminal on a server,** and the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
-- **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
-  of all". They say that they aren't here yet, because the page to sign in again isn't.
-- **Feedback,** which says so too.
-- **Updates, the chat styles and the corner of the fields for `FLEET.md`, the
-  vocabulary and a server's arguments,** as in
-  [the GPUI app](#what-they-leave-out). The app has General's Window section, which that
-  one doesn't.
+- **Updates and the corner of the fields for `FLEET.md`, the vocabulary and a server's
+  arguments,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
+  section, which that one doesn't.
 - **Selecting the text of `FLEET.md`** while it isn't being edited.
 
 ### What differs on purpose

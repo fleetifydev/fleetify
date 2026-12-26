@@ -1,8 +1,13 @@
 //! A chat's messages, each made ready to draw.
 
+use std::ops::Range;
+
 use fleetify_content::directives::{clean_user_text, strip_directives, strip_streaming};
 use fleetify_viewmodel::chat::notes::Input;
-use fleetify_viewmodel::chat::reading::{agent_task, is_command, starts_agent, written_at};
+use fleetify_viewmodel::chat::reading::{
+    agent_task, compact_summary, is_command, starts_agent, written_at,
+};
+use fleetify_viewmodel::chat::turns::{thoughts_of, Part, Thought, Turn};
 use fleetify_viewmodel::chat::{Block, Message, Role, SubagentStatus, Transcript};
 use fleetify_viewmodel::steps::{self, Line, Names};
 use fleetify_viewmodel::tool_names::server_tool;
@@ -49,6 +54,9 @@ pub enum ChatMessageBody {
         /// "Thought 12s", where there are any.
         thought: String,
     },
+    Turn {
+        turn: Box<ChatTurn>,
+    },
     /// The summary that a compacted conversation goes on from, in markdown.
     Summary {
         text: String,
@@ -67,6 +75,40 @@ pub enum ChatMessageBody {
     Card {
         card: ChatCard,
     },
+}
+
+/// What an agent wrote and did in one of its messages, or in a part of it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatPart {
+    pub message_id: String,
+    pub pieces: Vec<ChatPiece>,
+}
+
+/// An agent's turn with its work folded into one line:
+/// "Worked for 42s · 3 steps".
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatTurn {
+    pub id: String,
+    pub says: String,
+    /// How long it took, which stands out from what it `says`.
+    pub spent: Option<String>,
+    pub counted: String,
+    pub failed: usize,
+    /// One for each kind of step, and how many kinds are left out.
+    pub icons: Vec<String>,
+    pub more: usize,
+    /// What the steps did.
+    pub summary: String,
+    pub work: Vec<ChatPart>,
+    /// The last text of the turn. One that was stopped has none.
+    pub answer: Option<ChatPart>,
+    /// The whole text of the answer's message, to copy.
+    pub text: String,
+    pub has_text: bool,
+    pub thoughts: Vec<String>,
+    pub thought: String,
+    /// Messages after the answer, which have no text.
+    pub after: Vec<ChatMessage>,
 }
 
 /// A part of what the user wrote.
@@ -180,16 +222,13 @@ pub(super) fn read(message: &Message, known: &Known) -> Option<ChatMessage> {
             },
             None => mine(message, known)?,
         },
-        Role::Assistant => {
-            let text = message.first_text().trim_start();
-            match text.strip_prefix("[fleet:compact-summary]") {
-                Some(summary) => ChatMessageBody::Summary {
-                    text: summary.trim_start().to_owned(),
-                    written: written_at(message),
-                },
-                None => answer(message, known),
-            }
-        }
+        Role::Assistant => match compact_summary(message) {
+            Some(summary) => ChatMessageBody::Summary {
+                text: summary.trim_start().to_owned(),
+                written: written_at(message),
+            },
+            None => answer(message, known),
+        },
         Role::System => system(message),
     };
     Some(ChatMessage {
@@ -336,6 +375,9 @@ impl<'a> Call<'a> {
 /// Puts the calls made in a row into lines.
 fn rows(calls: &mut Vec<Call<'_>>, pieces: &mut Vec<ChatPiece>, known: &Known) {
     let calls = std::mem::take(calls);
+    if known.reads.is_summary() {
+        return;
+    }
     let kinds: Vec<_> = calls.iter().map(Call::verb).collect();
     for range in steps::groups(&kinds) {
         let (calls, kinds) = (&calls[range.clone()], &kinds[range]);
@@ -358,12 +400,11 @@ fn rows(calls: &mut Vec<Call<'_>>, pieces: &mut Vec<ChatPiece>, known: &Known) {
     }
 }
 
-fn answer(message: &Message, known: &Known) -> ChatMessageBody {
-    let blocks = &message.content;
+/// What an agent wrote and did in the blocks of `part`.
+fn pieces(blocks: &[Block], part: Range<usize>, known: &Known) -> Vec<ChatPiece> {
     let mut pieces = Vec::new();
     let mut run: Vec<Call<'_>> = Vec::new();
-    let (mut texts, mut thoughts, mut spent) = (Vec::new(), Vec::new(), 0);
-    for block in blocks {
+    for block in &blocks[part] {
         if let Some(call) = Call::of(block, blocks.iter()) {
             if starts_agent(call.tool) {
                 rows(&mut run, &mut pieces, known);
@@ -382,32 +423,98 @@ fn answer(message: &Message, known: &Known) -> ChatMessageBody {
             continue;
         }
         rows(&mut run, &mut pieces, known);
-        match block {
-            Block::Text { text } => {
-                let text = strip_directives(text);
-                if !text.is_empty() {
-                    pieces.push(ChatPiece::Text { text: text.clone() });
-                }
-                texts.push(text);
+        if let Block::Text { text } = block {
+            let text = strip_directives(text);
+            if !text.is_empty() {
+                pieces.push(ChatPiece::Text { text });
             }
-            Block::Thinking { text, duration_ms } if !text.trim().is_empty() => {
-                thoughts.push(text.clone());
-                spent += duration_ms.unwrap_or(0);
-            }
-            block => pieces.extend(ChatCard::of(block).map(|card| ChatPiece::Card { card })),
+        } else {
+            pieces.extend(ChatCard::of(block).map(|card| ChatPiece::Card { card }));
         }
     }
     rows(&mut run, &mut pieces, known);
-    let written = blocks.iter().filter_map(Block::text);
+    pieces
+}
+
+/// The text of `message` without what is for the app, and whether it has any.
+fn text_of(message: &Message) -> (String, bool) {
+    let texts = message.content.iter().filter_map(Block::text);
+    let has_text = texts.clone().any(|text| !text.trim().is_empty());
+    let texts: Vec<_> = texts.map(strip_directives).collect();
+    (texts.join("\n\n"), has_text)
+}
+
+/// The agent's thoughts, and "Thought 12s".
+fn thoughts(thoughts: Vec<Thought>, known: &Known) -> (Vec<String>, String) {
+    let spent = thoughts.iter().map(|(_, spent)| spent).sum();
+    let says = if spent > 0 {
+        format!("Thought {}", steps::duration(spent))
+    } else {
+        "Thought".to_owned()
+    };
+    let shown = thoughts.into_iter().filter(|_| !known.reads.is_summary());
+    (shown.map(|(text, _)| text.to_string()).collect(), says)
+}
+
+/// What an agent wrote and did.
+fn answer(message: &Message, known: &Known) -> ChatMessageBody {
+    let blocks = &message.content;
+    let (text, has_text) = text_of(message);
+    let (thoughts, thought) = thoughts(thoughts_of(message), known);
     ChatMessageBody::Answer {
-        pieces,
-        text: texts.join("\n\n"),
-        has_text: written.into_iter().any(|text| !text.trim().is_empty()),
+        pieces: pieces(blocks, 0..blocks.len(), known),
+        text,
+        has_text,
         thoughts,
-        thought: if spent > 0 {
-            format!("Thought {}", steps::duration(spent))
-        } else {
-            "Thought".to_owned()
+        thought,
+    }
+}
+
+/// An agent's turn, its work folded.
+pub(super) fn turn(turn: &Turn, known: &Known) -> ChatMessage {
+    /// How many kinds of steps show their icon.
+    const KINDS: usize = 4;
+    let part = |part: &Part| ChatPart {
+        message_id: part.message.id.clone(),
+        pieces: pieces(&part.message.content, part.blocks.clone(), known),
+    };
+    let (text, has_text) = match &turn.answer {
+        Some(part) => text_of(&part.message),
+        None => (String::new(), false),
+    };
+    let own = turn
+        .answer
+        .iter()
+        .flat_map(|part| thoughts_of(&part.message));
+    let all = turn.thoughts.iter().cloned().chain(own).collect();
+    let (thoughts, thought) = thoughts(all, known);
+    let (says, spent) = turn.worked();
+    let icons = turn.icons.iter().take(KINDS);
+    let turn = ChatTurn {
+        says: says.to_owned(),
+        spent,
+        counted: turn.counted(),
+        failed: turn.failed,
+        icons: icons.map(|icon| (*icon).to_owned()).collect(),
+        more: turn.icons.len().saturating_sub(KINDS),
+        summary: turn.summary.clone(),
+        work: turn.work.iter().map(part).collect(),
+        answer: turn.answer.as_ref().map(part),
+        text,
+        has_text,
+        thoughts,
+        thought,
+        after: turn
+            .after
+            .iter()
+            .filter_map(|message| read(message, known))
+            .collect(),
+        id: turn.id.to_string(),
+    };
+    ChatMessage {
+        id: turn.id.clone(),
+        body: ChatMessageBody::Turn {
+            turn: Box::new(turn),
         },
     }
 }
@@ -419,11 +526,20 @@ pub(super) fn live(transcript: &Transcript, known: &Known) -> Option<LiveAnswer>
         return None;
     }
     let last_text = blocks.iter().rposition(|block| block.text().is_some());
+    // What a turn folds away in the end isn't there while it goes on either.
+    let folds = known.reads.folds();
+    let hides_steps = folds || known.reads.is_summary();
     let mut growing = None;
     let mut pieces = Vec::new();
     for (nth, block) in blocks.iter().enumerate() {
+        if hides_steps && block.text().is_none() {
+            continue;
+        }
         if let Some(text) = block.text() {
             let is_last = Some(nth) == last_text;
+            if folds && !is_last {
+                continue;
+            }
             let text = if is_last {
                 strip_streaming(text)
             } else {
@@ -439,7 +555,7 @@ pub(super) fn live(transcript: &Transcript, known: &Known) -> Option<LiveAnswer>
             });
         }
     }
-    for (id, running) in transcript.calls.iter() {
+    for (id, running) in transcript.calls.iter().filter(|_| !hides_steps) {
         let is_there =
             |block: &Block| matches!(block, Block::ToolUse { tool_id, .. } if tool_id == id);
         if !blocks.iter().any(|block| is_there(block)) {

@@ -329,16 +329,19 @@ struct MoreMenu: View {
 
     @Environment(\.look) private var look
 
-    private static let views = [
-        ("normal", "Normal"), ("thinking", "Thinking"), ("verbose", "Verbose"), ("summary", "Summary"),
+    private static let views: [(ChatView, String)] = [
+        (.normal, "Normal"), (.thinking, "Thinking"), (.verbose, "Verbose"), (.summary, "Summary"),
     ]
-    private static let styles = [("reading", "Reading"), ("clean", "Clean"), ("focused", "Focused")]
+    private static let styles: [(ChatStyle, String)] = [
+        (.reading, "Reading"), (.clean, "Clean"), (.focused, "Focused"),
+    ]
 
     var body: some View {
         ComposerMenu(composer: composer) {
             if composer.choices.hasEnhancer { enhance }
-            choice("Transcript view", Self.views, "normal")
-            choice("Chat style", Self.styles, "clean")
+            let reads = app.chatReads
+            choice("Transcript view", Self.views, reads.view) { app.read(as: ChatReads(style: reads.style, view: $0)) }
+            choice("Chat style", Self.styles, reads.style) { app.read(as: ChatReads(style: $0, view: reads.view)) }
         }
     }
 
@@ -354,11 +357,13 @@ struct MoreMenu: View {
         .help(composer.choices.isLinked ? "Enhance isn't available for a session from a terminal." : "")
     }
 
-    private func choice(_ name: String, _ options: [(String, String)], _ picked: String) -> some View {
+    private func choice<Value: Equatable>(
+        _ name: String, _ options: [(Value, String)], _ picked: Value, pick: @escaping (Value) -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Line(name, Typography.Size.s11).foregroundStyle(look.dim)
-            Segments(options: options.map { Segment(id: $0.0, name: $0.1, isPicked: $0.0 == picked) }) { option in
-                if option.id != picked { composer.pick { app.notHereYet("This view of the chat") } }
+            Segments(options: options.map { Segment(id: $0.1, name: $0.1, isPicked: $0.0 == picked) }) { option in
+                if let option = options.first(where: { $0.1 == option.id }) { pick(option.0) }
             }
             .padding(.horizontal, -2)
         }
