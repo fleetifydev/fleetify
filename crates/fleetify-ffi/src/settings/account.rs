@@ -73,10 +73,21 @@ pub enum DeviceAction {
 /// What the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum DeviceDeed {
-    Rename { id: String, name: String },
-    SignOut { id: String },
-    Remove { id: String },
-    SignOutBrowser { id: String },
+    Rename {
+        id: String,
+        name: String,
+    },
+    SignOut {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
+    SignOutBrowser {
+        id: String,
+    },
+    /// Out of all of them, this device included.
+    SignOutAll,
 }
 
 impl From<vm::Devices> for AccountDevices {
@@ -174,6 +185,7 @@ impl Core {
                 DeviceDeed::SignOut { id } => account_devices::sign_out_device(&id).await,
                 DeviceDeed::Remove { id } => account_devices::hide(&id).await,
                 DeviceDeed::SignOutBrowser { id } => account_devices::sign_out_browser(&id).await,
+                DeviceDeed::SignOutAll => account_devices::sign_out_all().await,
             }
         });
         let answer = asked.await.unwrap_or_default();

@@ -14,6 +14,7 @@ mod facts;
 mod feedback;
 mod fleet;
 mod github;
+mod launch;
 mod library;
 mod machine;
 mod navigation;
@@ -48,7 +49,7 @@ pub use composer::{
     },
     Composer, ComposerUpdates,
 };
-pub use core::{boot, prepare_process, Core, CoreError};
+pub use core::{Core, CoreError};
 pub use draft::{
     state::{
         AddressCheck, BranchList, BranchRow, ConversationAccount, ConversationList,
@@ -120,6 +121,10 @@ pub use fleet::{
 pub use github::{
     GitHubAttempt, GitHubCli, GitHubIdentity, GitHubLook, GitHubMethod, GitHubOrganization,
     GitHubSignIn,
+};
+pub use launch::{
+    boot, prepare_process, welcome_texts, Launch, LaunchFound, LaunchSignIn, SignInEvent,
+    WelcomeTerm, WelcomeTexts,
 };
 pub use library::{
     library_about, library_limits, library_seconds, library_slug, svg_names_no_file, Library,
