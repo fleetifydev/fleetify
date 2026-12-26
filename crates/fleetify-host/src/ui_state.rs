@@ -16,6 +16,7 @@ use fleetify_viewmodel::routines::Book;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs, Usage};
+use fleetify_viewmodel::workspace::shells::{SIZES, USUAL_SIZE};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
@@ -89,6 +90,8 @@ pub struct UiState {
     /// How the chats read, and what shows of the agents' work there.
     pub chat_style: Style,
     pub transcript_view: View,
+    /// How large a terminal's letters are, where that isn't as usual.
+    pub terminal_size: Option<u8>,
 }
 
 /// Something shared, as what it is of.
@@ -165,6 +168,12 @@ impl UiState {
             style: self.chat_style,
             view: self.transcript_view,
         }
+    }
+
+    /// How large a terminal's letters are.
+    pub fn terminal_size(&self) -> u8 {
+        let size = self.terminal_size.filter(|size| SIZES.contains(size));
+        size.unwrap_or(USUAL_SIZE)
     }
 
     pub fn set_reads(&mut self, reads: Reads) {

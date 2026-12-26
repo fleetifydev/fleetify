@@ -20,6 +20,14 @@ use crate::servers;
 /// shell write its prompt anew.
 const SETTLES: Duration = Duration::from_millis(80);
 
+/// What a program starts with at least, whatever it is told.
+const LEAST: Size = Size {
+    columns: 40,
+    rows: 8,
+};
+
+const RESTARTS: &str = " Restart it from the terminal’s menu.";
+
 /// What a terminal is opened for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
@@ -94,6 +102,8 @@ struct Own {
     /// What the program is to read, after what it is known by.
     written: mpsc::Sender<(String, String)>,
     runtime: Handle,
+    /// What is said once the program ended.
+    after: &'static str,
 }
 
 struct State {
@@ -134,7 +144,8 @@ impl EventSink for Hears {
             let code = payload["exitCode"].as_i64();
             let with = code.filter(|code| *code != 0);
             let with = with.map_or_else(String::new, |code| format!(" with code {code}"));
-            own.end(code, &format!("\x1b[2mProcess exited{with}."));
+            let after = own.after;
+            own.end(code, &format!("\x1b[2mProcess exited{with}.{after}"));
         }
         own.tell();
     }
@@ -172,8 +183,14 @@ impl Own {
 
 impl Terminal {
     /// Opens a terminal of this size. `colors` are what a program is told that
-    /// asks for them.
-    pub fn open(purpose: Purpose, size: Size, colors: Colors, runtime: Handle) -> Self {
+    /// asks for them. One that `restarts` has a menu to do so.
+    pub fn open(
+        purpose: Purpose,
+        size: Size,
+        colors: Colors,
+        restarts: bool,
+        runtime: Handle,
+    ) -> Self {
         let screen = Screen::new(size, colors);
         let told = screen.size();
         let own = Arc::new(Own {
@@ -187,6 +204,7 @@ impl Terminal {
             changed: watch::Sender::new(0),
             written: writer(),
             runtime: runtime.clone(),
+            after: if restarts { RESTARTS } else { "" },
         });
         let hears = Arc::new(Hears(Arc::downgrade(&own)));
         let opened = Arc::downgrade(&own);
@@ -209,7 +227,9 @@ impl Terminal {
                     }
                     let now = state.screen.size();
                     drop(state);
-                    if now != told {
+                    // It started with some room at least.
+                    let is_small = now.columns < LEAST.columns || now.rows < LEAST.rows;
+                    if now != told || is_small {
                         own.tell_size(&pty, now);
                     }
                 }
