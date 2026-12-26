@@ -14,7 +14,9 @@ use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
 use fleetify_viewmodel::chat::turns::{self, Item, Reads};
-use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
+use fleetify_viewmodel::chat::{
+    Block, ChatTranscriptVm, ChatsVm, CompactionState, Message, Transcript,
+};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use tokio::runtime::Handle;
@@ -50,6 +52,7 @@ pub struct Chat {
     /// The servers attached to the session, once they were asked for.
     servers: watch::Receiver<Vec<Attachment>>,
     reads: watch::Receiver<Reads>,
+    chats: ChatsVm,
     client: Client,
     remembered: UiStateStore,
     whisper: WhisperModels,
@@ -104,6 +107,7 @@ impl Chat {
             agents: models.agents.clone(),
             servers,
             reads: core.reads.subscribe(),
+            chats: models.chats.clone(),
             client: core.link.client().clone(),
             remembered: core.remembered.clone(),
             whisper: core.whisper.clone(),
@@ -162,6 +166,7 @@ impl Chat {
     pub fn composer(&self) -> Arc<Composer> {
         Arc::new(Composer::new(Links {
             chat: self.vm.clone(),
+            chats: self.chats.clone(),
             draft: self.draft.clone(),
             map: self.map.clone(),
             sessions: self.sessions.clone(),

@@ -97,7 +97,7 @@ struct ComposerView: View {
             Color.clear
                 .frame(height: 0)
                 .overlay(alignment: .bottomLeading) {
-                    OverComposer(composer: composer, width: width)
+                    OverComposer(composer: composer, width: width, window: page.height)
                 }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
@@ -129,7 +129,7 @@ struct ComposerView: View {
 
     private var row: some View {
         HStack(alignment: .bottom, spacing: 2) {
-            PresenceButton(app: app, composer: composer)
+            PresenceButton(composer: composer)
                 .padding(.bottom, 2)
             let isOnMap = composer.isOnMap
             ComposerField(composer: composer, width: max(0, width - (isOnMap ? 92 : 152) - composer.arrow))
@@ -205,6 +205,8 @@ private struct Raised: ViewModifier {
 private struct OverComposer: View {
     let composer: ComposerModel
     let width: CGFloat
+    /// How high the window is.
+    let window: CGFloat
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -215,6 +217,8 @@ private struct OverComposer: View {
                     .transition(.runPanel)
             } else if composer.open == .mode, let onMap = composer.state.onMap {
                 FleetModeMenu(composer: composer, onMap: onMap)
+            } else if composer.open == .agent, let card = composer.card, let lately = composer.lately {
+                PresenceCardView(composer: composer, card: card, lately: lately, window: window)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
