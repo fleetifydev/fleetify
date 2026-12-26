@@ -60,7 +60,8 @@ export interface WSCommandAccepted {
 
 /** A command was refused: `expired`, `stale_owner`, `unknown_prompt`,
  *  `digest_mismatch` or `not_ready`; for another backend's session also
- *  `unsupported`, when the session doesn't take that command. */
+ *  `unsupported`, when the session doesn't take that command, and `invalid`,
+ *  for a switch to what can't be a model. */
 export interface WSCommandRejected {
   type: "command_rejected";
   session_id: string;
@@ -91,6 +92,14 @@ export interface WSPromptResolved {
 export interface WSSubscriptionEnded {
   type: "subscription_ended";
   session_id: string;
+}
+
+/** The model the session's next turn runs on changed. Sent for another
+ *  backend's session. */
+export interface WSModelChanged {
+  type: "model_changed";
+  session_id: string;
+  model: string;
 }
 
 /** The session's state in the runtime changed. */

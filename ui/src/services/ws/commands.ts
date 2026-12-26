@@ -4,9 +4,9 @@
  * it was shown for. Methods of `WSManager`, moved here as functions taking
  * the manager.
  */
-import { addNotice, ANSWER_TYPES, SEND_CANCELLED, SEND_EMPTY, SEND_EXPIRED, SEND_REFUSED, SEND_UNSUPPORTED, STOP_EXPIRED, STOP_REFUSED, STOP_UNSUPPORTED } from "./support";
+import { addNotice, ANSWER_TYPES, MODEL_EXPIRED, MODEL_REFUSED, MODEL_UNCONFIRMED, SEND_CANCELLED, SEND_EMPTY, SEND_EXPIRED, SEND_REFUSED, SEND_UNSUPPORTED, STOP_EXPIRED, STOP_REFUSED, STOP_UNSUPPORTED } from "./support";
 import type { CommandFrame } from "@/services/ws-resume";
-import { isDisplayOnlySession, noteBackendState } from "@/lib/session-backends";
+import { isDisplayOnlySession, noteBackendModel, noteBackendState } from "@/lib/session-backends";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
 import type { WSServerMessage } from "@/types/chat";
@@ -21,7 +21,14 @@ export function commandExpired(mgr: WSManager, frame: CommandFrame): boolean {
     return true;
   }
   if (ANSWER_TYPES.has(frame.type)) mgr.forgetPosition(frame.session_id);
+  if (isBackendModelSwitch(frame)) addNotice(frame.session_id, MODEL_EXPIRED);
   return false;
+}
+
+/** Whether `frame` switches the model of another backend's session, which has
+ *  nothing but the chat to say that it didn't. */
+function isBackendModelSwitch(frame: CommandFrame | undefined): boolean {
+  return frame?.type === "model_switch" && isDisplayOnlySession(frame.session_id);
 }
 
 /** `WSManager.sendOnItsWay`. */
@@ -102,6 +109,8 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
         // The prompt may still wait, its card closed here: a fresh attach
         // shows it again, unless another window answered it meanwhile.
         mgr.reattach(sid);
+      } else if (isBackendModelSwitch(frame)) {
+        addNotice(sid, data.reason === "expired" ? MODEL_EXPIRED : MODEL_REFUSED);
       }
       return true;
     }
@@ -145,6 +154,9 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
       // stream says it, not at the listing's next poll.
       if (isDisplayOnlySession(sid) && typeof data.state === "string") noteBackendState(sid, data.state);
       return true;
+    case "model_changed":
+      if (isDisplayOnlySession(sid) && data.model) noteBackendModel(sid, data.model);
+      return true;
     case "subscription_ended":
       mgr.subscriptionEnded(sid);
       return true;
@@ -153,12 +165,17 @@ export function handleRuntimeFrame(mgr: WSManager, sid: string, data: WSServerMe
       // here, so it isn't written again, and a send's streaming view is let
       // go. An answer's prompt may still wait, its card closed here: a fresh
       // attach shows it again, as for a rejected answer. The error itself
-      // shows as any other (`onError`).
+      // shows as any other (`onError`), except a model switch's: the turn
+      // that runs goes on, so the chat only says what came of the switch.
       if (typeof data.command_id === "string") {
         const frame = mgr.pending.settle(data.command_id);
         mgr.confirmed(sid, data.command_id);
         if (mgr.awaitedSends.get(sid) === data.command_id) mgr.awaitedSends.delete(sid);
         if (frame && ANSWER_TYPES.has(frame.type)) mgr.reattach(sid);
+        if (isBackendModelSwitch(frame)) {
+          addNotice(sid, data.unreachable ? MODEL_UNCONFIRMED : `Couldn't switch the model: ${data.error}`);
+          return true;
+        }
       }
       return false;
     default:

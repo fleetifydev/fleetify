@@ -37,8 +37,8 @@ use crate::models::session::Session;
 use crate::routers::session_backends::{command_id_or_new, failure_text};
 use crate::routers::AppState;
 use crate::session_backends::{
-    is_backend_session_id, BackendCommand, BackendError, CommandAck, CommandKind, Decision,
-    SessionBackends,
+    is_backend_session_id, is_choice_id, BackendCommand, BackendError, CommandAck, CommandKind,
+    Decision, SessionBackends,
 };
 
 /// How long one frame may take to write before the connection gives up on it.
@@ -271,14 +271,16 @@ const BACKEND_SUBSCRIBE_WAIT: Duration = Duration::from_secs(20);
 /// Why a command frame for a backend session isn't handed to its backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotForBackend {
-    /// A frame no backend command stands for: `model_switch`,
-    /// `config_switch`, `auth_code`, a question's or a plan's answer, a send
-    /// for Fleet. Refused, as every command for such a session was before.
+    /// A frame no backend command stands for: `config_switch`, `auth_code`,
+    /// a question's or a plan's answer, a send for Fleet. Refused, as every
+    /// command for such a session was before.
     Refused,
     /// Refused as the runtime refuses it for a local session, with this
-    /// reason: `empty`, `digest_mismatch`.
+    /// reason (`empty`, `digest_mismatch`), or a switch to what can't be a
+    /// model's ID (`invalid`).
     Rejected(&'static str),
-    /// An answer that names no prompt: ignored, as for a local session.
+    /// An answer that names no prompt, or a switch that names no model:
+    /// ignored, as for a local session.
     Ignored,
 }
 
@@ -306,6 +308,9 @@ struct QueuedCommand {
 ///   prompt's own `always_key` when `always` is set, or denied with the
 ///   person's `message` if any. Without a digest it is refused as
 ///   `digest_mismatch`, without an ID ignored.
+/// - `model_switch` `{model}` is a [`CommandKind::SwitchModel`]; one that
+///   names no model is ignored, and one whose model can't be a choice's ID
+///   ([`is_choice_id`]) refused as `invalid`.
 ///
 /// Each keeps the frame's `command_id`, and its `expires_at`, which is
 /// checked when the command's turn in the queue comes.
@@ -348,6 +353,18 @@ fn backend_command_of(frame: &Value) -> Result<QueuedCommand, NotForBackend> {
                 prompt_id: prompt_id.to_owned(),
                 digest: digest.to_owned(),
                 decision,
+            }
+        }
+        "model_switch" => {
+            let model = str_field(frame, "model");
+            if model.is_empty() {
+                return Err(NotForBackend::Ignored);
+            }
+            if !is_choice_id(model) {
+                return Err(NotForBackend::Rejected("invalid"));
+            }
+            CommandKind::SwitchModel {
+                model: model.to_owned(),
             }
         }
         _ => return Err(NotForBackend::Refused),
@@ -461,7 +478,8 @@ fn command_rejected(sid: &str, command_id: &str, reason: &str) -> Value {
 /// naming the command, so the window says it didn't run and goes on
 /// following the session. Any other failure is the usual error frame,
 /// naming the command, with plain text that holds nothing of the session
-/// and never reads as a session that is gone.
+/// and never reads as a session that is gone. Its `unreachable` says whether
+/// the backend couldn't be reached: the command may then still land.
 async fn report_backend(
     writer: &Writer,
     sid: &str,
@@ -482,6 +500,7 @@ async fn report_backend(
             "type": "error",
             "session_id": sid,
             "command_id": command_id,
+            "unreachable": matches!(e, BackendError::Unreachable),
             "error": failure_text(e),
         }),
     };
