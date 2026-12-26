@@ -419,11 +419,17 @@ pub fn spawn_argv(
     thread::spawn(move || {
         let mut reader = reader;
         let mut buf = [0u8; 8192];
+        // The start of a letter whose rest comes with the next read.
+        let mut cut: Vec<u8> = Vec::new();
         loop {
             match std::io::Read::read(&mut reader, &mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    let chunk = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    cut.extend_from_slice(&buf[..n]);
+                    let chunk = take_whole(&mut cut);
+                    if chunk.is_empty() {
+                        continue;
+                    }
                     {
                         let mut g = output_pump.lock().unwrap();
                         g.push_str(&chunk);
@@ -493,6 +499,32 @@ pub fn spawn_argv(
     });
 
     Ok(id)
+}
+
+/// Takes the text that `bytes` hold, and leaves what may be the start of one
+/// more letter. What is no text at all becomes the replacement character.
+fn take_whole(bytes: &mut Vec<u8>) -> String {
+    let mut whole = bytes.len();
+    // A letter has at most four bytes, and the first says how many.
+    for back in 1..=bytes.len().min(3) {
+        let first = bytes[bytes.len() - back];
+        let needs = match first {
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf7 => 4,
+            // One that goes on with a letter: its first is further back.
+            0x80..=0xbf => continue,
+            _ => break,
+        };
+        if needs > back {
+            whole = bytes.len() - back;
+        }
+        break;
+    }
+    let rest = bytes.split_off(whole);
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    *bytes = rest;
+    text
 }
 
 /// Send one line of input, ended the way the process reads a line: Enter
