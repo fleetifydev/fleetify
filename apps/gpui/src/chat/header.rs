@@ -1,14 +1,16 @@
 //! The line over a chat: the session's title, to rename in place, and its
 //! menu (`SessionBreadcrumb`, `HeaderSessionTitle`).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::draft;
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, App, Bounds, Context, Entity,
-    EventEmitter, FocusHandle, Focusable as _, FontWeight, MouseButton, Pixels, Subscription,
-    Window,
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, App, Bounds, Context,
+    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, MouseButton,
+    Pixels, Subscription, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 
@@ -24,6 +26,7 @@ use crate::ui::icon::icon;
 use crate::ui::motion::Hover;
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
+use crate::workspace::{self, head_button, ViewMenu};
 
 pub const HEIGHT: f32 = 44.0;
 
@@ -36,6 +39,9 @@ pub struct Header {
     can_clear: bool,
     /// The server that it runs on, if it runs on one.
     server: Entity<ServerChip>,
+    /// Where the buttons of what is beside the chat are, and their menu.
+    panel_at: Rc<Cell<Bounds<Pixels>>>,
+    views: Option<Entity<ViewMenu>>,
     /// The title while it is being changed.
     renaming: Option<Renaming>,
     /// Where the title was drawn, for the menu to open below.
@@ -59,6 +65,8 @@ impl Header {
             session: session.to_owned(),
             can_clear: false,
             server,
+            panel_at: Rc::default(),
+            views: None,
             renaming: None,
             at: std::rc::Rc::default(),
         }
@@ -125,6 +133,69 @@ impl Header {
             give_back(&renaming, window, cx);
             cx.notify();
         }
+    }
+
+    /// Shows what is open beside the chat, and the menu of what can be. Once it
+    /// shows, it has them itself.
+    fn panel_buttons(
+        &self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let at = self.panel_at.clone();
+        let place = canvas(move |bounds, _, _| at.set(bounds), |_, (), _, _| ())
+            .absolute()
+            .inset_0();
+        let hover = Hover::of("panel hover", window, cx);
+        let dim = if hover.is_on(cx) {
+            palette.dim()
+        } else {
+            palette.ghost()
+        };
+        let state = self.state.clone();
+        let show = head_button("Show panel", Icon::PanelRight, 16.0, false, palette)
+            .rounded_r(px(3.0))
+            .on_click(move |_, _, cx| workspace::toggle(&state, cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| this.turn_views(window, cx)),
+            );
+        let more = head_button(
+            "Open panel section",
+            Icon::ChevronDown,
+            13.0,
+            false,
+            palette,
+        )
+        .min_w(px(16.0))
+        .w(px(16.0))
+        .rounded_l(px(3.0))
+        .text_color(dim)
+        .on_click(cx.listener(|this, _, window, cx| this.turn_views(window, cx)));
+        div()
+            .id("panel buttons")
+            .relative()
+            .flex()
+            .flex_none()
+            .on_hover(hover.listen())
+            .child(place)
+            .child(show)
+            .child(more)
+    }
+
+    fn turn_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.views.take() {
+            menu.update(cx, |_, cx| cx.emit(DismissEvent));
+            return;
+        }
+        let menu = workspace::open_menu(&self.state, self.panel_at.clone(), 6.0, window, cx);
+        cx.subscribe(&menu, |this, closed, _: &DismissEvent, cx| {
+            this.views.take_if(|menu| *menu == closed);
+            cx.notify();
+        })
+        .detach();
+        self.views = Some(menu);
     }
 
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,6 +330,8 @@ impl Render for Header {
             .child(place)
             .child(name)
             .child(chevron);
+        let is_open = self.state.read(cx).workspace.is_open();
+        let panel = (!is_open).then(|| self.panel_buttons(palette, window, cx));
         div()
             .absolute()
             .top_0()
@@ -278,7 +351,15 @@ impl Render for Header {
                     .pl(px(16.0))
                     .pr(px(10.0))
                     .child(title)
-                    .child(self.server.clone()),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(self.server.clone())
+                            .children(panel),
+                    ),
             )
     }
 }
