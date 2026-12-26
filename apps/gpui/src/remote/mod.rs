@@ -7,6 +7,7 @@ use std::future::Future;
 use fleetify_client::protocol::{ConfigHost, ServerRemoved, ServerSetup, ServerTest};
 use fleetify_client::Client;
 use fleetify_host::remote_servers::{self, Known};
+use fleetify_host::server_folders::ServerFolders;
 use fleetify_viewmodel::remote::{Deed, Servers};
 use gpui::{Context, SharedString, Task};
 use tokio::runtime::Handle;
@@ -60,6 +61,11 @@ impl RemoteServers {
 
     pub fn error(&self) -> Option<SharedString> {
         self.now.error.clone().map(Into::into)
+    }
+
+    /// Their folders, for one who picks from them.
+    pub fn folders(&self) -> ServerFolders {
+        ServerFolders::new(self.servers.clone(), self.runtime.clone())
     }
 
     /// Shows how they are now. What is changed here shows at once.

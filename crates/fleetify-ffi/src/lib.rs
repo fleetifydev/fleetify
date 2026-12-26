@@ -57,6 +57,10 @@ pub use composer::{
 };
 pub use core::{Core, CoreError};
 pub use draft::{
+    remote::{
+        RemoteChoice, RemoteCrumb, RemoteDoing, RemoteEntry, RemoteFolder, RemoteListing,
+        RemotePlaces,
+    },
     state::{
         AddressCheck, BranchList, BranchRow, ConversationAccount, ConversationList,
         ConversationRow, DraftChip, DraftFolder, DraftNotice, DraftStart, DraftState, Repository,

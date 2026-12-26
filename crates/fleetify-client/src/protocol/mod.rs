@@ -69,14 +69,15 @@ pub(crate) use providers::{
     AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, RoutingModels,
 };
 pub use remote::{
-    ConfigHost, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server, ServerEvent, ServerFailure,
-    ServerMode, ServerPolicy, ServerRemoved, ServerSetup, ServerState, ServerTest, SessionRef,
-    SshPrompt, SshPromptKind, StateOf, WindowsProbe,
+    ConfigHost, EntryKind, Platform, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server,
+    ServerEntry, ServerEvent, ServerFailure, ServerFolder, ServerMode, ServerPlace, ServerPolicy,
+    ServerRemoved, ServerSetup, ServerState, ServerTest, SessionRef, SshPrompt, SshPromptKind,
+    StateOf, ToAttach, WindowsProbe,
 };
-pub(crate) use remote::{ServerInUse, TestAnswer};
+pub(crate) use remote::{ServerInUse, ServerStands, TestAnswer};
 pub use session::{
     is_display_only, AgentMessage, Cloned, KeptConversation, Message, NewSession, RemoteBranches,
-    Session, SessionChange, StatusChange, Stopped,
+    RunsAt, Session, SessionChange, StatusChange, Stopped,
 };
 pub use settings::{AgentMode, ElsewhereQuestion, ElsewhereSwitch};
 pub(crate) use settings::{ElsewhereSwitches, KeptAgentMode, Rules, Switched};

@@ -3,7 +3,7 @@
 mod card;
 mod details;
 mod dialog;
-mod kit;
+pub(crate) mod kit;
 mod menu;
 
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,7 @@ use gpui::{
     div, prelude::*, px, relative, AnyElement, Context, Div, ElementId, Entity, FontWeight, Window,
 };
 
+pub(crate) use self::card::wrapping_pill;
 use self::card::Card;
 use self::dialog::ServerDialog;
 use self::kit::{error_box, pressed_by, rounded, Kind};

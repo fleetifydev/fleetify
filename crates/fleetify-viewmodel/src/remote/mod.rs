@@ -1,7 +1,9 @@
 //! The user's servers (`stores/remote-store.ts`): the saved ones with where
 //! each connection stands, and ssh's questions.
 
+pub mod folders;
 mod form;
+pub mod run;
 mod words;
 
 use std::collections::HashMap;
@@ -12,8 +14,8 @@ use fleetify_client::protocol::{
 
 pub use form::{changes, is_same_place, Form, Source};
 pub use words::{
-    defaults, found, in_use, next_step, place, reached, refusal, retry_note, standing, where_it_is,
-    Asked, Deed, Found, Step, MODES, POLICIES,
+    defaults, destination, found, in_use, next_step, place, reached, refusal, retry_note, standing,
+    where_it_is, Asked, Deed, Found, Step, MODES, POLICIES,
 };
 
 /// What is known of the servers.

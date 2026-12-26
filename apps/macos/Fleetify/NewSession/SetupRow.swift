@@ -17,8 +17,10 @@ struct SetupRow: View {
         Wrapped(gap: 6) {
             source
             folder
-            BranchChip(app: app, composer: composer, draft: draft, window: window)
-                .zIndex(composer.open == .branches ? 1 : 0)
+            if !draft.state.isOnServer {
+                BranchChip(app: app, composer: composer, draft: draft, window: window)
+                    .zIndex(composer.open == .branches ? 1 : 0)
+            }
             HistoryChip(composer: composer, draft: draft, window: window)
                 .zIndex(composer.open == .history ? 1 : 0)
             Chip("Add another folder", hint: "Add another folder") {
@@ -61,10 +63,16 @@ struct SetupRow: View {
             case .local, .container: "Pick folder"
             }
         let name = state.place ?? hint
+        let icon: Glyph =
+            switch state.source {
+            case .git: .github
+            case .remote where state.place != nil: .server
+            default: .folderOpen
+            }
         Chip(name) {
             if isFromMenu { draft.show(.source) } else { draft.askForFolder() }
         } content: {
-            Icon(state.source == .git ? .github : .folderOpen, 11).foregroundStyle(look.dim)
+            Icon(icon, 11).foregroundStyle(look.dim)
             Words(name, SetupText.size, .medium).foregroundStyle(state.place == nil ? look.dim : look.high)
         }
         .overlay(alignment: .bottomLeading) {

@@ -73,6 +73,65 @@ pub enum ServerState {
     },
 }
 
+/// What the backend answers when it connected to a server.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ServerStands {
+    pub state: ServerState,
+}
+
+/// What to look into on a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerPlace {
+    /// The folder that the user set for it, else its home.
+    Usual,
+    /// A folder, by its whole path.
+    Folder(String),
+    /// The drives of a Windows server.
+    Drives,
+}
+
+/// A folder on a server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ServerFolder {
+    /// Its whole path. Empty for the list of a Windows server's drives.
+    pub path: String,
+    pub entries: Vec<ServerEntry>,
+    #[serde(default)]
+    pub platform: Platform,
+}
+
+/// Whose paths a server has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Platform {
+    #[default]
+    Posix,
+    Windows,
+}
+
+/// Something in a folder on a server.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ServerEntry {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: EntryKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Folder,
+    File,
+}
+
+/// A server whose tools a session's agent gets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToAttach {
+    pub connection_id: String,
+    /// The folder there that its tools start in. Without it, the usual one.
+    pub workdir: Option<String>,
+}
+
 /// Why something with a server failed.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ServerFailure {
@@ -90,6 +149,9 @@ pub struct Probe {
     pub os: String,
     #[serde(default)]
     pub arch: String,
+    /// The user's home folder there.
+    #[serde(default)]
+    pub home: String,
     #[serde(default)]
     pub agents: Vec<ProbedAgent>,
     /// What only a Windows server says.
