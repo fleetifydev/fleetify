@@ -1,6 +1,7 @@
 //! What the chat says of an agent's tool calls: a line for each, a line for
 //! several, and what goes on right now.
 
+pub mod detail;
 mod icons;
 mod shell;
 
@@ -29,6 +30,7 @@ pub struct Names<'a> {
 
 /// The line of one tool call: "Edited page.tsx +3 −1".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "StepLine"))]
 pub struct Line {
     pub verb: String,
     /// What it acted on.

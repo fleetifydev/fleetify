@@ -8,6 +8,7 @@ use crate::regex;
 
 /// What following a link does.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum LinkTarget {
     /// Opens another site in the system browser, or a mail in the mail app.
     External(String),
@@ -21,6 +22,7 @@ pub enum LinkTarget {
 
 /// A place in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FileLink {
     /// Absolute, or relative to the project.
     pub path: String,
@@ -139,6 +141,7 @@ pub enum ImagePolicy {
 
 /// What to do about an image.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ImageSource {
     /// Show it.
     Load(String),

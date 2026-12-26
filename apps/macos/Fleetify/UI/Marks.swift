@@ -208,3 +208,26 @@ struct SidebarGlyph: View {
         .frame(width: 19, height: 19, alignment: .topLeading)
     }
 }
+
+/// Fleetify's mark: three lines (`brand/logo-mark.tsx`), in the colour of the
+/// text around it.
+struct LogoMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        let scale = size / 24
+        ZStack(alignment: .topLeading) {
+            line(18, y: 4, scale)
+            line(11, y: 10.5, scale).opacity(0.85)
+            line(7, y: 17, scale).opacity(0.7)
+        }
+        .frame(width: size, height: size, alignment: .topLeading)
+        .accessibilityHidden(true)
+    }
+
+    private func line(_ width: CGFloat, y: CGFloat, _ scale: CGFloat) -> some View {
+        Capsule()
+            .frame(width: width * scale, height: 3 * scale)
+            .offset(x: 3 * scale, y: y * scale)
+    }
+}

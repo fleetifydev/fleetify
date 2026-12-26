@@ -1,0 +1,272 @@
+import AppKit
+import FleetifyCore
+import Observation
+
+/// One session's chat as a window shows it: a copy of the core's, kept up to
+/// date by its changes, and what the user has open in it.
+@MainActor
+@Observable
+final class ChatModel {
+    /// What the answer that is being written is called, where a message has its ID.
+    nonisolated static let live = "live"
+    /// How many messages show at first, and how many more with each press.
+    private static let few = 12
+    static let more = 80
+
+    let session: String
+    @ObservationIgnored let core: Chat
+    @ObservationIgnored let scroll = PageScroll()
+    @ObservationIgnored let texts = PageTexts()
+
+    private(set) var messages: [ChatMessage] = []
+    private(set) var live: LiveAnswer?
+    private(set) var status = ChatStatus(
+        running: false, loaded: false, hasOlder: false, loadingOlder: false, canClear: false, progress: []
+    )
+    /// How many of the messages show, from the end.
+    private var window = few
+    /// What of the text that grows shows so far.
+    private(set) var typed = ""
+    /// The session's new name while it is typed in the head.
+    var newName: String?
+    var isRenaming: Bool { newName != nil }
+    /// What its field holds. One that is about to go changes nothing any more.
+    var typedName: String {
+        get { newName ?? "" }
+        set { if isRenaming { newName = newValue } }
+    }
+    /// Where the name and its menu are in the window.
+    @ObservationIgnored var head = CGRect.zero
+
+    @ObservationIgnored private var typing = Typing()
+    @ObservationIgnored private var opened: [String: OpenState] = [:]
+    /// The addresses of the sign-ins whose code was sent.
+    private(set) var signedIn: Set<String> = []
+    /// Counts what the core told, for what can't see by itself that it changed.
+    private(set) var changes = 0
+    @ObservationIgnored private var pictures: [String: NSImage?] = [:]
+    @ObservationIgnored private lazy var frames = Frames { [weak self] in self?.type($0) ?? false }
+
+    /// Something that is open or closed, by itself: only what shows it is drawn
+    /// again when it turns.
+    @MainActor
+    @Observable
+    final class OpenState {
+        fileprivate(set) var isOpen: Bool
+
+        fileprivate init(isOpen: Bool) { self.isOpen = isOpen }
+    }
+
+    init(core: Core, session: String) {
+        self.session = session
+        self.core = core.chat(sessionId: session)
+        scroll.nearStart = { [weak self] in self?.loadOlder() }
+        texts.scroll = { [weak self] in self?.scroll.move(by: $0) }
+        texts.order = { [weak self] in self?.order() ?? [:] }
+    }
+
+    // MARK: What shows
+
+    /// How many earlier messages don't show.
+    var hidden: Int { max(0, messages.count - window) }
+
+    var shown: ArraySlice<ChatMessage> { messages[hidden...] }
+
+    /// The answer that is being written. While the conversation is compacted,
+    /// it doesn't show.
+    var shownLive: LiveAnswer? {
+        let isCompacting = status.progress.contains { $0.since != nil }
+        return status.running && !isCompacting ? live : nil
+    }
+
+    private func order() -> [String: Int] {
+        var order = [Self.live: messages.count]
+        for (nth, message) in messages.enumerated() { order[message.id] = nth }
+        return order
+    }
+
+    func showEarlier() {
+        scroll.growsAbove()
+        window += Self.more
+    }
+
+    private func loadOlder() {
+        if status.loaded, status.hasOlder, !status.loadingOlder { core.loadOlder() }
+    }
+
+    // MARK: What is open
+
+    /// Whether something is open, which is at first as `isOpen` says.
+    func state(of key: String, isOpen: Bool = false) -> OpenState {
+        if let known = opened[key] { return known }
+        let state = OpenState(isOpen: isOpen)
+        opened[key] = state
+        return state
+    }
+
+    func turn(_ state: OpenState) { state.isOpen.toggle() }
+
+    /// Opens a row, or closes it, and brings into view what it opens onto.
+    func turn(_ state: OpenState, revealing key: String) {
+        state.isOpen.toggle()
+        scroll.reveal(key)
+    }
+
+    func send(code: String, for url: String) {
+        guard signedIn.insert(url).inserted else { return }
+        core.sendAuthCode(code: code)
+    }
+
+    /// The picture that `key` names, in the `data:` address that `address` says.
+    /// That is asked once: such an address is as long as its picture.
+    func picture(_ key: String, _ address: () -> String?) -> NSImage? {
+        if let known = pictures[key] { return known }
+        let picture = address().flatMap(readPicture)
+        pictures[key] = .some(picture)
+        return picture
+    }
+
+    // MARK: What the core tells
+
+    /// Follows the chat until the task that calls this is cancelled.
+    func follow() async {
+        let updates = core.subscribe()
+        await withTaskCancellationHandler {
+            while let update = await updates.next() { apply(update) }
+        } onCancel: {
+            // Rust doesn't hear of the cancellation: this ends the wait.
+            updates.close()
+        }
+    }
+
+    private func apply(_ update: ChatUpdate) {
+        let (hadMessages, wasRunning) = (messages, status.running)
+        let first = shown.first?.id
+        let hadMore = hidden > 0
+        var next = messages
+        var (isNew, isFirst) = (false, false)
+        switch update {
+        case .reset(let chat):
+            (isNew, isFirst) = (true, !status.loaded)
+            next = chat.messages
+            show(chat.live)
+            show(chat.status)
+        case .changes(let changes):
+            for change in changes {
+                switch change {
+                case .spliced(let at, let removed, let new):
+                    isNew = true
+                    next.replaceSubrange(at..<at + removed, with: new)
+                case .updated(let at, let message):
+                    isNew = true
+                    next[at] = message
+                case .live(let live): show(live)
+                case .status(let status): show(status)
+                }
+            }
+        }
+        if isNew {
+            if scroll.isAway {
+                // What the user reads doesn't make room for what is new.
+                if let at = next.firstIndex(where: { $0.id == first }) { window = max(window, next.count - at) }
+                let start = max(0, next.count - window)
+                let isOtherStart = start < next.count && next[start].id != first
+                if isOtherStart || start > 0 && !hadMore { scroll.growsAbove() }
+            }
+            if hadMessages != next { messages = next }
+        }
+        changes += 1
+        scroll.isGrowing = status.running
+        // An answer that grows is followed smoothly, but a new message is not:
+        // what it puts in place of something else would all go by.
+        if !scroll.isAway, isNew || wasRunning && !status.running { scroll.goToEnd(for: isFirst ? 0.5 : 0.15) }
+    }
+
+    private func show(_ next: ChatStatus) {
+        if next != status { status = next }
+    }
+
+    private func show(_ next: LiveAnswer?) {
+        if next != live { live = next }
+        var text = ""
+        if let next, let growing = next.growing, case .text(let all) = next.pieces[growing] { text = all }
+        typing.set(text)
+        if typing.text != typed { typed = typing.text }
+        if !typing.isDone { frames.start() }
+    }
+
+    private func type(_ passed: Double) -> Bool {
+        typing.goOn(passed)
+        typed = typing.text
+        return !typing.isDone
+    }
+}
+
+/// The last text of an answer shows letter by letter.
+private struct Typing {
+    private var all = ""
+    /// How many bytes of it show.
+    private var shown = 0
+
+    var isDone: Bool { shown >= all.utf8.count }
+
+    var text: String {
+        isDone ? all : String(all.unicodeScalars[..<all.utf8.index(all.startIndex, offsetBy: shown)])
+    }
+
+    mutating func set(_ text: String) {
+        guard text != all else { return }
+        // The same text goes on, or another one starts, which then shows at once.
+        let start = String(self.text.unicodeScalars.prefix(16))
+        let goesOn = shown == 0 || text.utf8.count >= shown && text.hasPrefix(start) && isWhole(text, at: shown)
+        all = text
+        if !goesOn { shown = text.utf8.count }
+    }
+
+    /// Whether a letter ends after so many bytes.
+    private func isWhole(_ text: String, at bytes: Int) -> Bool {
+        let at = text.utf8.index(text.startIndex, offsetBy: bytes)
+        return String.Index(at, within: text.unicodeScalars) != nil
+    }
+
+    /// Shows what is typed in `passed` seconds.
+    mutating func goOn(_ passed: Double) {
+        let letters = all.unicodeScalars
+        let at = all.utf8.index(all.startIndex, offsetBy: shown)
+        let rest = letters.distance(from: at, to: letters.endIndex)
+        let isStill = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let aFrame = Double(min(max((rest + 9) / 10, 6), 64))
+        let count = isStill ? rest : max(1, Int((aFrame * passed * 60).rounded()))
+        let next = letters.index(at, offsetBy: count, limitedBy: letters.endIndex) ?? letters.endIndex
+        shown = all.utf8.distance(from: all.startIndex, to: next)
+    }
+}
+
+/// What a `data:` address holds, or nothing where `address` is another text.
+func dataIn(_ address: String) -> Data? {
+    guard address.prefix(5).lowercased() == "data:", let comma = address.firstIndex(of: ",") else { return nil }
+    let said = String(address[address.index(after: comma)...])
+    if address[..<comma].lowercased().hasSuffix(";base64") {
+        return Data(base64Encoded: said, options: .ignoreUnknownCharacters)
+    }
+    return said.removingPercentEncoding.map { Data($0.utf8) }
+}
+
+/// The picture in a `data:` address. Drawings (SVG) aren't read: what an agent
+/// writes must not make the app look at other files.
+private func readPicture(_ address: String) -> NSImage? {
+    let kinds = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "tiff"]
+    let head = address.prefix(20).lowercased()
+    guard
+        kinds.contains(where: { head.hasPrefix("data:image/\($0);") }),
+        let data = dataIn(address),
+        let image = NSBitmapImageRep(data: data)
+    else { return nil }
+    // As a browser shows it: a point for each pixel, whatever it says of itself.
+    let size = NSSize(width: image.pixelsWide, height: image.pixelsHigh)
+    guard size.width > 0, size.height > 0 else { return nil }
+    let picture = NSImage(size: size)
+    image.size = size
+    picture.addRepresentation(image)
+    return picture
+}

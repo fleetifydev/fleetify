@@ -25,7 +25,7 @@ struct Shell: View {
                         Sidebar(model: model)
                             .frame(width: model.sidebarWidth)
                     }
-                    PageArea(model: model)
+                    PageArea(model: model, window: window.size.width)
                 }
                 if let row = model.rows.dragged {
                     DraggedTitle(row: row, rows: model.rows)
@@ -70,10 +70,12 @@ private struct Light: View {
     }
 }
 
-/// What the sidebar leads to. None of the pages is here yet: each says so, and
-/// has its header's place, by which the window moves.
+/// What the sidebar leads to: a chat, or a page. Those aren't here yet: each says
+/// so. All have a header's place, by which the window moves.
 private struct PageArea: View {
     let model: AppModel
+    /// How wide the window is.
+    let window: CGFloat
 
     @Environment(\.look) private var look
 
@@ -92,12 +94,20 @@ private struct PageArea: View {
                         .foregroundStyle(look.dim)
                         .frame(width: 22, height: 22)
                 }
-                .padding(.leading, 84)
+                .padding(.leading, chat == nil ? 84 : 100)
                 .frame(height: 44)
+            }
+            if let chat {
+                ChatHeader(app: model, chat: chat, window: window)
+                    .padding(.leading, model.isSidebarOpen ? 16 : 136)
+                    .padding(.trailing, 18)
+                    .id(ObjectIdentifier(chat))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    private var chat: ChatModel? { model.start == .up ? model.chat : nil }
 
     @ViewBuilder private var content: some View {
         switch model.start {
@@ -106,9 +116,8 @@ private struct PageArea: View {
         case .failed(let why):
             Notice(title: "Fleetify's core didn't start", message: why)
         case .up:
-            if let id = model.here.session {
-                let title = model.sessions.facts(sessionId: id)?.title ?? ""
-                Notice(notHere: "The chat of \"\(title)\"")
+            if let chat = model.chat {
+                ChatPage(app: model, chat: chat).id(ObjectIdentifier(chat))
             } else {
                 switch model.here.page {
                 case .routines: Notice(notHere: "The Routines page")

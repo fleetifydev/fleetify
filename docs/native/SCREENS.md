@@ -1,10 +1,10 @@
 # Native apps: Phase 2 (screens)
 
-> **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
+> **Status (2026-12-26):** the window's layout, the sidebar, the chat, the page of a
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
-> The macOS app has the window's layout and the sidebar.
+> The macOS app has the window's layout, the sidebar and the chat without its composer.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -25,7 +25,7 @@ on its own.
 | Screen | GPUI | SwiftUI |
 |---|---|---|
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
-| Chat, with its composer | [written](#chat) | to do |
+| Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos); the composer is to do |
 | A new session | [written](#a-new-session) | to do |
 | Settings | [written](#settings) | to do |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
@@ -183,9 +183,10 @@ app without a word. Rust's own programs ignore `SIGPIPE`; one that Swift starts 
 ask for it, and `prepare_process` does now.
 
 On a Mac, by CI: `macos-app.yml` builds the app, starts it with three sessions and
-keeps a picture of the screen (the run's `macos-window`). Next to today's app at the
+keeps pictures of the screen (the run's `macos-pictures`). Next to today's app at the
 same size, the sidebar's rows, icons and buttons are in the same places, in dark. Its
-text was bolder, as macOS thickens letters unless told not to. The app now tells it.
+text was bolder, as macOS thickens letters unless told not to. The app tells it now,
+and the letters are as thin as today's.
 
 **Not checked:** light, menus, dialogs and the session card as drawn, and everything
 the pointer and the keyboard do in a window. What to look at first is in
@@ -294,6 +295,60 @@ a pixel that Chromium keeps for each box add up otherwise.
 
 **Not checked:** what the sidebar's list names, dropping files, agents other than
 Claude Code, and dictation with a real microphone or a real service.
+
+## Chat on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Chat/ChatPage.swift` | The page of an open session: its head, the transcript, where the composer goes |
+| `apps/macos/Fleetify/Chat/MessageView.swift` | One message, and the answer that is being written |
+| `apps/macos/Fleetify/Chat/Marked.swift`, `Flow.swift` | Markdown, code and tables, and how all of a message's parts follow one another |
+| `apps/macos/Fleetify/Chat/Steps.swift`, `StepDetails.swift` | What an agent did, in rows that open |
+| `apps/macos/Fleetify/Chat/Cards.swift`, `Notices.swift` | Cards: files an agent made, pages it read, sign-in, answers to commands |
+| `apps/macos/Fleetify/UI/SetText.swift`, `RichText.swift` | Text set with Core Text: lines as high as CSS makes them, links, code in a line |
+| `apps/macos/Fleetify/UI/PageTexts.swift`, `PageScroll.swift` | Selecting over all of a page's texts, and a page that follows its end |
+| `apps/macos/Fleetify/Model/ChatModel.swift` | What the page shows: a copy of the core's chat, what is open, and the words as they are typed out |
+| `crates/fleetify-ffi/src/chat/` | What Swift sees of a chat: its messages as rows and cards, what changed in them, what a tool was given and answered |
+
+A chat is read here, and followed while the agent works. Its name is changed in the
+head, and the menu there and in the sidebar can empty it. A message can't be written
+yet: the place under the chat says that the composer isn't here.
+
+SwiftUI's `Text` can't be selected across several of them, and it sets its lines by
+the font's own height. So the texts of a message are views of the app's own that draw
+with Core Text, and one object knows them all, in their order.
+
+### What it leaves out
+
+- **In the transcript, beside the chat and in its head:** what
+  [the GPUI app's](#what-it-leaves-out-2) leaves out.
+- **The composer,** with all that belongs to it: permissions and questions are
+  answered there, and a running agent is stopped there. An empty chat has no composer
+  in its middle.
+- **Without the composer** the selection's menu can't explain, ask or sum up, and says
+  so. It copies and searches.
+
+### What differs on purpose
+
+- **The head** covers the text behind it without a blur, as in the GPUI app.
+- **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
+- **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
+- **A tool row's background shows whole,** as in the GPUI app.
+
+### Checked
+
+As for [the sidebar](#window-layout-and-sidebar-on-macos): the Swift code against
+stand-ins, and the model over the real core without a window. There, eight sample
+sessions with 52 messages were opened one after another: their messages, the markdown
+in them, what their tool rows open to, the earlier messages behind the first twelve,
+opening the same session twice, and renaming from the chat's menu.
+
+**Fixed on the way:** the core ended the app when something changed in a chat after
+its servers had been told. It asked a finished question once more.
+
+**Not checked:** an answer as it streams, in a window; what the pointer and the
+keyboard do beyond CI's pictures; very long texts; an agent other than Claude Code.
+What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac).
 
 ## A new session
 

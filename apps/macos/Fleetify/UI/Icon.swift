@@ -4,49 +4,77 @@ import SwiftUI
 /// The icons in use, by the names of their files in `apps/gpui/assets/icons`.
 enum Glyph: String {
     case arrowUpRight = "arrow-up-right"
+    case bookOpen = "book-open"
+    case bookmark
+    case bookmarkCheck = "bookmark-check"
+    case bot
+    case chartColumn = "chart-column"
+    case chartNoAxesColumn = "chart-no-axes-column"
     case check
     case chevronDown = "chevron-down"
     case chevronLeft = "chevron-left"
     case chevronRight = "chevron-right"
     case chevronsUpDown = "chevrons-up-down"
+    case circleAlert = "circle-exclamation-point"
     case circleHelp = "circle-question-mark"
+    case codeXml = "code-xml"
+    case copy
+    case download
     case ellipsis
+    case externalLink = "external-link"
+    case fileText = "file-text"
+    case gauge
+    case globe
     case library
+    case link
     case logOut = "log-out"
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
+    case messagesSquare = "messages-square"
     case monitor
     case moon
     case network
     case panelLeft = "panel-left"
     case pin
+    case picture = "image"
     case pinOff = "pin-off"
     case plus
     case `repeat`
+    case scissors
     case search
+    case server
     case settings
+    case sparkles
     case store
     case sun
+    case triangleAlert = "triangle-exclamation-point"
     case userRound = "user-round"
     case workflow
+    case wrench
 }
 
 /// An icon in the colour of the text around it. `stroke` is the width of its
 /// lines on the grid of 24 that it is drawn on.
 struct Icon: View {
-    let glyph: Glyph
-    let size: CGFloat
-    let stroke: CGFloat
+    private let name: String
+    private let size: CGFloat
+    private let stroke: CGFloat
 
     init(_ glyph: Glyph, _ size: CGFloat, stroke: CGFloat = 2) {
-        self.glyph = glyph
+        self.init(named: glyph.rawValue, size, stroke: stroke)
+    }
+
+    /// The icon that the core names, or a wrench where there is none by that name.
+    init(named name: String, _ size: CGFloat, stroke: CGFloat = 2) {
+        self.name = name
         self.size = size
         self.stroke = stroke
     }
 
     var body: some View {
         Group {
-            if let image = Drawings.icon(glyph, size: size, stroke: stroke) {
+            let known = Drawings.icon(name, size: size, stroke: stroke)
+            if let image = known ?? Drawings.icon(Glyph.wrench.rawValue, size: size, stroke: stroke) {
                 Image(nsImage: image).renderingMode(.template)
             }
         }
@@ -68,8 +96,8 @@ enum Drawings {
     /// `nil` for a file that can't be drawn, which is then not tried again.
     private static var drawn: [Key: NSImage?] = [:]
 
-    static func icon(_ glyph: Glyph, size: CGFloat, stroke: CGFloat) -> NSImage? {
-        let file = "icons/\(glyph.rawValue).svg"
+    static func icon(_ name: String, size: CGFloat, stroke: CGFloat) -> NSImage? {
+        let file = "icons/\(name).svg"
         return image(Key(file: file, size: size, stroke: stroke)) { data in
             guard stroke != 2 else { return data }
             let drawing = String(decoding: data, as: UTF8.self)

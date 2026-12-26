@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use fleetify_viewmodel::chat::reading::title_of;
 use gpui::{div, prelude::*, px, AnyElement, App, Entity, Window};
 
 use crate::assets::Icon;
@@ -86,24 +87,4 @@ fn save(saving: &Entity<Saving>, ink: &Ink, text: &str, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// The first line that says something, without its markdown.
-fn title_of(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
-    let line = line.unwrap_or("Saved message");
-    let line = line.trim_start_matches('#').trim_start();
-    let line = line
-        .strip_prefix(['-', '*', '•'])
-        .filter(|rest| !rest.starts_with('*'))
-        .map_or(line, str::trim_start);
-    let bold = line
-        .strip_prefix("**")
-        .and_then(|line| line.strip_suffix("**"));
-    let title: String = bold.unwrap_or(line).chars().take(120).collect();
-    if title.is_empty() {
-        "Saved message".to_owned()
-    } else {
-        title
-    }
 }

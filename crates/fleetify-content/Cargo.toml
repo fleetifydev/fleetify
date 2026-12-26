@@ -12,6 +12,12 @@ markdown = "1"
 percent-encoding = "2"
 regex = "1"
 url = "2"
+# What the tree needs to cross over to Swift. Only fleetify-ffi turns it on
+# (docs/native/adr/0002-crate-boundaries.md).
+uniffi = { workspace = true, optional = true }
+
+[features]
+uniffi = ["dep:uniffi"]
 
 [dev-dependencies]
 serde.workspace = true

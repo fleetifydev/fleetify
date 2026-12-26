@@ -1,0 +1,529 @@
+import AppKit
+import FleetifyCore
+import SwiftUI
+
+/// Markdown as the chat shows it (`message/markdown-body.tsx`): `text` as one
+/// block, with the space that it wants around it.
+@MainActor
+func markdown(_ text: String, _ look: Look, isKept: Bool = true) -> Flow {
+    let nodes = isKept ? ReadMarkdown.kept(text) : ReadMarkdown.read(text)
+    let stacked = Stacked(flows: Writer(look: look).blocks(nodes, .page))
+    return Flow(top: stacked.top, bottom: stacked.bottom) { stacked }
+}
+
+/// Markdown as a tree.
+struct Marked {
+    let kind: MarkdownKind
+    let inside: [Marked]
+}
+
+/// Reads markdown, each text once: a page is drawn more often than it changes.
+@MainActor
+private enum ReadMarkdown {
+    private static var known: [String: [Marked]] = [:]
+
+    static func kept(_ text: String) -> [Marked] {
+        if let known = known[text] { return known }
+        if known.count >= 500 { known.removeAll() }
+        let read = read(text)
+        known[text] = read
+        return read
+    }
+
+    static func read(_ text: String) -> [Marked] {
+        let nodes = readMarkdown(text: text)
+        return tree(nodes[...])
+    }
+
+    /// The core gives the nodes in reading order, each with how many of those
+    /// after it are inside of it.
+    private static func tree(_ nodes: ArraySlice<MarkdownNode>) -> [Marked] {
+        var trees: [Marked] = []
+        var at = nodes.startIndex
+        while at < nodes.endIndex {
+            let end = at + 1 + nodes[at].inside
+            trees.append(Marked(kind: nodes[at].kind, inside: tree(nodes[at + 1..<end])))
+            at = end
+        }
+        return trees
+    }
+}
+
+/// Makes blocks of markdown.
+@MainActor
+private struct Writer {
+    let look: Look
+
+    /// How far a list's items are in.
+    static let indent: CGFloat = 20
+    static let size = Typography.Chat.Clean.size
+    static let leading = Typography.Chat.Clean.leading
+    static let gap = Typography.Chat.Clean.gap
+
+    /// What a text stands in.
+    enum Around { case page, item, quote }
+
+    func blocks(_ nodes: [Marked], _ around: Around) -> [Flow] {
+        var flows: [Flow] = []
+        var rest = nodes[...]
+        while let first = rest.first {
+            let inline = rest.prefix { $0.kind.isInline }
+            if inline.isEmpty {
+                if let flow = block(first) { flows.append(flow) }
+                rest = rest.dropFirst()
+            } else {
+                // Text that stands in no paragraph has no space around it.
+                let color = around == .quote ? look.low : look.high
+                flows.append(Flow { paragraph(Array(inline), color) })
+                rest = rest.dropFirst(inline.count)
+            }
+        }
+        return flows
+    }
+
+    private func block(_ node: Marked) -> Flow? {
+        switch node.kind {
+        case .paragraph: return Flow(bottom: Self.gap) { paragraph(node.inside, look.high) }
+        case .heading(let level): return heading(node, level)
+        case .quote:
+            let inside = Stacked(flows: blocks(node.inside, .quote))
+            return Flow(top: max(inside.top, 14), bottom: max(inside.bottom, 14)) {
+                inside
+                    .padding(.leading, 18)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(look.theme.color.border.strong).frame(width: 2)
+                    }
+            }
+        case .list(let start): return list(node, start)
+        case .codeBlock(let language, let text, let isDiagram):
+            return Flow(top: 12, bottom: 12) {
+                if isDiagram { Diagram(text: text) } else { CodeBlock(language: language, text: text) }
+            }
+        case .math(let tex, _): return Flow(top: 12, bottom: 12) { CodeBlock(language: "tex", text: tex) }
+        case .table: return Flow(top: 12, bottom: 12) { table(node) }
+        case .rule: return Flow(top: 16, bottom: 16) { Rectangle().fill(look.cardLine).frame(height: 1) }
+        default: return nil
+        }
+    }
+
+    private func heading(_ node: Marked, _ level: UInt8) -> Flow {
+        typealias Clean = Typography.Chat.Clean
+        let (size, weight, spacing, top, bottom): (CGFloat, Font.Weight, CGFloat, CGFloat, CGFloat) =
+            switch level {
+            case 1: (Clean.h1, .bold, Typography.Tracking.minus25, 8, 12)
+            // 650 on the web, which only a variable font has. A browser without
+            // one takes the next heavier.
+            case 2: (Clean.h2, .bold, -0.018, 24, 10)
+            case 3: (Clean.h3, .semibold, Typography.Tracking.minus10, 18, 8)
+            // The React UI gives these no look of their own.
+            default: (Typography.Size.s13, .regular, 0, 0, 0)
+            }
+        let runs = runs(node.inside, TextLook(color: look.high, weight: weight))
+        return Flow(top: top, bottom: bottom) {
+            RichText(content: RichContent(runs: runs, size: size, leading: 1.5, spacing: spacing))
+        }
+    }
+
+    // MARK: Lists
+
+    private func list(_ node: Marked, _ start: UInt32?) -> Flow {
+        let flows = node.inside.enumerated().map { nth, item in
+            var nodes = item.inside
+            var inside: [Flow] = []
+            if case .listItem(let checked?) = item.kind {
+                let text = leadingText(&nodes)
+                inside.append(Flow { task(checked, text) })
+            }
+            let whole = Stacked(flows: inside + blocks(nodes, .item))
+            return Flow(top: whole.top, bottom: max(whole.bottom, 5)) {
+                whole
+                    .padding(.leading, Self.indent)
+                    .overlay(alignment: .topLeading) { marker(start.map { Int($0) + nth }) }
+            }
+        }
+        let all = Stacked(flows: flows)
+        return Flow(top: all.top, bottom: max(all.bottom, Self.gap)) { all }
+    }
+
+    /// Takes the text that an item starts with, in a paragraph or not.
+    private func leadingText(_ nodes: inout [Marked]) -> [Marked] {
+        if case .paragraph? = nodes.first?.kind { return nodes.removeFirst().inside }
+        let inline = nodes.prefix { $0.kind.isInline }
+        nodes.removeFirst(inline.count)
+        return Array(inline)
+    }
+
+    /// An item's bullet, or its number, left of it.
+    @ViewBuilder
+    private func marker(_ number: Int?) -> some View {
+        if let number {
+            Text(verbatim: "\(number). ")
+                .font(.geist(Self.size))
+                .monospacedDigit()
+                .foregroundStyle(look.dim)
+                .fixedSize()
+                .frame(width: Self.indent, height: Self.size * Self.leading, alignment: .trailing)
+        } else {
+            Circle().fill(look.dim)
+                .frame(width: 5, height: 5)
+                .padding(.leading, 4)
+                .padding(.top, 11)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// A task with its box, which can't be ticked here.
+    private func task(_ isDone: Bool, _ text: [Marked]) -> some View {
+        paragraph(text, look.high)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, TaskBox.side + 4)
+            .overlay(alignment: .topLeading) { TaskBox(isDone: isDone).padding(.top, 6) }
+    }
+
+    // MARK: Text
+
+    /// Text, with the images between it below each other.
+    private func paragraph(_ nodes: [Marked], _ color: Color) -> some View {
+        var pieces: [Piece] = []
+        var text: [Marked] = []
+        for node in nodes {
+            if case .image(let source, let description, _) = node.kind, source != .description {
+                pieces += [.text(text), .image(source, description)]
+                text = []
+            } else {
+                text.append(node)
+            }
+        }
+        pieces.append(.text(text))
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(pieces.enumerated()), id: \.offset) { nth, piece in
+                switch piece {
+                case .text(let nodes):
+                    let runs = runs(nodes, TextLook(color: color))
+                    if !runs.isEmpty {
+                        RichText(content: RichContent(runs: runs, size: Self.size, leading: Self.leading)).place(nth)
+                    }
+                case .image(let source, let description): MarkedImage(source: source, description: description)
+                }
+            }
+        }
+    }
+
+    private enum Piece {
+        case text([Marked])
+        case image(ImageSource, String)
+    }
+
+    private func runs(_ nodes: [Marked], _ look: TextLook) -> [TextRun] {
+        nodes.flatMap { runs($0, look) }
+    }
+
+    private func runs(_ node: Marked, _ style: TextLook) -> [TextRun] {
+        var style = style
+        switch node.kind {
+        case .text(let text): return [TextRun(text: text, look: style)]
+        case .break: return [TextRun(text: "\n", look: style)]
+        case .code(let text):
+            style.isCode = true
+            style.scale = 0.86
+            style.spacing = Typography.Tracking.minus5
+            style.color = look.high
+            style.frame = TextFrame(fill: look.srf, line: look.line, radius: 5, beside: 6, above: 2)
+            return [TextRun(text: text, look: style)]
+        case .math(let tex, _):
+            style.isCode = true
+            style.scale = 0.86
+            return [TextRun(text: tex, look: style)]
+        case .image(_, let description, _): return [TextRun(text: description, look: style)]
+        case .emphasis: style.isItalic = true
+        case .strong:
+            style.weight = .semibold
+            style.color = look.high
+        case .strikethrough: style.isStruck = true
+        case .superscript:
+            style.scale = 0.75
+            style.raised = 0.5
+        case .link(let target, _):
+            style.color = rgb(0x58a6ff)
+            style.link = target
+        default: return []
+        }
+        return runs(node.inside, style)
+    }
+
+    // MARK: Tables
+
+    private func table(_ node: Marked) -> some View {
+        let rows = node.inside.map { row in
+            let isHead = row.kind == .tableRow(header: true)
+            let style = TextLook(color: isHead ? look.dim : look.high, weight: isHead ? .semibold : .regular)
+            return row.inside.map { cell(runs($0.inside, style), isHead: isHead) }
+        }
+        return MarkedTable(rows: rows, isHead: node.inside.map { $0.kind == .tableRow(header: true) }).equatable()
+    }
+
+    private func cell(_ runs: [TextRun], isHead: Bool) -> RichContent {
+        guard isHead else { return RichContent(runs: runs, size: Typography.Size.s13, leading: 1.45) }
+        let runs = runs.map { run in
+            var run = run
+            run.text = run.text.uppercased()
+            return run
+        }
+        return RichContent(
+            runs: runs, size: Typography.Size.s10_5, leading: 1.5, spacing: Typography.Tracking.plus60
+        )
+    }
+}
+
+extension MarkdownKind {
+    /// It is part of a line of text.
+    fileprivate var isInline: Bool {
+        switch self {
+        case .text, .emphasis, .strong, .strikethrough, .superscript, .code, .break, .link, .image: true
+        case .math(_, let isBlock): !isBlock
+        default: false
+        }
+    }
+}
+
+// MARK: What it draws
+
+/// The box of a task: what a browser draws, on any page, for one that can't be
+/// ticked.
+struct TaskBox: View {
+    static let side: CGFloat = 13
+
+    let isDone: Bool
+
+    var body: some View {
+        box(1)
+            .fill(isDone ? rgb(0xc0c0c0, 0xc9 / 255) : rgb(0xf6f6f6, 0xab / 255))
+            .overlay {
+                if isDone { Icon(.check, 11, stroke: 4).foregroundStyle(rgb(0xfafafa, 0xa2 / 255)) }
+            }
+            .padding(1)
+            .overlay(box(2.5).strokeBorder(rgb(0xbcbcbc, 0xb0 / 255), lineWidth: 1))
+            .frame(width: Self.side, height: Self.side)
+            .allowsHitTesting(false)
+    }
+}
+
+/// A block of code, with its language and a button to copy it.
+struct CodeBlock: View {
+    let language: String
+    let text: String
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Text(verbatim: language.isEmpty ? "code" : language)
+                    .font(.code(Typography.Size.s10_5))
+                    .foregroundStyle(look.dim)
+                Spacer(minLength: 8)
+                CopyButton(text: text)
+            }
+            .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+            WideText(
+                content: RichContent(
+                    text, Typography.Size.s12_5, TextLook(color: look.high, isCode: true),
+                    leading: 1.6, wrap: .never
+                ),
+                beside: 12
+            )
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+        }
+        .onCard(radius: 8, look.theme.color.surface.sidebar, line: look.cardLine)
+    }
+}
+
+/// Boxes and arrows drawn with letters.
+private struct Diagram: View {
+    let text: String
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Words("FLOW", Typography.Size.s9_5, spacing: Typography.Tracking.plus100).foregroundStyle(look.dim)
+                Spacer(minLength: 8)
+                CopyButton(text: text)
+            }
+            .padding(EdgeInsets(top: 7, leading: 12, bottom: 3, trailing: 12))
+            WideText(
+                content: RichContent(
+                    runs: runs, size: Typography.Size.s12_5, leading: 1.5, wrap: .never, isCode: true
+                ),
+                beside: 14
+            )
+            .padding(.top, 6)
+            .padding(.bottom, 12)
+        }
+        .onCard(radius: 10, look.theme.color.surface.sidebar.opacity(0.55), line: look.cardLine)
+    }
+
+    private var runs: [TextRun] {
+        diagramParts(text: text).map { part in
+            let color =
+                switch part.kind {
+                case .connector: rgb(0x40b478)
+                case .state: look.high
+                case .text: look.dim
+                }
+            return TextRun(text: part.text, look: TextLook(color: color, isCode: true))
+        }
+    }
+}
+
+/// An image in a text: drawn where it is part of the text itself, asked for
+/// where it is on another server.
+private struct MarkedImage: View {
+    let source: ImageSource
+    let description: String
+
+    @Environment(\.look) private var look
+    @Environment(ChatModel.self) private var chat
+
+    var body: some View {
+        switch source {
+        case .load(let address):
+            if let picture = chat.picture(address, { address }) { Picture(picture, says: description) }
+        case .ask(let url, let host):
+            let name = "Load image from \(host)"
+            Press(name, radius: 6, hint: description.isEmpty ? nil : description) {
+                openPage(url)
+            } content: { _ in
+                Words(name, Typography.Size.s12)
+                    .foregroundStyle(look.med)
+                    .frame(height: Typography.Size.s12 * 1.5)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .onCard(radius: 6, look.srf, line: look.cardLine)
+            }
+        case .description: EmptyView()
+        }
+    }
+}
+
+/// A table, over the whole width.
+private struct MarkedTable: View, Equatable {
+    let rows: [[RichContent]]
+    let isHead: [Bool]
+
+    private static let beside: CGFloat = 14
+
+    @Environment(\.look) private var look
+
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.rows == other.rows && one.isHead == other.isHead
+    }
+
+    var body: some View {
+        let columns = rows.map(\.count).max() ?? 0
+        let cells = rows.enumerated().flatMap { row, cells in
+            cells.enumerated().map { Cell(row: row, column: $0, content: $1) }
+        }
+        Columns(wants: wants(columns), lines: rows.count) {
+            ForEach(cells, id: \.id) { cell in
+                RichText(content: cell.content, isOnSurface: true)
+                    .place(cell.row * columns + cell.column)
+                    .padding(.horizontal, Self.beside)
+                    .padding(.vertical, isHead[cell.row] ? 9 : 10)
+                    .layoutValue(key: Columns.Spot.self, value: .cell(row: cell.row, column: cell.column))
+            }
+            // Each row has a line below it.
+            ForEach(Array(rows.indices), id: \.self) { row in
+                Rectangle().fill(look.cardLine).layoutValue(key: Columns.Spot.self, value: .line(below: row))
+            }
+        }
+        .onCard(radius: 8, look.theme.color.surface.sidebar, line: look.cardLine)
+    }
+
+    private struct Cell {
+        let row: Int
+        let column: Int
+        let content: RichContent
+
+        var id: [Int] { [row, column] }
+    }
+
+    /// How wide each column is at least and at most.
+    private func wants(_ columns: Int) -> [Columns.Want] {
+        (0..<columns).map { column in
+            let texts = rows.compactMap { $0.indices.contains(column) ? SetText($0[column]) : nil }
+            return Columns.Want(
+                least: (texts.map(\.least).max() ?? 0).rounded(.up) + 2 * Self.beside,
+                most: (texts.map(\.most).max() ?? 0).rounded(.up) + 2 * Self.beside
+            )
+        }
+    }
+}
+
+/// Shares the width out between a table's columns as a browser does.
+private struct Columns: Layout {
+    struct Want {
+        let least: CGFloat
+        let most: CGFloat
+    }
+
+    enum Spot: LayoutValueKey, Equatable {
+        case cell(row: Int, column: Int)
+        case line(below: Int)
+
+        static let defaultValue = Spot.line(below: 0)
+    }
+
+    let wants: [Want]
+    let lines: Int
+
+    /// How wide each column is over `width`.
+    private func widths(_ width: CGFloat) -> [CGFloat] {
+        let least = wants.map(\.least).reduce(0, +)
+        let most = wants.map(\.most).reduce(0, +)
+        if most <= width, most > 0 { return wants.map { $0.most * width / most } }
+        let part = most > least ? max((width - least) / (most - least), 0) : 0
+        return wants.map { $0.least + ($0.most - $0.least) * part }
+    }
+
+    private func heights(_ subviews: Subviews, _ widths: [CGFloat]) -> [CGFloat] {
+        var heights = [CGFloat](repeating: 0, count: lines)
+        for view in subviews {
+            guard case .cell(let row, let column) = view[Spot.self] else { continue }
+            let size = view.sizeThatFits(ProposedViewSize(width: widths[column], height: nil))
+            heights[row] = max(heights[row], size.height)
+        }
+        return heights
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let natural = wants.map(\.most).reduce(0, +)
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? natural
+        let heights = heights(subviews, widths(width))
+        return CGSize(width: width, height: heights.reduce(0, +) + CGFloat(lines))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let widths = widths(bounds.width)
+        let heights = heights(subviews, widths)
+        let left = widths.indices.map { bounds.minX + widths[..<$0].reduce(0, +) }
+        let top = heights.indices.map { bounds.minY + heights[..<$0].reduce(0, +) + CGFloat($0) }
+        for view in subviews {
+            switch view[Spot.self] {
+            case .cell(let row, let column):
+                view.place(
+                    at: CGPoint(x: left[column], y: top[row] + heights[row] / 2),
+                    anchor: .leading,
+                    proposal: ProposedViewSize(width: widths[column], height: nil)
+                )
+            case .line(let row):
+                view.place(
+                    at: CGPoint(x: bounds.minX, y: top[row] + heights[row]),
+                    proposal: ProposedViewSize(width: bounds.width, height: 1)
+                )
+            }
+        }
+    }
+}

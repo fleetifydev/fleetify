@@ -1,15 +1,13 @@
 //! What a tool was given and what it answered (`message/tool-detail.tsx`,
 //! `tool-views.tsx`).
 
-use std::ops::Range;
-
 use fleetify_tokens::typography::size as sizes;
+use fleetify_viewmodel::steps::detail::{picture_of, worth_showing, FileLines};
 use fleetify_viewmodel::steps::{self, short_path, shorten_paths, without_wrapper};
 use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, AnyElement,
     App, FontWeight, SharedString, Window,
 };
-use serde_json::{Map, Value};
 
 use crate::chat::code::{coloured, language_of, lines_of};
 use crate::chat::ink::{Ink, Pictured};
@@ -148,35 +146,6 @@ pub fn detail(call: &Call<'_>, ink: &Ink, window: &mut Window, cx: &mut App) -> 
         .child(head)
         .children(below)
         .into_any_element()
-}
-
-/// The input without what says nothing.
-fn worth_showing(input: &Value) -> Map<String, Value> {
-    let says_something = |value: &Value| match value {
-        Value::Null => false,
-        Value::String(text) => !text.trim().is_empty(),
-        Value::Object(fields) => !(fields.len() == 1 && fields.contains_key("type")),
-        _ => true,
-    };
-    let fields = input.as_object().into_iter().flatten();
-    fields
-        .filter(|(key, value)| !matches!(key.as_str(), "_kind" | "_title") && says_something(value))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
-}
-
-/// The image that a tool answered with, as a `data:` URL.
-fn picture_of(output: &str) -> Option<String> {
-    if !output.starts_with('{') || output.len() < 64 {
-        return None;
-    }
-    let answer: Value = serde_json::from_str(output).ok()?;
-    let source = &answer["source"];
-    if answer["type"] != "image" || source["type"] != "base64" {
-        return None;
-    }
-    let (kind, data) = (source["media_type"].as_str()?, source["data"].as_str()?);
-    Some(format!("data:{kind};base64,{data}"))
 }
 
 /// What a tool answered, as it is.
@@ -527,36 +496,12 @@ fn change(
         .into_any_element()
 }
 
-/// The number that a tool put before a line, and the line.
-fn numbered(line: &str) -> Option<(&str, Range<usize>)> {
-    let start = line.len() - line.trim_start().len();
-    let digits = line[start..].bytes().take_while(u8::is_ascii_digit).count();
-    let rest = &line[start + digits..];
-    let sign = rest.chars().next().filter(|c| matches!(c, '→' | '\t'))?;
-    (digits > 0).then(|| {
-        let from = start + digits + sign.len_utf8();
-        (&line[start..start + digits], from..line.len())
-    })
-}
-
 /// What an agent read of a file.
 fn read(output: &str, path: &str, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElement {
     let palette = ink.palette;
-    let lines: Vec<_> = output.trim_end_matches('\n').split('\n').collect();
-    let count = lines.iter().filter(|line| numbered(line).is_some()).count();
-    // More than one, and more than half of them.
-    let has_numbers = count > 1 && count * 2 > lines.len();
-    let code: Vec<_> = lines
-        .iter()
-        .map(|line| match numbered(line) {
-            Some((_, code)) if has_numbers => &line[code],
-            _ => line,
-        })
-        .collect();
-    let numbers = has_numbers.then(|| {
-        let numbers = lines
-            .iter()
-            .map(|line| numbered(line).map_or("", |(number, _)| number));
+    let FileLines { numbers, lines } = FileLines::read(output);
+    let has_numbers = numbers.is_some();
+    let numbers = numbers.map(|numbers| {
         div()
             .flex()
             .flex_none()
@@ -565,11 +510,11 @@ fn read(output: &str, path: &str, ink: &Ink, window: &mut Window, cx: &mut App) 
             .w(px(46.0))
             .pr(px(14.0))
             .text_color(palette.ghost())
-            .children(numbers.map(|number| label(number.to_owned())))
+            .children(numbers.into_iter().map(|number| label(number.to_owned())))
     });
     let text = ink
         .text(
-            coloured(&code.join("\n").into(), language_of(path), ink),
+            coloured(&lines.join("\n").into(), language_of(path), ink),
             true,
         )
         .wrap(Wrap::Never);

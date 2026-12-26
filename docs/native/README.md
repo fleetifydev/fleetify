@@ -580,8 +580,8 @@ can't open the installed app's database.
 
 ### What to look at first on a Mac
 
-CI has built the app on one, started it and kept a picture of its window. Nobody has
-used it there. In this order, since each step needs the one before:
+CI has built the app on one, started it and kept pictures of its window
+(`macos-pictures`, at the end of a run of `macos-app.yml`). Nobody has used it there. In this order, since each step needs the one before:
 
 1. `npm run dev:macos` builds.
 2. The window opens in the middle of the main display, with the sidebar at its left
@@ -613,7 +613,20 @@ used it there. In this order, since each step needs the one before:
    - folding a group and a session's nested ones, and the card beside a row;
    - Tab, Space and Return in a dialog, with Keyboard navigation on and off in the
      system's settings.
-6. The effects, next.
+6. A chat. The composer isn't here yet, so the messages have to come from elsewhere:
+   `scripts/native/macos-pictures/pictures.sh` puts sample ones into the home of a
+   running app (and then takes over the mouse, for its pictures). Most likely to be off:
+   - selecting text from one paragraph into the next, by letters, words (a double
+     click) and whole texts (a third), also past the page's edge, and ⌘C;
+   - the pointer over text, links and code: an I-beam, a hand, and back;
+   - the wheel over a wide table or a long line of code, which has to move the page
+     up and down and only its own content sideways;
+   - the page following an answer as it grows, staying where it is once scrolled up,
+     and the button that leads back down;
+   - "Show earlier messages", which must not move what is being read;
+   - a very long answer, which may be higher than what a layer can draw;
+   - the name in the head: a click changes it, Return keeps it, Escape doesn't.
+7. The effects, next.
 
 ### The effects in SwiftUI
 
@@ -646,8 +659,12 @@ A new screen needs its view model in Swift. For each one:
    `updates.rs` is what every subscription is made of. A crate that exports
    something for the first time is added to `export_to_swift!`.
 3. Write its `@Observable` model in Swift, as `Model/SessionListModel.swift` is. What
-   a window does with it goes in `Model/AppModel.swift`.
+   a window does with it goes in `Model/AppModel.swift`. Where a value changes in
+   parts, as a chat does, send the parts (`chat/mod.rs`, `ChatChange`).
 4. Draw it with the parts in `UI/`, and with colours from `@Environment(\.look)`.
+   Text that can be selected is a `RichText`.
+5. Without a Mac, add what is to be seen to `scripts/native/macos-pictures`: CI keeps
+   the pictures.
 
 **Checked,** on Linux:
 

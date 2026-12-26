@@ -10,8 +10,16 @@ struct Look: Equatable {
     /// Text: the title of what is open, a row, a second line, a hint.
     var high: Color { theme.color.text.primary }
     var med: Color { theme.color.text.secondary }
+    var low: Color { theme.color.text.tertiary }
     var dim: Color { theme.color.text.dim }
     var ghost: Color { theme.color.text.ghost }
+
+    /// What is on the page: a card, and one that is a little darker.
+    var srf: Color { theme.color.surface.hover }
+    var srf2: Color { theme.color.surface.active }
+    /// Lines on the page.
+    var line: Color { theme.color.border.subtle }
+    var cardLine: Color { theme.color.border.sidebar }
 
     /// The text's own colour, this strong: what hovers, edges and lines are
     /// made of.

@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 fleetify-backend.workspace = true
 fleetify-client.workspace = true
+fleetify-content = { workspace = true, features = ["uniffi"] }
 fleetify-core.workspace = true
 fleetify-desktop.workspace = true
 fleetify-host.workspace = true
