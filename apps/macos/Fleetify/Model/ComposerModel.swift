@@ -38,6 +38,8 @@ final class ComposerModel {
     var isDropping: Bool { isOverUnit || isOverField }
     /// The pointer or the keyboard is on the button at the end, or on its arrow.
     var isNearMic = false
+    /// How much of the row the button of the servers takes.
+    var serversWidth: CGFloat = 0
     /// Counts how often the keys went to another row of what is picked from.
     private(set) var steps = 0
 
@@ -76,6 +78,8 @@ final class ComposerModel {
         case attach, more, microphones, run
         /// What the agent does and did.
         case agent
+        /// The servers whose tools it gets.
+        case servers
         /// How Fleet works, under its map.
         case mode
         /// The menus of the row over a composer whose session isn't started yet.

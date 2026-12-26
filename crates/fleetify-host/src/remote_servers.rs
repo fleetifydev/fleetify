@@ -8,11 +8,12 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use fleetify_client::protocol::{
-    ConfigHost, PromptAnswer, ServerEvent, ServerFolder, ServerPlace, ServerRemoved, ServerSetup,
-    ServerState, ServerTest,
+    Attachment, ConfigHost, PromptAnswer, ServerEvent, ServerFolder, ServerPlace, ServerRemoved,
+    ServerSetup, ServerState, ServerTest, ToAttach,
 };
 use fleetify_client::servers::{follow, Following};
 use fleetify_client::Client;
+use fleetify_viewmodel::remote::attached::Change;
 use fleetify_viewmodel::remote::{changes, refusal, Deed, Servers};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
@@ -157,6 +158,25 @@ impl RemoteServers {
         let now = self.kept.now.borrow();
         let state = now.servers.get(id).map(|server| &server.state);
         matches!(state, Some(ServerState::Connected { .. }))
+    }
+
+    /// Changes the servers whose tools the agent of `session` gets, and returns
+    /// what it has then. It may have others than the app knows of: those stay.
+    ///
+    /// # Errors
+    ///
+    /// When the backend refuses it.
+    pub async fn attach(&self, session: &str, change: Change) -> Result<Vec<Attachment>, String> {
+        let client = &self.kept.client;
+        let had = client.attached_servers(session).await;
+        let had = had.map_err(|why| refusal(&why))?.into_iter();
+        let had = had.map(|had| ToAttach {
+            connection_id: had.server.connection_id,
+            workdir: had.workdir,
+        });
+        let all = change.of(had.collect());
+        let attached = client.attach_servers(session, &all);
+        attached.await.map_err(|why| refusal(&why))
     }
 
     /// Does something about the connection to the server `id`. How it goes
