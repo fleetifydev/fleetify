@@ -3,7 +3,9 @@
 mod agent;
 mod launch;
 mod menu;
+mod selecting;
 mod side_chat;
+mod tasks;
 mod terminals;
 
 use std::cell::Cell;
@@ -24,6 +26,7 @@ pub use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
 use self::side_chat::SideChatView;
+use self::tasks::TasksView;
 use self::terminals::Terminals;
 use crate::assets::Icon;
 use crate::state::AppState;
@@ -153,6 +156,8 @@ pub struct WorkspacePanel {
     /// The terminals of each session, for as long as their view is open.
     terminals: HashMap<String, Entity<Terminals>>,
     side_chat: Option<Entity<SideChatView>>,
+    /// For as long as they show.
+    tasks: Option<Entity<TasksView>>,
     /// Where the "+" is.
     more_at: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Entity<ViewMenu>>,
@@ -171,6 +176,7 @@ impl WorkspacePanel {
             session: session.to_owned(),
             agent: None,
             side_chat: None,
+            tasks: None,
             terminals: HashMap::new(),
             more_at: Rc::default(),
             menu: None,
@@ -188,6 +194,7 @@ impl WorkspacePanel {
             session.clone_into(&mut self.session);
             self.agent = None;
             self.side_chat = None;
+            self.tasks = None;
         }
     }
 
@@ -207,6 +214,12 @@ impl WorkspacePanel {
         self.side_chat.get_or_insert_with(make).clone()
     }
 
+    fn tasks(&mut self, cx: &mut Context<Self>) -> Entity<TasksView> {
+        let (state, session) = (&self.state, &self.session);
+        let make = || cx.new(|cx| TasksView::new(state.clone(), session, cx));
+        self.tasks.get_or_insert_with(make).clone()
+    }
+
     /// Gives the keyboard to the field of the side chat.
     pub fn ask_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let side_chat = self.side_chat(window, cx);
@@ -218,6 +231,11 @@ impl WorkspacePanel {
         let state = self.state.read(cx);
         if !state.workspace.views().contains(&View::Terminal) {
             self.terminals.clear();
+        }
+        // It is still drawn while it slides away.
+        let is_there = state.workspace.is_open() || state.workspace_takes > 0.0;
+        if !is_there || state.workspace.front() != Some(View::Tasks) {
+            self.tasks = None;
         }
         self.terminals
             .retain(|session, _| state.session(session).is_some());
@@ -384,6 +402,13 @@ impl WorkspacePanel {
                     options.map(IntoElement::into_any_element)
                 })
             }
+            Some(View::Tasks) => {
+                let tasks = self.tasks(cx);
+                tasks.update(cx, |tasks, cx| {
+                    let options = tasks.options(palette, cx);
+                    options.map(IntoElement::into_any_element)
+                })
+            }
             _ => None,
         };
         let is_wide = workspace.is_wide();
@@ -437,6 +462,8 @@ impl WorkspacePanel {
         };
         let shown = if view == View::Terminal {
             self.terminals(cx).into_any_element()
+        } else if view == View::Tasks {
+            self.tasks(cx).into_any_element()
         } else if view == View::SideChat {
             self.side_chat(window, cx).into_any_element()
         } else if view == View::Agent {
