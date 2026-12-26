@@ -776,7 +776,9 @@ CI has built the app on one, started it and kept pictures of its window
 13. Connecting GitHub, from the page of GitHub's plugin: the browser and the way back, the
     question of the Keychain, an account with organizations, "Use GitHub CLI" with its code, and
     that closing the dialog doesn't stop a sign-in.
-14. The effects, next.
+14. The routines: a card with its menu, running one now, the page of a run while its agent
+    works, "Needs you" when it asks, and a scheduled one with every window closed.
+15. The effects, next.
 
 ### The effects in SwiftUI
 

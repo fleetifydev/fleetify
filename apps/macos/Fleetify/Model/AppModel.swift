@@ -22,11 +22,13 @@ final class AppModel {
         // The other pages have no panel.
         didSet {
             if here.page != .fleet { isPanelOpen = false }
-            followPlugins()
+            followPages()
         }
     }
     /// The page of the plugins, while the user is on it.
     private(set) var plugins: PluginsModel?
+    /// The page of the routines, while the user is on it.
+    private(set) var routines: RoutinesModel?
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
     /// Follows that chat's composer, also while the window is closed.
@@ -129,7 +131,7 @@ final class AppModel {
             guard start != .up else { return }
             start = .up
             core.startPlugins()
-            followPlugins()
+            followPages()
         } catch {
             start = .failed(reason(of: error))
         }
@@ -299,12 +301,17 @@ final class AppModel {
 
     func widenPanel(to width: CGFloat, in whole: CGFloat) { wantedPanel = panel(as: width, in: whole) }
 
-    /// The page of the plugins is there as long as the user is on it.
-    private func followPlugins() {
-        let isThere = here.page == .plugins && here.session == nil && start == .up
-        guard isThere != (plugins != nil) else { return }
-        plugins?.left()
-        plugins = isThere ? PluginsModel(core: core) { [weak self] in self?.tell($0, $1) } : nil
+    /// The pages of the plugins and the routines are there as long as the user is
+    /// on them.
+    private func followPages() {
+        let page = here.session == nil && start == .up ? here.page : nil
+        if (page == .plugins) != (plugins != nil) {
+            plugins?.left()
+            plugins = page == .plugins ? PluginsModel(core: core) { [weak self] in self?.tell($0, $1) } : nil
+        }
+        if (page == .routines) != (routines != nil) {
+            routines = page == .routines ? RoutinesModel(core: core) : nil
+        }
     }
 
     private func panel(as wanted: CGFloat?, in whole: CGFloat) -> CGFloat {
@@ -767,12 +774,16 @@ enum Menu: Equatable {
     case item(LibraryRow, by: CGRect)
     /// The agents that one can be for, by the field that is here.
     case agents(by: CGRect)
+    /// What can be done with the routine that has this ID, by the button that is
+    /// here.
+    case routine(String, by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
-            .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button):
+            .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
+            .routine(_, let button):
             button
         case .card(_, .over(let button)): button
         case .session, .draft, .list, .selection, .account, .card: nil

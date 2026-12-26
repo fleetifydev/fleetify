@@ -80,6 +80,14 @@ extension AppModel {
                 return true
             }
         }
+        if held.isEmpty, chat == nil, let routines, routines.question != nil {
+            // Return, or Enter on a number pad. A field beside the page keeps it.
+            let isReturn = event.keyCode == 36 || event.keyCode == 76
+            if isEscape || isReturn && field == nil {
+                if !event.isARepeat { routines.answer(agrees: isReturn) }
+                return true
+            }
+        }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
@@ -126,6 +134,7 @@ extension AppModel {
         if case .tool(let name, _) = menu { return takes(key, held, onTool: name) }
         if case .card(let id, _) = menu { return takes(key, held, onCard: id) }
         if case .item(let row, _) = menu { return takes(key, held, onItem: row) }
+        if case .routine(let id, _) = menu { return takes(key, held, onRoutine: id) }
         if case .agents = menu, let form = library?.form { return takes(key, held, inAgentsOf: form) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
@@ -186,6 +195,20 @@ extension AppModel {
         case 13, 3, 32:
             guard let lit = library.lit, acts.indices.contains(lit) else { return false }
             act(acts[lit], onItem: row)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the menu of a routine.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onRoutine id: String) -> Bool {
+        guard held.isEmpty, let routines, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: routines.moveInMenu(back: true)
+        case NSDownArrowFunctionKey: routines.moveInMenu(back: false)
+        case 13, 3, 32:
+            guard let lit = routines.lit else { return false }
+            act(lit, onRoutine: id)
         default: return false
         }
         return true

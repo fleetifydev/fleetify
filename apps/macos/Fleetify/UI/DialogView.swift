@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// A question over the whole window (`ui/confirm-dialog.tsx`). Return agrees and
+/// A question over the window, or over a page (`ui/confirm-dialog.tsx`). Return agrees and
 /// Escape cancels, which the window's keys see to.
 struct DialogView: View {
-    let model: AppModel
     @Bindable var dialog: Dialog
+    let agreed: @MainActor () -> Void
+    let cancelled: @MainActor () -> Void
 
     @FocusState private var focus: Dialog.Part?
     @Environment(\.look) private var look
@@ -14,7 +15,7 @@ struct DialogView: View {
             Color.black.opacity(0.55)
                 .contentShape(Rectangle())
                 // Beside a question of ssh's it doesn't throw away what was typed.
-                .onTapGesture { if dialog.ssh == nil { model.cancelDialog() } }
+                .onTapGesture { if dialog.ssh == nil { cancelled() } }
                 .comesIn(Motion.Easing.easeOut.animation(0.16))
                 .accessibilityHidden(true)
             panel
@@ -48,7 +49,7 @@ struct DialogView: View {
                 if !dialog.isNotice {
                     let color = isWarning ? look.high : look.med
                     button(dialog.cancel, color, Color.clear, Color.clear, look.theme.color.border.sidebar) {
-                        model.cancelDialog()
+                        cancelled()
                     }
                     .focused($focus, equals: .cancel)
                 }
@@ -92,17 +93,17 @@ struct DialogView: View {
     @ViewBuilder private var agree: some View {
         if isWarning {
             button(dialog.agree, rgb(0xf08c84), rgb(Self.red, 0.16), rgb(Self.red, 0.16), rgb(Self.red, 0.4)) {
-                model.agree()
+                agreed()
             }
         } else if dialog.isDestructive {
             let red: UInt32 = 0xf87171
             button(dialog.agree, rgb(0xfca5a5), rgb(red, 0x29 / 255), rgb(red, 0x38 / 255), rgb(red, 0x59 / 255)) {
-                model.agree()
+                agreed()
             }
         } else {
             let color = look.theme.color
             button(dialog.agree, look.high, color.surface.active, color.surface.active, color.border.sidebar) {
-                model.agree()
+                agreed()
             }
         }
     }

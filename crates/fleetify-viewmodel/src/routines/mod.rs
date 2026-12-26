@@ -3,6 +3,7 @@
 
 pub mod activity;
 mod book;
+pub mod facts;
 pub mod form;
 pub mod labels;
 mod schedule;

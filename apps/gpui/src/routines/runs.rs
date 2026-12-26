@@ -3,14 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleetify_viewmodel::routines::{labels, Outcome, Run, Status, Target};
+use fleetify_viewmodel::routines::facts::{Tint, LATEST};
+use fleetify_viewmodel::routines::{labels, Outcome, Run, Status};
 use gpui::{
     div, prelude::*, px, relative, AnyElement, Context, Div, ElementId, FontWeight, SharedString,
     Window,
 };
 
-use super::card::LATEST;
-use super::kit::{between, chip, dimmed, row_button, standing, stop_mark, Scene, Tint};
+use super::kit::{between, chip, dimmed, row_button, standing, stop_mark, Scene};
 use super::list::empty;
 use super::RoutinesPage;
 use crate::assets::{mono, Icon};
@@ -334,16 +334,10 @@ impl RoutinesPage {
     }
 }
 
-/// The agent that a routine's runs are of, unless its session is gone.
+/// The agent of a routine.
 fn agent_of(routine_id: &str, scene: &Scene, state: &AppState) -> Option<String> {
     let routine = scene.book.routine(routine_id)?;
-    match routine.target {
-        Target::New => Some(routine.provider.clone()),
-        Target::Resume => {
-            let session = state.session_row(routine.resume_session_id.as_ref()?)?;
-            Some(session.tool.clone())
-        }
-    }
+    routine.agent(|id| state.session_row(id))
 }
 
 /// What a run's agent said last, in up to `lines` over `room`, each part so far
@@ -363,10 +357,7 @@ fn told_of(
             .text_color(palette.low())
             .child(paragraph(told.text.clone()).in_room_of(room).most(lines))
     });
-    let tools = (told.tools > 0).then(|| {
-        let plural = if told.tools == 1 { "" } else { "s" };
-        let thought = if told.has_thought { " · reasoned" } else { "" };
-        let tools = format!("{} tool call{plural}{thought}", told.tools);
+    let tools = told.did().map(|tools| {
         let tools = div()
             .flex()
             .text_size(px(10.5))
