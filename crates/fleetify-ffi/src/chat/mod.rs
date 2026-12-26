@@ -8,6 +8,7 @@ use std::task::Poll;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
+use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
@@ -50,7 +51,9 @@ pub struct Chat {
     sessions: SessionListVm,
     agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
-    servers: watch::Receiver<Vec<Attachment>>,
+    servers: watch::Sender<Vec<Attachment>>,
+    /// The user's servers.
+    remote: RemoteServers,
     reads: watch::Receiver<Reads>,
     chats: ChatsVm,
     client: Client,
@@ -63,7 +66,8 @@ impl Chat {
     pub(crate) fn open(core: &Core, session_id: &str) -> Self {
         let chats = core.view_models.chats.clone();
         let vm = chats.open(session_id);
-        let (tell, servers) = watch::channel(Vec::new());
+        let servers = watch::Sender::new(Vec::new());
+        let tell = servers.clone();
         let (asked, id) = (core.link.client().clone(), session_id.to_owned());
         core.link.handle().spawn(async move {
             // Without an answer their tools are named by the servers' slugs.
@@ -77,7 +81,7 @@ impl Chat {
 
     /// Fleet's own chat, under its map.
     pub(crate) fn of_fleet(core: &Core, map: Arc<FleetMap>) -> Self {
-        let (_, servers) = watch::channel(Vec::new());
+        let servers = watch::Sender::new(Vec::new());
         let chat = map.own.chat();
         map.own.read_access();
         Self {
@@ -88,7 +92,7 @@ impl Chat {
 
     /// The chat of a session that isn't started yet.
     pub(crate) fn of_draft(core: &Core, draft: Arc<Drafting>) -> Self {
-        let (_, servers) = watch::channel(Vec::new());
+        let servers = watch::Sender::new(Vec::new());
         Self::new(core, draft.chat.clone(), Some(draft), servers)
     }
 
@@ -96,7 +100,7 @@ impl Chat {
         core: &Core,
         vm: ChatTranscriptVm,
         draft: Option<Arc<Drafting>>,
-        servers: watch::Receiver<Vec<Attachment>>,
+        servers: watch::Sender<Vec<Attachment>>,
     ) -> Self {
         let models = &core.view_models;
         Self {
@@ -106,6 +110,7 @@ impl Chat {
             sessions: models.sessions.clone(),
             agents: models.agents.clone(),
             servers,
+            remote: core.servers.clone(),
             reads: core.reads.subscribe(),
             chats: models.chats.clone(),
             client: core.link.client().clone(),
@@ -154,7 +159,7 @@ impl Chat {
         Arc::new(ChatUpdates {
             chat: Updates::of(self.vm.transcript()),
             sessions: Updates::of(self.sessions.sessions()),
-            servers: Mutex::new(self.servers.clone()),
+            servers: Mutex::new(self.servers.subscribe()),
             reads: Mutex::new(self.reads.clone()),
             session_id: self.vm.session_id().to_owned(),
             vms: (self.vm.clone(), self.sessions.clone()),
@@ -172,6 +177,7 @@ impl Chat {
             sessions: self.sessions.clone(),
             agents: self.agents.clone(),
             servers: self.servers.clone(),
+            remote: self.remote.clone(),
             client: self.client.clone(),
             remembered: self.remembered.clone(),
             whisper: self.whisper.clone(),
