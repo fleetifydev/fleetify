@@ -35,6 +35,16 @@ struct WorkspacePanel: View {
                             app.sessions.facts(sessionId: $0) == nil
                         }
                     }
+                case .sideChat:
+                    Group {
+                        if let side = workspace.side, side.session == chat.session {
+                            SideChatPane(app: app, chat: chat, side: side).id(ObjectIdentifier(side))
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .modifier(ViewComes())
+                    .onChange(of: chat.session, initial: true) { workspace.needSide(of: chat.session) }
                 case .some(let view):
                     EmptyPane(
                         icon: view.icon, title: workspaceViewMissing(view: view),
@@ -94,6 +104,9 @@ private struct WorkspaceBar: View {
             }
             Spacer(minLength: 0)
             if now.front == .terminal { TerminalOptions(app: app) }
+            if now.front == .sideChat, let side = app.workspace.side, !side.turns.isEmpty {
+                WorkspaceButton(name: "New side chat", icon: .rotateBack, size: 15) { side.clear() }
+            }
             WorkspaceButton(
                 name: now.isWide ? "Back to the side" : "Full size", icon: now.isWide ? .minimize : .maximize,
                 size: 15, isOn: now.isWide

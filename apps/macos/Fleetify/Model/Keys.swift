@@ -135,6 +135,10 @@ extension AppModel {
             panel.stopCorrecting()
             return true
         }
+        if isEscape, held.isEmpty, showsWorkspace, field is CodeAreaView {
+            // In the side chat's field it is for nothing in the chat beside.
+            return true
+        }
         let writes = composer?.holds(field) == true
         // Fleet's chat has its page to itself, as every other.
         let isInChat = chat != nil || showsFleet && fleetKind == .talk
