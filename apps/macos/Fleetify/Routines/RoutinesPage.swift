@@ -19,6 +19,7 @@ struct RoutinesPage: View {
                     } else {
                         RoutineMissing(what: "Routine not found.")
                     }
+                case .form(let form): RoutineFormView(app: app, routines: routines, form: form)
                 case .run(let run):
                     RoutineRunView(app: app, routines: routines, run: run).id(ObjectIdentifier(run))
                 }
@@ -54,13 +55,15 @@ struct RoutineMissing: View {
 /// (`ListView`).
 private struct RoutinesStart: View {
     let app: AppModel
-    let routines: RoutinesModel
+    @Bindable var routines: RoutinesModel
 
     @Environment(\.look) private var look
 
     var body: some View {
         head
-        if routines.isSearching { RoutineSearch(routines: routines).padding(.bottom, 10) }
+        if routines.isSearching {
+            RoutineSearch(says: "Search routines", query: $routines.query, startsFocused: true).padding(.bottom, 10)
+        }
         RoutineTabs(routines: routines).padding(.bottom, 14)
         switch routines.tab {
         case .active: active
@@ -87,7 +90,7 @@ private struct RoutinesStart: View {
                 pill("Search", .search, isOn: routines.isSearching) { routines.turnSearch() }
                     .accessibilityAddTraits(routines.isSearching ? .isSelected : [])
                 pill("Filter", .funnel) { app.notHereYet("The filter") }
-                pill("New routine", .plus, stroke: 2.2, isOn: true) { app.writeRoutine() }
+                pill("New routine", .plus, stroke: 2.2, isOn: true) { routines.write(.empty) }
             }
             .fixedSize()
         }
@@ -128,7 +131,7 @@ private struct RoutinesStart: View {
                 .padding(.bottom, 14)
             HStack(spacing: 6) {
                 RoutinePill(name: "New routine", kind: .filled) {
-                    app.writeRoutine()
+                    routines.write(.empty)
                 } content: {
                     Icon(.plus, 11, stroke: 2.2)
                     Line("New routine", 11.5, .medium)
@@ -177,59 +180,44 @@ private struct RoutinesStart: View {
 private struct RoutineTabs: View {
     let routines: RoutinesModel
 
-    @Environment(\.look) private var look
-
     var body: some View {
-        HStack(spacing: 1) {
-            ForEach(RoutinesTab.allCases, id: \.self) { tab in
-                let isOn = routines.tab == tab
-                Press(tab.rawValue, radius: 5, ring: .own) {
-                    routines.show(tab)
-                } content: { isHovered in
-                    HStack(spacing: 6) {
-                        Line(tab.rawValue, 11.5, isOn ? .medium : .regular)
-                        if tab == .templates {
-                            Line(String(routines.templates.count), 10, isCode: true, leading: 1)
-                                .foregroundStyle(isOn ? look.dim : look.ghost)
-                        }
-                    }
-                    .foregroundStyle(isOn || isHovered ? look.high : look.low)
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 11)
-                    .background(box(5).fill(look.srf2.opacity(isOn ? 1 : 0)))
-                    .moves(Motion.Easing.ease.animation(0.08), with: isHovered)
-                }
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .onCard(radius: 7, look.theme.color.surface.sidebar, line: look.cardLine)
-        .fixedSize()
+        RoutineChoices(
+            all: RoutinesTab.allCases.map { tab in
+                RoutineChoice(
+                    name: tab.rawValue, isOn: routines.tab == tab,
+                    count: tab == .templates ? routines.templates.count : nil
+                ) { routines.show(tab) }
+            },
+            above: 5, beside: 11
+        )
     }
 }
 
-/// The field to look for routines with. It has the keyboard as it opens.
-private struct RoutineSearch: View {
-    @Bindable var routines: RoutinesModel
+/// A field to look for something with.
+struct RoutineSearch: View {
+    let says: String
+    @Binding var query: String
+    /// It has the keyboard as it opens.
+    var startsFocused = false
 
     @FocusState private var isFocused: Bool
     @Environment(\.look) private var look
 
     var body: some View {
-        let hint = Text(verbatim: "Search routines…").foregroundStyle(look.high.opacity(0.5))
+        let hint = Text(verbatim: "\(says)…").foregroundStyle(look.high.opacity(0.5))
         HStack(spacing: 7) {
             Icon(.search, 12)
-            TextField("", text: $routines.query, prompt: hint)
+            TextField("", text: $query, prompt: hint)
                 .textFieldStyle(.plain)
                 .font(.geist(12.5))
                 .foregroundStyle(look.high)
                 .tint(look.high)
                 .focused($isFocused)
-                .accessibilityLabel("Search routines")
+                .accessibilityLabel(says)
                 .frame(height: 12.5 * Typography.Body.leading)
-            if !routines.query.isEmpty {
+            if !query.isEmpty {
                 Press("Clear the search", radius: 2, ring: .own) {
-                    routines.query = ""
+                    query = ""
                     isFocused = true
                 } content: { _ in
                     Icon(.x, 12)
@@ -242,6 +230,6 @@ private struct RoutineSearch: View {
         .onCard(radius: 8, look.srf, line: look.line)
         .contentShape(Rectangle())
         .onTapGesture { isFocused = true }
-        .onAppear { isFocused = true }
+        .onAppear { if startsFocused { isFocused = true } }
     }
 }

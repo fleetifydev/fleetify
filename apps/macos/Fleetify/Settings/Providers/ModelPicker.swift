@@ -5,6 +5,8 @@ import SwiftUI
 /// (`chat/unified-model-picker.tsx`): three columns beside each other.
 struct ModelPicker: View {
     let picking: ModelPicking
+    /// How far its shadow falls.
+    var down: CGFloat = 14
 
     static let height: CGFloat = 272
     private static let radius: CGFloat = 12
@@ -19,7 +21,7 @@ struct ModelPicker: View {
         }
         .frame(height: Self.height)
         .onCard(radius: Self.radius, look.theme.color.surface.popover, line: look.line)
-        .shadows([TokenShadow(.black.opacity(0.45), y: 14, blur: 36)], radius: Self.radius)
+        .shadows([TokenShadow(.black.opacity(0.45), y: down, blur: 36)], radius: Self.radius)
         .fixedSize()
     }
 
