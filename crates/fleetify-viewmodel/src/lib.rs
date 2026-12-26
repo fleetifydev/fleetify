@@ -28,6 +28,7 @@ pub mod tool_names;
 pub mod tour;
 pub mod usage;
 mod work;
+pub mod workspace;
 
 pub use collation::Collation;
 pub use work::Closed;

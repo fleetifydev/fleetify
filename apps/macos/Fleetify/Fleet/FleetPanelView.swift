@@ -49,9 +49,6 @@ struct FleetBeside<Page: View>: View {
 }
 
 private struct Beside<Page: View>: View, Animatable {
-    /// How far the panel slides within its place as it opens.
-    private static var slides: CGFloat { 14 }
-
     let app: AppModel
     let window: CGFloat
     let page: Page
@@ -66,33 +63,131 @@ private struct Beside<Page: View>: View, Animatable {
     }
 
     var body: some View {
-        let width = app.panelWidth(in: window)
+        Aside(
+            app: app, window: window, page: page, width: app.panelWidth(in: window), isOpen: isOpen, hasEdge: isOpen,
+            slid: slid, shows: shows
+        ) {
+            if let map = app.fleetMap, let panel = map.panel {
+                // Closed, it keeps what is typed in it and where it was.
+                FleetPanelView(app: app, map: map, panel: panel, width: app.panelWidth(in: window))
+                    .modifier(ComesAside(isComing: comesIn))
+                    .id(ObjectIdentifier(panel))
+            }
+        }
+    }
+}
+
+/// A panel beside the page, against the window's edge. It keeps its width while
+/// it opens.
+private struct Aside<Page: View, Panel: View>: View {
+    /// How far it slides within its place as it opens.
+    private static var slides: CGFloat { 14 }
+
+    let app: AppModel
+    let window: CGFloat
+    let page: Page
+    let width: CGFloat
+    let isOpen: Bool
+    /// Its width can be changed.
+    let hasEdge: Bool
+    let slid: CGFloat
+    let shows: CGFloat
+    @ViewBuilder let panel: Panel
+
+    var body: some View {
         let takes = slid * width
         page
             // What is wider than the page ends at its edges.
             .clipShape(PageEdges(isCut: takes > 0))
             .padding(.trailing, takes)
             .overlay(alignment: .topTrailing) {
-                if let map = app.fleetMap, let panel = map.panel {
-                    // Closed, it keeps what is typed in it and where it was.
-                    FleetPanelView(app: app, map: map, panel: panel, width: width)
-                        .modifier(ComesAside(isComing: comesIn))
-                        .id(ObjectIdentifier(panel))
-                        .frame(width: width)
-                        .opacity(shows)
-                        .offset(x: Self.slides * (1 - slid))
-                        .frame(width: takes, alignment: .trailing)
-                        .clipped()
-                        .disabled(!isOpen)
-                        .overlay(alignment: .leading) {
-                            if isOpen { PanelEdge(app: app, window: window) }
-                        }
-                        .allowsHitTesting(isOpen)
-                        .accessibilityHidden(!isOpen)
-                        // What is free between a page and the window's edge.
-                        .padding(.trailing, 8)
-                }
+                panel
+                    .frame(width: width)
+                    .opacity(shows)
+                    .offset(x: Self.slides * (1 - slid))
+                    .frame(width: takes, alignment: .trailing)
+                    .clipped()
+                    .disabled(!isOpen)
+                    .overlay(alignment: .leading) {
+                        if hasEdge { PanelEdge(app: app, window: window) }
+                    }
+                    .allowsHitTesting(isOpen)
+                    .accessibilityHidden(!isOpen)
+                    // What is free between a page and the window's edge.
+                    .padding(.trailing, 8)
             }
+    }
+}
+
+/// The page, and what is open beside its chat.
+struct WorkspaceBeside<Page: View>: View {
+    let app: AppModel
+    let window: CGFloat
+    @ViewBuilder let page: Page
+
+    /// How much of its way it has come, and how strong it is.
+    @State private var slid: CGFloat = 0
+    @State private var shows: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isOpen = app.showsWorkspace
+        WorkspaceSlides(app: app, window: window, page: page, isOpen: isOpen, slid: slid, shows: shows)
+            .onChange(of: isOpen, initial: true) { before, now in
+                let whole: CGFloat = now ? 1 : 0
+                // On another page it isn't there at once.
+                let isStill = reduceMotion || before == now || app.chat == nil
+                withAnimation(isStill ? nil : Motion.Easing.snap.animation(0.3)) { slid = whole }
+                withAnimation(isStill ? nil : Motion.Easing.ease.animation(0.24)) { shows = whole }
+            }
+            .onChange(of: Agents(app: app)) { before, now in
+                // An agent that begins to work shows by itself.
+                guard before.chat == now.chat, before.isKnown, now.count > before.count, now.works else { return }
+                app.workspace.open(.agent)
+            }
+    }
+}
+
+/// The agents that the one of the chat has started.
+private struct Agents: Equatable {
+    let chat: ObjectIdentifier?
+    let isKnown: Bool
+    let count: Int
+    let works: Bool
+
+    @MainActor
+    init(app: AppModel) {
+        // Fleet's page has no place for them.
+        let shown = app.showsFleet ? nil : app.chat
+        chat = shown.map(ObjectIdentifier.init)
+        isKnown = shown?.status.loaded ?? false
+        count = shown?.status.agents ?? 0
+        works = shown?.status.agentWorks ?? false
+    }
+}
+
+private struct WorkspaceSlides<Page: View>: View, Animatable {
+    let app: AppModel
+    let window: CGFloat
+    let page: Page
+    let isOpen: Bool
+    var slid: CGFloat
+    var shows: CGFloat
+
+    nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(slid, shows) }
+        set { (slid, shows) = (newValue.first, newValue.second) }
+    }
+
+    var body: some View {
+        Aside(
+            app: app, window: window, page: page, width: app.workspaceWidth(in: window), isOpen: isOpen,
+            hasEdge: isOpen && !app.hasWideWorkspace, slid: slid, shows: shows
+        ) {
+            if slid > 0, let chat = app.chat {
+                WorkspacePanel(app: app, chat: chat, window: window)
+            }
+        }
     }
 }
 

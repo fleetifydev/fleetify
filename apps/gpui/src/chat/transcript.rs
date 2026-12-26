@@ -9,7 +9,9 @@ use fleetify_content::directives::strip_streaming;
 use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::chat::turns::{self, Item, Reads};
-use fleetify_viewmodel::chat::{reading, ChatTranscriptVm, CompactionState, Message, Transcript};
+use fleetify_viewmodel::chat::{
+    reading, ChatTranscriptVm, CompactionState, Message, Subagent, Transcript,
+};
 use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::observe::{Observable, Shown};
 use gpui::{
@@ -114,11 +116,34 @@ pub struct TranscriptView {
     width: f32,
     /// Whether a header lies over its start.
     has_header: bool,
+    /// The agent whose run it shows, in place of the chat.
+    run: Option<Run>,
     selecting: Option<gpui::Point<Pixels>>,
     /// Draws the seconds of a compaction as they pass.
     ticks: Option<Task<()>>,
     focus: FocusHandle,
     _follows: Task<()>,
+}
+
+/// Draws what is over an agent's run, or under it.
+pub type Around = fn(&Subagent, bool, Palette) -> AnyElement;
+
+/// What an agent does that the chat's own started.
+struct Run {
+    id: String,
+    shown: Option<Arc<Subagent>>,
+    /// What it did, as a chat.
+    log: Transcript,
+    around: Around,
+}
+
+impl Run {
+    fn around(&self, is_under: bool, palette: Palette) -> AnyElement {
+        match &self.shown {
+            Some(agent) => (self.around)(agent, is_under, palette),
+            None => div().into_any_element(),
+        }
+    }
 }
 
 /// The last text of an answer shows letter by letter.
@@ -214,6 +239,7 @@ impl TranscriptView {
             drawn: Instant::now(),
             width: 0.0,
             has_header: true,
+            run: None,
             selecting: None,
             ticks: None,
             focus: cx.focus_handle(),
@@ -226,7 +252,50 @@ impl TranscriptView {
     }
 
     pub fn transcript(&self) -> &Transcript {
-        &self.shown.snapshot
+        match &self.run {
+            Some(run) => &run.log,
+            None => &self.shown.snapshot,
+        }
+    }
+
+    /// Without a header over its start.
+    pub fn bare(mut self) -> Self {
+        self.has_header = false;
+        self
+    }
+
+    /// Shows what the agent `id` does that the chat's own started, in place of
+    /// the chat. `around` draws what is over and under it.
+    pub fn of_run(mut self, id: &str, around: Around) -> Self {
+        self.run = Some(Run {
+            id: id.to_owned(),
+            shown: None,
+            log: Transcript::default(),
+            around,
+        });
+        self.has_header = false;
+        self
+    }
+
+    /// Takes over what the agent did since. Whether that is anything.
+    fn read_run(&mut self) -> bool {
+        let Some(run) = &mut self.run else {
+            return true;
+        };
+        let agents = &self.shown.snapshot.subagents;
+        let now = agents.iter().find(|agent| agent.id == run.id);
+        let is_same = match (now, &run.shown) {
+            (Some(now), Some(before)) => Arc::ptr_eq(now, before),
+            (now, before) => now.is_none() && before.is_none(),
+        };
+        if !is_same {
+            run.log = now.map(|now| now.transcript()).unwrap_or_default();
+            run.shown = now.cloned();
+            // What is under it may be another.
+            let last = self.rows.len() - 1;
+            self.list.remeasure_items(last..last + 1);
+        }
+        !is_same
     }
 
     /// Tells how wide the page is.
@@ -267,12 +336,15 @@ impl TranscriptView {
     }
 
     fn is_working(&self) -> bool {
-        self.shown.snapshot.turn.running
+        self.transcript().turn.running
     }
 
     /// Takes over what the transcript became.
     fn changed(&mut self, was_working: bool, cx: &mut Context<Self>) {
-        let now = self.shown.snapshot.clone();
+        if !self.read_run() {
+            return;
+        }
+        let now = self.transcript().clone();
         let before = std::mem::replace(&mut self.source, now.messages.clone());
         let is_new = !Arc::ptr_eq(&before, &now.messages);
         if is_new {
@@ -363,7 +435,7 @@ impl TranscriptView {
     /// Makes the rows anew, and tells the list which ones changed.
     fn lay_out(&mut self) {
         let had = self.read_items();
-        let now = &self.shown.snapshot;
+        let now = self.transcript();
         let is_compacting = now
             .compaction
             .as_ref()
@@ -557,7 +629,7 @@ impl TranscriptView {
     fn scroll_by(&mut self, step: Pixels) {
         self.list.scroll_by(step);
         self.is_away = self.below() - step > AWAY;
-        let history = &self.shown.snapshot.history;
+        let history = &self.transcript().history;
         let is_near = step < px(0.0) && self.above() + step < NEAR_START;
         if is_near && history.loaded && history.older && !history.loading_older {
             self.chat.load_older();
@@ -618,12 +690,15 @@ impl TranscriptView {
         };
         let ink = self.ink(window, cx);
         let content = match &row {
-            Row::Top => Some(self.top(ink.palette, cx)),
+            Row::Top => {
+                let over = self.run.as_ref().map(|run| run.around(false, ink.palette));
+                let top = self.top(ink.palette, cx);
+                Some(div().child(top).children(over).into_any_element())
+            }
             Row::Message(id) | Row::Turn(id) => {
                 let shown = self.items.get(ix - 1).cloned();
                 shown.and_then(|(at, shown)| {
-                    let (transcript, mentions) =
-                        (self.shown.snapshot.clone(), self.mentions.clone());
+                    let (transcript, mentions) = (self.transcript().clone(), self.mentions.clone());
                     let ink = ink.of_item(at, Some(&**id));
                     window.with_id(id.clone(), |window| match shown {
                         Item::Message(shown) => {
@@ -635,12 +710,15 @@ impl TranscriptView {
             }
             Row::Live => {
                 let ink = ink.of_item(self.messages.len(), None);
-                let transcript = self.shown.snapshot.clone();
+                let transcript = self.transcript().clone();
                 let typed = self.typing.text().to_owned();
                 Some(window.with_id("live", |window| live(&transcript, &typed, &ink, window, cx)))
             }
             Row::Progress => Some(self.progress(&ink, cx)),
-            Row::Bottom => Some(div().h(px(BELOW)).into_any_element()),
+            Row::Bottom => Some(match &self.run {
+                Some(run) => run.around(true, ink.palette),
+                None => div().h(px(BELOW)).into_any_element(),
+            }),
         };
         div()
             .id(("row", ix))
@@ -696,7 +774,7 @@ impl TranscriptView {
     /// What goes on below the messages: a container that starts, or a
     /// compaction.
     fn progress(&mut self, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
-        let now = &self.shown.snapshot;
+        let now = self.transcript().clone();
         let container = now.container.as_ref().map(|container| {
             let says = if container.detail.is_empty() {
                 container.step.clone()

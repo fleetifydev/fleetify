@@ -35,6 +35,7 @@ pub(super) struct KnownSession {
 pub(super) struct KnownAgent {
     /// The call that started it.
     pub call: String,
+    pub id: String,
     pub description: String,
     pub status: AgentRun,
 }
@@ -70,6 +71,7 @@ impl Known {
                 .filter_map(|agent| {
                     Some(KnownAgent {
                         call: agent.tool_use_id.clone()?,
+                        id: agent.id.clone(),
                         description: agent.description.clone(),
                         status: agent.status.into(),
                     })

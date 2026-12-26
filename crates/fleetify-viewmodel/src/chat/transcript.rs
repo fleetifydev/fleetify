@@ -11,8 +11,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::live::Live;
-use super::message::{Block, Image, Message};
+use super::message::{Block, Image, Message, Role};
 use super::orders::Context;
+use crate::clock;
 use crate::observe::{list, ListChange, Snapshot};
 
 /// A chat at a moment. Times are Unix milliseconds.
@@ -173,6 +174,47 @@ pub struct Subagent {
     pub streaming_thinking: String,
     #[serde(rename = "activeToolCalls")]
     pub calls: IndexMap<String, ToolCall>,
+}
+
+impl Subagent {
+    /// What it did, as a chat of its own.
+    pub fn transcript(&self) -> Transcript {
+        let mut shown = Transcript {
+            history: History {
+                loaded: true,
+                ..History::default()
+            },
+            ..Transcript::default()
+        };
+        if self.status == SubagentStatus::Running {
+            let mut answer = self.content.clone();
+            if !self.streaming_text.is_empty() {
+                let text = self.streaming_text.clone();
+                answer.push(Arc::new(Block::Text { text }));
+            }
+            shown.answer = Arc::new(answer);
+            shown.thinking = Arc::new(self.streaming_thinking.clone());
+            shown.calls = Arc::new(self.calls.clone());
+            shown.turn = Turn {
+                running: true,
+                agent_ready: true,
+                since: Some(self.started_at),
+            };
+        } else if !self.content.is_empty() {
+            let content = self.content.iter().map(|block| (**block).clone());
+            shown.messages = Arc::new(vec![Arc::new(Message {
+                id: format!("agent-{}", self.id),
+                role: Role::Assistant,
+                content: content.collect(),
+                model: None,
+                cost_usd: None,
+                usage: None,
+                duration_ms: None,
+                timestamp: clock::text(self.ended_at.unwrap_or(self.started_at)),
+            })]);
+        }
+        shown
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -77,13 +77,18 @@ final class ChatModel {
         self.init(draft.chat(), session: "__composer__", draft: DraftModel(core: draft))
     }
 
+    /// What the agent `id` does that the one of `session` started.
+    convenience init(runOf id: String, in session: String, core: Core) {
+        self.init(core.agentRun(sessionId: session, agentId: id), session: session, draft: nil)
+    }
+
     private init(_ core: Chat, session: String, draft: DraftModel?, isFleets: Bool = false) {
         self.session = session
         self.draft = draft
         self.core = core
         status = ChatStatus(
             running: false, loaded: false, hasOlder: false, loadingOlder: false, isLanding: draft != nil,
-            canClear: false, progress: []
+            canClear: false, progress: [], agent: nil, agents: 0, agentWorks: false
         )
         composer = ComposerModel(core: core.composer(), isOnMap: isFleets)
         draft?.composer = composer

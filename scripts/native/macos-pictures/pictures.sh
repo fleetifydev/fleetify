@@ -363,6 +363,18 @@ hand click 984 632
 picture microphones
 hand key escape
 
+# What is open beside the chat: the list of views, two of them, and the menu.
+hand key . cmd shift
+picture workspace 2
+hand key d cmd shift
+hand key f cmd shift
+picture workspace-tabs
+hand click 836 53
+picture workspace-menu
+hand key escape
+hand key . cmd shift
+sleep 1
+
 # A new session, whose composer is in the middle of the page.
 hand key n cmd
 picture new-session

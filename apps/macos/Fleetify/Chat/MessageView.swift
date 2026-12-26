@@ -203,8 +203,8 @@ struct Pieces {
                 add(row: Flow(top: 1, bottom: 1) {
                     StepGroup(icon: icon, summary: summary, failed: failed, steps: steps)
                 })
-            case .agent(let title, let status):
-                add(row: Flow(top: 1, bottom: 1) { AgentRow(title: title, status: status) })
+            case .agent(let title, let status, let run):
+                add(row: Flow(top: 1, bottom: 1) { AgentRow(title: title, status: status, run: run) })
             case .card(let card):
                 flows.append(cardFlow(card))
                 last = nil

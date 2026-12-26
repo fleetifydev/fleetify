@@ -16,6 +16,8 @@ final class AppModel {
 
     let list = SessionListModel()
     let servers: ServersModel
+    /// What is open beside the chats.
+    let workspace: WorkspaceModel
     /// What Fleet does for the user's goals.
     let planner: FleetPlannerModel
 
@@ -112,6 +114,7 @@ final class AppModel {
         chatReads = core.chatReads()
         fleetView = core.fleetView()
         servers = ServersModel(core: core)
+        workspace = WorkspaceModel(core: core)
         planner = FleetPlannerModel(core: core)
         servers.asks = { [weak self] in self?.put($0) }
         planner.tells = { [weak self] in self?.tell($0, $1) }
@@ -368,6 +371,8 @@ final class AppModel {
     /// on them.
     private func followPages() {
         let page = here.session == nil && start == .up ? here.page : nil
+        // The pages of these have nothing beside them.
+        if page == .plugins || page == .routines { workspace.change { $0.close() } }
         if (page == .plugins) != (plugins != nil) {
             plugins?.left()
             plugins = page == .plugins ? PluginsModel(core: core) { [weak self] in self?.tell($0, $1) } : nil
@@ -933,6 +938,9 @@ enum Menu: Equatable {
     /// What can be done about the server with this ID, which the open session
     /// runs on, by the button that is here.
     case serverOf(String, by: CGRect)
+    /// The views that can be opened beside a chat, by the button that is here and
+    /// so far under it.
+    case views(by: CGRect, below: CGFloat)
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
@@ -957,7 +965,7 @@ enum Menu: Equatable {
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
-            .serverOf(_, let button),
+            .serverOf(_, let button), .views(let button, _),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button

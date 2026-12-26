@@ -76,6 +76,8 @@ struct Row {
     /// Whether there is something to open.
     opens: bool,
     open: bool,
+    /// The agent whose run it opens.
+    run: Option<String>,
 }
 
 /// Calls made in a row: one line, or one that opens onto several.
@@ -103,6 +105,7 @@ pub fn group(calls: &[Call<'_>], ink: &Ink, window: &mut Window, cx: &mut App) -
         badge: (failed > 0).then(|| format!("{failed} failed")),
         failed: false,
         running: false,
+        run: None,
         opens: true,
     };
     let text = |colors: RowColors| {
@@ -156,6 +159,7 @@ pub fn call(call: &Call<'_>, ink: &Ink, window: &mut Window, cx: &mut App) -> Fl
         badge: call.failed().then(|| "Failed".to_owned()),
         failed: call.failed(),
         running: call.running,
+        run: None,
         opens: true,
     };
     let mono = ink.mono.clone();
@@ -180,6 +184,7 @@ pub fn call(call: &Call<'_>, ink: &Ink, window: &mut Window, cx: &mut App) -> Fl
 pub fn agent(
     title: String,
     status: Option<AgentStatus>,
+    run: Option<String>,
     ink: &Ink,
     window: &mut Window,
     cx: &mut App,
@@ -207,7 +212,8 @@ pub fn agent(
         failed: badge.is_some(),
         badge,
         running,
-        opens: status.is_some(),
+        opens: run.is_some(),
+        run,
         open: false,
     };
     let text = move |colors: RowColors| {
@@ -452,11 +458,15 @@ fn bar(
             .children(ring);
         let bar = if row.opens {
             let (kept, state, key) = (ink.kept.clone(), ink.state.clone(), row.key.clone());
+            let (session, run) = (ink.session.clone(), row.run.clone());
             let view = window.current_view();
             let is_held = ink.reads.opens_steps();
             bar.on_click(move |_, window, cx| {
                 if key.is_empty() {
-                    not_here_yet(&state, "The agent's run", window, cx);
+                    let Some(run) = &run else { return };
+                    if !state.update(cx, |state, cx| state.open_run(&session, run, cx)) {
+                        not_here_yet(&state, "The agent's run", window, cx);
+                    }
                 } else if !is_held {
                     kept.reveal(key.clone());
                     cx.notify(view);
