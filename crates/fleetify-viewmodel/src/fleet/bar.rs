@@ -5,6 +5,8 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use fleetify_content::directives::{strip_directives, strip_streaming};
+
 use super::control::{About, ActLook};
 use super::layout::NodeState;
 use super::map::Node;
@@ -440,6 +442,26 @@ impl Exchange {
         }
     }
 
+    /// The same without what Fleet writes for the app to carry out.
+    pub fn without_directives(mut self) -> Self {
+        if let Some(live) = self.live.take() {
+            let live = strip_streaming(&live);
+            self.is_thinking = live.is_empty();
+            self.live = (!live.is_empty()).then_some(live);
+        }
+        if let Some(reply) = &mut self.reply {
+            let has_some = |block: &Block| block.text().is_some_and(|text| text.contains("[["));
+            if reply.content.iter().any(has_some) {
+                for block in &mut Arc::make_mut(reply).content {
+                    if let Block::Text { text } = block {
+                        *text = strip_directives(text);
+                    }
+                }
+            }
+        }
+        self
+    }
+
     pub fn line(&self) -> FleetLine {
         if let Some(live) = &self.live {
             let text = gist(live).text;
@@ -462,6 +484,11 @@ impl Exchange {
             text: said.text,
             more: said.more,
         }
+    }
+
+    /// Whether the user or Fleet said anything.
+    pub fn has_spoken(&self) -> bool {
+        self.asked.is_some() || self.reply.is_some()
     }
 
     /// Whether there is anything to look at.

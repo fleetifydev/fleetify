@@ -23,6 +23,7 @@ use fleetify_viewmodel::fleet::pace::{
     WELCOME_FOR,
 };
 use fleetify_viewmodel::fleet::stage::{seen_by, Button, MapKey, Stirred, HEAD_TEXT};
+use fleetify_viewmodel::fleet::talk::Talk;
 use fleetify_viewmodel::observe::Shown;
 use gpui::{
     font, px, App, Context, Entity, EventEmitter, FontWeight, KeyDownEvent, MouseButton,
@@ -99,15 +100,12 @@ pub struct Scene {
     looked_at: i64,
     /// The answer that was picked by its number.
     pub(super) keyed: Option<Keyed>,
-    /// A message for Fleet goes to every agent that works.
-    pub(super) writes_to_all: bool,
-    /// "Stop all" under the map was pressed once.
-    pub(super) confirms_stop: bool,
+    /// Who the composer under the map writes to.
+    pub(super) talk: Talk,
+    /// Draws the bar once "Stop all" waited long enough for its second press.
     pub(super) confirming: Task<()>,
     /// The control centre was opened to search in it.
     pub(super) searches: bool,
-    /// Something was said in Fleet's own chat.
-    pub(super) has_spoken: bool,
     /// Whose page is in front of the map.
     pub(super) dive: Option<Dive>,
     /// Fleet's own chat is in the map's place.
@@ -155,11 +153,9 @@ impl Scene {
             is_help_open: false,
             looked_at: unix_now(),
             keyed: None,
-            writes_to_all: false,
-            confirms_stop: false,
+            talk: Talk::default(),
             confirming: Task::ready(()),
             searches: false,
-            has_spoken: false,
             dive: None,
             talks: false,
             chats: HashMap::new(),
@@ -615,10 +611,6 @@ impl Scene {
         cx: &mut Context<Self>,
     ) {
         self.with_stage(window, cx, |stage| stage.choose(node));
-    }
-
-    pub fn deselect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose(None, window, cx);
     }
 
     /// Brings all of the project of this name into view.
