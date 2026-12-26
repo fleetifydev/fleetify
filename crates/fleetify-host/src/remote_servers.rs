@@ -8,7 +8,8 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use fleetify_client::protocol::{
-    ConfigHost, PromptAnswer, ServerEvent, ServerRemoved, ServerSetup, ServerTest,
+    ConfigHost, PromptAnswer, ServerEvent, ServerFolder, ServerPlace, ServerRemoved, ServerSetup,
+    ServerState, ServerTest,
 };
 use fleetify_client::servers::{follow, Following};
 use fleetify_client::Client;
@@ -128,6 +129,36 @@ impl RemoteServers {
         }
     }
 
+    /// Connects to the server `id` unless it is connected, and reads the folder
+    /// `at` there. `reads` is called in between.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be reached, or can't read the folder.
+    pub(crate) async fn folder(
+        &self,
+        id: &str,
+        at: &ServerPlace,
+        reads: impl FnOnce(),
+    ) -> Result<ServerFolder, String> {
+        let client = &self.kept.client;
+        if !self.is_connected(id) {
+            let state = client.connect_server(id).await;
+            if let ServerState::Error { why, .. } = state.map_err(|why| refusal(&why))? {
+                return Err(why.message);
+            }
+        }
+        reads();
+        let folder = client.server_folder(id, at).await;
+        folder.map_err(|why| refusal(&why))
+    }
+
+    pub(crate) fn is_connected(&self, id: &str) -> bool {
+        let now = self.kept.now.borrow();
+        let state = now.servers.get(id).map(|server| &server.state);
+        matches!(state, Some(ServerState::Connected { .. }))
+    }
+
     /// Does something about the connection to the server `id`. How it goes
     /// comes as its state.
     ///
@@ -137,7 +168,7 @@ impl RemoteServers {
     pub async fn run(&self, deed: Deed, id: &str) -> Result<(), String> {
         let client = &self.kept.client;
         let done = match deed {
-            Deed::Connect => client.connect_server(id).await,
+            Deed::Connect => client.connect_server(id).await.map(drop),
             Deed::Disconnect => client.disconnect_server(id).await,
             Deed::Probe => client.probe_server(id).await,
         };

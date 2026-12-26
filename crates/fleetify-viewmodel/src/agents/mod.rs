@@ -90,6 +90,18 @@ pub struct Capabilities {
     pub permission: Permission,
     #[serde(default)]
     pub model_efforts: Vec<ModelEffort>,
+    /// Whether it can use the tools of a server.
+    #[serde(default)]
+    pub server_tools: Option<ServerTools>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ServerTools {
+    /// `none` where it can't.
+    pub kind: String,
+    /// Why it can't.
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

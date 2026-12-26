@@ -44,7 +44,7 @@ pub fn place(server: &Server) -> String {
 }
 
 /// `user@host:port`, or the host of the ssh config.
-fn destination(setup: &ServerSetup) -> String {
+pub fn destination(setup: &ServerSetup) -> String {
     let user = setup.user.as_ref().map(|user| format!("{user}@"));
     let user = user.unwrap_or_default();
     if let Some(alias) = &setup.ssh_alias {
