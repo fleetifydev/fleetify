@@ -4,12 +4,12 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use fleetify_viewmodel::fleet::face::text_size;
+use fleetify_viewmodel::fleet::face::{text_size, OPEN_TEXT};
 use fleetify_viewmodel::fleet::layout::{NodeState, Placed, Side, TreeColumn};
 use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::selection::numbered;
 use fleetify_viewmodel::fleet::stage::{
-    fold_text, Drawn, Ring, Spot, CARD_H, DOT, HEAD_GAP, HEAD_TEXT,
+    fold_text, Drawn, Ring, Spot, CARD_H, DOT, HEAD_GAP, HEAD_TEXT, HUB_HINT,
 };
 use fleetify_viewmodel::fleet::unfold::Unfold;
 use gpui::{
@@ -18,7 +18,7 @@ use gpui::{
 };
 
 use super::body::{under, Ink, Look};
-use super::card::{face, open_height, Scale, OPEN_TEXT};
+use super::card::{face, Scale};
 use super::scene::{unix_now, Scene};
 use super::{bounds, colored, length, urgent, AMBER, RED};
 use crate::assets::{mono, system_ui, Icon};
@@ -192,11 +192,7 @@ impl Cards {
         // An open card is read up close, and its face is as large as the rest.
         let text = if is_open { OPEN_TEXT } else { text_size(zoom) };
         // The face of an open card is only as high as it has to be.
-        let face_height = if is_open {
-            open_height(&says, text)
-        } else {
-            CARD_H
-        };
+        let face_height = if is_open { says.open_height() } else { CARD_H };
         // Under the pointer, another surface lies over the line too.
         let wash = is_on_face.then(|| {
             let wash = div().absolute().inset_0().bg(palette.srf());
@@ -397,8 +393,7 @@ impl Cards {
     fn hub(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let scene = self.scene.read(cx);
         let (at, ..) = drawn(scene, &Node::Hub, scene.stage.now())?;
-        let says = "Click: back to the middle · double-click: close every card";
-        Some(titled(placed(at).id("hub"), says))
+        Some(titled(placed(at).id("hub"), HUB_HINT))
     }
 
     /// The ring around what is selected. It glides from one to the next.

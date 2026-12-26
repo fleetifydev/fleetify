@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use fleetify_client::protocol::Session;
 use fleetify_viewmodel::fleet::unfold::EASE;
+use fleetify_viewmodel::fleet::{branch, folder};
 use fleetify_viewmodel::sessions::CommandError;
 use gpui::{
     canvas, div, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, ClipboardItem,
@@ -318,8 +319,12 @@ impl CardMenu {
         rows.extend([restart, fork, pin].map(Stateful::into_any_element));
         rows.push(line(palette).into_any_element());
         let copies = [
-            ("Copy branch", "Branch", branch(session)),
-            ("Copy folder path", "Path", folder(session)),
+            ("Copy branch", "Branch", branch(session).map(str::to_owned)),
+            (
+                "Copy folder path",
+                "Path",
+                folder(session).map(str::to_owned),
+            ),
         ];
         for (name, what, text) in copies {
             let Some(text) = text else { continue };
@@ -333,17 +338,6 @@ impl CardMenu {
         }
         rows
     }
-}
-
-pub(super) fn branch(session: &Session) -> Option<String> {
-    let branch = session.worktree_branch.clone();
-    branch.filter(|branch| !branch.is_empty())
-}
-
-pub(super) fn folder(session: &Session) -> Option<String> {
-    let folder = session.worktree_path.as_ref();
-    let folder = folder.unwrap_or(&session.project_path);
-    (!folder.is_empty()).then(|| folder.clone())
 }
 
 impl Render for CardMenu {

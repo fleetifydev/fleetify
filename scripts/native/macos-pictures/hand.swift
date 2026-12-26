@@ -6,7 +6,7 @@
 //   hand drag <x> <y> <to x> <to y>
 //   hand scroll <x> <y> <points, down when positive>
 //   hand window <app>    waits for a window of the app; fails when none comes
-//   hand front <app>     fails unless keys go to the app
+//   hand front <app>     asks for the app to be in front; fails unless it then is
 import AppKit
 import CoreGraphics
 import Foundation
@@ -91,6 +91,18 @@ case "window":
     }
     for _ in 0..<60 where !isThere() { rest(0.25) }
     exit(isThere() ? 0 : 1)
-case "front": exit(NSWorkspace.shared.frontmostApplication?.localizedName == given[1] ? 0 : 1)
+case "front":
+    let inFront = NSWorkspace.shared.frontmostApplication
+    if inFront?.localizedName == given[1] { exit(0) }
+    print("In front: \(inFront?.localizedName ?? "nothing")")
+    let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == given[1] }
+    // Only the one in front may hand that over, so the system is asked to open
+    // what already runs.
+    if let bundle = app?.bundleURL {
+        let open = try? Process.run(URL(fileURLWithPath: "/usr/bin/open"), arguments: [bundle.path])
+        open?.waitUntilExit()
+        rest(1)
+    }
+    exit(app?.isActive == true ? 0 : 1)
 default: exit(2)
 }

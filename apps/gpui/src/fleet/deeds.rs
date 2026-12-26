@@ -3,6 +3,8 @@
 use std::rc::Weak;
 
 use fleetify_viewmodel::chat::asking::{choice, one_choice};
+use fleetify_viewmodel::fleet::answer::answered;
+use fleetify_viewmodel::fleet::branch;
 use fleetify_viewmodel::fleet::control::find::{Order, Selected, SessionOrder, Standing, CAMERAS};
 use fleetify_viewmodel::fleet::control::{About, Deed};
 use fleetify_viewmodel::fleet::layout::NodeState;
@@ -10,7 +12,6 @@ use fleetify_viewmodel::fleet::map::{CameraMode, ZOOM_STEP};
 use gpui::{Context, Window};
 
 use super::dive::Inside;
-use super::menu::branch;
 use super::scene::Scene;
 
 impl Scene {
@@ -45,7 +46,7 @@ impl Scene {
         };
         let answer = choice(question, label);
         chat.chat.answer_questions(&request.id, Some(vec![answer]));
-        self.say(format!("Answered: {label}"), cx);
+        self.say(answered(label), cx);
         self.advance_from(id, window, cx);
     }
 
@@ -142,7 +143,7 @@ impl Scene {
                     .session()
                     .and_then(|id| self.stage.session(id));
                 if let Some(branch) = session.and_then(|session| branch(session)) {
-                    self.copy("Branch", branch, cx);
+                    self.copy("Branch", branch.to_owned(), cx);
                 }
             }
             Order::Next => self.step_waiting(true, window, cx),

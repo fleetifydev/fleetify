@@ -270,7 +270,12 @@ impl Cards {
             .px(ink.px(10.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.dim())
-            .on_click(move |_, _, cx| scene.read(cx).answer(&of, None))
+            .on_click(move |event, _, cx| {
+                // The second of a double click would be on the next question.
+                if event.click_count() == 1 {
+                    scene.read(cx).answer(&of, None);
+                }
+            })
             .child(label("Skip"));
         let (scene, of) = (self.scene.clone(), id.to_owned());
         let submit = press("submit")

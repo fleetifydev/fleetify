@@ -64,6 +64,8 @@ struct Unfold<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @State private var isThere: Bool
+    /// All of it shows. What is cut off could still be pressed.
+    @State private var isWhole: Bool
     @State private var part: CGFloat
     @State private var opacity: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -74,6 +76,7 @@ struct Unfold<Content: View>: View {
         self.fade = fade
         self.content = content
         _isThere = State(initialValue: isOpen)
+        _isWhole = State(initialValue: isOpen)
         _part = State(initialValue: isOpen ? 1 : 0)
         _opacity = State(initialValue: isOpen ? 1 : 0)
     }
@@ -86,6 +89,7 @@ struct Unfold<Content: View>: View {
                 }
                 .opacity(fade == nil ? 1 : opacity)
                 .clipShape(Sides(part: part))
+                .allowsHitTesting(isWhole)
                 .onAppear { move() }
             }
         }
@@ -99,14 +103,17 @@ struct Unfold<Content: View>: View {
         let target: CGFloat = isOpen ? 1 : 0
         guard part != target else { return }
         guard !reduceMotion else {
-            (part, opacity, isThere) = (target, Double(target), isOpen)
+            (part, opacity, isThere, isWhole) = (target, Double(target), isOpen, isOpen)
             return
         }
+        isWhole = false
         if let fade { withAnimation(fade) { opacity = Double(target) } }
         withAnimation(height, completionCriteria: .logicallyComplete) {
             part = target
         } completion: {
             if !isOpen, part == 0 { isThere = false }
+            // It may have turned around meanwhile, and be on its way still.
+            if part == target { isWhole = isOpen }
         }
     }
 }

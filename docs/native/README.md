@@ -707,7 +707,13 @@ CI has built the app on one, started it and kept pictures of its window
     - the hub's name, which is wiped in, and its light while the hub is selected;
     - the keys: digits, arrows, Tab, `J`, `K`, `N`, `H`, `Z`, `0`, `+`, `-`, Return and Escape,
       also right after coming back from a chat, and Tab and Return with Keyboard navigation
-      on.
+      on;
+    - an open card: how it unfolds and the others make room, that its text keeps its place
+      while the map zooms, a click on a step and on a file, the wheel over a long command
+      and over the rest, and the menu under a right click;
+    - what an agent asks in one: the buttons, `A` and `D`, the digits, Tab into the field
+      for an answer of one's own, typing there without the map hearing it, Return to send
+      it and Escape to leave it.
 11. The effects, next.
 
 ### The effects in SwiftUI

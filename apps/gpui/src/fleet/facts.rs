@@ -12,6 +12,7 @@ use fleetify_viewmodel::chat::{Live, LiveTone};
 use fleetify_viewmodel::fleet::control::{self, context_bar, Tone};
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::text::model_name;
+use fleetify_viewmodel::fleet::{branch, folder};
 use fleetify_viewmodel::usage::UseLine;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Div, Entity, FontWeight, Render, Stateful, Task,
@@ -21,7 +22,6 @@ use gpui_base::motion::transition;
 
 use super::control::parts::{alarm, error, state_sign};
 use super::island::on_the_clock;
-use super::menu;
 use super::scene::{unix_now, Scene};
 use super::{colored, AMBER, GREEN, RED};
 use crate::assets::{mono, Icon};
@@ -99,7 +99,7 @@ impl Facts {
             let model = session.model_name.as_deref().unwrap_or_default();
             Known {
                 tool: session.tool.clone(),
-                branch: menu::branch(session),
+                branch: branch(session).map(str::to_owned),
                 files: chat.map_or(0, |chat| chat.about().files),
                 model: if model.is_empty() {
                     String::new()
@@ -111,7 +111,7 @@ impl Facts {
                 context: shown.and_then(|shown| shown.context).and_then(context_bar),
             }
         });
-        let folder = session.and_then(|session| menu::folder(session));
+        let folder = session.and_then(|session| folder(session));
         let folder = folder.map(PathBuf::from);
         if self.folder != folder {
             self.changes = Changes::default();

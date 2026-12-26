@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::{Metrics, Session};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
+use fleetify_viewmodel::fleet::answer::{Keyed, Told as Tells};
 use fleetify_viewmodel::fleet::control::{About, Since};
 use fleetify_viewmodel::fleet::face::{servers_of, Activity, Face, Told};
 use fleetify_viewmodel::fleet::feed::{feed, unread, Entry, Source, Trail};
@@ -29,7 +30,6 @@ use gpui::{
 };
 
 use super::dive::{Dive, Inside};
-use super::open::{Keyed, Told as Tells};
 use super::talk::Writes;
 use crate::assets::system_ui;
 use crate::launch::way_in::WayIn;
@@ -629,11 +629,6 @@ impl Scene {
         cx: &mut Context<Self>,
     ) {
         self.with_stage(window, cx, |stage| stage.choose(node));
-    }
-
-    /// Selects a node and brings it into view, up close.
-    pub(super) fn go_to(&mut self, node: Node, window: &mut Window, cx: &mut Context<Self>) {
-        self.with_stage(window, cx, |stage| stage.go_to(node, false));
     }
 
     pub fn deselect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
