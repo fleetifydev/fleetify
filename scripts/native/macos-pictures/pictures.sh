@@ -184,11 +184,11 @@ hand click 120 422
 picture settings-tools 2
 hand click 961 157
 picture settings-tools-form
-hand click 512 211
+hand click 512 181
 hand type "files"
-hand click 512 345
+hand click 512 314
 hand type "true"
-hand click 726 647
+hand click 726 615
 picture settings-tools-server 2
 hand click 944 252
 picture settings-tools-menu
