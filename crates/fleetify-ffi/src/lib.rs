@@ -24,7 +24,10 @@ mod updates;
 pub use chat::{
     cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
-    markdown::{diagram_parts, read_markdown, DiagramPart, DiagramPartKind, MarkdownNode},
+    markdown::{
+        diagram_parts, read_markdown, read_plugin_markdown, DiagramPart, DiagramPartKind,
+        MarkdownNode,
+    },
     messages::{
         AgentRun, ChatMessage, ChatMessageBody, ChatPiece, ChatStep, LiveAnswer, MaybeMention,
     },
@@ -115,10 +118,14 @@ pub use library::{
 pub use machine::{Editor, FolderChanges};
 pub use navigation::{Navigation, Page, Whereabouts};
 pub use plugins::{
-    plugin_source_name, PluginAddress, PluginBackupRow, PluginBrowser, PluginCard, PluginCatalog,
-    PluginFound, PluginInstalled, PluginKind, PluginKindCount, PluginLead, PluginNames,
-    PluginOffer, PluginOfferLook, PluginPlace, PluginRow, PluginSecretField, PluginServerRow,
-    PluginShelves, PluginSourceRow, PluginUpdateReview, PluginsLook,
+    plugin_source_name, PluginAbout, PluginAddress, PluginAgent, PluginAgentRow, PluginAmount,
+    PluginBackupRow, PluginBrowser, PluginCard, PluginCatalog, PluginChangelog, PluginChanges,
+    PluginConnection, PluginFound, PluginInfo, PluginInstallLook, PluginInstalled, PluginKind,
+    PluginKindCount, PluginLead, PluginNames, PluginOffer, PluginOfferLook, PluginPage,
+    PluginPageLook, PluginPlace, PluginPlaceLink, PluginRelease, PluginRow, PluginRowSignIn,
+    PluginScopeRow, PluginSecretField, PluginSecretKept, PluginSecretsSaved, PluginServer,
+    PluginServerRow, PluginShelves, PluginSourceRow, PluginUpdateReview, PluginUpdates,
+    PluginsLook,
 };
 pub use sessions::{
     SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,
