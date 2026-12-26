@@ -34,7 +34,7 @@ Process in the core (`fleetify-content`); the UIs only draw.
 | Job | Crate (licence) | Output |
 |---|---|---|
 | Markdown | `markdown` 1.x, i.e. markdown-rs (MIT): CommonMark + GFM into an **mdast** tree, the same tree model remark gives the renderer today, which keeps the port's behaviour close; gpui-component's markdown view uses the same crate | Our own `ContentNode` tree, mapped from mdast: flat, FFI-friendly, with links checked against an allowed-scheme list as the renderer's link components do |
-| Highlighting | `syntect` 5.x (MIT) with the pure-Rust regex engine, plus `two-face` (MIT/Apache-2.0) for a wider syntax set: Sublime/TextMate grammars, the family shiki uses, so colours stay close to today's | `Vec<HighlightSpan { range, scope }>` per line; scopes map to colour tokens ([ADR-0009](0009-design-and-motion-tokens.md)) |
+| Highlighting | Shiki's own TextMate grammars and its two GitHub themes (MIT), run by a small engine in `fleetify-content` (`code/`) on `fancy-regex` (MIT), so colours are today's to the letter. See [what changed](#what-changed) | The stretches of each line that look alike, with their colour and weight |
 | Diff | `similar` 3.x (Apache-2.0) | Hunks with line and word-level changes |
 | Terminal | `alacritty_terminal` 0.26 (Apache-2.0, MSRV 1.85): VT parsing and the grid | Grid snapshots (cells with colours and flags, cursor, a scrollback window), published per frame like other view model changes ([ADR-0004](0004-state-and-threads.md)). The PTY itself stays where it is today (backend and desktop services). |
 | Math | **open question** (below) | — |
@@ -55,8 +55,22 @@ Process in the core (`fleetify-content`); the UIs only draw.
   (`AttributedString` / NSAttributedString on macOS, GPUI's styled text).
 - Highlighting runs on core threads; long files are highlighted incrementally
   and published as changes, so the UI thread never parses.
-- syntect with the pure-Rust regex engine is slower than the Oniguruma engine;
-  M3 measures it on large tool outputs before the choice is final.
+
+## What changed
+
+Highlighting was to be `syntect` with `two-face`. When it was built, two things spoke
+against it: `syntect` needs `bincode` 1, which is unmaintained, and its grammars are
+others than Shiki's, so many words would have had another colour than today.
+
+The grammars and themes that `ui/src/lib/shiki.ts` loads are collected by
+`scripts/native/code-grammars.mjs` into one packed file of 0.3 MB instead, and
+`crates/fleetify-content/src/code` goes through a text with them as VS Code's
+`vscode-textmate` does. For real files and samples in all 34 languages, in both themes,
+it gave the same colours as Shiki on every line.
+
+It is slower than Shiki once both are warm: 1,340 lines of TSX take 0.45 s instead of
+0.15 s, 1,550 of Rust 0.09 s instead of 0.08 s. That is beside the window's thread, so the
+text shows at once and its colours come a little later.
 
 ## Open questions
 

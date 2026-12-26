@@ -59,7 +59,7 @@ file, never silently.
 | [0004](adr/0004-state-and-threads.md) | View models own state; snapshots plus fine-grained changes, coalesced per frame (≤ 16 ms) |
 | [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, async, updates asked for one at a time); a script builds a universal XCFramework and a Swift package |
 | [0006](adr/0006-gpui-source.md) | Zed's own `gpui` 0.3 from crates.io with gpui-base 1.x, pinned exactly |
-| [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (syntect), diffs (similar) and terminal grids (alacritty_terminal) in the core |
+| [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (Shiki's grammars), diffs (similar) and terminal grids (alacritty_terminal) in the core |
 | [0008](adr/0008-webview-strategy.md) | WKWebView on macOS, wry in GPUI elsewhere; web content never gets app capabilities or tokens |
 | [0009](adr/0009-design-and-motion-tokens.md) | Tokens in JSON, generated to Rust and Swift, checked in CI |
 | [0010](adr/0010-packaging-signing-updates.md) | Developer ID, notarization and Sparkle on macOS; today's formats and a checksum-verifying updater elsewhere |
