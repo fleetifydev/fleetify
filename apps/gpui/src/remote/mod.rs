@@ -11,9 +11,10 @@ use fleetify_viewmodel::remote::{Deed, Servers};
 use gpui::{Context, SharedString, Task};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::JoinHandle;
 
 pub use self::prompt::Prompts;
+use crate::ask::{done, run};
 
 /// The servers as the window shows them.
 pub struct RemoteServers {
@@ -76,7 +77,7 @@ impl RemoteServers {
     /// Does something about a connection. How it goes comes as its state.
     pub fn run(&self, deed: Deed, id: &str) -> impl Future<Output = Result<(), String>> {
         let (servers, id) = (self.servers.clone(), id.to_owned());
-        self.ask(async move { servers.run(deed, &id).await })
+        run(&self.runtime, async move { servers.run(deed, &id).await })
     }
 
     /// Tries out a server that isn't saved, until the future is dropped.
@@ -84,7 +85,7 @@ impl RemoteServers {
         let servers = self.servers.clone();
         let test = self.runtime.spawn(async move { servers.test(setup).await });
         let mut test = Stops(test);
-        async move { answered((&mut test.0).await) }
+        async move { done((&mut test.0).await) }
     }
 
     /// Saves a new server, or what is new about the server `id`. `tested` is
@@ -96,13 +97,15 @@ impl RemoteServers {
         tested: Option<(ServerSetup, ServerTest)>,
     ) -> impl Future<Output = Result<(), String>> {
         let servers = self.servers.clone();
-        self.ask(async move { servers.save(id.as_deref(), setup, tested).await })
+        run(&self.runtime, async move {
+            servers.save(id.as_deref(), setup, tested).await
+        })
     }
 
     /// Forgets a server. Why not, if it stays.
     pub fn remove(&self, id: &str) -> impl Future<Output = Result<ServerRemoved, String>> {
         let (servers, id) = (self.servers.clone(), id.to_owned());
-        self.ask(async move { servers.remove(&id).await })
+        run(&self.runtime, async move { servers.remove(&id).await })
     }
 
     /// The hosts of the user's ssh config that aren't saved yet.
@@ -123,19 +126,6 @@ impl RemoteServers {
         self.servers.answer(id, answer);
         self.catch_up(cx);
     }
-
-    /// Has the core do something. It is done whether that is waited for or not.
-    fn ask<T: Send + 'static>(
-        &self,
-        work: impl Future<Output = Result<T, String>> + Send + 'static,
-    ) -> impl Future<Output = Result<T, String>> {
-        let work = self.runtime.spawn(work);
-        async move { answered(work.await) }
-    }
-}
-
-fn answered<T>(answer: Result<Result<T, String>, JoinError>) -> Result<T, String> {
-    answer.unwrap_or_else(|error| Err(error.to_string()))
 }
 
 /// Work that stops when nobody waits for it any more.
