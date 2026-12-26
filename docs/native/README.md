@@ -534,7 +534,7 @@ the live sessions; its screens since are in [SCREENS.md](SCREENS.md#order).
 | Where | What |
 |---|---|
 | `crates/fleetify-ffi` | What Swift sees of the core: start and end it, wait for the backend, follow the session list |
-| `apps/macos/core` (`fleetify-macos`) | The library Swift links: `fleetify-ffi` with `BasicIntelligence` and no session backends |
+| `apps/macos/core` (`fleetify-macos`) | The library Swift links: `fleetify-ffi` with `BasicIntelligence` and no session backends; in a debug build also [Fleet's surfaces](#running-the-macos-app) |
 | `crates/fleetify-bindgen` | UniFFI's generator, which writes the Swift side from that library |
 | `scripts/native/macos-core.mjs` | Builds both and the MCP servers into `apps/macos/build`, as a Swift package |
 | `scripts/native/macos-app.mjs` | That, then XcodeGen, `xcodebuild`, and the app in a development slot |
@@ -571,6 +571,12 @@ written, and run the `Fleetify` scheme. Started like that, the app uses slot 0.
 - **After adding or removing a Swift file,** or a change to `project.yml`, run
   `npm run dev:macos`, or `xcodegen` in `apps/macos`. The project file isn't
   committed: settings changed in Xcode are lost, and belong in `project.yml`.
+
+**Fleet's surfaces:** this repository's build has none of Fleet's features, so the page
+shows a note in place of the map. To work on how the map looks, run
+`FLEETIFY_FLEET_PREVIEW=1 npm run dev:macos`, or set the variable in the scheme's
+arguments. It shows the surfaces with nothing behind them, and a release build ignores
+it.
 
 `npm run build:macos` only builds. With `-- --release` it builds for Apple silicon
 and Intel, which needs both Rust targets
@@ -687,7 +693,22 @@ CI has built the app on one, started it and kept pictures of its window
      itself;
    - Tools & MCPs: "Authenticate" opens the browser, the server says "Checking…" until the
      sign-in is over, and its tools are counted then.
-10. The effects, next.
+10. Fleet's map, with `FLEETIFY_FLEET_PREVIEW=1` and a few sessions in two or three
+    folders. Most likely to be off:
+    - how it moves: a drag, a flick, two fingers, a mouse's wheel, a pinch and ⌘ with the
+      wheel, all as smooth as the display allows, and nothing drawn while it rests
+      (Activity Monitor shows the app at 0 %);
+    - the pointer: an open hand on the page, a closed one while dragging, a pointing one
+      over a card, a name and the hub, and an arrow over what lies on the map;
+    - the hint of a card, of its line and of its servers, after the pointer rests;
+    - the text on the cards, which keeps its size while the map zooms, on the same lines as
+      today's, and the lines between a card and the hub, which don't show through each
+      other;
+    - the hub's name, which is wiped in, and its light while the hub is selected;
+    - the keys: digits, arrows, Tab, `J`, `K`, `N`, `H`, `Z`, `0`, `+`, `-`, Return and Escape,
+      also right after coming back from a chat, and Tab and Return with Keyboard navigation
+      on.
+11. The effects, next.
 
 ### The effects in SwiftUI
 
