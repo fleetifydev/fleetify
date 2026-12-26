@@ -14,6 +14,7 @@ use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
+use fleetify_host::side_chat::SideChats;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
@@ -62,6 +63,7 @@ pub struct Core {
     pub sessions: SessionListVm,
     pub chats: ChatsVm,
     pub agents: AgentsVm,
+    pub side_chats: SideChats,
     /// The agents' models are asked for while somebody has this.
     pub prepared: watch::Receiver<bool>,
     pub client: Client,
@@ -91,6 +93,8 @@ pub struct AppState {
     pub services: Arc<dyn DesktopHost>,
     chats: ChatsVm,
     pub agents: AgentsVm,
+    /// What is asked about the sessions beside their chats.
+    pub side_chats: SideChats,
     pub setup: AgentSetup,
     /// Reads the services that route, and changes them.
     pub routing: RouterServices,
@@ -185,6 +189,7 @@ impl AppState {
             sessions: vm,
             chats,
             agents,
+            side_chats,
             prepared,
             client,
             services,
@@ -261,6 +266,7 @@ impl AppState {
             services,
             chats,
             agents,
+            side_chats,
             setup,
             routing,
             github,

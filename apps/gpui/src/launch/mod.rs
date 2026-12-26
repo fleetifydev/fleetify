@@ -282,6 +282,7 @@ impl Launch {
             sessions: models.sessions,
             chats: models.chats,
             agents: models.agents,
+            side_chats: models.side_chats,
             prepared: models.prepared,
             setup: AgentSetup::new(client.clone(), link.services(), runtime.clone()),
             routing: RouterServices::new(client.clone(), link.services(), runtime.clone()),

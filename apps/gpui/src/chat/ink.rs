@@ -240,6 +240,11 @@ impl Measure {
         has_pale_marks: false,
         ..Self::CHAT
     };
+    /// An answer beside a chat.
+    pub const ASIDE: Self = Self {
+        tone: Tone::High(0.9),
+        ..Self::PLAIN
+    };
     const READING: Self = Self {
         size: reading::SIZE,
         leading: reading::LEADING,

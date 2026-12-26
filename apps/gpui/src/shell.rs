@@ -415,18 +415,43 @@ impl Shell {
         let takes = comes.slid * width;
         self.state
             .update(cx, |state, _| state.workspace_takes = takes);
-        if self.workspace.is_none() && is_open {
-            let state = self.state.clone();
-            self.workspace = Some(cx.new(|cx| WorkspacePanel::new(state, &session, cx)));
+        if self.workspace.is_none() && !is_open {
+            return None;
         }
-        let shown = self.workspace.clone()?;
-        shown.update(cx, |shown, _| shown.turn_to(&session));
+        let shown = self.workspace_of(&session, cx);
         if !is_open && shown.read(cx).has_keyboard(window, cx) {
             // What isn't seen doesn't take it.
             self.focus.focus(window, cx);
         }
         let has_edge = is_open && !is_wide;
         (takes > 0.0).then(|| Self::beside(shown.into(), comes, width, has_edge, palette, cx))
+    }
+
+    /// What is beside the chat of `session`.
+    fn workspace_of(&mut self, session: &str, cx: &mut Context<Self>) -> Entity<WorkspacePanel> {
+        let state = &self.state;
+        let make = || cx.new(|cx| WorkspacePanel::new(state.clone(), session, cx));
+        let shown = self.workspace.get_or_insert_with(make).clone();
+        shown.update(cx, |shown, _| shown.turn_to(session));
+        shown
+    }
+
+    /// Opens a view of the workspace, if the session that shows has it.
+    fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if self.is_busy(cx) || !workspace::listed(state).contains(&view) {
+            return;
+        }
+        let Some(session) = state.open().map(|session| session.id.clone()) else {
+            return;
+        };
+        self.state.update(cx, |state, cx| {
+            state.change_workspace(|workspace| workspace.open(view), cx);
+        });
+        if view == View::SideChat {
+            let workspace = self.workspace_of(&session, cx);
+            workspace.update(cx, |workspace, cx| workspace.ask_aside(window, cx));
+        }
     }
 
     /// A panel against the window's edge. It keeps its width while it opens.
@@ -783,13 +808,8 @@ impl Render for Shell {
                     workspace::toggle(&this.state, cx);
                 }
             }))
-            .on_action(cx.listener(|this, OpenView(view): &OpenView, _, cx| {
-                let has_it = workspace::listed(this.state.read(cx)).contains(view);
-                if !this.is_busy(cx) && this.state.read(cx).open().is_some() && has_it {
-                    this.state.update(cx, |state, cx| {
-                        state.change_workspace(|workspace| workspace.open(*view), cx);
-                    });
-                }
+            .on_action(cx.listener(|this, OpenView(view): &OpenView, window, cx| {
+                this.open_view(*view, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 if !this.is_busy(cx) {
