@@ -5,39 +5,33 @@ import SwiftUI
 /// fleet stands, and what the user should know now.
 struct FleetIslandView: View {
     static let height: CGFloat = 46
-    /// How far it is from the window's top.
-    static let top: CGFloat = 6
+
+    /// How wide it is in a window of this width.
+    static func width(in window: CGFloat) -> CGFloat { window <= 1280 ? 460 : 560 }
 
     let app: AppModel
     let map: FleetMapModel
-    /// How wide the window is.
-    let window: CGFloat
+    let island: FleetIsland
+    let width: CGFloat
 
     @Environment(\.look) private var look
 
     var body: some View {
-        if let island = map.island {
-            let width: CGFloat = window <= 1280 ? 460 : 560
-            HStack(spacing: 0) {
-                row(island, width: island.isSteered ? width - 28 : width)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .comesIn(Motion.Easing.easeOut.animation(0.32))
-                    .id(island.rows)
-                if island.isSteered { recenter }
-            }
-            .foregroundStyle(look.high)
-            .frame(width: width, height: Self.height)
-            .background(look.theme.color.surface.sidebar)
-            .clipShape(box(12))
-            .overlay(box(12).strokeBorder(look.line, lineWidth: 1).allowsHitTesting(false))
-            .contentShape(box(12))
-            // Its buttons take their own presses.
-            .onTapGesture { app.notHereYet("The control centre") }
-            .pointer(.arrow)
-            .liesOver(map, as: .island)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(island.whole)
+        HStack(spacing: 0) {
+            row(island, width: island.isSteered ? width - 28 : width)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .comesIn(Motion.Easing.easeOut.animation(0.32))
+                .id(island.rows)
+            if island.isSteered { recenter }
         }
+        .foregroundStyle(look.high)
+        .frame(width: width, height: Self.height)
+        .contentShape(Rectangle())
+        // Its buttons take their own presses.
+        .onTapGesture { map.dock.press() }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(island.whole)
+        .accessibilityAction(named: Text("Open the control centre")) { map.dock.press() }
     }
 
     @ViewBuilder private func row(_ island: FleetIsland, width: CGFloat) -> some View {
@@ -76,6 +70,7 @@ struct FleetIslandView: View {
             .overlay(alignment: .topTrailing) {
                 if let unread = island.unread {
                     Press(unread.hint, radius: 8, hint: unread.hint) {
+                        map.dock.keepQuiet()
                         map.toggleFeed()
                     } content: { isHovered in
                         Text(verbatim: unread.count)
@@ -88,6 +83,7 @@ struct FleetIslandView: View {
                             .overlay(box(8).strokeBorder(look.theme.color.surface.sidebar, lineWidth: 1))
                     }
                     .fixedSize()
+                    .keepsClosed(map.dock)
                     .offset(x: 5, y: -3)
                 }
             }
@@ -124,15 +120,18 @@ struct FleetIslandView: View {
         @ViewBuilder words: @escaping (Bool) -> some View
     ) -> some View {
         Press(filter.text, radius: 3, hint: filter.hint) {
+            map.dock.keepQuiet()
             map.filter(by: filter.standing)
         } content: { isHovered in
             words(isHovered)
         }
+        .keepsClosed(map.dock)
         .accessibilityAddTraits(filter.isOn ? .isSelected : [])
     }
 
     private var recenter: some View {
         Press("Re-center", radius: 6, hint: "Re-center: you are steering the camera; let it follow again") {
+            map.dock.keepQuiet()
             map.recenter()
         } content: { isHovered in
             Icon(.crosshair, 13)
@@ -140,6 +139,7 @@ struct FleetIslandView: View {
                 .frame(width: 24, height: 22)
                 .background(box(6).fill(isHovered ? look.srf2 : .clear))
         }
+        .keepsClosed(map.dock)
         .padding(.trailing, 4)
     }
 }
@@ -326,7 +326,7 @@ private struct IslandSlot: View {
                 button(stop.hint, asks: stop.asks, { map.pressStopAll() }) { FilledSquare() }
             }
             button("Activity", { map.toggleFeed() }) { Icon(.activity, 14) }
-            button(island.finds, { app.notHereYet("Search") }) { Icon(.search, 14) }
+            button(island.finds, { map.dock.search() }) { Icon(.search, 14) }
         }
     }
 
@@ -336,7 +336,10 @@ private struct IslandSlot: View {
         _ action: @escaping @MainActor () -> Void,
         @ViewBuilder icon: @escaping () -> some View
     ) -> some View {
-        Press(hint, radius: 7, hint: hint, action: action) { isHovered in
+        Press(hint, radius: 7, hint: hint) {
+            map.dock.keepQuiet()
+            action()
+        } content: { isHovered in
             HStack(spacing: 6) {
                 icon()
                 if let asks { Words(asks, 12.5) }
@@ -347,6 +350,7 @@ private struct IslandSlot: View {
             .background(box(7).fill(ground(isHovered, isArmed: asks != nil)))
             .moves(Motion.Easing.ease.animation(0.12), with: isHovered)
         }
+        .keepsClosed(map.dock)
     }
 
     private func ground(_ isHovered: Bool, isArmed: Bool) -> Color {

@@ -67,6 +67,9 @@ extension AppModel {
             return true
         }
         if let composer = chat?.composer, composer.takes(event, key, held, typedIn: field) { return true }
+        if showsMap, let control = fleetMap?.dock.control, control.takes(event, key, held, typedIn: field) {
+            return true
+        }
         if showsMap, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
         if isEscape, held.isEmpty, showsMap, field != nil, let surface = fleetMap?.surface {
             // The keyboard goes back to the map from a field on it.
@@ -199,7 +202,7 @@ extension AppModel {
         case .unused: return false
         case .used: return true
         case .finds:
-            notHereYet("Search")
+            map.dock.search()
             return true
         case .opens(let id):
             open(id)
@@ -232,7 +235,8 @@ extension AppModel {
         }
         switch key {
         case "n": newSession()
-        case "k": notHereYet("Search")
+        case "k":
+            if showsMap, let fleetMap { fleetMap.dock.search() } else { notHereYet("Search") }
         case ",": openSettings()
         case "w":
             // Held, it must not go on to close the window.
@@ -248,6 +252,7 @@ extension AppModel {
     /// A press somewhere in the window, before it reaches what is there.
     func pressed(at point: CGPoint, count: Int = 1) {
         if showsMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
+        if showsMap, settings == nil { fleetMap?.dock.pressed(at: point) }
         if settings == nil {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }

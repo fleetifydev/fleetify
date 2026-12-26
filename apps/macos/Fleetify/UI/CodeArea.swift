@@ -11,21 +11,24 @@ struct CodeArea: NSViewRepresentable {
     let size: CGFloat
     /// The height of a line.
     let line: CGFloat
-    /// How many lines it is high.
-    let rows: Int
+    /// How many lines it is high, or without them as high as its place.
+    let rows: Int?
     var isCode = true
     /// It gets the keyboard as it appears.
     var startsFocused = true
     let color: Color
     /// What lies behind what is selected.
     let wash: Color
+    /// Is told whether it has the keyboard.
+    var focused: @MainActor (Bool) -> Void = { _ in }
 
     func makeNSView(context _: Context) -> NSScrollView {
         let view = CodeAreaView.make(text ?? "", size: size, line: line)
         view.isCode = isCode
         view.startsFocused = startsFocused
         // A press under the last line is one on the field.
-        view.minSize = NSSize(width: 0, height: height)
+        view.minSize = NSSize(width: 0, height: height ?? 0)
+        view.fills = rows == nil
         view.setAccessibilityLabel(name)
         let scroll = CodeAreaScroll(frame: .zero)
         scroll.drawsBackground = false
@@ -34,17 +37,18 @@ struct CodeArea: NSViewRepresentable {
         return scroll
     }
 
-    private var height: CGFloat { CGFloat(rows) * line }
+    private var height: CGFloat? { rows.map { CGFloat($0) * line } }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView _: NSScrollView, context _: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
-        return CGSize(width: width, height: height)
+        return CGSize(width: width, height: height ?? proposal.height ?? line)
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? CodeAreaView else { return }
         view.turn(on: context.environment.isEnabled)
         view.typed = { if text != nil { text = $0 } }
+        view.focused = focused
         view.look(color: NSColor(color), wash: NSColor(wash))
     }
 }
@@ -54,6 +58,13 @@ struct CodeArea: NSViewRepresentable {
 private final class CodeAreaScroll: NSScrollView {
     /// Whether what the fingers do now, until they start anew, is the text's.
     private var isOwn = false
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        guard let view = documentView as? CodeAreaView, view.fills, view.minSize.height != size.height else { return }
+        view.minSize.height = size.height
+        view.sizeToFit()
+    }
 
     override func scrollWheel(with event: NSEvent) {
         let isOneOfAMouse = event.phase.isEmpty && event.momentumPhase.isEmpty
@@ -80,6 +91,9 @@ private final class CodeAreaScroll: NSScrollView {
 
 final class CodeAreaView: NSTextView {
     fileprivate var typed: (String) -> Void = { _ in }
+    fileprivate var focused: @MainActor (Bool) -> Void = { _ in }
+    /// It is at least as high as what it scrolls in.
+    fileprivate var fills = false
     fileprivate var isCode = true
     fileprivate var startsFocused = true
     private var size: CGFloat = 0
@@ -99,6 +113,23 @@ final class CodeAreaView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if startsFocused { window?.makeFirstResponder(self) }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let becomes = super.becomeFirstResponder()
+        // Not while SwiftUI still updates.
+        if becomes { tellFocus() }
+        return becomes
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigns = super.resignFirstResponder()
+        if resigns { tellFocus() }
+        return resigns
+    }
+
+    private func tellFocus() {
+        Task { focused(window != nil && window?.firstResponder === self) }
     }
 
     /// SwiftUI turns off only what is its own. Turned off, it takes no keyboard,

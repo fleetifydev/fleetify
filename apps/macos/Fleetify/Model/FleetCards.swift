@@ -174,7 +174,28 @@ extension AppModel {
         map.focusChanged = { [weak self] hasKeyboard in
             if !hasKeyboard, let self, case .card = menu { closeMenu() }
         }
+        map.run = { [weak self, weak map] errand in
+            if let self, let map { run(errand, from: map) }
+        }
         fleetMap = map
+    }
+
+    /// Does what the control centre leaves to the app.
+    private func run(_ errand: FleetDeskErrand, from map: FleetMapModel) {
+        switch errand {
+        case .openProviders: openSettings(.providers)
+        case .openSession(let id): open(id)
+        case .write, .writeAll: notHereYet("Writing to agents from the map")
+        case .new(let folder):
+            newSession()
+            if let folder { chat?.draft?.work(in: folder) }
+        case .archive(let ids):
+            for id in ids { archive(id) }
+        case .carryOut(let id, let deed): act(deed, onCard: id)
+        case .copyBranch(let name):
+            copyToPasteboard(name)
+            map.say(what: "Branch copied")
+        }
     }
 
     /// Does something with a session from the menu of its card.
