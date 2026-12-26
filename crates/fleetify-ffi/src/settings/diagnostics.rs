@@ -8,11 +8,20 @@ use crate::core::Core;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Where the logs are saved to unless the user picks another place.
+/// Where something is saved to unless the user picks another place.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct LogsPlace {
+pub struct SavePlace {
     pub folder: String,
     pub name: String,
+}
+
+impl From<(PathBuf, String)> for SavePlace {
+    fn from((folder, name): (PathBuf, String)) -> Self {
+        Self {
+            folder: folder.display().to_string(),
+            name,
+        }
+    }
 }
 
 /// How something went that the user asked for.
@@ -24,12 +33,8 @@ pub enum Outcome {
 
 #[uniffi::export]
 impl Core {
-    pub fn logs_place(&self) -> LogsPlace {
-        let (folder, name) = diagnostics::suggested_zip();
-        LogsPlace {
-            folder: folder.display().to_string(),
-            name,
-        }
+    pub fn logs_place(&self) -> SavePlace {
+        diagnostics::suggested_zip().into()
     }
 
     /// Saves the logs to a zip at `path`, and shows it in Finder.
