@@ -6,6 +6,7 @@
 //! draw.
 
 mod about;
+pub mod desk;
 mod detail;
 pub mod find;
 mod perf;
@@ -13,19 +14,21 @@ mod perf;
 use std::collections::BTreeMap;
 
 use fleetify_client::protocol::{KeyCheck, McpServer, McpStatus, Metrics, Session, WindowStatus};
+use serde_json::Value;
 
 pub use self::about::{About, Now, Progress};
 pub use self::detail::{context_bar, Controls};
 use self::find::{Command, Findable, Order, SessionOrder};
 pub use self::perf::Since;
 use super::face::agent_name;
-use super::layout::NodeState;
+use super::feed::Trail;
+use super::layout::{NodeState, TreeSession};
 use super::map::CameraMode;
 use super::text::model_name;
 use crate::agents::models::effort_label;
 use crate::agents::Agent as Catalogued;
 use crate::chat::orders::Context;
-use crate::chat::Live;
+use crate::chat::{Live, Transcript};
 use crate::usage::{percent, plan_name, provider_name, window_name, Account, Usage};
 use crate::{clock, js};
 
@@ -159,6 +162,34 @@ pub struct Checks {
     pub passing: u64,
     pub failing: u64,
     pub pending: u64,
+}
+
+impl Pull {
+    /// The pull request in what GitHub was found to say of a branch.
+    pub fn of(status: &Value) -> Option<Self> {
+        if status["ok"] != true {
+            return None;
+        }
+        let pull = &status["pr"];
+        let text = |of: &str| pull[of].as_str().unwrap_or_default().to_owned();
+        let count = |of: &Value| of.as_u64().unwrap_or_default();
+        let checks = &pull["checks"];
+        Some(Self {
+            number: pull["number"].as_u64()?,
+            is_draft: pull["isDraft"] == true,
+            state: text("state"),
+            head: text("headRefName"),
+            base: text("baseRefName"),
+            checks: Checks {
+                total: count(&checks["total"]),
+                passing: count(&checks["passing"]),
+                failing: count(&checks["failing"]),
+                pending: count(&checks["pending"]),
+            },
+            has_conflicts: pull["mergeable"] == "CONFLICTING",
+            comments: count(&pull["commentsCount"]),
+        })
+    }
 }
 
 // ── What it shows ──
@@ -774,6 +805,28 @@ impl Project<'_> {
 }
 
 impl<'a> Agent<'a> {
+    /// A session as the map has it, with its `chat` as far as that is read.
+    pub fn new(
+        session: &'a Session,
+        of: &'a TreeSession,
+        about: &'a About,
+        chat: Option<(&'a Transcript, &Trail)>,
+    ) -> Self {
+        let last = chat.and_then(|(_, trail)| trail.last_at);
+        Self {
+            session,
+            state: of.state,
+            project: match session.project_path.as_str() {
+                "" => "",
+                _ => &of.project,
+            },
+            about,
+            at: last.or(Some(of.created_at)),
+            live: chat.and_then(|(shown, _)| shown.live.as_ref()),
+            context: chat.and_then(|(shown, _)| shown.context),
+        }
+    }
+
     fn title(&self) -> &'a str {
         match self.session.title.as_str() {
             "" => "Session",

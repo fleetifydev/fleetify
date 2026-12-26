@@ -635,15 +635,6 @@ impl Scene {
         self.with_stage(window, cx, |stage| stage.next_of(sessions));
     }
 
-    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.with_stage(window, cx, Stage::back);
-    }
-
-    /// Between a close look at what is selected and all that goes on.
-    pub fn toggle_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.with_stage(window, cx, Stage::toggle_zoom);
-    }
-
     pub fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.with_stage(window, cx, Stage::go_up);
     }
@@ -660,14 +651,9 @@ impl Scene {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stage.map.set_camera_mode(mode);
         let remembered = &self.state.read(cx).remembered;
         remembered.update(|kept| kept.camera = mode.into());
-        if mode == CameraMode::Still {
-            cx.notify();
-        } else {
-            self.recenter(window, cx);
-        }
+        self.with_stage(window, cx, |stage| stage.set_camera_mode(mode));
     }
 
     /// Dives into the selected session.
