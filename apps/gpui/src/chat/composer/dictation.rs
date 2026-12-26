@@ -20,7 +20,6 @@ use super::menus::{rising, Menu, PRIMARY};
 use super::presence::{Place, EASE_IN_OUT};
 use super::{noted, Composer, Open};
 use crate::assets::Icon;
-use crate::settings::VoiceModels;
 use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, is_ringed, own_focus, pressable, soft_ring};
 use crate::ui::icon::icon;
@@ -117,9 +116,9 @@ impl Composer {
         let (prefs, models) = (state.remembered.get().voice, state.voice.clone());
         let is_new = self.dictation.engine.replace(prefs.engine) != Some(prefs.engine);
         if prefs.engine == Engine::Local && (is_new || again) {
-            models.update(cx, VoiceModels::read);
+            models.read(cx).read();
         }
-        let ready = is_ready(&prefs, models.read(cx).models.as_ref());
+        let ready = is_ready(&prefs, models.read(cx).now.models.as_ref());
         if self.dictation.is_ready != ready {
             self.dictation.is_ready = ready;
             cx.notify();

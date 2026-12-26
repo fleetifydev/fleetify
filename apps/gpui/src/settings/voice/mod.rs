@@ -59,7 +59,7 @@ impl Voice {
             (prefs, state.voice.clone(), state.runtime.clone())
         };
         cx.observe(&models, |_, _, cx| cx.notify()).detach();
-        models.update(cx, VoiceModels::read);
+        models.read(cx).read();
 
         let options = LANGUAGES.map(|(code, name)| (code.to_owned(), name.into()));
         let language = {
@@ -163,7 +163,7 @@ impl Voice {
             let name = engine.name();
             choice(name, is_picked, SHAPE, edges, content, window, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    let models = this.models.read(cx).models.clone();
+                    let models = this.models.read(cx).now.models.clone();
                     let here = models.as_ref().map(Models::downloaded);
                     let here = here.unwrap_or_default();
                     this.change(cx, |prefs| prefs.switch_to(engine, &here));
@@ -260,7 +260,7 @@ impl Voice {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let content = match self.models.read(cx).models.clone() {
+        let content = match self.models.read(cx).now.models.clone() {
             None => div().into_any_element(),
             Some(Models::Unsupported) => note(
                 "This build was compiled without the local Whisper engine. Use Fleetify cloud \
@@ -292,8 +292,9 @@ impl Voice {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (progress, error) = {
-            let models = self.models.read(cx);
-            (models.progress(&model.id), models.error(&model.id))
+            let now = &self.models.read(cx).now;
+            let error = now.error(&model.id).map(str::to_owned);
+            (now.progress(&model.id), error)
         };
         let has_failed = error.is_some();
         let status = |text, color| {
@@ -335,8 +336,7 @@ impl Voice {
                 .child(icon(Icon::Download, 11.0))
                 .child(label("Download"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let id = id.clone();
-                    this.models.update(cx, |models, cx| models.download(id, cx));
+                    this.models.read(cx).download(&id);
                 }));
             vec![size().into_any_element(), download.into_any_element()]
         };

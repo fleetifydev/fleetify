@@ -236,7 +236,7 @@ impl AppState {
                 }
             }),
         ];
-        let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
+        let voice = cx.new(|cx| VoiceModels::new(runtime.clone(), cx));
         let remote = cx.new(|cx| {
             let mut remote = RemoteServers::new(runtime.clone(), client.clone());
             remote.follow(account.id.clone(), cx);

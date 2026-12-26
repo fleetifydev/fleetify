@@ -30,6 +30,7 @@ pub mod servers;
 pub mod session_removal;
 pub mod telemetry;
 pub mod ui_state;
+pub mod voice;
 
 pub use host::{BootError, Host, HostOptions, Link};
 pub use models::{load_agents, ViewModels};
