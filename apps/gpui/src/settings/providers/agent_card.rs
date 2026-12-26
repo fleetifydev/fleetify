@@ -6,8 +6,9 @@ use std::time::Duration;
 use fleetify_client::protocol::{AccountKind, LoginKind, ScannedAgent};
 use fleetify_desktop::{installers, providers};
 use fleetify_host::agent_setup::SignIns;
+use fleetify_host::provider_changes::{self, SDK};
 use fleetify_viewmodel::agents::Agent;
-use fleetify_viewmodel::settings::providers::{agent_standing, Scan};
+use fleetify_viewmodel::settings::providers::{agent_standing, install_hint, login_hint, Scan};
 use fleetify_viewmodel::settings::sign_in::{Phase, SignIn, SignInKey};
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, Task,
@@ -19,7 +20,7 @@ use tokio::sync::watch;
 use super::accounts::{Accounts, AccountsChanged, Login};
 use super::kit::{
     card, change, clear, command, default_row, ghost, link, primary, prose, redrawn_by, secret,
-    title, typed, why, words, wrong, Boxed, Copied, Header, HeaderSwitch, KEY_STORE, LINK,
+    title, typed, words, wrong, Boxed, Copied, Header, HeaderSwitch, KEY_STORE, LINK,
 };
 use super::sign_in::{CommandSignIn, KeyForm, KeyFormNeeds, SignInPanel};
 use crate::assets::{mono, Icon};
@@ -31,15 +32,9 @@ use crate::ui::mark::loader;
 use crate::ui::rich::{rich, Look};
 use crate::ui::text::label;
 
-/// The agent that is a Python package, and is signed in with a key.
-const SDK: &str = "antigravity-sdk";
 const AI_STUDIO: &str = "https://aistudio.google.com/apikey";
 const PYTHON: &str = "https://www.python.org/downloads/";
 const COPIED: Duration = Duration::from_millis(1400);
-/// How long a saved key settles before the agent is looked at again.
-const SETTLES: Duration = Duration::from_millis(250);
-/// The most of an error that shows, in characters.
-const ERROR: usize = 80;
 
 /// The Python of this computer.
 struct Python {
@@ -163,22 +158,15 @@ impl AgentCard {
         cx.notify();
         let state = self.state.read(cx);
         let (setup, id) = (state.setup.clone(), self.id.clone());
-        let installed = state.runtime.spawn(async move {
-            let answer = installers::install_provider(id).await;
-            // Also when nobody looks at this card any more.
-            setup.look(true);
-            answer
-        });
+        let installed = state
+            .runtime
+            .spawn(async move { provider_changes::install_agent(&setup, id).await });
         cx.spawn(async move |this, cx| {
-            let answer = installed.await;
+            let installed = installed.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_installing = false;
-                let answer = answer.unwrap_or_default();
-                if answer["success"] != true {
-                    let error = why(&answer, "Install failed");
-                    let line = error.lines().next().unwrap_or_default();
-                    let line: String = line.chars().take(ERROR).collect();
-                    this.install_error = Some(line.into());
+                if let Ok(Err(why)) = installed {
+                    this.install_error = Some(why.into());
                 }
                 cx.notify();
             });
@@ -194,25 +182,21 @@ impl AgentCard {
         self.is_saving = true;
         self.key_error = None;
         cx.notify();
-        let (setup, of) = (self.state.read(cx).setup.clone(), self.key());
+        let setup = self.state.read(cx).setup.clone();
         // It turns the agent on too.
         let saved = change(&self.state, cx, |host| async move {
-            let answer = providers::set_key(&*host, SDK.to_owned(), key).await;
-            if answer["ok"] == true {
-                tokio::time::sleep(SETTLES).await;
-                setup.signed_in(of);
-            }
-            answer
+            provider_changes::save_sdk_key(&*host, &setup, key).await
         });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = saved.await.unwrap_or_default();
+            let saved = saved.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_saving = false;
-                if answer["ok"] == true {
-                    this.replaces_key = false;
-                    clear(&this.key, window, cx);
-                } else {
-                    this.key_error = Some(why(&answer, "Key save failed."));
+                match saved {
+                    Ok(()) => {
+                        this.replaces_key = false;
+                        clear(&this.key, window, cx);
+                    }
+                    Err(why) => this.key_error = Some(why.into()),
                 }
                 cx.notify();
             });
@@ -651,10 +635,7 @@ impl AgentCard {
                 body = body.children(setup);
             }
             None => {
-                let hint = hint(
-                    found.and_then(|found| found.install_hint.as_ref()),
-                    agent.spec.install_hint.as_ref(),
-                );
+                let hint = install_hint(agent, found);
                 body = body.children(hint.map(|hint| self.install_part(hint, palette, window, cx)));
             }
             Some(found) => {
@@ -694,19 +675,6 @@ impl AgentCard {
             .on_click(cx.listener(|this, _, _, cx| this.state.read(cx).setup.look(true)));
         body.child(div().flex().justify_end().child(refresh))
     }
-}
-
-/// How to do something in a terminal: as the scan has it, else the catalogue.
-fn hint(found: Option<&String>, known: Option<&String>) -> Option<String> {
-    let some = |hint: &&String| !hint.is_empty();
-    found.filter(some).or(known.filter(some)).cloned()
-}
-
-fn login_hint(agent: &Agent, found: Option<&ScannedAgent>) -> Option<String> {
-    hint(
-        found.and_then(|found| found.login_hint.as_ref()),
-        agent.spec.login_hint.as_ref(),
-    )
 }
 
 impl Render for AgentCard {

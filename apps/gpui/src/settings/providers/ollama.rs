@@ -1,13 +1,14 @@
 //! The Ollama of this computer, or the one its address leads to
 //! (`models/ollama-config-card.tsx`).
 
-use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use fleetify_desktop::{ollama, providers};
+use fleetify_desktop::providers;
+use fleetify_host::provider_changes;
 use fleetify_host::provider_health::{Health, ProviderHealth};
 use fleetify_viewmodel::agents::Agent;
+use fleetify_viewmodel::settings::ollama::{Found, Pulled};
 use fleetify_viewmodel::settings::providers::{
     bytes, ollama_standing, Installing, KeyWanted, OllamaHealth,
 };
@@ -16,13 +17,12 @@ use gpui::{
     Hsla, SharedString, Task, Window,
 };
 use gpui_base::input::InputState;
-use serde_json::Value;
 use tokio::sync::watch;
 
 use super::checklist::Ticks;
 use super::kit::{
-    card, change, clear, ghost, grid, primary, prose, secret, tick_row, title, typed, why, words,
-    wrong, Boxed, Header, AMBER, GREEN, NOT_SAVED,
+    card, change, clear, ghost, grid, primary, prose, secret, tick_row, title, typed, words, wrong,
+    Boxed, Header, AMBER, GREEN,
 };
 use super::models::KeyChanged;
 use super::ollama_models::{ModelsChanged, OllamaModels};
@@ -38,13 +38,6 @@ use crate::ui::tooltip::titled;
 
 const OLLAMA: &str = "ollama";
 
-/// A model that is there.
-#[derive(Clone)]
-struct Pulled {
-    name: String,
-    size: Option<u64>,
-}
-
 pub struct OllamaCard {
     state: Entity<AppState>,
     health: Arc<ProviderHealth>,
@@ -56,8 +49,6 @@ pub struct OllamaCard {
     probes: u32,
     is_probing: bool,
     models: Vec<Pulled>,
-    /// The ones that are loaded.
-    running: HashSet<String>,
     /// Whether it wants a key, or another one.
     wants_key: bool,
     key: Entity<InputState>,
@@ -87,7 +78,7 @@ impl OllamaCard {
         let ticks = cx.new(|_| Ticks::new(its, id));
         cx.observe(&ticks, |_, _, cx| cx.notify()).detach();
         let seen = health.health();
-        let is_open = opens(&seen.borrow().ollama);
+        let is_open = seen.borrow().ollama.opens();
         let mut this = Self {
             _followed: Self::follow(seen.clone(), cx),
             is_open,
@@ -98,7 +89,6 @@ impl OllamaCard {
             probes: 0,
             is_probing: false,
             models: Vec::new(),
-            running: HashSet::new(),
             wants_key: false,
             key,
             preview: None,
@@ -120,7 +110,7 @@ impl OllamaCard {
             while seen.changed().await.is_ok() {
                 let (now, opens) = {
                     let health = seen.borrow_and_update();
-                    (kind(&health), opens(&health.ollama))
+                    (kind(&health), health.ollama.opens())
                 };
                 let is_other = std::mem::replace(&mut before, now) != now;
                 let told = this.update(cx, |this, cx| {
@@ -146,23 +136,16 @@ impl OllamaCard {
         let nth = self.probes;
         let state = self.state.read(cx);
         let (services, base) = (state.services.clone(), self.base_url.clone());
-        let asked = state.runtime.spawn(async move {
-            let found = ollama::probe(&*services, base).await;
-            let loaded = if found["ok"] == true {
-                let base = found["base_url"].as_str().map(str::to_owned);
-                ollama::ps(&*services, base).await
-            } else {
-                Value::Null
-            };
-            (found, loaded)
-        });
+        let asked = state
+            .runtime
+            .spawn(async move { provider_changes::find_ollama(&*services, base).await });
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |this, cx| {
                 if this.probes == nth {
                     this.is_probing = false;
-                    if let Ok((found, loaded)) = answer {
-                        this.take(&found, &loaded, cx);
+                    if let Ok(found) = answer {
+                        this.take(found, cx);
                     }
                     cx.notify();
                 }
@@ -171,24 +154,12 @@ impl OllamaCard {
         .detach();
     }
 
-    fn take(&mut self, found: &Value, loaded: &Value, cx: &mut Context<Self>) {
-        if let Some(base) = found["base_url"].as_str() {
-            self.base_url = Some(base.to_owned());
+    fn take(&mut self, found: Found, cx: &mut Context<Self>) {
+        if found.base_url.is_some() {
+            self.base_url = found.base_url;
         }
-        let named = |models: &Value| -> Vec<Pulled> {
-            let models = models["models"].as_array().into_iter().flatten();
-            let models = models.filter_map(|model| {
-                let name = model["name"].as_str().filter(|name| !name.is_empty())?;
-                Some(Pulled {
-                    name: name.to_owned(),
-                    size: model["size"].as_u64().filter(|size| *size > 0),
-                })
-            });
-            models.collect()
-        };
-        self.models = named(found);
-        self.running = named(loaded).into_iter().map(|model| model.name).collect();
-        self.wants_key = found["code"] == "AUTH";
+        self.models = found.models;
+        self.wants_key = found.wants_key;
         self.is_open |= self.wants_key;
         self.bring_up_to_date(cx);
     }
@@ -226,20 +197,21 @@ impl OllamaCard {
         cx.notify();
         // It turns the provider on too.
         let saved = change(&self.state, cx, |host| async move {
-            providers::set_key(&*host, OLLAMA.to_owned(), key).await
+            provider_changes::save_key(&*host, OLLAMA.to_owned(), key).await
         });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = saved.await.unwrap_or_default();
+            let saved = saved.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_saving = false;
                 this.key_error = None;
-                if answer["ok"] == true {
-                    clear(&this.key, window, cx);
-                    this.look_at_key(cx);
-                    // What the key opens shows at once.
-                    this.probe(cx);
-                } else {
-                    this.key_error = Some(why(&answer, NOT_SAVED));
+                match saved {
+                    Ok(()) => {
+                        clear(&this.key, window, cx);
+                        this.look_at_key(cx);
+                        // What the key opens shows at once.
+                        this.probe(cx);
+                    }
+                    Err(why) => this.key_error = Some(why.into()),
                 }
                 cx.notify();
             });
@@ -400,7 +372,7 @@ impl OllamaCard {
     ) -> AnyElement {
         let name = SharedString::from(model.name.clone());
         let green: Hsla = gpui::rgb(GREEN).into();
-        let badge = self.running.contains(&model.name).then(|| {
+        let badge = model.is_running.then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -521,14 +493,6 @@ impl OllamaCard {
         }
         body
     }
-}
-
-/// Whether there is something in the card to see at once.
-fn opens(health: &OllamaHealth) -> bool {
-    matches!(
-        health,
-        OllamaHealth::Running(_) | OllamaHealth::Installing(_)
-    )
 }
 
 impl Render for OllamaCard {

@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use fleetify_client::protocol::AccountKind;
 use fleetify_desktop::providers;
+use fleetify_host::provider_changes;
 use fleetify_host::provider_health::{Health, ProviderHealth};
 use fleetify_viewmodel::agents::Agent;
 use fleetify_viewmodel::settings::providers::{try_standing, KeyHealth, Standing};
@@ -17,7 +18,7 @@ use super::accounts::{Accounts, AccountsChanged, Login};
 use super::checklist::Checklist;
 use super::kit::{
     card, change, clear, default_row, disconnect, eye, ghost, pill, primary, redrawn_by, secret,
-    title, typed, why, words, wrong, Boxed, Header, HeaderSwitch, NOT_SAVED,
+    title, typed, words, wrong, Boxed, Header, HeaderSwitch,
 };
 use super::models::KeyChanged;
 use crate::assets::mono;
@@ -137,20 +138,23 @@ impl ProviderCard {
         cx.notify();
         let id = self.id.clone();
         let saved = change(&self.state, cx, |host| async move {
-            providers::set_key(&*host, id, key).await
+            provider_changes::save_key(&*host, id, key).await
         });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = saved.await.unwrap_or_default();
+            let saved = saved.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_saving = false;
-                if answer["ok"] == true {
-                    this.preview = Preview::Unknown;
-                    this.leave(window, cx);
-                    cx.emit(KeyChanged);
-                } else {
-                    // What was typed stays, to try it again.
-                    this.error = Some(why(&answer, NOT_SAVED));
-                    cx.notify();
+                match saved {
+                    Ok(()) => {
+                        this.preview = Preview::Unknown;
+                        this.leave(window, cx);
+                        cx.emit(KeyChanged);
+                    }
+                    Err(why) => {
+                        // What was typed stays, to try it again.
+                        this.error = Some(why.into());
+                        cx.notify();
+                    }
                 }
             });
         })

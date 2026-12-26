@@ -69,6 +69,26 @@ impl Group {
         }
         sources
     }
+
+    /// Whether its models can be searched. Those of the agents never are.
+    pub fn is_searched(&self) -> bool {
+        /// More than fit without much scrolling.
+        const MANY: usize = 20;
+        let is_agent = CATALOGUED.contains(&&*self.id)
+            || ASKED.contains(&&*self.id)
+            || self.id == "antigravity-sdk";
+        self.models.len() > MANY && !is_agent && self.sources().is_empty()
+    }
+
+    /// Where it is listed among the groups for `agents`: a line parts one
+    /// section from the next.
+    pub fn section(&self, agents: &[Agent]) -> u8 {
+        if self.id.starts_with("perplexity:") {
+            return 2;
+        }
+        let is_program = |agent: &Agent| agent.spec.id == self.id && agent.spec.kind == Kind::Cli;
+        u8::from(agents.iter().any(is_program))
+    }
 }
 
 /// The provider in the ID of one of Hermes' models.

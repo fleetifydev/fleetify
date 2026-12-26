@@ -3,7 +3,7 @@
 use fleetify_client::protocol::ListedModel;
 use fleetify_desktop::providers;
 use fleetify_viewmodel::agents::{Agent, KnownModel};
-use fleetify_viewmodel::settings::providers::{grouped, turned_over};
+use fleetify_viewmodel::settings::providers::{grouped, lists_its_models, turned_over};
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Div, Entity, FontWeight, SharedString, Window,
 };
@@ -16,8 +16,6 @@ use crate::theme::{palette, Palette};
 use crate::ui::field;
 use crate::ui::text::label;
 
-/// The providers that say themselves which models they have.
-const ASKED: [&str; 2] = ["openrouter", "cloudflare-workers-ai"];
 /// From how many models on they can be searched.
 const MANY: usize = 12;
 
@@ -122,7 +120,7 @@ impl Checklist {
         if std::mem::replace(&mut self.is_connected, is_connected) == is_connected {
             return;
         }
-        if !is_connected || !ASKED.contains(&&*self.id) {
+        if !is_connected || !lists_its_models(&self.id) {
             return;
         }
         let state = self.state.read(cx);

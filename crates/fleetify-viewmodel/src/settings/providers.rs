@@ -85,6 +85,11 @@ pub fn typed_to_sign_in(agent: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a provider says itself which models it has, once it is reached.
+pub fn lists_its_models(provider: &str) -> bool {
+    matches!(provider, "openrouter" | "cloudflare-workers-ai")
+}
+
 /// How a provider answers with its key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum KeyHealth {
@@ -165,6 +170,13 @@ pub enum Installing {
     TimedOut {
         in_browser: bool,
     },
+}
+
+impl OllamaHealth {
+    /// Whether there is something to see in its card at once.
+    pub fn opens(&self) -> bool {
+        matches!(self, Self::Running(_) | Self::Installing(_))
+    }
 }
 
 impl Installing {
@@ -284,4 +296,30 @@ pub fn account_detail(account: &Account, is_signing_in: bool) -> Option<String> 
         (None, Some(state)) => Some(js::capitalised(state)),
         (detail, None) => detail.map(str::to_owned),
     }
+}
+
+/// Why something didn't work, as `answer` says, or `otherwise` where it
+/// doesn't.
+pub fn why(answer: &serde_json::Value, otherwise: &str) -> String {
+    let why = answer["error"].as_str().filter(|why| !why.is_empty());
+    why.unwrap_or(otherwise).to_owned()
+}
+
+/// How to install an agent in a terminal: as the scan has it, else the
+/// catalogue.
+pub fn install_hint(agent: &Agent, found: Option<&ScannedAgent>) -> Option<String> {
+    let found = found.and_then(|found| found.install_hint.as_ref());
+    hint(found, agent.spec.install_hint.as_ref())
+}
+
+/// How to sign an agent in in a terminal: as the scan has it, else the
+/// catalogue.
+pub fn login_hint(agent: &Agent, found: Option<&ScannedAgent>) -> Option<String> {
+    let found = found.and_then(|found| found.login_hint.as_ref());
+    hint(found, agent.spec.login_hint.as_ref())
+}
+
+fn hint(found: Option<&String>, known: Option<&String>) -> Option<String> {
+    let some = |hint: &&String| !hint.is_empty();
+    found.filter(some).or(known.filter(some)).cloned()
 }

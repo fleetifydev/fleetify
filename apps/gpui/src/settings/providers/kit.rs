@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fleetify_desktop::host::DesktopHost;
-use fleetify_host::load_agents;
+use fleetify_host::provider_changes;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::CubicBezier;
-use fleetify_viewmodel::settings::providers::{Standing, Tone as Mood};
+use fleetify_viewmodel::settings::providers::{self, Standing, Tone as Mood};
 use gpui::{
     div, prelude::*, px, radians, svg, Animation, AnimationExt as _, AnyElement, App,
     ClipboardItem, Context, Div, ElementId, Entity, Focusable, FontWeight, Hsla, MouseButton, Role,
@@ -60,27 +60,21 @@ pub fn change<F>(
     state: &Entity<AppState>,
     cx: &App,
     work: impl FnOnce(Arc<dyn DesktopHost>) -> F,
-) -> JoinHandle<Value>
+) -> JoinHandle<F::Output>
 where
-    F: Future<Output = Value> + Send + 'static,
+    F: Future<Output: Send> + Send + 'static,
 {
     let state = state.read(cx);
     let (services, agents) = (state.services.clone(), state.agents.clone());
     let work = work(services.clone());
-    state.runtime.spawn(async move {
-        let answer = work.await;
-        load_agents(&*services, &agents).await;
-        answer
-    })
+    state
+        .runtime
+        .spawn(async move { provider_changes::change(&*services, &agents, work).await })
 }
-
-/// What is said of a key that couldn't be saved, where nothing says why.
-pub const NOT_SAVED: &str = "Key save failed.";
 
 /// Why something didn't work, or `otherwise` where it doesn't say.
 pub fn why(answer: &Value, otherwise: &str) -> SharedString {
-    let why = answer["error"].as_str().filter(|why| !why.is_empty());
-    why.unwrap_or(otherwise).to_owned().into()
+    providers::why(answer, otherwise).into()
 }
 
 /// A line of text.

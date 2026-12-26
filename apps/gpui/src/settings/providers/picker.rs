@@ -42,8 +42,6 @@ const EASE_OUT: CubicBezier = CubicBezier {
     x2: 0.58,
     y2: 1.0,
 };
-/// From how many models on they can be searched.
-const MANY: usize = 20;
 
 /// What a model is picked for.
 pub trait PicksModel: Sized + 'static {
@@ -133,7 +131,7 @@ impl<V: PicksModel> ModelPicker<V> {
         self.models = SmoothScroll::default();
         super::kit::clear(&self.query, window, cx);
         let groups = self.state.read(cx).lineup().groups(group, &[]);
-        let is_long = groups.iter().any(|of| of.id == group && is_long(of));
+        let is_long = groups.iter().any(|of| of.id == group && of.is_searched());
         if is_long {
             let field = self.query.focus_handle(cx);
             // Once it is there to have it.
@@ -258,22 +256,11 @@ impl<V: PicksModel> ModelPicker<V> {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let lineup = self.state.read(cx).lineup().clone();
-        let sort = |group: &Group| {
-            let is_program = lineup.agents.iter().any(|agent| {
-                agent.spec.id == group.id
-                    && agent.spec.kind == fleetify_viewmodel::agents::Kind::Cli
-            });
-            if group.id.starts_with("perplexity:") {
-                2
-            } else {
-                usize::from(is_program)
-            }
-        };
         let mut last = None;
         let mut rows = Vec::new();
         for group in groups {
-            let sort = sort(group);
-            if last.is_some_and(|last| last != sort) {
+            let section = group.section(&lineup.agents);
+            if last.is_some_and(|last| last != section) {
                 let hairline = div()
                     .flex_none()
                     .h(px(1.0))
@@ -282,7 +269,7 @@ impl<V: PicksModel> ModelPicker<V> {
                     .bg(line(palette));
                 rows.push(hairline.into_any_element());
             }
-            last = Some(sort);
+            last = Some(section);
             rows.push(self.provider(group, chosen, palette, window, cx));
         }
         self.providers
@@ -416,7 +403,7 @@ impl<V: PicksModel> ModelPicker<V> {
         let menu = source
             .as_deref()
             .map(|source| self.source_menu(&sources, source, palette, window, cx));
-        let can_search = group.is_some_and(is_long);
+        let can_search = group.is_some_and(Group::is_searched);
         let search = can_search.then(|| {
             let look = Boxed {
                 radius: 6.0,
@@ -579,16 +566,6 @@ pub struct Chosen {
     /// Empty while none is.
     pub model: String,
     pub effort: String,
-}
-
-/// Whether the models can be searched. Those of the agents never are.
-fn is_long(group: &Group) -> bool {
-    group.models.len() > MANY && group.sources().is_empty() && !is_agent(&group.id)
-}
-
-/// The agents that run as programs, by what their IDs have in the catalogue.
-fn is_agent(id: &str) -> bool {
-    models::CATALOGUED.contains(&id) || models::ASKED.contains(&id) || id == "antigravity-sdk"
 }
 
 fn column(width: f32) -> Div {
