@@ -26,6 +26,7 @@ mod routines;
 mod running;
 mod sessions;
 mod settings;
+mod side_chat;
 mod terminal;
 mod tour;
 mod updates;
@@ -243,6 +244,7 @@ macro_rules! export_to_swift {
     };
 }
 
+pub use side_chat::{side_chat_hint, side_chat_intro, side_chat_suggestions, SideChat};
 pub use terminal::{
     terminal_caret, terminal_sizes, terminal_theme, terminal_title, SessionShells, TerminalButton,
     TerminalEnd, TerminalJob, TerminalLink, TerminalPlace, TerminalPress, TerminalScreen,
