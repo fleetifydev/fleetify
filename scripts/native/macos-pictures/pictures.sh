@@ -305,6 +305,14 @@ hand key escape
 hand click 330 53
 picture renaming
 hand key escape
+# Where a session is exported to: its menu, "Export", "Markdown".
+hand right 100 329
+sleep 1
+hand click 140 479
+sleep 1
+hand click 140 390
+picture export 3
+hand key escape
 
 # The composer, whose field is at the end of the page.
 hand click 600 633
