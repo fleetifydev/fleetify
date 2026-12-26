@@ -6,6 +6,21 @@ extension NSView {
     /// What of the view isn't scrolled away. Since macOS 14 views don't clip what
     /// they draw, and `visibleRect` reaches past their bounds.
     var seenRect: NSRect { visibleRect.intersection(bounds) }
+
+    /// Whether the pointer is over what shows of the view.
+    var isUnderPointer: Bool {
+        guard let window, window.isKeyWindow else { return false }
+        return seenRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    /// Watches the pointer over what shows of the view. An area that is made
+    /// anew at each scroll forgets that the pointer was in it, and never tells
+    /// that it left.
+    func tracksOnce(_ options: NSTrackingArea.Options) {
+        let options = options.union(.inVisibleRect)
+        guard !trackingAreas.contains(where: { $0.options == options }) else { return }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
+    }
 }
 
 /// Where a text is among those of its page: the part of the page that it is in,
