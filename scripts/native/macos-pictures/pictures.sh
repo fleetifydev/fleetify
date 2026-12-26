@@ -379,6 +379,21 @@ picture plugins-source-form
 hand key escape
 hand click 958 93
 sleep 1
+# The page of one that isn't installed, and of the one for GitHub, which is.
+hand click 430 460
+picture plugin-page 4
+hand click 400 276
+picture plugin-components
+hand click 617 276
+picture plugin-changelog
+hand click 330 93
+sleep 1
+hand click 430 327
+picture plugin-github 4
+hand click 542 276
+picture plugin-settings 2
+hand click 330 93
+sleep 1
 hand scroll 640 400 700
 picture plugins-middle
 hand scroll 640 400 4000
