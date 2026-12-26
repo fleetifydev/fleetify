@@ -44,6 +44,11 @@ impl NodeState {
             Self::Done => 2,
         }
     }
+
+    /// Whether it calls for the user: it waits or failed.
+    pub fn is_urgent(self) -> bool {
+        matches!(self, Self::Needs | Self::Failed)
+    }
 }
 
 /// A session, as far as the map's shape goes.

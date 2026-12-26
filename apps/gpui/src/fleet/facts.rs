@@ -91,7 +91,7 @@ impl Facts {
 
     fn look(&mut self, cx: &mut Context<Self>) {
         let scene = self.scene.read(cx);
-        let session = self.id.as_ref().and_then(|id| scene.session(id));
+        let session = self.id.as_ref().and_then(|id| scene.stage.session(id));
         let known = session.map(|session| {
             let chat = scene.chats.get(&session.id);
             let shown = chat.map(|chat| &chat.shown.snapshot);

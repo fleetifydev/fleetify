@@ -9,6 +9,7 @@ use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::fleet::bar::IDLE;
 use fleetify_viewmodel::fleet::layout::Size;
+use fleetify_viewmodel::fleet::stage::Spot;
 use gpui::{
     actions, canvas, div, prelude::*, px, Animation, AnimationExt as _, App, Context, CursorStyle,
     DispatchPhase, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent,
@@ -27,7 +28,7 @@ use super::menu;
 use super::menu::Failed;
 use super::notes::{plan_badge, plan_notice, Elsewhere};
 use super::overlay::{mark, Overlay};
-use super::scene::{Scene, Spot};
+use super::scene::Scene;
 use super::talk::Writes;
 use super::welcome::{self, greeting, Welcome};
 use super::wires::Wires;
@@ -291,7 +292,7 @@ impl FleetPage {
         }
         self.focus.focus(window, cx);
         self.scene.update(cx, |scene, cx| {
-            scene.keyboard = true;
+            scene.stage.keyboard = true;
             cx.notify();
         });
     }
@@ -663,8 +664,8 @@ impl FleetPage {
     fn map(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let panels = self.panels(cx);
         let scene = self.scene.read(cx);
-        let cursor = match &scene.hover {
-            _ if scene.is_dragging() => CursorStyle::ClosedHand,
+        let cursor = match &scene.stage.hover {
+            _ if scene.stage.is_dragging() => CursorStyle::ClosedHand,
             Some(Spot::Node(_) | Spot::Station(_)) => CursorStyle::PointingHand,
             Some(Spot::Body(_)) | None => CursorStyle::OpenHand,
         };
@@ -681,7 +682,7 @@ impl FleetPage {
             .cursor(cursor)
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 if event.click_count == 1 {
-                    this.scene.update(cx, |scene, _| scene.forget_click());
+                    this.scene.update(cx, |scene, _| scene.stage.forget_click());
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
@@ -689,13 +690,13 @@ impl FleetPage {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::asked))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 // While a button is down, the whole window is listened to.
-                if !this.scene.read(cx).is_pressed() {
+                if !this.scene.read(cx).stage.is_pressed() {
                     this.moved(event, window, cx);
                 }
             }))
-            .on_hover(cx.listener(|this, is_on: &bool, _, cx| {
+            .on_hover(cx.listener(|this, is_on: &bool, window, cx| {
                 if !*is_on {
-                    this.scene.update(cx, Scene::left);
+                    this.scene.update(cx, |scene, cx| scene.left(window, cx));
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
@@ -929,7 +930,7 @@ impl FleetPage {
         }
         self.focus.focus(window, cx);
         self.scene.update(cx, |scene, cx| {
-            scene.pressed(event.button, event.position, cx)
+            scene.pressed(event.button, event.position, window, cx)
         });
     }
 
@@ -960,7 +961,7 @@ impl FleetPage {
             move |_, (), window, _| {
                 let is_pressed = |page: &Entity<Self>, cx: &App| {
                     let page = page.read(cx);
-                    page.scene.read(cx).is_pressed()
+                    page.scene.read(cx).stage.is_pressed()
                 };
                 let moves = page.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {

@@ -3020,6 +3020,7 @@ version = "0.4.0"
 dependencies = [
  "fleetify-client",
  "fleetify-content",
+ "fleetify-tokens",
  "futures-util",
  "icu_collator",
  "icu_locale_core",

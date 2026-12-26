@@ -97,8 +97,8 @@ impl Toolbar {
             .as_ref()
             .and_then(|bar| bar.head.as_ref())
             .is_some_and(|head| matches!(head.who, Who::Session(_)));
-        let session = scene.selection.session().filter(|_| is_of_session);
-        let session = session.and_then(|id| scene.session(id));
+        let session = scene.stage.selection.session().filter(|_| is_of_session);
+        let session = session.and_then(|id| scene.stage.session(id));
         let id = session.map(|session| session.id.clone());
         self.facts.update(cx, |facts, cx| facts.tell_of(id, cx));
         if self.bar != bar {
@@ -367,7 +367,7 @@ impl Toolbar {
             .justify_center()
             .child(icon(Icon::Ellipsis, 14.0))
             .on_click(cx.listener(|this, _, window, cx| {
-                let session = this.scene.read(cx).selection.session();
+                let session = this.scene.read(cx).stage.selection.session();
                 if let Some(id) = session.map(str::to_owned) {
                     let button = this.more.get();
                     let at = gpui::point(button.right(), button.top() - px(6.0));

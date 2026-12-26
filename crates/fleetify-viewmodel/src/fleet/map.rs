@@ -608,6 +608,14 @@ impl FleetMapVm {
         self.hands.selecting = selecting;
     }
 
+    /// Whether the user asks for less motion.
+    pub(super) fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+        if reduced {
+            self.glide = (0.0, 0.0);
+        }
+    }
+
     /// Whether the window has the focus.
     pub fn set_focused(&mut self, focused: bool) {
         self.hands.focused = focused;

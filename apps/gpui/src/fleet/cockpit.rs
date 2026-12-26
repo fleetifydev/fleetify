@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use fleetify_viewmodel::fleet::control::find::SessionOrder;
 use fleetify_viewmodel::fleet::layout::NodeState;
+use fleetify_viewmodel::fleet::unfold::EASE;
 use gpui::{
     canvas, div, prelude::*, px, Animation, AnimationExt as _, App, Bounds, ClickEvent, Context,
     DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
@@ -19,7 +20,6 @@ use gpui_base::input::{InputEvent, InputState};
 use super::body::{self, Ink};
 use super::control::parts::state_sign;
 use super::facts::Facts;
-use super::open::EASE;
 use super::scene::{unix_now, Scene};
 use super::{colored, urgent, RED};
 use crate::assets::Icon;
@@ -104,7 +104,7 @@ impl Cockpit {
     /// Who it is, after the way back.
     pub fn who(&self, palette: Palette, cx: &mut App) -> Div {
         let scene = self.scene.read(cx);
-        let (state, title) = (scene.state_of(&self.id), scene.title_of(&self.id));
+        let (state, title) = (scene.stage.state_of(&self.id), scene.title_of(&self.id));
         let lead = self.facts.read(cx).lead(state, palette, cx);
         named(lead, title, palette)
             .child(div().ml(px(2.0)).flex().min_w_0().child(self.facts.clone()))
@@ -122,8 +122,9 @@ impl Cockpit {
             .is_some()
             .then(|| self.name_field(palette, window, cx));
         let scene = self.scene.read(cx);
-        let is_working = scene.works(&self.id);
+        let is_working = scene.stage.works(&self.id);
         let is_pinned = scene
+            .stage
             .session(&self.id)
             .is_some_and(|session| session.pinned);
         let red = colored(RED);
@@ -237,7 +238,7 @@ impl Cockpit {
     // ── Its name ──
 
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.scene.read(cx).session(&self.id);
+        let title = self.scene.read(cx).stage.session(&self.id);
         let title = title.map_or_else(String::new, |session| session.title.clone());
         let before = window.focused(cx);
         let field = field("Name", window, cx);
@@ -264,7 +265,7 @@ impl Cockpit {
         };
         let name = renaming.field.read(cx).value().trim().to_owned();
         self.scene.update(cx, |scene, cx| {
-            let before = scene.session(&self.id).map(|session| &session.title);
+            let before = scene.stage.session(&self.id).map(|session| &session.title);
             if !name.is_empty() && before.is_some_and(|before| *before != name) {
                 let renames = scene.state.read(cx).vm.rename(&self.id, &name);
                 scene.carry_out("Rename", renames, cx);
@@ -335,7 +336,7 @@ impl Cockpit {
             .facts
             .update(cx, |facts, cx| facts.now(5.0, palette, window, cx));
         let scene = self.scene.read(cx);
-        let state = scene.state_of(&self.id);
+        let state = scene.stage.state_of(&self.id);
         let about = scene.chats.get(&self.id).map(|chat| chat.about());
         let word = match state {
             NodeState::Needs => "Needs you",
