@@ -244,8 +244,9 @@ macro_rules! export_to_swift {
 }
 
 pub use terminal::{
-    terminal_caret, terminal_theme, terminal_title, TerminalButton, TerminalEnd, TerminalJob,
-    TerminalLink, TerminalPlace, TerminalPress, TerminalScreen, TerminalSize, TerminalTheme,
+    terminal_caret, terminal_sizes, terminal_theme, terminal_title, SessionShells, TerminalButton,
+    TerminalEnd, TerminalJob, TerminalLink, TerminalPlace, TerminalPress, TerminalScreen,
+    TerminalSize, TerminalTheme,
 };
 pub use tour::{tour_steps, TourSpot, TourStep};
 

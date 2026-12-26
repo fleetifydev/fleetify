@@ -53,6 +53,9 @@ struct OpenMenu: View {
         case .models(_, let card): models(under: card)
         case .server(let id, let button): server(id, by: button)
         case .serverOf(let id, let button): serverOf(id, by: button)
+        case .terminal(let button):
+            let left = button.maxX - TerminalMenu.width
+            context(at: CGPoint(x: left, y: button.maxY + 4), width: TerminalMenu.width) { TerminalMenu(app: model) }
         case .views(let button, let below):
             let left = button.maxX - ViewsMenu.width
             context(at: CGPoint(x: left, y: button.maxY + below), width: ViewsMenu.width) { ViewsMenu(app: model) }
