@@ -73,7 +73,7 @@ final class CodeColors {
         line.map { run in
             var own = TextLook(color: run.color.map { rgb($0) } ?? look.high, isCode: true)
             if run.isBold { own.weight = .bold }
-            (own.isItalic, own.isStruck) = (run.isItalic, run.isStruck)
+            (own.isItalic, own.isUnderlined, own.isStruck) = (run.isItalic, run.isUnderlined, run.isStruck)
             return TextRun(text: run.text, look: own)
         }
     }
