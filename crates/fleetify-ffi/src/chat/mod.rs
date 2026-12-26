@@ -16,12 +16,15 @@ use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
 use fleetify_viewmodel::chat::turns::{self, Item, Reads};
 use fleetify_viewmodel::chat::{
-    Block, ChatTranscriptVm, ChatsVm, CompactionState, Message, Transcript,
+    Block, ChatTranscriptVm, ChatsVm, CompactionState, Message, Subagent, SubagentStatus,
+    Transcript,
 };
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
+use fleetify_viewmodel::workspace::{agent_shown, word};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 use crate::composer::{Composer, Links};
 use crate::core::Core;
@@ -30,7 +33,7 @@ use crate::fleet::FleetMap;
 use crate::updates::Updates;
 use details::StepDetail;
 use known::Known;
-use messages::{Call, ChatMessage, LiveAnswer};
+use messages::{AgentRun, Call, ChatMessage, LiveAnswer};
 
 pub(crate) mod cards;
 pub(crate) mod details;
@@ -61,6 +64,17 @@ pub struct Chat {
     remembered: UiStateStore,
     whisper: WhisperModels,
     runtime: Handle,
+    /// Keeps up with an agent whose run it is.
+    _run: Option<Follows>,
+}
+
+/// A task that ends with it.
+struct Follows(AbortHandle);
+
+impl Drop for Follows {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Chat {
@@ -118,6 +132,23 @@ impl Chat {
             remembered: core.remembered.clone(),
             whisper: core.whisper.clone(),
             runtime: core.link.handle().clone(),
+            _run: None,
+        }
+    }
+
+    /// What the agent `agent_id` does that the one of a session started. One
+    /// that is a session of its own has that one's chat.
+    pub(crate) fn of_run(core: &Core, session_id: &str, agent_id: &str) -> Self {
+        let sessions = core.view_models.sessions.sessions().snapshot().0;
+        if sessions.iter().any(|session| session.id == agent_id) {
+            return Self::open(core, agent_id);
+        }
+        let vm = core.view_models.chats.open(session_id);
+        let (own, follows) = vm.run_of(agent_id);
+        let follows = core.link.handle().spawn(follows);
+        Self {
+            _run: Some(Follows(follows.abort_handle())),
+            ..Self::new(core, own, None, watch::Sender::new(Vec::new()))
         }
     }
 
@@ -390,7 +421,9 @@ impl ChatUpdates {
             status: Some(status),
         };
         match first {
-            Some(chat) => Some(ChatUpdate::Reset { chat }),
+            Some(chat) => Some(ChatUpdate::Reset {
+                chat: Box::new(chat),
+            }),
             None if changes.is_empty() => None,
             None => Some(ChatUpdate::Changes { changes }),
         }
@@ -468,7 +501,7 @@ fn message_changes(had: &[Read], now: &[Read], changes: &mut Vec<ChatChange>) {
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum ChatUpdate {
     /// All there is to show: the first update.
-    Reset { chat: ChatState },
+    Reset { chat: Box<ChatState> },
     /// What changed since the update before, in the order to apply it.
     Changes { changes: Vec<ChatChange> },
 }
@@ -522,6 +555,40 @@ pub struct ChatStatus {
     pub can_clear: bool,
     /// What goes on below the messages.
     pub progress: Vec<ChatProgress>,
+    /// The agent whose run shows beside the chat: one that its own started.
+    pub agent: Option<AgentLook>,
+    /// How many it has started, and whether the last of them works.
+    pub agents: usize,
+    pub agent_works: bool,
+}
+
+/// An agent that the chat's own started.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AgentLook {
+    pub id: String,
+    pub description: String,
+    /// What kind of agent it is.
+    pub kind: Option<String>,
+    pub status: AgentRun,
+    /// How it stands, in a word.
+    pub word: String,
+    /// What it came to, once it has.
+    pub summary: Option<String>,
+}
+
+impl AgentLook {
+    fn of(agent: &Subagent) -> Self {
+        let has_ended = agent.status != SubagentStatus::Running;
+        let summary = agent.summary.clone().filter(|_| has_ended);
+        Self {
+            id: agent.id.clone(),
+            description: agent.description.clone(),
+            kind: agent.task_type.clone().filter(|kind| !kind.is_empty()),
+            status: agent.status.into(),
+            word: word(agent.status).to_owned(),
+            summary: summary.filter(|summary| !summary.trim().is_empty()),
+        }
+    }
 }
 
 /// Something that takes a while: a container that starts, or a compaction.
@@ -561,7 +628,14 @@ impl ChatStatus {
                 part: None,
                 since: Some(compaction.started_at),
             });
+        let started = transcript.subagents.iter();
+        let started = started.filter(|one| one.kind.as_deref() != Some("local_bash"));
+        let last = started.clone().next_back();
+        let shown = agent_shown(&transcript.subagents, transcript.subagent.as_deref());
         Self {
+            agent: shown.map(|agent| AgentLook::of(agent)),
+            agents: started.count(),
+            agent_works: last.is_some_and(|one| one.status == SubagentStatus::Running),
             running: transcript.turn.running,
             loaded: history.loaded,
             has_older: history.older,

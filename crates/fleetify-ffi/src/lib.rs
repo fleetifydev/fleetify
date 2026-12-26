@@ -29,6 +29,7 @@ mod settings;
 mod terminal;
 mod tour;
 mod updates;
+mod workspace;
 
 pub use chat::{
     cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
@@ -43,7 +44,7 @@ pub use chat::{
     },
     reads::{ChatReads, ChatStyle, ChatView},
     server::{RefusalFix, RefusalLook, ServerChip, ServerChipRow, TurnRefusal},
-    Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
+    AgentLook, Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
 pub use chat_export::ExportFormat;
 pub use composer::{
@@ -247,6 +248,11 @@ pub use terminal::{
     TerminalLink, TerminalPlace, TerminalPress, TerminalScreen, TerminalSize, TerminalTheme,
 };
 pub use tour::{tour_steps, TourSpot, TourStep};
+
+pub use workspace::{
+    workspace_entries, workspace_view_missing, workspace_view_name, Workspace, WorkspaceEntry,
+    WorkspaceLook,
+};
 
 #[doc(hidden)]
 pub use fleetify_content as content;
