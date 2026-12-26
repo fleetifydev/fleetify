@@ -23,13 +23,18 @@ picture() {
 }
 
 # An app that a shell starts isn't in front, and keys go to the one that is. The
-# press is on an empty part of the sidebar.
+# press is on an empty part of the sidebar. One that comes while the app still
+# starts is lost.
 if ! hand window Fleetify; then
   echo "::error::The app has no window ($theme)."
   exit 1
 fi
-hand click 120 580
-sleep 1
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  hand click 120 580
+  sleep 1
+  if hand front Fleetify; then break; fi
+done
+hand front Fleetify || echo "::warning::The app isn't in front ($theme)."
 
 sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
 # A session with this title that works in this folder.
@@ -42,6 +47,8 @@ if [ "$theme" = map ]; then
   session "Speed up the search" /usr/local
   session "Tidy up the icons" /usr/local
   session "Rename the settings" /opt
+  # Off the sidebar, whose rows open a card under the pointer.
+  hand over 640 640
   picture map 6
   hand over 393 345
   picture map-card 3
