@@ -8,6 +8,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
+use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
@@ -110,7 +111,8 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         remembered.clone(),
     ));
     let (client, services) = (link.client().clone(), link.services());
-    Ok(Arc::new(Core {
+    let core = Core {
+        servers: RemoteServers::new(client.clone(), link.handle().clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
         routing: RouterServices::new(client, services, link.handle().clone()),
         whisper: WhisperModels::new(link.handle().clone()),
@@ -121,7 +123,9 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         last_draft: LastDraft::default(),
         data_dir,
         host: Mutex::new(Some(host)),
-    }))
+    };
+    core.follow_servers();
+    Ok(Arc::new(core))
 }
 
 /// Keeps how the user sets the session list up, for the next launch.
@@ -149,6 +153,8 @@ pub struct Core {
     pub(crate) agent_setup: AgentSetup,
     /// The services that route.
     pub(crate) routing: RouterServices,
+    /// The user's servers, and ssh's questions.
+    pub(crate) servers: RemoteServers,
     /// The models that write down speech on this computer.
     pub(crate) whisper: WhisperModels,
     /// What the pulls of Ollama's models say.
