@@ -119,6 +119,7 @@ fn parts(line: &str, stretches: &[Stretch], ink: &Ink) -> Parts {
             color: Some(gpui::rgb(stretch.color).into()),
             weight: stretch.is_bold.then_some(FontWeight::BOLD),
             italic: stretch.is_italic,
+            underlined: stretch.is_underlined,
             struck: stretch.is_struck,
             ..Look::default()
         };
