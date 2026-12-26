@@ -25,6 +25,7 @@ use fleetify_client::protocol::PluginCommand;
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
+use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::steps::Names;
@@ -35,6 +36,7 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
+use crate::chat::ink::column;
 use crate::chat::transcript::{Compose, TranscriptView};
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
@@ -54,8 +56,6 @@ use setup::Setup;
 
 pub use hub::Leaves;
 
-/// The column the chat and the composer are in.
-const COLUMN: f32 = 780.0;
 /// What is free at each side of it at the least, and under it.
 const SIDE: f32 = 16.0;
 /// How long the field says how long a turn took.
@@ -225,7 +225,7 @@ impl Composer {
             transcript,
             seen: Transcript::default(),
             choices: Choices::default(),
-            width: COLUMN,
+            width: column(Style::Clean),
             field,
             text: String::new(),
             caret: 0,
@@ -287,9 +287,9 @@ impl Composer {
         self.dictation.wave()
     }
 
-    /// Takes the width of the page it is in.
-    pub fn set_width(&mut self, page: f32, cx: &mut Context<Self>) {
-        let width = (page - 2.0 * SIDE).min(COLUMN);
+    /// Takes the width of the page it is in, and of the column in that.
+    pub fn set_width(&mut self, page: f32, column: f32, cx: &mut Context<Self>) {
+        let width = (page - 2.0 * SIDE).min(column);
         if self.width != width {
             self.width = width;
             cx.notify();

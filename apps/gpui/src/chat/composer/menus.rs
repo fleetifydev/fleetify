@@ -7,6 +7,7 @@ use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::chat::composer::{Does, Moment};
 use fleetify_viewmodel::chat::dictation::Mic;
+use fleetify_viewmodel::chat::turns::{Reads, Style, View};
 use gpui::{
     deferred, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Animation,
     AnimationExt as _, AnyElement, App, BoxShadow, Context, Div, Hsla, MouseButton, MouseDownEvent,
@@ -15,7 +16,6 @@ use gpui::{
 
 use super::{noted, Composer, Enhanced, Open};
 use crate::assets::Icon;
-use crate::state::not_here_yet;
 use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, pressable, soft_ring};
 use crate::ui::icon::icon;
@@ -220,51 +220,54 @@ impl Composer {
             }))
         });
         let room = WIDTH - 2.0 - 10.0 - 12.0;
-        let mut choice =
-            |name: &'static str, options: &[(&'static str, &'static str)], on: &'static str| {
-                let state = self.state.clone();
-                let options = options
-                    .iter()
-                    .map(|(id, name)| Segment::new(*id, *name, *id == on));
-                let picks = segments(
-                    name,
-                    options.collect(),
-                    room + 4.0,
-                    palette,
-                    window,
-                    cx,
-                    move |id, _, window, cx| {
-                        if **id != *on {
-                            not_here_yet(&state, "This view of the chat", window, cx);
-                        }
-                    },
-                );
-                div()
-                    .pt(px(6.0))
-                    .px(px(6.0))
-                    .pb(px(4.0))
-                    .child(
-                        div()
-                            .mb(px(5.0))
-                            .text_size(px(sizes::S11))
-                            .text_color(palette.dim())
-                            .child(label(name)),
-                    )
-                    .child(picks.mx(px(-2.0)))
-            };
+        let reads = self.state.read(cx).reads();
+        let mut choice = |name: &'static str, options: &[(Reads, &'static str)]| {
+            let (state, all) = (self.state.clone(), options.to_vec());
+            let options = options
+                .iter()
+                .map(|(to, name)| Segment::new(*name, *name, *to == reads));
+            let picks = segments(
+                name,
+                options.collect(),
+                room + 4.0,
+                palette,
+                window,
+                cx,
+                move |picked, _, _, cx| {
+                    let to = all.iter().find(|(_, name)| **name == **picked);
+                    if let Some((to, _)) = to {
+                        state.update(cx, |state, cx| state.set_reads(*to, cx));
+                    }
+                },
+            );
+            div()
+                .pt(px(6.0))
+                .px(px(6.0))
+                .pb(px(4.0))
+                .child(
+                    div()
+                        .mb(px(5.0))
+                        .text_size(px(sizes::S11))
+                        .text_color(palette.dim())
+                        .child(label(name)),
+                )
+                .child(picks.mx(px(-2.0)))
+        };
         let views = [
-            ("normal", "Normal"),
-            ("thinking", "Thinking"),
-            ("verbose", "Verbose"),
-            ("summary", "Summary"),
+            (View::Normal, "Normal"),
+            (View::Thinking, "Thinking"),
+            (View::Verbose, "Verbose"),
+            (View::Summary, "Summary"),
         ];
-        let view = choice("Transcript view", &views, "normal");
+        let views = views.map(|(view, name)| (Reads { view, ..reads }, name));
+        let view = choice("Transcript view", &views);
         let styles = [
-            ("reading", "Reading"),
-            ("clean", "Clean"),
-            ("focused", "Focused"),
+            (Style::Reading, "Reading"),
+            (Style::Clean, "Clean"),
+            (Style::Focused, "Focused"),
         ];
-        let style = choice("Chat style", &styles, "clean");
+        let styles = styles.map(|(style, name)| (Reads { style, ..reads }, name));
+        let style = choice("Chat style", &styles);
         let menu = self
             .menu("more-menu", palette, cx)
             .right_0()

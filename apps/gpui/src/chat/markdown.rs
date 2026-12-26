@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Window,
 };
 
-use crate::assets::Icon;
+use crate::assets::{serif, Icon};
 use crate::chat::code::coloured;
 use crate::chat::ink::{stacked, Flow, Ink};
 use crate::state::follow_link;
@@ -33,7 +33,12 @@ pub fn markdown(text: &SharedString, ink: &Ink, window: &mut Window, cx: &mut Ap
     };
     let top: Vec<_> = content.blocks().map(|(at, _)| at).collect();
     let flows = writer.blocks(&top, ink.width, Around::Page, window, cx);
-    stacked(flows, ink.palette.scale)
+    let flow = stacked(flows, ink.palette.scale);
+    if !ink.measure.is_serif {
+        return flow;
+    }
+    let body = div().w_full().font_family(serif(cx)).child(flow.body);
+    Flow::new(flow.top, flow.bottom, body)
 }
 
 /// What a text stands in.
@@ -101,7 +106,7 @@ impl Writer<'_> {
                 // Text that stands in no paragraph has no space around it.
                 let color = match around {
                     Around::Quote => self.ink.palette.low(),
-                    _ => self.ink.palette.high(),
+                    _ => self.ink.color(),
                 };
                 let body = self.paragraph(&rest[..inline], width, color, window, cx);
                 flows.push(Flow::new(0.0, 0.0, body));
@@ -122,8 +127,7 @@ impl Writer<'_> {
         let ink = self.ink;
         let flow = match &self.content.nodes[at].kind {
             Kind::Paragraph => {
-                let color = ink.palette.high();
-                let body = self.paragraph(&self.inside(at), width, color, window, cx);
+                let body = self.paragraph(&self.inside(at), width, ink.color(), window, cx);
                 Flow::new(0.0, ink.sized(ink.measure.gap), body)
             }
             Kind::Heading { level } => self.heading(at, *level, width),
@@ -181,6 +185,11 @@ impl Writer<'_> {
             3 => (third, 600.0, tracking::MINUS_10, 18.0, 8.0),
             // The React UI gives these no look of their own.
             _ => (sizes::S13, 400.0, 0.0, 0.0, 0.0),
+        };
+        let (weight, spacing) = if self.ink.measure.is_serif && level <= 3 {
+            (600.0, tracking::MINUS_10)
+        } else {
+            (weight, spacing)
         };
         let look = Look {
             color: Some(self.ink.palette.high()),
@@ -431,7 +440,11 @@ impl Writer<'_> {
                 ..look.clone()
             },
             Kind::Strong => Look {
-                weight: Some(FontWeight(f32::from(weight::SEMIBOLD))),
+                weight: Some(FontWeight(if ink.measure.is_serif {
+                    650.0
+                } else {
+                    f32::from(weight::SEMIBOLD)
+                })),
                 color: Some(ink.palette.high()),
                 ..look.clone()
             },

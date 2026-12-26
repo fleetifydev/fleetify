@@ -341,6 +341,25 @@ fn first_installed(names: impl Iterator<Item = &'static str>, cx: &App) -> Share
     SharedString::new_static(found.unwrap_or(FAMILY))
 }
 
+/// A serif font for a chat that is read like a book, in the design's order of
+/// preference; the app ships none.
+pub fn serif(cx: &App) -> SharedString {
+    static FOUND: OnceLock<SharedString> = OnceLock::new();
+    /// What `serif` is on Windows and on most Linux systems.
+    const SYSTEMS: [&str; 5] = [
+        "Times New Roman",
+        "Liberation Serif",
+        "Noto Serif",
+        "DejaVu Serif",
+        "FreeSerif",
+    ];
+    let find = || {
+        let known = typography::chat::reading::FAMILY.iter().chain(&SYSTEMS);
+        first_installed(known.copied(), cx)
+    };
+    FOUND.get_or_init(find).clone()
+}
+
 /// The font of the system's own windows (`system-ui`).
 pub fn system_ui(cx: &App) -> SharedString {
     static FOUND: OnceLock<SharedString> = OnceLock::new();

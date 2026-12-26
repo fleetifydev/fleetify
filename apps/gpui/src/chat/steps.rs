@@ -95,7 +95,7 @@ pub fn group(calls: &[Call<'_>], ink: &Ink, window: &mut Window, cx: &mut App) -
     let summary = SharedString::from(steps::summary(calls.iter().map(Call::verb)));
     let key = SharedString::from(format!("group {}", first.id));
     let row = Row {
-        open: ink.kept.is_open(&key),
+        open: ink.reads.opens_steps() || ink.kept.is_open(&key),
         key,
         icon: icon(shown, 13.0).stroke(1.8).into_any_element(),
         summary: summary.clone(),
@@ -144,7 +144,7 @@ pub fn call(call: &Call<'_>, ink: &Ink, window: &mut Window, cx: &mut App) -> Fl
     };
     let key = SharedString::from(format!("call {}", call.id));
     let row = Row {
-        open: ink.kept.is_open(&key),
+        open: ink.reads.opens_steps() || ink.kept.is_open(&key),
         key,
         icon: if call.running {
             loader(13.0, ink.palette.med()).into_any_element()
@@ -453,10 +453,11 @@ fn bar(
         let bar = if row.opens {
             let (kept, state, key) = (ink.kept.clone(), ink.state.clone(), row.key.clone());
             let view = window.current_view();
+            let is_held = ink.reads.opens_steps();
             bar.on_click(move |_, window, cx| {
                 if key.is_empty() {
                     not_here_yet(&state, "The agent's run", window, cx);
-                } else {
+                } else if !is_held {
                     kept.reveal(key.clone());
                     cx.notify(view);
                 }
