@@ -77,10 +77,13 @@ private struct InColumn: ViewModifier {
 }
 
 /// The messages (`chat/chat-messages.tsx`).
-struct Transcript: View {
+struct Transcript<Over: View, Under: View>: View {
     let chat: ChatModel
     /// No header lies over it.
     var isBare = false
+    /// What is over the messages, and under them.
+    @ViewBuilder let over: Over
+    @ViewBuilder let under: Under
 
     @Environment(\.look) private var look
 
@@ -88,6 +91,7 @@ struct Transcript: View {
         GeometryReader { page in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    over
                     if chat.hidden > 0 { EarlierButton(chat: chat) }
                     ForEach(chat.shown, id: \.id) { message in
                         MessageView(message: message)
@@ -101,6 +105,7 @@ struct Transcript: View {
                             .environment(\.textPath, TextPath(part: ChatModel.live))
                     }
                     ForEach(Array(chat.status.progress.enumerated()), id: \.offset) { ProgressLine(progress: $1) }
+                    under
                 }
                 .inColumn()
                 .padding(.top, isBare ? 24 : 68)
@@ -123,6 +128,14 @@ struct Transcript: View {
             .frame(height: 16)
             .inColumn()
             .allowsHitTesting(false)
+    }
+}
+
+extension Transcript where Over == EmptyView, Under == EmptyView {
+    init(chat: ChatModel, isBare: Bool = false) {
+        self.init(chat: chat, isBare: isBare) {
+        } under: {
+        }
     }
 }
 
