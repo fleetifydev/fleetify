@@ -781,7 +781,9 @@ CI has built the app on one, started it and kept pictures of its window
     typing in the time with Tab and the arrows, and the folders under their field.
 15. The command palette with ⌘K: the pointer and the arrows in its list, a task for an agent,
     and the same over the settings. Feedback from the account's menu, with a picture.
-16. The effects, next.
+16. The first launch's tour, which comes again without `tourComplete` in
+    `app-data/fleet.config.json`: the card's way from one part to the next, and its tip.
+17. The effects, next.
 
 ### The effects in SwiftUI
 
