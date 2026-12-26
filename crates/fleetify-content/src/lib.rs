@@ -2,6 +2,7 @@
 //! its links and images checked, and a terminal's screen. No I/O, and no UI
 //! framework.
 
+pub mod code;
 mod depth;
 pub mod diagram;
 pub mod directives;
