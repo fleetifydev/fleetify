@@ -420,7 +420,9 @@ pub fn slim(
                     if !text.is_empty() {
                         body.text(markdown(&text.into(), ink, window, cx));
                     }
-                } else if let Some(card) = super::cards::card(block, ink, window, cx) {
+                } else if let Some(card) =
+                    super::cards::card(&part.message.id, block, ink, window, cx)
+                {
                     body.flows.push(card);
                     body.last = None;
                 }
@@ -801,7 +803,9 @@ fn compacted(
 /// What the app says in a chat.
 fn systems(message: &Message, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElement {
     let mut cards = message.content.iter();
-    if let Some(card) = cards.find_map(|block| super::cards::card(block, ink, window, cx)) {
+    if let Some(card) =
+        cards.find_map(|block| super::cards::card(&message.id, block, ink, window, cx))
+    {
         return whole(vec![card], 0.0, ink.palette.scale);
     }
     let text = message.first_text();

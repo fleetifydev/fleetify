@@ -562,6 +562,28 @@ picture feedback
 hand key escape
 hand key escape
 
+# A session on the server that can't be reached. The list reads anew only once in
+# a while. The session goes again, so that the light pictures' list is as it was.
+server=$(curl -fsS "${sessions%/sessions}/remote/connections" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+moved=$(curl -fsS "$sessions" -H "Content-Type: application/json" -d "{\"title\":\"Move the shop\",
+  \"tool\":\"claude-code\",\"exec_mode\":\"ssh\",\"remote_connection_id\":\"$server\",
+  \"remote_workdir\":\"/srv/shop\",\"use_worktree\":false}" | sed 's/^{"id":"\([^"]*\)".*/\1/')
+sleep 12
+hand key 40 cmd
+sleep 1
+hand type "Move the shop"
+sleep 1
+hand key 36
+sleep 2
+hand click 600 633
+hand type "Hello"
+hand key 36
+picture server-refusal 8
+hand click 975 53
+picture server-chip
+hand key escape
+curl -fsS -X DELETE "$sessions/$moved" > /dev/null
+
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
 messages "Staff Agent"

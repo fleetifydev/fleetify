@@ -6,6 +6,8 @@ use fleetify_viewmodel::chat::notices::{Notice, Tone};
 use fleetify_viewmodel::chat::reading::{host_of, size_of};
 use fleetify_viewmodel::chat::{Block, Page, PageKind};
 
+use super::server::TurnRefusal;
+
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum ChatCard {
     /// The pages an answer rests on: those found, and those it quotes.
@@ -33,9 +35,9 @@ pub enum ChatCard {
     AgentSignIn {
         provider: String,
     },
-    /// A turn on a server that didn't start, and why.
+    /// A turn on a server that didn't start.
     Refusal {
-        message: String,
+        refusal: TurnRefusal,
     },
     Info {
         tone: Tone,
@@ -131,8 +133,8 @@ impl From<&Artifact> for ChatArtifact {
 }
 
 impl ChatCard {
-    /// The card of a block that has one.
-    pub(super) fn of(block: &Block) -> Option<Self> {
+    /// The card of a block that has one, in the message with this ID.
+    pub(super) fn of(message: &str, block: &Block) -> Option<Self> {
         Some(match block {
             Block::Citations { items } if !items.is_empty() => {
                 let of_kind = |kind: PageKind| {
@@ -170,8 +172,8 @@ impl ChatCard {
             Block::CliLogin(login) if !login.signed_in => Self::AgentSignIn {
                 provider: login.provider.clone(),
             },
-            Block::RemoteRefusal(refusal) if !refusal.ready => Self::Refusal {
-                message: refusal.message.clone(),
+            Block::RemoteRefusal(card) => Self::Refusal {
+                refusal: TurnRefusal::of(card, message),
             },
             Block::ResourceCard { card_kind, data } => Notice::read(card_kind, data)?.into(),
             _ => return None,

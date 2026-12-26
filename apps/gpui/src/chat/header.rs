@@ -14,6 +14,7 @@ use gpui_base::input::{InputEvent, InputState};
 
 use super::draft_menu::open_draft_menu;
 use crate::assets::Icon;
+use crate::chat::server_chip::ServerChip;
 use crate::sidebar::menus::{open_session_menu, FromHeader, Opener};
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
@@ -33,6 +34,8 @@ pub struct Header {
     state: Entity<AppState>,
     session: String,
     can_clear: bool,
+    /// The server that it runs on, if it runs on one.
+    server: Entity<ServerChip>,
     /// The title while it is being changed.
     renaming: Option<Renaming>,
     /// Where the title was drawn, for the menu to open below.
@@ -50,10 +53,12 @@ impl EventEmitter<Clear> for Header {}
 impl Header {
     pub fn new(state: Entity<AppState>, session: &str, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let server = cx.new(|cx| ServerChip::new(state.clone(), session, cx));
         Self {
             state,
             session: session.to_owned(),
             can_clear: false,
+            server,
             renaming: None,
             at: std::rc::Rc::default(),
         }
@@ -272,7 +277,8 @@ impl Render for Header {
                     .justify_between()
                     .pl(px(16.0))
                     .pr(px(10.0))
-                    .child(title),
+                    .child(title)
+                    .child(self.server.clone()),
             )
     }
 }

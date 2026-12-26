@@ -274,7 +274,11 @@ fn mine(message: &Message, known: &Known) -> Option<ChatMessageBody> {
 }
 
 fn system(message: &Message) -> ChatMessageBody {
-    if let Some(card) = message.content.iter().find_map(ChatCard::of) {
+    if let Some(card) = message
+        .content
+        .iter()
+        .find_map(|block| ChatCard::of(&message.id, block))
+    {
         return ChatMessageBody::Card { card };
     }
     let text = message.first_text();
@@ -401,7 +405,8 @@ fn rows(calls: &mut Vec<Call<'_>>, pieces: &mut Vec<ChatPiece>, known: &Known) {
 }
 
 /// What an agent wrote and did in the blocks of `part`.
-fn pieces(blocks: &[Block], part: Range<usize>, known: &Known) -> Vec<ChatPiece> {
+fn pieces(message: &Message, part: Range<usize>, known: &Known) -> Vec<ChatPiece> {
+    let blocks = &message.content;
     let mut pieces = Vec::new();
     let mut run: Vec<Call<'_>> = Vec::new();
     for block in &blocks[part] {
@@ -429,7 +434,7 @@ fn pieces(blocks: &[Block], part: Range<usize>, known: &Known) -> Vec<ChatPiece>
                 pieces.push(ChatPiece::Text { text });
             }
         } else {
-            pieces.extend(ChatCard::of(block).map(|card| ChatPiece::Card { card }));
+            pieces.extend(ChatCard::of(&message.id, block).map(|card| ChatPiece::Card { card }));
         }
     }
     rows(&mut run, &mut pieces, known);
@@ -458,11 +463,10 @@ fn thoughts(thoughts: Vec<Thought>, known: &Known) -> (Vec<String>, String) {
 
 /// What an agent wrote and did.
 fn answer(message: &Message, known: &Known) -> ChatMessageBody {
-    let blocks = &message.content;
     let (text, has_text) = text_of(message);
     let (thoughts, thought) = thoughts(thoughts_of(message), known);
     ChatMessageBody::Answer {
-        pieces: pieces(blocks, 0..blocks.len(), known),
+        pieces: pieces(message, 0..message.content.len(), known),
         text,
         has_text,
         thoughts,
@@ -476,7 +480,7 @@ pub(super) fn turn(turn: &Turn, known: &Known) -> ChatMessage {
     const KINDS: usize = 4;
     let part = |part: &Part| ChatPart {
         message_id: part.message.id.clone(),
-        pieces: pieces(&part.message.content, part.blocks.clone(), known),
+        pieces: pieces(&part.message, part.blocks.clone(), known),
     };
     let (text, has_text) = match &turn.answer {
         Some(part) => text_of(&part.message),

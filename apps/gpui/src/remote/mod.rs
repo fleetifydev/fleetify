@@ -8,6 +8,7 @@ use fleetify_client::protocol::{Attachment, ConfigHost, ServerRemoved, ServerSet
 use fleetify_client::Client;
 use fleetify_host::remote_servers::{self, Known};
 use fleetify_host::server_folders::ServerFolders;
+use fleetify_viewmodel::chat::RefusalCard;
 use fleetify_viewmodel::remote::attached::Change;
 use fleetify_viewmodel::remote::{Deed, Servers};
 use gpui::{Context, SharedString, Task};
@@ -98,6 +99,28 @@ impl RemoteServers {
     pub fn run(&self, deed: Deed, id: &str) -> impl Future<Output = Result<(), String>> {
         let (servers, id) = (self.servers.clone(), id.to_owned());
         run(&self.runtime, async move { servers.run(deed, &id).await })
+    }
+
+    /// Shows what ssh asks for the server `id`, or connects to it, which has ssh
+    /// ask.
+    pub fn sign_in(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(question) = self.known().question_of(id).map(str::to_owned) {
+            return self.open_prompt(&question, cx);
+        }
+        // How it goes comes as the connection's state.
+        drop(self.run(Deed::Connect, id));
+    }
+
+    /// Whether what `card` was refused for is fixed by now.
+    pub fn is_fixed(
+        &self,
+        card: &RefusalCard,
+        folder: Option<String>,
+    ) -> impl Future<Output = Result<bool, String>> {
+        let (servers, card) = (self.servers.clone(), card.clone());
+        run(&self.runtime, async move {
+            servers.is_fixed(&card, folder).await
+        })
     }
 
     /// Tries out a server that isn't saved, until the future is dropped.

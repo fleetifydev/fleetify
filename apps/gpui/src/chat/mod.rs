@@ -13,6 +13,8 @@ mod memory;
 mod menu;
 mod message;
 mod notices;
+mod refusal;
+mod server_chip;
 mod steps;
 pub(crate) mod transcript;
 mod turn;
