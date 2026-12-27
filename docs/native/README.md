@@ -528,7 +528,7 @@ the live sessions; its screens since are in [SCREENS.md](SCREENS.md#order).
 | Where | What |
 |---|---|
 | `crates/fleetify-ffi` | What Swift sees of the core: start and end it, wait for the backend, follow the session list |
-| `apps/macos/core` (`fleetify-macos`) | The library Swift links: `fleetify-ffi` with `BasicIntelligence` and no session backends |
+| `apps/macos/core` (`fleetify-macos`) | The library Swift links: `fleetify-ffi` with `BasicIntelligence` and no session backends; in a debug build also [Fleet's surfaces](#running-the-macos-app) |
 | `crates/fleetify-bindgen` | UniFFI's generator, which writes the Swift side from that library |
 | `scripts/native/macos-core.mjs` | Builds both and the MCP servers into `apps/macos/build`, as a Swift package |
 | `scripts/native/macos-app.mjs` | That, then XcodeGen, `xcodebuild`, and the app in a development slot |
@@ -565,6 +565,12 @@ written, and run the `Fleetify` scheme. Started like that, the app uses slot 0.
 - **After adding or removing a Swift file,** or a change to `project.yml`, run
   `npm run dev:macos`, or `xcodegen` in `apps/macos`. The project file isn't
   committed: settings changed in Xcode are lost, and belong in `project.yml`.
+
+**Fleet's surfaces:** this repository's build has none of Fleet's features, so the page
+shows a note in place of the map. To work on how the map looks, run
+`FLEETIFY_FLEET_PREVIEW=1 npm run dev:macos`, or set the variable in the scheme's
+arguments. It shows the surfaces with nothing behind them, and a release build ignores
+it.
 
 `npm run build:macos` only builds. With `-- --release` it builds for Apple silicon
 and Intel, which needs both Rust targets
@@ -681,7 +687,65 @@ CI has built the app on one, started it and kept pictures of its window
      itself;
    - Tools & MCPs: "Authenticate" opens the browser, the server says "Checking…" until the
      sign-in is over, and its tools are counted then.
-10. The effects, next.
+10. Fleet's map, with `FLEETIFY_FLEET_PREVIEW=1` and a few sessions in two or three
+    folders. Most likely to be off:
+    - how it moves: a drag, a flick, two fingers, a mouse's wheel, a pinch and ⌘ with the
+      wheel, all as smooth as the display allows, and nothing drawn while it rests
+      (Activity Monitor shows the app at 0 %);
+    - the pointer: an open hand on the page, a closed one while dragging, a pointing one
+      over a card, a name and the hub, and an arrow over what lies on the map;
+    - the hint of a card, of its line and of its servers, after the pointer rests;
+    - the text on the cards, which keeps its size while the map zooms, on the same lines as
+      today's, and the lines between a card and the hub, which don't show through each
+      other;
+    - the hub's name, which is wiped in, and its light while the hub is selected;
+    - the keys: digits, arrows, Tab, `J`, `K`, `N`, `H`, `Z`, `0`, `+`, `-`, Return and Escape,
+      also right after coming back from a chat, and Tab and Return with Keyboard navigation
+      on;
+    - an open card: how it unfolds and the others make room, that its text keeps its place
+      while the map zooms, a click on a step and on a file, the wheel over a long command
+      and over the rest, and the menu under a right click;
+    - what an agent asks in one: the buttons, `A` and `D`, the digits, Tab into the field
+      for an answer of one's own, typing there without the map hearing it, Return to send
+      it and Escape to leave it;
+    - the island at the top: how its rings grow and its mark breathes while an agent works,
+      how one fact makes way for the next, its buttons under the pointer, the window
+      dragged beside it but not by it, and the wheel over the activity, which doesn't
+      reach the map;
+    - the control centre: how it grows out of the island and shrinks again, that it opens
+      while the pointer rests there but not over a button or while the map is dragged, that
+      the search has the keyboard after a press in it or ⌘K, that a list which scrolls under
+      a resting pointer picks nothing, the lists of its tiles, the budget with Return, Tab
+      and Escape, and the editor of the rules, which fills the room and scrolls in itself;
+    - the composer under it: that the map keeps clear of it as it grows, its shadow on the
+      line at its end, a press in it and Escape back to the map, the map's keys while it is
+      written in, the last exchange under a resting pointer, at a press and with the wheel
+      over it, the wheel over the model, the menu over `…`, and the facts of a session with a
+      long branch in a narrow window;
+    - the page before there is an agent (a new `FLEETIFY_HOME`): its lines, which end at each
+      item and meet in the middle, also as the window gets smaller;
+    - going into an agent (Return on its card) and out again (Escape): that the map comes
+      closer around the card and its page out of it without a jump or a stutter, that a
+      card's texts stay sharp once the map is back, that the wheel, a press and a pinch on
+      the page don't reach the map behind it, text that is selected there, and the keys:
+      right after coming in, after a press on the page, and after Escape out of its field;
+    - the header there: its buttons and the menu behind `…`, a new name with Return and
+      Escape, and what is cut off with a long branch in a narrow window;
+    - Fleet's chat, by the switch in the sidebar: how the map and the chat take each other's
+      place while the composer glides, that its field has the keyboard then, and the greeting
+      with its ways to start (a new `FLEETIFY_HOME`), whose composer goes down with the first
+      message;
+    - Fleet's panel, by the button at the top right: that the page beside it makes room without
+      a stutter as it opens and closes, its edge under the pointer and while it is dragged, the
+      page beside it at the panel's widest, the ring of a session that works and the bars of
+      one that waits, a session's page and the way back to where the list was, its menu, the
+      fields for a question and for what Fleet knows with Return and Escape, and how it comes
+      in when Fleet's page is opened again;
+    - "Co-pilot" and "Auto" under the composer's field: the note over the composer, and the box
+      for a goal, that the map makes room for it, that a long plan scrolls and the map behind it
+      doesn't, and that a double click on a task's `×` leaves out only one. Without a planner,
+      as in the preview, the box offers a folder for a new agent.
+11. The effects, next.
 
 ### The effects in SwiftUI
 

@@ -3,6 +3,9 @@ import SwiftUI
 
 /// The icons in use, by the names of their files in `apps/gpui/assets/icons`.
 enum Glyph: String {
+    case activity
+    case archive
+    case arrowLeft = "arrow-left"
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
@@ -11,6 +14,7 @@ enum Glyph: String {
     case bookmarkCheck = "bookmark-check"
     case bot
     case box
+    case brain
     case bug
     case chartColumn = "chart-column"
     case chartNoAxesColumn = "chart-no-axes-column"
@@ -18,14 +22,22 @@ enum Glyph: String {
     case chevronDown = "chevron-down"
     case chevronLeft = "chevron-left"
     case chevronRight = "chevron-right"
+    case chevronUp = "chevron-up"
+    case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
     case circleAlert = "circle-exclamation-point"
+    case circleDot = "circle-dot"
+    case circleCheckBig = "circle-check-big"
     case circleHelp = "circle-question-mark"
+    case circleStop = "circle-stop"
+    case circleX = "circle-x"
     case clock
     case cloud
     case codeXml = "code-xml"
     case copy
+    case cornerDownLeft = "corner-down-left"
     case cpu
+    case crosshair
     case download
     case ellipsis
     case externalLink = "external-link"
@@ -39,27 +51,33 @@ enum Glyph: String {
     case folderOpen = "folder-open"
     case gauge
     case gitBranch = "git-branch"
+    case gitFork = "git-fork"
     case github
     case globe
     case history = "rotate-ccw-clock"
     case hardDrive = "hard-drive"
+    case keyboard
     case keyRound = "key-round"
+    case layoutDashboard = "layout-dashboard"
     case library
     case link
     case listChecks = "list-checks"
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
+    case maximize = "maximize-2"
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
     case messagesSquare = "messages-square"
     case mic
+    case minus
     case monitor
     case moon
     case network
     case package
     case palette
     case panelLeft = "panel-left"
+    case panelRight = "panel-right"
     case pencil
     case pencilLine = "pencil-line"
     case pin
@@ -70,14 +88,18 @@ enum Glyph: String {
     case refresh = "refresh-cw"
     case `repeat`
     case rotate = "rotate-cw"
+    case rotateBack = "rotate-ccw"
     case route
     case scissors
     case search
+    case send
     case server
     case settings
+    case settings2 = "settings-2"
     case shieldAlert = "shield-exclamation-point"
     case shieldCheck = "shield-check"
     case sparkles
+    case square
     case store
     case sun
     case terminal
@@ -87,6 +109,7 @@ enum Glyph: String {
     case undo = "undo-2"
     case user
     case userRound = "user-round"
+    case users
     case volume = "volume-2"
     case wand = "wand-sparkles"
     case webhook
@@ -102,26 +125,31 @@ struct Icon: View {
     private let name: String
     private let size: CGFloat
     private let stroke: CGFloat
+    private let scale: CGFloat
 
-    init(_ glyph: Glyph, _ size: CGFloat, stroke: CGFloat = 2) {
-        self.init(named: glyph.rawValue, size, stroke: stroke)
+    /// Something that grows and shrinks says by how much with `scale`: its
+    /// drawing is then kept once for all of its sizes.
+    init(_ glyph: Glyph, _ size: CGFloat, stroke: CGFloat = 2, scale: CGFloat = 1) {
+        self.init(named: glyph.rawValue, size, stroke: stroke, scale: scale)
     }
 
     /// The icon that the core names, or a wrench where there is none by that name.
-    init(named name: String, _ size: CGFloat, stroke: CGFloat = 2) {
+    init(named name: String, _ size: CGFloat, stroke: CGFloat = 2, scale: CGFloat = 1) {
         self.name = name
         self.size = size
         self.stroke = stroke
+        self.scale = scale
     }
 
     var body: some View {
         Group {
             let known = Drawings.icon(name, size: size, stroke: stroke)
             if let image = known ?? Drawings.icon(Glyph.wrench.rawValue, size: size, stroke: stroke) {
-                Image(nsImage: image).renderingMode(.template)
+                let picture = Image(nsImage: image).renderingMode(.template)
+                if scale == 1 { picture } else { picture.resizable() }
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: size * scale, height: size * scale)
         .accessibilityHidden(true)
     }
 }

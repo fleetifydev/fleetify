@@ -116,6 +116,12 @@ impl Dock {
         }
     }
 
+    /// Closes it, with what is typed in it kept.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.settle(cx);
+        self.close(cx);
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         self.is_held = false;
         self.waiting = Task::ready(());
@@ -150,7 +156,7 @@ impl Dock {
 
     fn entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // While the map is dragged over it, the pointer is the map's.
-        let is_dragged = cx.has_active_drag() || self.scene.read(cx).is_pressed();
+        let is_dragged = cx.has_active_drag() || self.scene.read(cx).stage.is_pressed();
         if self.is_quiet || is_dragged {
             self.is_armed = false;
             return;
@@ -175,8 +181,7 @@ impl Dock {
                 // The list of one of its fields is open over it.
                 let is_busy = this.is_busy(cx);
                 if !is_busy {
-                    this.settle(cx);
-                    this.close(cx);
+                    this.leave(cx);
                 }
                 !is_busy
             });
@@ -321,8 +326,7 @@ impl Render for Dock {
             .when(is_open, |frame| {
                 frame.on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if !this.is_busy(cx) {
-                        this.settle(cx);
-                        this.close(cx);
+                        this.leave(cx);
                     }
                 }))
             })

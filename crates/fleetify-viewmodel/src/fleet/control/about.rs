@@ -52,6 +52,12 @@ pub enum Now {
 }
 
 impl About {
+    /// Whether it asks the user for the same as `other`.
+    pub fn asks_as(&self, other: &Self) -> bool {
+        (&self.wants, &self.tool, &self.question, &self.options)
+            == (&other.wants, &other.tool, &other.question, &other.options)
+    }
+
     pub fn of(chat: &Transcript) -> Self {
         let calls = calls(chat);
         let steps: Vec<_> = calls.iter().filter(|call| !is_plan(call.name)).collect();

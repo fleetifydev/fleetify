@@ -5,7 +5,9 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, the page of a new session, and the settings.
+> dictation included, the page of a new session, the settings, and Fleet's map and
+> chat with its cards, the control centre, the page of an agent, the panel and the
+> planner.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -29,10 +31,10 @@ on its own.
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
 | Settings | [written](#settings) | [written](#settings-on-macos) |
-| Fleet's map, with the composer under it | [written](#fleets-map) | to do |
-| Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
-| Fleet's panel | [written](#fleets-panel) | to do |
-| Fleet's planner | [written](#fleets-planner) | to do |
+| Fleet's map, with the composer under it | [written](#fleets-map) | [the map, its cards and the control centre](#fleets-map-on-macos) |
+| Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | [written](#fleets-chat-and-going-into-an-agent-on-macos) |
+| Fleet's panel | [written](#fleets-panel) | [written](#fleets-panel-on-macos) |
+| Fleet's planner | [written](#fleets-planner) | [written](#fleets-planner-on-macos) |
 | Library | [written](#library) | to do |
 | Plugins | [written](#plugins) | to do |
 | Connecting GitHub | [written](#connecting-github) | to do |
@@ -527,7 +529,7 @@ of a connected GitHub, and the keyboard's way through the menus.
 | `crates/fleetify-viewmodel/src/fleet/selection.rs`, `nav.rs` | What is selected, and the ways there by key |
 | `crates/fleetify-viewmodel/src/fleet/lines.rs`, `motion.rs`, `edges.rs` | The lines, how everything comes, moves and goes, and what waits out of sight |
 | `crates/fleetify-viewmodel/src/fleet/island.rs`, `feed.rs` | What the island says in turn, and what happened across the fleet |
-| `crates/fleetify-viewmodel/src/fleet/control/` | What the control centre lists and says, its search and commands, and what can be done from it |
+| `crates/fleetify-viewmodel/src/fleet/control/` | What the control centre lists and says, its search and commands, what can be done from it, and how it is gone through |
 | `crates/fleetify-viewmodel/src/usage.rs`, `chat/live.rs` | How much of each plan is used, how each agent ran, and what one goes through at the moment |
 | `apps/gpui/src/fleet/scene.rs` | The map in the window: it follows the chats and the figures, and takes the pointer and the keys |
 | `apps/gpui/src/fleet/open.rs` | Opening and closing cards, and what is done in them: answering, sending, going on to the next |
@@ -620,6 +622,11 @@ and four ways to start.
 - **Once a field in the control centre has the keyboard,** it stays open when the pointer
   leaves. Today it closes, and a budget that is typed is lost. It is also lost today while
   another change is still on its way.
+- **While something is typed among the control centre's details,** the pointer over its
+  list picks nothing. Today another row takes the field away, and what is typed next goes
+  to the map as its keys.
+- **A budget that couldn't be set** goes back to the one that applies. Today it stays in
+  its field.
 - **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
   like an empty file, which saving would then put in its place.
 - **The providers' keys** stand in the order of their names.
@@ -701,12 +708,125 @@ servers of an agent, a failed save, and reduced motion; under the map, adding fi
 dictating with a real microphone, "Refine only" with a build that can do it, and a
 permission that Fleet asks for.
 
+## Fleet's map on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Fleet/FleetMapView.swift` | The page: the header, the map or what is there before it, the composer's place, the map's layers, the projects' names, the rows of finished sessions and the ring around what is selected |
+| `apps/macos/Fleetify/Fleet/FleetSurface.swift` | The view over the cards: the pointer, the wheel, a pinch, hints, and the display's frames |
+| `apps/macos/Fleetify/Fleet/FleetCardView.swift`, `FaceRows.swift` | A card and what it says |
+| `apps/macos/Fleetify/Fleet/FleetCardBody.swift`, `FleetCardQuestions.swift`, `FleetCardTimeline.swift` | What an open card shows: what its agent asks, what it is about, its steps and answers, and the files it changed |
+| `apps/macos/Fleetify/Fleet/FleetCardParts.swift` | What those are drawn with, as large as the map is near |
+| `apps/macos/Fleetify/Fleet/FleetCardMenu.swift` | The menu on a card |
+| `apps/macos/Fleetify/Fleet/FleetWires.swift` | The lines, the stations and the hub |
+| `apps/macos/Fleetify/Fleet/FleetIsland.swift` | The island at the top, with its rings and what it says in turn |
+| `apps/macos/Fleetify/Fleet/FleetDockView.swift`, `Model/FleetDock.swift` | The island's frame, which grows into the control centre, and when it opens and closes |
+| `apps/macos/Fleetify/Fleet/FleetControlView.swift`, `FleetControlBlocks.swift`, `FleetControlParts.swift` | The control centre: its sections, its list, the details of a row with what can be done there, and its foot |
+| `apps/macos/Fleetify/Model/FleetControlModel.swift` | What it shows, taken from the core, its fields and its keys |
+| `apps/macos/Fleetify/Fleet/FleetPanels.swift` | The activity and the sheet of keys |
+| `apps/macos/Fleetify/Fleet/FleetBarView.swift`, `FleetLineView.swift` | The bar on the composer: whom a message goes to, what is known of them and what can be done, and what Fleet said last |
+| `apps/macos/Fleetify/Composer/FleetHubRow.swift` | The row under the composer's field: Fleet's mode, what it runs with, and their menus |
+| `apps/macos/Fleetify/Fleet/FleetEmptyMap.swift`, `FleetGreetings.swift` | The page before there is an agent, and what it says about early access and other apps' sessions |
+| `apps/macos/Fleetify/Model/FleetTalk.swift` | Fleet's own chat with its composer, the bar on that and the last exchange, for as long as the page shows |
+| `apps/macos/Fleetify/Fleet/FleetOverlay.swift` | What lies over the map, and the note of a build without Fleet |
+| `apps/macos/Fleetify/Model/FleetMapModel.swift`, `FleetCards.swift` | What they show, taken from the core frame by frame, and what is done in the cards |
+| `crates/fleetify-viewmodel/src/fleet/talk.rs`, `access.rs`, `bar.rs` | Whom the composer writes to, how the agents run that Fleet starts, and what the bar says, for both apps |
+| `crates/fleetify-viewmodel/src/fleet/passing.rs`, `keys.rs` | What the island shows from moment to moment, and the rows of the sheet of keys, for both apps |
+| `crates/fleetify-viewmodel/src/fleet/stage.rs`, `wires.rs`, `unfold.rs`, `answer.rs` | What the map does with the pointer, the keys and time, how its lines look from moment to moment, and how an agent is answered on it, for both apps |
+| `crates/fleetify-ffi/src/fleet/`, `composer/hub.rs` | What Swift sees of it |
+
+The core moves the map: Swift tells it what the pointer and the keys do, gives it the
+display's frames while something moves, and draws what it answers. While an agent works,
+its lines breathe at up to 30 frames a second. At rest no frame is asked for.
+
+This repository's build shows the note that stands in Fleet's place.
+`FLEETIFY_FLEET_PREVIEW=1` shows the map in a
+[development build](README.md#running-the-macos-app).
+
+A click selects a card and opens it, and a click on its face closes it. With Shift or ⌘ it
+picks several. One that waits for the user opens as it is selected. Space opens and closes
+it too, and `C` all of them. In a card that is selected, open or not, `A` and `D` answer a
+permission, the digits and Enter a question. A right click opens its menu. The core says
+what a card shows and how far it is open; Swift tells it how high that is. The map is
+dragged, with the middle button too, scrolled, pinched, and zoomed with ⌘ or Control and
+the wheel, but a long command in a card takes the wheel first. Enter and `O` go into the
+selected session. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`,
+Backspace, `+`, `-`, `0` and Escape do what they do today.
+
+The island says the same as [the GPUI app's](#fleets-map), and its words let only some
+sessions stay in sight. Under the pointer its end shows what can be done at once: a new
+agent, stopping every agent, the activity and the search. `L` opens the activity and `?`
+the sheet of keys.
+
+Under the pointer, at a press, with `/`, ⌘F or ⌘K the island opens into
+[the control centre](#fleets-map), which the core goes through for both apps: Swift
+tells it which row, action or key was meant, and draws what it answers.
+
+Under the map stands [the chat's composer](#the-composer-on-macos), which writes to the
+same agents as [the GPUI app's](#fleets-map), with the same bar on it: the core decides who
+that is, and what a message to Fleet means. Enter leads into an agent or into Fleet, which
+[a section of its own](#fleets-chat-and-going-into-an-agent-on-macos) tells of. The page before there is an agent, the note on
+early access and the question about other apps' sessions are the same too. While the user
+writes in the composer, the map doesn't hear the keys; Escape leads back to it.
+
+### What it leaves out
+
+- **In the control centre:** what the GPUI app leaves out there.
+- **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
+- **How the empty map comes in.** All of it is there at once.
+- **Blur** behind what lies over the map.
+
+### What differs on purpose
+
+A flick, a double click, what is done in open cards, what the island says of an
+agent that tries again, and the control centre's keys, fields and rules, as in
+[the GPUI app](#fleets-map); a card's menu grows as today's does. The hints are macOS's
+own. With Keyboard navigation on in the system's settings, Tab goes from button to button
+as in every window, and `N` alone steps through what waits.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, in a
+build with Fleet's surfaces on, with made-up sessions, a stand-in for the agent's CLI and
+without a network. There: how the map comes in, the pointer over a card, a station and the
+empty map, a click, picking, a drag, the wheel, a zoom, every key, a held Enter, going into
+a session and coming back, an agent that waits and one that works, the chip for what is out
+of sight, the note on what happened meanwhile, reduced motion, a smaller window, and the
+build without Fleet. In open cards: opening and closing with a click, a double click and
+Space, how they make room, allowing with `A`, two questions with an answer picked and one
+typed, what came of a step, "Continue", and from the menu "Pin" and "Fork". In the island: a
+plan near its limit, the longest wait, what finished, the notes, showing only what waits,
+"Re-center", stopping every agent, what is new, going to an agent from the activity, and the
+keys of the activity and of the sheet. In the control centre: opening it with the
+pointer, a press and keys, and each way to close it, every section with its details,
+going through rows and actions by key, the search and what the map dims for it, allowing,
+an agent's permissions, effort and budget, one that couldn't be set, a budget that is
+typed when the settings open, saving the rules many times in a row, a new session in a
+project, going to the accounts and to an agent's page. Of the composer: writing to a selected
+agent, to every one that works and to Fleet, Fleet's first message in a home without a
+session, its answer as it is written and once it is there, opening and closing the last
+exchange, allowing from the bar with the card closed, `/status` and `/new`, whom `@` lists,
+the modes, how Fleet's agents start, a new session from a repository, the menu over the
+bar's `…`, Escape, and the programs that were found.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how it moves, a trackpad,
+the pointer's shapes and the hints, how much of a core the breathing lines take, a card that
+says much, with servers, a plan or changed lines, and VoiceOver. In open cards also an
+answer as it is written, sub-agents, a changed file, the wheel over a long command, typing
+an answer, "Stop", and copying from the menu. In the island how its rings, digits and facts
+move, and an agent that tries again or whose context is nearly full. In the control centre
+how it grows out of the island, the pointer over its rows and actions, typing in its
+fields, the wheel, and rules that couldn't be saved. Of the composer how the last exchange
+opens under the pointer, the wheel over the model, dictation, files that are dropped, a
+second permission right after the first, the question about other apps' sessions, and the
+note on early access, which only a build that has it shows.
+
 ## Fleet's chat, and going into an agent
 
 | Where | What |
 |---|---|
 | `apps/gpui/src/fleet/page.rs` | Fleet's page: the map, the page before there is an agent, or Fleet's chat, and what the user is inside of |
-| `apps/gpui/src/fleet/dive.rs` | Going into an agent or into Fleet and out again: the camera, and what fades when |
+| `apps/gpui/src/fleet/dive.rs` | Going into an agent or into Fleet and out again, as the shared `crates/fleetify-viewmodel/src/fleet/dive.rs` says it looks |
 | `apps/gpui/src/fleet/cockpit.rs` | An agent's page: its name, what can be done with it, what it is doing, and its chat |
 | `apps/gpui/src/fleet/facts.rs` | What is known of a session: its branch, changes, model and context. The bar on the composer shows it too |
 | `apps/gpui/src/fleet/welcome.rs` | What Fleet's chat shows before anything is said: the greeting, four ways to start and the programs that were found |
@@ -768,12 +888,60 @@ As for the map.
 **Not checked:** Stop, Restart and Reset carried out from an agent's page, one that
 fails, denying with `D`, adding files and dictating inside an agent, and a trackpad.
 
+## Fleet's chat, and going into an agent on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/fleet/dive.rs` | Going in and out again: the camera, what fades when, and what the keys do inside, for both apps |
+| `crates/fleetify-viewmodel/src/fleet/cockpit.rs` | What an agent's run amounts to, in one line, for both apps |
+| `crates/fleetify-ffi/src/fleet/dive.rs` | What Swift sees of both |
+| `apps/macos/Fleetify/Fleet/FleetMapView.swift` | Fleet's page with what it has under its header, and the map as it comes closer |
+| `apps/macos/Fleetify/Fleet/FleetTalkPage.swift` | Where the composer stands: under the map, in the middle, or under Fleet's chat, and what is over and under it before anything is said |
+| `apps/macos/Fleetify/Fleet/FleetCockpitView.swift` | What is in front of the map: an agent's page or what was said with Fleet, their header and the menu there |
+| `apps/macos/Fleetify/Model/FleetCockpit.swift` | An agent's page while the user is inside, and which composer and chat show |
+
+It is as in [the GPUI app](#fleets-chat-and-going-into-an-agent), with the same keys. The
+core says how far the user is in or out, and Swift draws that for each frame of the way.
+Behind a page the map asks for no frames unless something on it moves, and it isn't drawn.
+
+The map and the chat are one page with one composer, which goes along when the switch in
+the sidebar turns: one leaves a little smaller and softer, the other comes from a touch
+larger. The page of an agent grows from 94 % as it comes, as today.
+
+### What it leaves out
+
+- **An agent's workspace** and **the transcript's outline,** as in the GPUI app.
+- **Blur** behind the header of Fleet's chat, as behind [a chat's](#chat-on-macos).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#fleets-chat-and-going-into-an-agent) differs here too. With
+Keyboard navigation on in the system's settings, `N` goes on to the next agent that waits,
+and Tab goes from button to button.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos). There: the way in and out frame by frame, also with reduced
+motion, an agent's page with its chat, what its line says while it works, waits and is done,
+going on to the next with `N`, allowing with `A` and denying with `D`, staying while
+something is written, a digit while an agent asks, Escape while one works, `I`, `R`, `H`,
+`/` and ⌘K, a new name, Pin, Reset, Archive, the menu, Fleet's chat as a page, a message
+there and its answer, going into Fleet and from there into an agent, and turning the switch
+while the user is inside.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how it moves, the
+greeting with its ways to start, the keyboard as it goes from the page to a field and back,
+selecting text on a page in front of the map, Stop, Restart and Fork from the header, one
+that fails, and VoiceOver.
+
 ## Fleet's panel
 
 | Where | What |
 |---|---|
 | `crates/fleetify-client/src/protocol/ledger.rs` | What a session did and used, what the routers picked, and what Fleet is asked and keeps about the user |
-| `crates/fleetify-viewmodel/src/fleet/panel.rs` | What the panel shows of it: the figures, the remarks, the sessions, the news and a session's page |
+| `crates/fleetify-viewmodel/src/fleet/panel/mod.rs` | What the panel shows of it: the figures, the remarks, the sessions, the news and a session's page, for both apps |
+| `crates/fleetify-viewmodel/src/fleet/panel/read.rs`, `ask.rs`, `memory.rs` | Reading what the sessions did, questions to Fleet, and what it knows about the user with the changes under way, for both apps |
 | `apps/gpui/src/fleet/panel/mod.rs` | The panel in the window: what it reads and when, and what can be done from it |
 | `apps/gpui/src/fleet/panel/strip.rs`, `rows.rs` | The figures, the remarks and the router; the sessions and the news |
 | `apps/gpui/src/fleet/panel/ask.rs`, `memory.rs` | Asking Fleet, and what it knows about the user |
@@ -831,12 +999,64 @@ As for the map.
 question that fails, a session in a terminal or in the background, reduced motion, and a
 trackpad.
 
+## Fleet's panel on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/fleet/panel/` | What Swift sees of the panel, and the reads that go on while it can be seen |
+| `apps/macos/Fleetify/Model/FleetPanelModel.swift` | What it shows, what is typed in it and what of it is open, for as long as Fleet's page shows |
+| `apps/macos/Fleetify/Fleet/FleetPanelView.swift` | Its place beside the page with the edge that is dragged, its title and its list |
+| `apps/macos/Fleetify/Fleet/FleetPanelRows.swift` | The figures, the remarks and the router; the sessions and the news |
+| `apps/macos/Fleetify/Fleet/FleetPanelAsk.swift` | Asking Fleet, and what it knows about the user |
+| `apps/macos/Fleetify/Fleet/FleetPanelPage.swift` | A session's page: its cost, tasks, tool calls, files, memory and activity |
+| `apps/macos/Fleetify/Fleet/FleetPanelParts.swift` | What those are drawn with, and the mark for how a session stands |
+
+It is [the GPUI app's panel](#fleets-panel), with the same button, sizes and words. What it
+says and how wide it may be comes from the core that both share. Closed, it reads nothing,
+and keeps what is typed in it and where it was scrolled to. The page beside it ends at its
+own edges while the panel is open, so that the island is cut off where it is wider.
+
+It comes in from the right when Fleet's page is opened with it, and grows from 98.5 % as
+today. Core Animation turns the ring of a session that works and has the two bars of one
+that waits breathe.
+
+### What it leaves out
+
+- **Decisions, reports and what Fleet itself spent,** as in the GPUI app.
+- **An agent's workspace.** Inside of an agent the panel goes away, and is back afterwards.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#fleets-panel) differs here too. While a menu is open over
+Fleet's page, the map doesn't hear the letters that the menu has no row for.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos). There: how wide it is in three windows, at its widest and
+at its narrowest, the list before and after the first read, a session's page and back, a
+session that works and "Stop", its menu with the letters that it has and those that it
+hasn't, the questions before stopping all, archiving the idle ones and deleting, "Catch me
+up" with an answer from a stand-in and without one, adding, correcting and forgetting what
+Fleet knows, a change that fails, going into an agent and out again, and leaving Fleet's
+page and coming back.
+
+The GPUI app was tried again, as its panel uses what was moved to the core: the list, a
+question and its answer, adding, correcting and forgetting, a session's page, and the
+widest and the narrowest panel.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how the panel and the
+page beside it move, dragging its edge, the ring and the bars, the caret in a field that is
+corrected, the hints, a session in a terminal or in the background, one with a budget,
+tasks or a branch of its own, reduced motion, and VoiceOver.
+
 ## Fleet's planner
 
 | Where | What |
 |---|---|
-| `crates/fleetify-viewmodel/src/fleet/plan.rs` | Which message is a goal, the plan the user agrees to, and what is said about it |
-| `apps/gpui/src/fleet/planner.rs` | Planning, giving out the tasks and following them, and the box over the composer |
+| `crates/fleetify-viewmodel/src/fleet/plan/mod.rs` | Which message is a goal, the plan the user agrees to, and what is said about it, for both apps |
+| `crates/fleetify-viewmodel/src/fleet/plan/planner.rs` | What follows from what: planning, agreeing, giving out, a new agent, and a newer goal, for both apps |
+| `apps/gpui/src/fleet/planner.rs` | Carrying that out, and the box over the composer |
 | `apps/gpui/src/chat/composer/hub.rs` | The note that the next message is a goal |
 
 In the modes "Co-pilot" and "Auto" a message to Fleet is a goal: Fleet plans which
@@ -880,8 +1100,50 @@ Side by side with today's app, with a stand-in for the planner.
   with "Auto".
 
 **Not checked:** a real planner, the system's window to pick a folder (a stand-in answered
-for it, also with an error), a goal with something attached, the box in Fleet's chat and on
-the empty map, reduced motion, and a trackpad.
+for it, also with an error), a goal with something attached, the box on the empty map and in
+Fleet's chat once something was said there, reduced motion, and a trackpad.
+
+## Fleet's planner on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/fleet/planner.rs` | Carrying out what the shared planner says, for as long as the app runs, and what Swift sees of it |
+| `crates/fleetify-ffi/src/composer/hub.rs` | Handing a goal from the composer to it, and the note that the next message is one |
+| `apps/macos/Fleetify/Model/FleetPlannerModel.swift` | What the box shows and what can be done in it, on whichever page the user is |
+| `apps/macos/Fleetify/Fleet/FleetPlanBox.swift` | The note and the box over the composer |
+
+It is as in [the GPUI app](#fleets-planner), with the same steps from the shared core. The
+two modes that plan can be chosen under the composer's field. A goal goes on while another
+page shows, or while the window is closed; what goes wrong meanwhile is told wherever the
+user is. How far the agents are is asked only while the box can be seen.
+
+### What it leaves out
+
+- **Fleet's mode in the control centre,** as [on the map](#fleets-map-on-macos).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#fleets-planner) differs here too, but for the box: it grows
+from 98.5 % as it comes in, as today.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with a stand-in for the planner. There: the note, also with
+an agent selected, a plan, leaving out a task, agreeing, the agents waiting, at work, done and
+failed, tasks that are refused, a planner that can't be reached, a goal that no agent fits, no
+folder and a folder for a new agent, a second goal while the first is planned, dropping one,
+"Auto", also with a goal that nobody fits while a newer one shows, a refusal while a chat is
+open, `/help`, and the window closed and opened again.
+
+The GPUI app was tried again, as its planner uses what was moved to the core: a plan, leaving
+out a task, giving out the rest and following it, a long plan that is refused, one in Fleet's
+chat before anything is said there, and a goal that no agent fits.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how the box comes in and
+scrolls, the map making room for it, the system's window to pick a folder, a goal with
+something attached, the box in Fleet's chat and on the empty map, a real planner, reduced
+motion, and VoiceOver.
 
 ## Library
 

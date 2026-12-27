@@ -66,7 +66,32 @@ extension AppModel {
             chat.newName = nil
             return true
         }
-        if let composer = chat?.composer, composer.takes(event, key, held, typedIn: field) { return true }
+        if isEscape, held.isEmpty, let cockpit = fleetMap?.cockpit, cockpit.isRenaming, composer?.holds(field) != true {
+            cockpit.newName = nil
+            fleetMap?.surface?.window?.makeFirstResponder(fleetMap?.surface)
+            return true
+        }
+        if showsPanel, let panel = fleetMap?.panel, panel.holds(field) {
+            // What is typed there is for nothing on the page beside it.
+            guard isEscape, held.isEmpty else { return shortcut(key, held, isRepeat: event.isARepeat) }
+            panel.stopCorrecting()
+            return true
+        }
+        let writes = composer?.holds(field) == true
+        // Fleet's chat has its page to itself, as every other.
+        let isInChat = chat != nil || showsFleet && fleetKind == .talk
+        if let composer, writes || isInChat, composer.takes(event, key, held, typedIn: field) { return true }
+        if isOnMap, let control = fleetMap?.dock.control, control.takes(event, key, held, typedIn: field) {
+            return true
+        }
+        if let composer, !writes, !isInChat, composer.takes(event, key, held, typedIn: field) { return true }
+        if showsMap, menu == nil, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
+        if isEscape, held.isEmpty, showsFleet, !isInChat, field != nil {
+            // The keyboard goes back to the map from a field on it, or under it.
+            event.window?.makeFirstResponder(fleetMap?.surface)
+            if writes { fleetMap?.tookKeyboard() }
+            return true
+        }
         if isEscape, held.isEmpty { return leaveChat() }
         return shortcut(key, held, isRepeat: event.isARepeat)
     }
@@ -81,16 +106,20 @@ extension AppModel {
         if case .choices(let open, _) = menu { return takes(key, held, in: open.choices) }
         if case .server(let id, _) = menu { return takes(key, held, onServer: id) }
         if case .tool(let name, _) = menu { return takes(key, held, onTool: name) }
+        if case .card(let id, _) = menu { return takes(key, held, onCard: id) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
+        // Fleet's panel has a shorter one.
+        let isShort = if case .panel = session.place { true } else { false }
+        let facts = sessions.facts(sessionId: session.id)
         let action: SessionAction
         switch key {
-        case "p": action = .pin
-        case "r": action = .rename
-        case "f": action = .fork
-        case "s" where sessions.facts(sessionId: session.id)?.isActive == true: action = .stop
-        case "a": action = .archive
+        case "p" where !isShort: action = .pin
+        case "r" where session.canRename: action = .rename
+        case "f" where !isShort: action = .fork
+        case "s" where (isShort ? facts?.isRunning : facts?.isActive) == true: action = .stop
+        case "a" where !isShort: action = .archive
         case "d": action = .delete
         default: return false
         }
@@ -127,6 +156,21 @@ extension AppModel {
         return true
     }
 
+    /// The keys that the rows of a card's menu name.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onCard id: String) -> Bool {
+        guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case 32:
+            closeMenu()
+            fleetMap?.toggle(id)
+        case 13, 3:
+            closeMenu()
+            fleetMap?.dive(into: .agent(sessionId: id))
+        default: return false
+        }
+        return true
+    }
+
     /// The keys that lead through a list of values, and pick one.
     private func takes(_ key: String, _ held: NSEvent.ModifierFlags, in choices: Choices) -> Bool {
         guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
@@ -141,6 +185,40 @@ extension AppModel {
         default: return false
         }
         return true
+    }
+
+    /// The keys that work on Fleet's map, wherever the keyboard is but in a field.
+    private func takes(_ event: NSEvent, _ held: NSEvent.ModifierFlags, on map: FleetMapModel) -> Bool {
+        let name =
+            switch event.keyCode {
+            case 123: "left"
+            case 124: "right"
+            case 125: "down"
+            case 126: "up"
+            case 51: "backspace"
+            case 36, 76: "enter"
+            case 48: held == .shift ? "backtab" : "tab"
+            case 49: "space"
+            case 53: "escape"
+            default: ""
+            }
+        let typed = name.isEmpty ? event.characters ?? "" : ""
+        let isMeant = held.isEmpty || held == .shift || held == .command && (name == "enter" || typed == "f")
+        guard isMeant else { return false }
+        if name == "escape" { return held.isEmpty && map.escape() }
+        // Whoever goes through the buttons with Tab still can: `N` does the same.
+        let goesThroughButtons = NSApplication.shared.isFullKeyboardAccessEnabled
+        if goesThroughButtons, event.keyCode == 48 { return false }
+        if name == "enter" || name == "space" {
+            // It presses the button that has the keyboard.
+            let isElsewhere = goesThroughButtons
+                && !(event.window?.firstResponder is FleetSurfaceView)
+            if isElsewhere, held.isEmpty { return false }
+            // Held, it would go on in what it led to, or open and close a card.
+            if event.isARepeat { return true }
+        }
+        let key = map.key(typed: typed, name: name, withCommand: held == .command, repeats: event.isARepeat)
+        return goOn(from: key, on: map)
     }
 
     /// Goes back to Fleet from a chat. A turn that goes on is Escape's to stop.
@@ -168,7 +246,11 @@ extension AppModel {
         }
         switch key {
         case "n": newSession()
-        case "k": notHereYet("Search")
+        case "k":
+            if showsMap, let fleetMap {
+                fleetMap.comeOut()
+                fleetMap.dock.search()
+            } else { notHereYet("Search") }
         case ",": openSettings()
         case "w":
             // Held, it must not go on to close the window.
@@ -182,11 +264,13 @@ extension AppModel {
     }
 
     /// A press somewhere in the window, before it reaches what is there.
-    func pressed(at point: CGPoint) {
+    func pressed(at point: CGPoint, count: Int = 1) {
+        if isOnMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
+        if isOnMap, settings == nil { fleetMap?.dock.pressed(at: point) }
         if settings == nil {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
-            if dialog == nil { chat?.composer.pressed(at: point) }
+            if dialog == nil { composer?.pressed(at: point) }
         }
         guard let menu, !menuFrame.contains(point) else { return }
         // The account's row closes its menu itself, and so does a button.
@@ -200,8 +284,17 @@ extension AppModel {
     func scrolled(_ event: NSEvent, at point: CGPoint) -> Bool {
         // It would stay behind while its button moves.
         if menu?.button != nil, !menuFrame.contains(point) { closeMenu() }
-        guard !isCovered, let chat else { return false }
-        return chat.composer.scrolled(event, at: point)
+        if case .card = menu { closeMenu() }
+        guard !isCovered else { return false }
+        if composer?.scrolled(event, at: point) == true { return true }
+        guard isOnMap, let fleetMap else { return false }
+        return fleetMap.surface?.hears(event) ?? false
+    }
+
+    /// Two fingers were moved apart or together somewhere in the window.
+    func pinched(_ event: NSEvent) -> Bool {
+        guard !isCovered, isOnMap, let fleetMap else { return false }
+        return fleetMap.surface?.hears(event) ?? false
     }
 
     /// Opens the menu of what is under the pointer. False where there is none.
@@ -215,7 +308,16 @@ extension AppModel {
             open(.list(at: point))
             return true
         }
-        if let texts = chat?.texts, texts.isOnPage(point), let selected = texts.selected {
+        if showsPanel, let row = fleetMap?.panel?.session(at: point) {
+            guard let facts = sessions.facts(sessionId: row.id) else { return false }
+            open(.session(SessionMenuOf(facts, isFleets: row.isFleets), at: point))
+            return true
+        }
+        if isOnMap, let id = fleetMap?.card(at: point) {
+            open(.card(id, at: .at(point)))
+            return true
+        }
+        if let texts = shownChat?.texts, texts.isOnPage(point), let selected = texts.selected {
             open(.selection(selected, at: point))
             return true
         }

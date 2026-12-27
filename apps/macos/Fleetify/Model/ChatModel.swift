@@ -58,8 +58,18 @@ final class ChatModel {
         fileprivate init(isOpen: Bool) { self.isOpen = isOpen }
     }
 
-    convenience init(core: Core, session: String) {
+    /// `isInside` when it is on a page in front of Fleet's map.
+    convenience init(core: Core, session: String, isInside: Bool = false) {
         self.init(core.chat(sessionId: session), session: session, draft: nil)
+        guard isInside else { return }
+        composer.stands = { .front }
+        // The keyboard stays where it is.
+        composer.startsFocused = false
+    }
+
+    /// Fleet's own chat, whose composer is under its map.
+    convenience init(fleet core: Core, map: FleetMap) {
+        self.init(core.fleetChat(map: map), session: "__fleet__", draft: nil, isFleets: true)
     }
 
     /// The chat of a session that isn't started yet. All of those have one ID.
@@ -67,7 +77,7 @@ final class ChatModel {
         self.init(draft.chat(), session: "__composer__", draft: DraftModel(core: draft))
     }
 
-    private init(_ core: Chat, session: String, draft: DraftModel?) {
+    private init(_ core: Chat, session: String, draft: DraftModel?, isFleets: Bool = false) {
         self.session = session
         self.draft = draft
         self.core = core
@@ -75,7 +85,7 @@ final class ChatModel {
             running: false, loaded: false, hasOlder: false, loadingOlder: false, isLanding: draft != nil,
             canClear: false, progress: []
         )
-        composer = ComposerModel(core: core.composer())
+        composer = ComposerModel(core: core.composer(), isOnMap: isFleets)
         draft?.composer = composer
         scroll.nearStart = { [weak self] in self?.loadOlder() }
         texts.scroll = { [weak self] in self?.scroll.move(by: $0) }

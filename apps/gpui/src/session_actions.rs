@@ -5,6 +5,7 @@ use std::future::Future;
 
 use fleetify_client::protocol::Session;
 use fleetify_host::session_removal::{self, is_terminal_linked, worktree_to_stash, Removal};
+use fleetify_viewmodel::fleet::panel::{asks_to_archive, asks_to_stop};
 use fleetify_viewmodel::sessions::CommandError;
 use gpui::{App, Context, Entity, SharedString, Window};
 
@@ -141,9 +142,8 @@ pub fn stop_all(state: &Entity<AppState>, ids: Vec<String>, window: &mut Window,
     if ids.is_empty() {
         return;
     }
-    let plural = if ids.len() == 1 { "" } else { "s" };
     let question = Question {
-        title: format!("Stop {} running session{plural}?", ids.len()).into(),
+        title: asks_to_stop(ids.len()).into(),
         agree: "OK".into(),
         ..Question::default()
     };
@@ -162,9 +162,8 @@ pub fn archive_idle(state: &Entity<AppState>, ids: Vec<String>, window: &mut Win
     if ids.is_empty() {
         return;
     }
-    let plural = if ids.len() == 1 { "" } else { "s" };
     let question = Question {
-        title: format!("Archive {} session{plural} idle 24h+?", ids.len()).into(),
+        title: asks_to_archive(ids.len()).into(),
         agree: "OK".into(),
         ..Question::default()
     };

@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The settings or a model for dictation may have changed meanwhile.
     func applicationDidBecomeActive(_: Notification) {
-        (try? model.get())?.chat?.composer.act { $0.lookAtVoice() }
+        (try? model.get())?.composer?.act { $0.lookAtVoice() }
     }
 
     /// The app stays in the Dock, which opens the window again, unless the

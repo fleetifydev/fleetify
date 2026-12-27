@@ -14,21 +14,32 @@ final class AppModel {
 
     let list = SessionListModel()
     let servers: ServersModel
+    /// What Fleet does for the user's goals.
+    let planner: FleetPlannerModel
 
     /// Where the user is.
-    private(set) var here: Whereabouts
+    private(set) var here: Whereabouts {
+        // The other pages have no panel.
+        didSet { if here.page != .fleet { isPanelOpen = false } }
+    }
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
     /// Follows that chat's composer, also while the window is closed.
     @ObservationIgnored private var composing: Task<Void, Never>?
-    private(set) var activity = FleetActivity(agents: 0, isWorking: false)
+    private(set) var activity = FleetActivity(agents: 0, isWorking: false, isOnMap: false, hasFleet: true)
     private(set) var account: Account
     private(set) var theme: ThemeMode
     private(set) var fleetView: FleetView
     private(set) var start = Start.pending
+    /// Fleet's map, while it shows.
+    var fleetMap: FleetMapModel?
 
     private(set) var isSidebarOpen = true
     var sidebarWidth: CGFloat = 256
+    /// Whether Fleet's panel is open beside its page, and how wide the user made
+    /// it.
+    private(set) var isPanelOpen = false
+    private var wantedPanel: CGFloat?
 
     /// At most one of these is open, over everything else but a dialog.
     private(set) var menu: Menu?
@@ -49,7 +60,7 @@ final class AppModel {
     let rows = RowsModel()
 
     /// Sessions that are being deleted.
-    @ObservationIgnored private var deleting: Set<String> = []
+    private(set) var deleting: Set<String> = []
 
     /// Whether the backend is up.
     enum Start: Equatable {
@@ -66,7 +77,9 @@ final class AppModel {
         theme = core.theme()
         fleetView = core.fleetView()
         servers = ServersModel(core: core)
+        planner = FleetPlannerModel(core: core)
         servers.asks = { [weak self] in self?.put($0) }
+        planner.tells = { [weak self] in self?.tell($0, $1) }
         put(servers.now.question)
         showChat()
     }
@@ -81,6 +94,7 @@ final class AppModel {
             group.addTask { await self.watchStart() }
             group.addTask { await self.askWhoIsHere() }
             group.addTask { await self.servers.follow() }
+            group.addTask { await self.planner.follow() }
         }
     }
 
@@ -147,19 +161,24 @@ final class AppModel {
         let draft = chat?.draft
         chat = next
         draft?.leave()
-        chat?.composer.tells = { [weak self, weak chat] effect in
+        if let chat { prepare(chat.composer) { [weak chat] in chat?.scroll.goToEnd() } }
+        composing?.cancel()
+        composing = (chat?.composer).map { composer in Task { await composer.follow() } }
+    }
+
+    /// Does for a composer what that can't do itself. `sent` is for its page.
+    func prepare(_ composer: ComposerModel, sent: @escaping () -> Void = {}) {
+        composer.tells = { [weak self, weak composer] effect in
             switch effect {
-            case .sent: chat?.scroll.goToEnd()
-            case .heard: chat?.composer.focus()
+            case .sent: sent()
+            case .heard: composer?.focus()
             case .newSession: self?.newSession()
-            case .openRunPanel: chat?.composer.show(.run)
+            case .openRunPanel: composer?.show(.run)
             case .notHere(let what): self?.notHereYet(what)
             }
         }
-        chat?.composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
-        chat?.composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.settings != nil }
-        composing?.cancel()
-        composing = (chat?.composer).map { composer in Task { await composer.follow() } }
+        composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
+        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.settings != nil }
     }
 
     func show(_ page: Page) {
@@ -192,6 +211,38 @@ final class AppModel {
         show(.fleet)
     }
 
+    /// The page is Fleet's.
+    var showsFleet: Bool {
+        start == .up && chat == nil && here.page == .fleet && activity.hasFleet && list.loaded
+    }
+
+    /// What Fleet's page has under its header.
+    enum FleetKind {
+        case map
+        /// What is there instead of the map before there is an agent.
+        case empty
+        /// Fleet's own chat.
+        case talk
+    }
+
+    var fleetKind: FleetKind {
+        if fleetView == .chat { return .talk }
+        if activity.isOnMap { return .map }
+        return fleetMap?.talk.isSilent == false ? .talk : .empty
+    }
+
+    /// The page is Fleet's map itself, also behind what the user is inside of.
+    var showsMap: Bool { showsFleet && fleetKind == .map }
+
+    /// The same, with nothing in front of it.
+    var isOnMap: Bool { showsMap && fleetMap?.front.isDived != true }
+
+    /// Where the user writes: in a chat, or on Fleet's page.
+    var composer: ComposerModel? { chat?.composer ?? (showsFleet ? fleetMap?.composer : nil) }
+
+    /// The conversation that shows, on a page of its own or on Fleet's.
+    var shownChat: ChatModel? { chat ?? (showsFleet ? fleetMap?.shownChat : nil) }
+
     // MARK: How it looks
 
     func setTheme(_ mode: ThemeMode) {
@@ -219,6 +270,24 @@ final class AppModel {
         // A row that is gone doesn't say that the pointer left it.
         rows.closeCard()
         closeMenu()
+    }
+
+    func togglePanel() { isPanelOpen.toggle() }
+
+    /// It stands beside the page. Inside of an agent it doesn't, and is back
+    /// afterwards.
+    var showsPanel: Bool { isPanelOpen && showsFleet && fleetMap?.isInAgent != true }
+
+    /// How wide it is in a window `whole` points wide, whose page keeps some room
+    /// too.
+    func panelWidth(in whole: CGFloat) -> CGFloat { panel(as: wantedPanel, in: whole) }
+
+    func widenPanel(to width: CGFloat, in whole: CGFloat) { wantedPanel = panel(as: width, in: whole) }
+
+    private func panel(as wanted: CGFloat?, in whole: CGFloat) -> CGFloat {
+        fleetPanelWidth(
+            wanted: wanted.map { Double($0) }, whole: whole, sidebar: isSidebarOpen ? sidebarWidth : 0
+        )
     }
 
     /// Something is open over the page and the sidebar.
@@ -283,7 +352,7 @@ final class AppModel {
 
     /// The keyboard goes back to the page, once the dialog is gone from it.
     private func dialogClosed() {
-        Task { chat?.composer.dialogClosed() }
+        Task { composer?.dialogClosed() }
     }
 
     func tell(_ title: String, _ message: String) {
@@ -307,8 +376,10 @@ final class AppModel {
         if let settings { return settings.show(tab) }
         rows.closeCard()
         keepName()
-        chat?.composer.close()
-        chat?.composer.givesKeyboardAway()
+        composer?.close()
+        composer?.givesKeyboardAway()
+        // It has some of the same, which may be changed there meanwhile.
+        fleetMap?.dock.leave()
         settings = SettingsModel(core: core, servers: servers, tab: tab, pointsAtBypass: pointsAtBypass)
     }
 
@@ -317,7 +388,7 @@ final class AppModel {
         guard settings != nil else { return }
         settings = nil
         // Dictation may have been set up.
-        chat?.composer.act { $0.lookAtVoice() }
+        composer?.act { $0.lookAtVoice() }
     }
 
     /// Leaves the settings for a page.
@@ -331,6 +402,15 @@ final class AppModel {
     /// Opens a session that starts with its first message.
     func newSession() {
         open(core.newSession())
+    }
+
+    /// Opens one that works in what comes from `source`, and lets the user pick
+    /// that.
+    func newSession(from source: DraftSource) {
+        newSession()
+        guard let draft = chat?.draft else { return }
+        draft.act { $0.lookAt(tab: source) }
+        draft.show(.source)
     }
 
     private func open(_ draft: SessionDraft) {
@@ -385,6 +465,32 @@ final class AppModel {
         leave(id)
     }
 
+    /// Opens the chat of a session in Fleet's panel. Fleet's own has a page that
+    /// the others don't.
+    func openChat(_ id: String) {
+        if fleetMap?.panel?.isFleets(id) == true { showFleet(.chat) } else { open(id) }
+    }
+
+    /// Stops these sessions once the user agrees.
+    func stopAll(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        ask(
+            Dialog(title: asksToStopSessions(count: UInt32(ids.count)), agree: "OK") { [sessions] _ in
+                for id in ids { sessions.stop(sessionId: id) }
+            }
+        )
+    }
+
+    /// Archives these, which nobody touched for a day, once the user agrees.
+    func archiveIdle(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        ask(
+            Dialog(title: asksToArchiveSessions(count: UInt32(ids.count)), agree: "OK") { [weak self] _ in
+                for id in ids { self?.archive(id) }
+            }
+        )
+    }
+
     func archiveAll() {
         for id in list.listed { archive(id) }
     }
@@ -403,6 +509,7 @@ final class AppModel {
         case .rename: rename(id)
         case .sendFeedback: notHereYet("Feedback")
         case .clear: if let chat, chat.session == id { chat.core.clear() }
+        case .openChat: openChat(id)
         case .fork: fork(id)
         case .foldNest: sessions.foldNest(sessionId: id, folded: !session.nestFolded)
         case .export: notHereYet("Export")
@@ -579,16 +686,30 @@ enum Menu: Equatable {
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
+    /// What can be done with the session whose card on Fleet's map is there.
+    case card(String, at: CardMenuPlace)
+    /// What is rarely done with the agent that the user is inside of, by the
+    /// button that is here.
+    case agent(String, by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
-            .tool(_, let button):
+            .tool(_, let button), .agent(_, let button):
             button
-        case .session, .draft, .list, .selection, .account: nil
+        case .card(_, .over(let button)): button
+        case .session, .draft, .list, .selection, .account, .card: nil
         }
     }
+}
+
+/// Where the menu of a card opens.
+enum CardMenuPlace: Equatable {
+    /// With its corner where the pointer is.
+    case at(CGPoint)
+    /// Over the button that opened it.
+    case over(CGRect)
 }
 
 /// A form that is open over the settings.
@@ -611,6 +732,8 @@ enum MenuPage {
 /// What a session's menu does.
 enum SessionAction: Equatable {
     case pin, rename, fork, foldNest, export, stop, restart, reset, archive, delete
+    /// Only from Fleet's panel.
+    case openChat
     /// Only from the session's own chat.
     case sendFeedback, clear
     /// Shows its folder in Finder.
@@ -625,15 +748,36 @@ struct SessionMenuOf: Equatable {
     /// How many the list nests below it, and whether they are folded away.
     let nest: Int
     let nestFolded: Bool
-    /// It is open in the header of the session's chat.
-    let isInChat: Bool
+    /// Where it is open.
+    let place: Place
+
+    enum Place: Equatable {
+        case list
+        /// The header of the session's chat.
+        case chat
+        /// Fleet's panel, which leaves out what the session has on the map.
+        case panel(isFleets: Bool)
+    }
+
+    var isInChat: Bool { place == .chat }
+    /// Fleet's own session is known by its name.
+    var canRename: Bool { place != .panel(isFleets: true) }
 
     init(_ row: SessionRow) {
         id = row.id
         pinned = row.pinned
         nest = row.nest
         nestFolded = row.nestFolded
-        isInChat = false
+        place = .list
+    }
+
+    /// The menu in Fleet's panel.
+    init(_ facts: SessionFacts, isFleets: Bool) {
+        id = facts.id
+        pinned = facts.pinned
+        nest = 0
+        nestFolded = false
+        place = .panel(isFleets: isFleets)
     }
 
     /// The menu in the header of the session's chat. The list may not show it.
@@ -642,7 +786,7 @@ struct SessionMenuOf: Equatable {
         pinned = facts.pinned
         nest = row?.nest ?? 0
         nestFolded = row?.nestFolded ?? false
-        isInChat = true
+        place = .chat
     }
 }
 

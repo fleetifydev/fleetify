@@ -327,6 +327,11 @@ final class Choices {
 
     var shown: String { options.first { $0.id == value }?.name ?? "" }
 
+    /// Has another one be picked, which nobody is told of.
+    func show(_ id: String) {
+        if let nth = options.firstIndex(where: { $0.id == id }) { picked = nth }
+    }
+
     /// Offers others. What is picked stays where it is among them.
     func offer(_ options: [Option]) {
         guard options != self.options else { return }

@@ -1,10 +1,8 @@
 //! Questions to Fleet about the sessions, which it only answers
 //! (`AskFleetCard`).
 
-use gpui::{
-    div, prelude::*, px, relative, Context, Entity, FontWeight, SharedString, Task, WeakEntity,
-    Window,
-};
+use fleetify_viewmodel::fleet::panel::ask::{sees_elsewhere, Questions, HINT};
+use gpui::{div, prelude::*, px, relative, Context, Entity, FontWeight, Task, WeakEntity, Window};
 use gpui_base::input::{Escape, InputEvent, InputState};
 
 use super::parts::Kit;
@@ -19,25 +17,12 @@ use crate::ui::icon::icon;
 use crate::ui::mark::loader;
 use crate::ui::text::{label, paragraph, written};
 
-/// How many answers are kept.
-const KEPT: usize = 6;
-const HINT: &str = "What's ct stuck on? Who's idle?";
-const FAILED: &str = "Couldn't reach Fleet — try again.";
-pub const CATCH_UP: &str =
-    "Catch me up on what each session has been doing and where I should focus.";
-
-struct Answered {
-    question: SharedString,
-    answer: SharedString,
-}
-
 pub struct AskFleet {
     state: Entity<AppState>,
     panel: WeakEntity<FleetPanel>,
     question: Entity<InputState>,
     is_open: bool,
-    /// Newest first.
-    answers: Vec<Answered>,
+    questions: Questions,
     asking: Option<Task<()>>,
     room: f32,
 }
@@ -65,7 +50,7 @@ impl AskFleet {
             panel,
             question,
             is_open: false,
-            answers: Vec::new(),
+            questions: Questions::default(),
             asking: None,
             room: 0.0,
         }
@@ -85,10 +70,9 @@ impl AskFleet {
 
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let written = self.question.read(cx).value();
-        let question = SharedString::from(written.trim().to_owned());
-        if question.is_empty() || self.asking.is_some() {
+        let Some(question) = self.questions.ask(&written) else {
             return;
-        }
+        };
         self.question
             .update(cx, |field, cx| field.set_disabled(true, cx));
         let (client, runtime) = {
@@ -98,40 +82,35 @@ impl AskFleet {
         let panel = self.panel.clone();
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
             let asks = client.clone();
-            let sees = runtime.spawn(async move {
-                let both = tokio::join!(asks.shows_elsewhere(), asks.fleet_sees_elsewhere());
-                matches!(both, (Ok(true), Ok(true)))
-            });
-            // It isn't told of what it may not know of for sure.
+            let sees = runtime.spawn(async move { sees_elsewhere(&asks).await });
             let sees = sees.await.unwrap_or(false);
             let Ok(snapshot) = panel.read_with(cx, |panel, cx| panel.snapshot(sees, cx)) else {
                 return;
             };
-            let asked = question.to_string();
+            let asked = question.clone();
             let answer = runtime.spawn(async move { client.ask_fleet(&asked, &snapshot).await });
             let answer = answer.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = None;
-                let (answer, is_told) = match answer {
-                    Ok(Ok(answer)) => (answer.into(), true),
+                let answer = match answer {
+                    Ok(Ok(answer)) => Some(answer),
                     Ok(Err(error)) => {
                         tracing::warn!(%error, "couldn't ask Fleet");
-                        (FAILED.into(), false)
+                        None
                     }
                     Err(error) => {
                         tracing::error!(%error, "a question to Fleet ended");
-                        (FAILED.into(), false)
+                        None
                     }
                 };
                 this.question.update(cx, |field, cx| {
                     field.set_disabled(false, cx);
                     // Another one may have been written into it meanwhile.
-                    if is_told && question == field.value().trim() {
+                    if answer.is_some() && question == field.value().trim() {
                         field.set_value("", window, cx);
                     }
                 });
-                this.answers.insert(0, Answered { question, answer });
-                this.answers.truncate(KEPT);
+                this.questions.take(answer);
                 cx.notify();
             });
         }));
@@ -140,7 +119,7 @@ impl AskFleet {
 
     fn body(&self, kit: &Kit, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = kit.palette;
-        let is_asking = self.asking.is_some();
+        let is_asking = self.questions.is_asking();
         let can_ask = !is_asking && !self.question.read(cx).value().trim().is_empty();
         let color = if can_ask {
             palette.high()
@@ -191,7 +170,8 @@ impl AskFleet {
             .child(hinted(&self.question, hint, palette, cx));
         // The part's sides, and Fleet's sign with its gap.
         let room = kit.room - 28.0;
-        let answers = self.answers.iter().map(|one| {
+        let given = self.questions.answers();
+        let answers = given.iter().map(|one| {
             let sign = div()
                 .flex_none()
                 .mt(px(2.0))
@@ -219,8 +199,8 @@ impl AskFleet {
                     ),
                 )
         });
-        let answers = (!self.answers.is_empty())
-            .then(|| div().flex().flex_col().gap(px(7.0)).children(answers));
+        let answers =
+            (!given.is_empty()).then(|| div().flex().flex_col().gap(px(7.0)).children(answers));
         div()
             .mt(px(9.0))
             .flex()
@@ -242,7 +222,7 @@ impl Render for AskFleet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::theme::palette(window, cx);
         let kit = Kit::new(palette, self.room, cx);
-        let count = self.answers.len();
+        let count = self.questions.answers().len();
         let head = kit
             .fold("Ask Fleet", Icon::Brain, count, self.is_open, window, cx)
             .on_click(cx.listener(|this, _, _, cx| {

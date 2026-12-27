@@ -2,10 +2,12 @@
 # Takes pictures of the running macOS app: most who change it have no Mac. CI
 # runs this (.github/workflows/macos-app.yml).
 #
-#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light <folder for the pictures>
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty <folder for the pictures>
 #
 # `dark` fills the app's home with sample sessions, so give it a throwaway one;
-# `light` takes a few of the same pictures of a later start in the light theme.
+# `light` takes a few of the same pictures of a later start in the light theme;
+# `map` those of Fleet's map, of one with FLEETIFY_FLEET_PREVIEW=1, and `empty`
+# one of the same page in a home without any session.
 # The places it presses are those in a window on a display of 1024 × 768 points.
 set -euo pipefail
 
@@ -22,13 +24,161 @@ picture() {
 }
 
 # An app that a shell starts isn't in front, and keys go to the one that is. The
-# press is on an empty part of the sidebar.
+# press is on an empty part of the sidebar. One that comes while the app still
+# starts is lost.
 if ! hand window Fleetify; then
   echo "::error::The app has no window ($theme)."
   exit 1
 fi
-hand click 120 580
-sleep 1
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  hand click 120 580
+  sleep 1
+  if hand front Fleetify; then break; fi
+done
+hand front Fleetify || echo "::warning::The app isn't in front ($theme)."
+
+sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
+# A session with this title that works in this folder.
+session() {
+  curl -fsS "$sessions" -H "Content-Type: application/json" \
+    -d "{\"title\":\"$1\",\"project_path\":\"$2\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
+}
+
+# Puts the sample messages into the chat of the session with this title.
+messages() {
+  sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
+    INSERT INTO messages (id, session_id, role, content, model, timestamp)
+    SELECT
+      session.id || '-' || key,
+      session.id,
+      value ->> 'role',
+      value -> 'content',
+      CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
+      strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
+    FROM json_each(readfile('$here/chat.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
+}
+
+if [ "$theme" = empty ]; then
+  hand over 985 640
+  picture empty 6
+  rm "$out/hand"
+  exit
+fi
+
+if [ "$theme" = map ]; then
+  session "Speed up the search" /usr/local
+  session "Tidy up the icons" /usr/local
+  session "Rename the settings" /opt
+  # Off the sidebar, whose rows open a card under the pointer.
+  hand over 985 640
+  picture map 6
+  hand over 393 302
+  picture map-card 3
+  hand over 564 295
+  picture map-station
+  hand key 1
+  picture map-selected 2
+  # A press opens a card.
+  hand click 340 262
+  picture map-open 3
+  hand right 340 262
+  picture map-menu
+  hand key escape
+  # Space closes it again.
+  hand key 49
+  sleep 2
+  # "H" leads to the hub.
+  hand key 4
+  picture map-hub 2
+  # The island's button for the activity. Elsewhere the island opens.
+  hand over 820 60
+  picture map-island
+  hand over 985 640
+  hand key 37
+  picture map-activity
+  hand key 37
+  hand key 44 shift
+  picture map-keys
+  hand key escape
+  # ⌘K opens the island, ⌘ with a digit goes to a section, and down to a row.
+  hand key 40 cmd
+  picture map-control 2
+  hand key 2 cmd
+  picture map-control-agents
+  hand key 124
+  picture map-control-actions
+  hand key 22 cmd
+  hand key 125
+  picture map-control-rules
+  hand type "zoom"
+  picture map-control-search
+  hand key escape
+  hand key escape
+  picture map-control-closed 2
+  # The composer: what Fleet said last, its menus, and whom to mention.
+  hand click 640 529
+  picture map-said 2
+  hand key escape
+  hand click 390 634
+  picture map-modes
+  hand key escape
+  hand click 500 634
+  picture map-run
+  hand key escape
+  hand click 338 634
+  picture map-attach
+  hand key escape
+  hand click 600 596
+  hand type "@"
+  picture map-mention
+  hand key escape
+  hand key 51
+  # Into the first agent: on the way, there, its menu, and out again.
+  hand key escape
+  hand key 1
+  hand key 36
+  picture map-dive 0
+  picture map-inside 3
+  hand click 993 53
+  picture map-inside-menu
+  hand key escape
+  hand key escape
+  picture map-out 2
+  # Fleet's chat as a page of its own, by the switch in the sidebar.
+  hand click 230 53
+  picture fleet-chat 3
+  # Fleet's panel beside the map, with what Fleet offers once it isn't off: a
+  # session's page, its menu, what Fleet knows of the user and a question.
+  hand click 206 53
+  sleep 2
+  hand key 4
+  sleep 2
+  hand click 390 634
+  hand click 410 267
+  hand click 993 53
+  picture map-panel 3
+  hand click 800 475
+  picture map-panel-page 2
+  hand click 655 105
+  hand right 800 475
+  picture map-panel-menu
+  hand key escape
+  hand click 800 384
+  hand click 690 160
+  picture map-panel-ask 2
+  # A mode in which Fleet plans. There is no planner here, which its box says.
+  hand click 992 61
+  sleep 1
+  hand click 390 634
+  hand click 410 310
+  picture map-plans-next
+  hand click 600 596
+  hand type "Get rid of the old API"
+  hand key 36
+  picture map-plan 3
+  rm "$out/hand"
+  exit
+fi
 
 if [ "$theme" = light ]; then
   picture light-window 8
@@ -46,21 +196,10 @@ if [ "$theme" = light ]; then
 fi
 
 # The first one made is the first in the list, and the one with the messages.
-sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
 for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
-  curl -fsS "$sessions" -H "Content-Type: application/json" \
-    -d "{\"title\":\"$title\",\"project_path\":\"/tmp\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
+  session "$title" /tmp
 done
-sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
-  INSERT INTO messages (id, session_id, role, content, model, timestamp)
-  SELECT
-    'sample-' || key,
-    (SELECT id FROM sessions WHERE title = 'Fix the flaky test'),
-    value ->> 'role',
-    value -> 'content',
-    CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
-    strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
-  FROM json_each(readfile('$here/chat.json'));"
+messages "Fix the flaky test"
 
 picture window 8
 hand key 1 cmd
@@ -197,4 +336,8 @@ hand click 120 454
 picture settings-diagnostics
 hand key escape
 picture settings-left
+
+# What Fleet said last, for the pictures of its map.
+session "Staff Agent" ""
+messages "Staff Agent"
 rm "$out/hand"

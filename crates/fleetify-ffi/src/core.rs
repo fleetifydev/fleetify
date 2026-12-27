@@ -14,12 +14,18 @@ use fleetify_host::router_services::RouterServices;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
+use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::chat::Chat;
 use crate::draft::LastDraft;
+use crate::fleet::control::RulesDraft;
+use crate::fleet::following::AccountsRead;
+use crate::fleet::own::Own;
+use crate::fleet::planner::Planning;
+use crate::fleet::{FleetMap, FleetRuler};
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
 
@@ -106,13 +112,22 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     let host = Host::boot(options).map_err(|error| not_booted(error.to_string()))?;
     let link = host.link().clone();
     let remembered = UiStateStore::open(&data_dir, link.handle().clone());
-    let view_models = link.view_models(locale, remembered.get().list_options());
+    let kept = remembered.get();
+    let view_models = link.view_models(locale, kept.list_options());
+    view_models.chats.restore_usage(kept.plans, kept.runs);
     link.handle().spawn(remember_list(
         view_models.sessions.clone(),
         remembered.clone(),
     ));
+    link.handle().spawn(remember_usage(
+        view_models.chats.clone(),
+        remembered.clone(),
+    ));
     let (client, services) = (link.client().clone(), link.services());
+    let (sessions, chats) = (view_models.sessions.clone(), view_models.chats.clone());
     let core = Core {
+        planning: Arc::new(Planning::new(&link, sessions.clone())),
+        fleets_own: Arc::new(Own::new(&link, sessions, chats)),
         servers: RemoteServers::new(client.clone(), link.handle().clone()),
         mcp: McpStore::new(client.clone(), link.handle().clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
@@ -122,8 +137,11 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         link,
         view_models,
         remembered,
+        accounts_read: AccountsRead::default(),
         last_draft: LastDraft::default(),
+        rules_draft: RulesDraft::default(),
         data_dir,
+        locale: locale.to_owned(),
         host: Mutex::new(Some(host)),
     };
     core.follow_servers();
@@ -141,6 +159,15 @@ async fn remember_list(sessions: SessionListVm, remembered: UiStateStore) {
     }
 }
 
+/// Keeps what is used of the agents' plans, and how they ran, for the next
+/// launch.
+async fn remember_usage(chats: ChatsVm, remembered: UiStateStore) {
+    let mut updates = chats.usage().subscribe();
+    while updates.next().await.is_some() {
+        remembered.remember_usage(&chats.usage().snapshot());
+    }
+}
+
 /// The running core. A process has one. End it with `shutdown`: a process that
 /// ends without it counts as crashed.
 #[derive(uniffi::Object)]
@@ -150,7 +177,14 @@ pub struct Core {
     pub(crate) link: Link,
     pub(crate) view_models: ViewModels,
     pub(crate) remembered: UiStateStore,
+    pub(crate) accounts_read: AccountsRead,
     pub(crate) last_draft: LastDraft,
+    /// What was written of `FLEET.md` in the control centre, but not saved.
+    pub(crate) rules_draft: RulesDraft,
+    /// The session behind Fleet's own chat.
+    pub(crate) fleets_own: Arc<Own>,
+    /// What Fleet does for the user's goals.
+    pub(crate) planning: Arc<Planning>,
     /// What was found of the agents on this computer, and their sign-ins.
     pub(crate) agent_setup: AgentSetup,
     /// The services that route.
@@ -165,6 +199,8 @@ pub struct Core {
     pub(crate) pulls: broadcast::Sender<Value>,
     /// Where the settings are.
     pub(crate) data_dir: PathBuf,
+    /// The one names are sorted for.
+    pub(crate) locale: String,
 }
 
 #[uniffi::export]
@@ -190,14 +226,31 @@ impl Core {
 
     /// The list of sessions, which every window shares.
     pub fn sessions(&self) -> Arc<SessionList> {
-        let sessions = self.view_models.sessions.clone();
-        Arc::new(SessionList::new(sessions, self.link.handle().clone()))
+        let ViewModels {
+            sessions, agents, ..
+        } = self.view_models.clone();
+        Arc::new(SessionList::new(
+            sessions,
+            agents,
+            self.link.handle().clone(),
+        ))
     }
 
     /// A window on the chat of a session. It starts with what the chat showed
     /// last, and the messages are fetched.
     pub fn chat(&self, session_id: String) -> Arc<Chat> {
         Arc::new(Chat::open(self, &session_id))
+    }
+
+    /// Fleet's map, for as long as it shows. `ruler` measures its texts, and
+    /// `is_reduced` says that the user asked for less motion.
+    pub fn fleet_map(&self, ruler: Arc<dyn FleetRuler>, is_reduced: bool) -> Arc<FleetMap> {
+        Arc::new(FleetMap::open(self, ruler, is_reduced))
+    }
+
+    /// Fleet's own chat, for the composer under its map.
+    pub fn fleet_chat(&self, map: Arc<FleetMap>) -> Arc<Chat> {
+        Arc::new(Chat::of_fleet(self, map))
     }
 
     /// Where the user is in a window, from Fleet on. Each window has its own.

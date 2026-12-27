@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use crate::composer::{Composer, Links};
 use crate::core::Core;
 use crate::draft::Drafting;
+use crate::fleet::FleetMap;
 use crate::updates::Updates;
 use details::StepDetail;
 use known::Known;
@@ -40,6 +41,8 @@ pub struct Chat {
     vm: ChatTranscriptVm,
     /// The session it is of, if that isn't started yet.
     draft: Option<Arc<Drafting>>,
+    /// The map it is under, if it is Fleet's own.
+    map: Option<Arc<FleetMap>>,
     sessions: SessionListVm,
     agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
@@ -66,6 +69,17 @@ impl Chat {
         Self::new(core, vm, None, servers)
     }
 
+    /// Fleet's own chat, under its map.
+    pub(crate) fn of_fleet(core: &Core, map: Arc<FleetMap>) -> Self {
+        let (_, servers) = watch::channel(Vec::new());
+        let chat = map.own.chat();
+        map.own.read_access();
+        Self {
+            map: Some(map),
+            ..Self::new(core, chat, None, servers)
+        }
+    }
+
     /// The chat of a session that isn't started yet.
     pub(crate) fn of_draft(core: &Core, draft: Arc<Drafting>) -> Self {
         let (_, servers) = watch::channel(Vec::new());
@@ -82,6 +96,7 @@ impl Chat {
         Self {
             vm,
             draft,
+            map: None,
             sessions: models.sessions.clone(),
             agents: models.agents.clone(),
             servers,
@@ -143,6 +158,7 @@ impl Chat {
         Arc::new(Composer::new(Links {
             chat: self.vm.clone(),
             draft: self.draft.clone(),
+            map: self.map.clone(),
             sessions: self.sessions.clone(),
             agents: self.agents.clone(),
             servers: self.servers.clone(),

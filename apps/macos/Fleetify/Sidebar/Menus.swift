@@ -53,6 +53,9 @@ struct OpenMenu: View {
         case .models(_, let card): models(under: card)
         case .server(let id, let button): server(id, by: button)
         case .tool(let name, let button): tool(name, by: button)
+        case .card(let id, .at(let point)): card(id, at: point)
+        case .card(let id, .over(let button)): card(id, over: button)
+        case .agent(let id, let button): agent(id, by: button)
         }
     }
 
@@ -63,6 +66,14 @@ struct OpenMenu: View {
                 model.menuFrame = $0
             }
             .offset(x: button.maxX - DeviceMenu.width, y: min(button.maxY + 4, window.height - menu.height - 8))
+    }
+
+    private func agent(_ id: String, by button: CGRect) -> some View {
+        FleetAgentMenu(app: model, id: id)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .offset(x: button.maxX - FleetAgentMenu.width, y: button.maxY + 4)
     }
 
     private func server(_ id: String, by button: CGRect) -> some View {
@@ -86,6 +97,33 @@ struct OpenMenu: View {
                     model.menuFrame = $0
                 }
                 .offset(x: button.maxX - ToolMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// Where the pointer is, as far as the map has room for it there.
+    @ViewBuilder
+    private func card(_ id: String, at point: CGPoint) -> some View {
+        if let map = model.fleetMap {
+            let (place, room) = (map.place, FleetCardMenu.room)
+            FleetCardMenu(app: model, map: map, id: id)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(
+                    x: min(point.x, max(place.minX, place.maxX - room.width)),
+                    y: min(point.y, max(place.minY, place.maxY - room.height))
+                )
+        }
+    }
+
+    @ViewBuilder
+    private func card(_ id: String, over button: CGRect) -> some View {
+        if let map = model.fleetMap {
+            FleetCardMenu(app: model, map: map, id: id, comesFrom: .bottomTrailing)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .frame(width: button.maxX, height: button.minY - 6, alignment: .bottomTrailing)
         }
     }
 
@@ -150,7 +188,8 @@ private struct SessionMenu: View {
             switch model.menuPage {
             case .openIn: openIn
             case .export: export
-            default: main(facts)
+            default:
+                if case .panel = session.place { short(facts) } else { main(facts) }
             }
         }
         .id(model.menuPage)
@@ -160,6 +199,22 @@ private struct SessionMenu: View {
         -> MenuRow
     {
         MenuRow(name, ends: ends, isDanger: isDanger) { model.act(action, on: session) }
+    }
+
+    /// In Fleet's panel.
+    @ViewBuilder
+    private func short(_ facts: SessionFacts?) -> some View {
+        row("Open chat", .openChat)
+        if facts?.folder != nil { MenuRow("Open in", ends: [.more]) { model.menuPage = .openIn } }
+        MenuLine()
+        if session.canRename { row("Rename", .rename, ends: [.key("R")]) }
+        MenuRow("Export", ends: [.more]) { model.menuPage = .export }
+        if facts?.isRunning == true {
+            MenuLine()
+            row("Stop agent", .stop, ends: [.key("S")])
+        }
+        MenuLine()
+        row("Delete", .delete, ends: [.key("D")], isDanger: true)
     }
 
     @ViewBuilder

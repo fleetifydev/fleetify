@@ -10,8 +10,8 @@ use fleetify_viewmodel::agents::models::effort_label;
 use fleetify_viewmodel::fleet::control::{Controls, EFFORTS};
 use fleetify_viewmodel::sessions::CommandError;
 use gpui::{
-    div, prelude::*, px, Animation, AnimationExt as _, AnyElement, Context, Div, Entity,
-    EventEmitter, Focusable as _, SharedString, Task, Window,
+    div, prelude::*, px, Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context,
+    Div, Entity, EventEmitter, Focusable as _, SharedString, Task, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 use tokio::sync::oneshot;
@@ -53,6 +53,7 @@ struct Note {
 
 pub struct Tiles {
     state: Entity<AppState>,
+    window: AnyWindowHandle,
     controls: Controls,
     mode: Option<Entity<Select>>,
     effort: Entity<Select>,
@@ -113,6 +114,7 @@ impl Tiles {
         cx.subscribe_in(&cap, window, Self::cap_changed).detach();
         let tiles = Self {
             state,
+            window: window.window_handle(),
             controls,
             mode,
             effort,
@@ -140,11 +142,16 @@ impl Tiles {
         }
         let is_new_limit = self.controls.limit != controls.limit;
         self.controls = controls;
-        if is_new_limit && !self.cap.read(cx).focus_handle(cx).is_focused(window) {
+        if is_new_limit && !self.is_typing(window, cx) {
             self.show_cap(window, cx);
         }
         self.show_values(cx);
         cx.notify();
+    }
+
+    /// Whether the cap has the keyboard.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.cap.read(cx).focus_handle(cx).is_focused(window)
     }
 
     fn show_cap(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -198,7 +205,7 @@ impl Tiles {
         }
         let (vm, id) = (self.state.read(cx).vm.clone(), self.controls.id.clone());
         let changes = async move { vm.set_up(&id, change).await };
-        self.carry_out(changes, says, |_, _| {}, cx);
+        self.carry_out(changes, says, |_, _, _, _| {}, cx);
     }
 
     fn cap_changed(
@@ -240,15 +247,21 @@ impl Tiles {
         self.capping = Some(limit);
         let (vm, id) = (self.state.read(cx).vm.clone(), self.controls.id.clone());
         let changes = async move { vm.set_budget(&id, limit).await };
-        let done = move |this: &mut Self, is_set: bool| {
-            if is_set {
-                this.controls.limit = limit;
-            }
-            // Another one may have been typed since.
-            if this.capping == Some(limit) {
-                this.capping = None;
-            }
-        };
+        let sent = text.clone();
+        let done =
+            move |this: &mut Self, is_set: bool, window: &mut Window, cx: &mut Context<_>| {
+                if is_set {
+                    this.controls.limit = limit;
+                }
+                // Another one may have been typed since.
+                if this.capping.take_if(|capping| *capping == limit).is_none() {
+                    return;
+                }
+                let is_left = !this.is_typing(window, cx) && this.cap.read(cx).value() == sent;
+                if !is_set && is_left {
+                    this.show_cap(window, cx);
+                }
+            };
         self.carry_out(changes, says, done, cx);
     }
 
@@ -258,7 +271,7 @@ impl Tiles {
         &mut self,
         changes: impl Future<Output = Result<(), CommandError>> + Send + 'static,
         says: String,
-        then: impl FnOnce(&mut Self, bool) + 'static,
+        then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         self.underway += 1;
@@ -273,11 +286,12 @@ impl Tiles {
             drop(done);
             changed
         });
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let done = done.await;
-            let _ = this.update(cx, |this, cx| {
+            let changed = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.underway -= 1;
-                then(this, matches!(done, Ok(Ok(()))));
+                then(this, matches!(done, Ok(Ok(()))), window, cx);
                 match done {
                     Ok(Ok(())) => this.say(says, false, cx),
                     Ok(Err(error)) => this.say(error.to_string(), true, cx),
@@ -288,6 +302,10 @@ impl Tiles {
                 }
                 // What couldn't be changed shows as it is.
                 this.show_values(cx);
+            };
+            // Neither the window nor this may be there any more.
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| changed(this, window, cx))
             });
         })
         .detach();

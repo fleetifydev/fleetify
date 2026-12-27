@@ -4,18 +4,18 @@
 use std::time::Duration;
 
 use fleetify_tokens::CubicBezier;
-use fleetify_viewmodel::fleet::edges::{Edge, EdgeChip};
+use fleetify_viewmodel::fleet::edges::{Edge, EdgeChip, ARROW, GAP};
 use fleetify_viewmodel::fleet::layout::{NodeState, Side};
 use fleetify_viewmodel::fleet::lines::Point;
-use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::selection::SideSummary;
+use fleetify_viewmodel::fleet::stage::{Meanwhile, Spot, WayUp};
 use gpui::{
     div, fill, font, prelude::*, px, relative, svg, Animation, AnimationExt as _, AnyElement, App,
     Bounds, Context, Div, ElementId, Entity, FontWeight, Hsla, Render, SharedString, Stateful,
     Window,
 };
 
-use super::scene::{Meanwhile, Scene, Spot};
+use super::scene::Scene;
 use super::{colored, length, AMBER, RED};
 use crate::assets::{system_ui, Icon, FAMILY};
 use crate::settings::parts::filled;
@@ -32,11 +32,8 @@ const EDGES: [(Edge, &str, f32); 4] = [
     (Edge::Left, "waits left", 270.0),
 ];
 const CHIP_H: f32 = 26.0;
-const CHIP_MOST: f32 = 200.0;
 /// The text of the chips and of the way up.
 const TEXT: f32 = 13.0;
-const CHIP_GAP: f32 = 6.0;
-const CHIP_ARROW: f32 = 11.0;
 const CHIP_FADES: Duration = Duration::from_millis(250);
 
 /// How far a pill comes down as it comes in.
@@ -64,17 +61,8 @@ pub struct Overlay {
     scene: Entity<Scene>,
     /// The chips as they were last, for while they go out.
     chips: Vec<EdgeChip>,
-    up: Option<Up>,
+    up: Option<WayUp>,
     station: Option<(Side, Point)>,
-}
-
-/// The way up from what is selected.
-struct Up {
-    name: SharedString,
-    is_hub: bool,
-    /// Where it stands on the map, and whether that is its right end.
-    at: Point,
-    ends_there: bool,
 }
 
 impl Overlay {
@@ -100,7 +88,7 @@ impl Overlay {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let now = self.scene.read(cx).chips();
+        let now = self.scene.read(cx).stage.chips();
         let mut shown = Vec::new();
         for (edge, name, turned) in EDGES {
             let chip = now.iter().find(|chip| chip.edge == edge);
@@ -140,25 +128,22 @@ impl Overlay {
             0 | 1 => None,
             count => Some(format!("+{}", count - 1)),
         };
-        let wide = |text: &str| width_of(text, font(FAMILY), TEXT, window).ceil();
-        let count = more.as_ref().map_or(0.0, |more| CHIP_GAP + wide(more));
-        // Its border and padding, the arrow and the name.
-        let width = 20.0 + CHIP_ARROW + CHIP_GAP + wide(&name) + count;
-        let width = width.min(CHIP_MOST);
-        let size = self.scene.read(cx).chip_view();
-        let middle = chip.middle(f64::from(width), size);
+        let wide = |text: &str| f64::from(width_of(text, font(FAMILY), TEXT, window).ceil());
+        let width = EdgeChip::width(wide(&name), more.as_deref().map(wide));
+        let size = self.scene.read(cx).stage.chip_view();
+        let middle = chip.middle(width, size);
         let color = colored(if chip.is_failed { RED } else { AMBER });
         let sessions = chip.sessions.clone();
         let button = pressable(id, name.clone())
             .absolute()
             .occlude()
-            .left(length(middle.0) - px(width / 2.0))
+            .left(length(middle.0 - width / 2.0))
             .top(length(middle.1) - px(CHIP_H / 2.0))
-            .w(px(width))
+            .w(length(width))
             .h(px(CHIP_H))
             .pl(px(8.0))
             .pr(px(10.0))
-            .gap(px(CHIP_GAP))
+            .gap(px(GAP))
             .rounded(px(CHIP_H / 2.0))
             .border_1()
             .border_color(hsla(palette.theme.color.border.strong))
@@ -176,7 +161,7 @@ impl Overlay {
                 div()
                     .flex_none()
                     .text_color(color)
-                    .child(icon(Icon::ArrowUp, CHIP_ARROW).stroke(2.6).turned(turned)),
+                    .child(icon(Icon::ArrowUp, ARROW).stroke(2.6).turned(turned)),
             )
             .child(div().flex().min_w_0().child(label(name).cut()))
             .children(more.map(|more| {
@@ -246,7 +231,7 @@ impl Overlay {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let scene = self.scene.read(cx);
-        let now = self.way_up(scene, cx);
+        let now = scene.stage.way_up();
         let is_on = now.is_some();
         self.up = now.or(self.up.take());
         let to = palette.med().opacity(if is_on { 1.0 } else { 0.0 });
@@ -293,46 +278,10 @@ impl Overlay {
             .child(button);
         // On the left the button ends where the line meets the node.
         Some(if up.ends_there {
-            let field = self.scene.read(cx).field();
+            let field = self.scene.read(cx).stage.field();
             place.right(length(field.w - at.0))
         } else {
             place.left(length(at.0))
-        })
-    }
-
-    fn way_up(&self, scene: &Scene, cx: &App) -> Option<Up> {
-        let to = scene.up()?;
-        let node = scene.selection.current()?;
-        let at = scene.place(node)?;
-        let placement = scene.map.placement()?;
-        let of_node = |column: &&fleetify_viewmodel::fleet::layout::TreeColumn| match node {
-            Node::Head(key) | Node::Fold(key) => column.key == *key,
-            Node::Card(id) => column.rows.iter().any(|row| row.id == *id),
-            Node::Hub => false,
-        };
-        let column = scene.map.columns().iter().find(of_node)?;
-        let is_left = placement.sides.get(&column.key) == Some(&Side::Left);
-        let project = |key: &str| {
-            let column = scene.map.columns().iter().find(|column| column.key == key);
-            column.map(|column| SharedString::from(column.project.clone()))
-        };
-        let name = match &to {
-            Node::Hub => "Fleetify".into(),
-            Node::Head(key) | Node::Fold(key) => project(key)?,
-            Node::Card(id) => self.name_of(id, cx),
-        };
-        Some(Up {
-            name,
-            is_hub: to == Node::Hub,
-            at: (
-                if is_left {
-                    at.x - 8.0
-                } else {
-                    at.x + at.w + 8.0
-                },
-                at.y + 3.0,
-            ),
-            ends_there: is_left,
         })
     }
 
@@ -344,9 +293,9 @@ impl Overlay {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let scene = self.scene.read(cx);
-        let now = match scene.hover {
+        let now = match scene.stage.hover {
             Some(Spot::Station(side)) => {
-                let mut stations = scene.lines.stations.iter();
+                let mut stations = scene.stage.lines.stations.iter();
                 stations.find(|(of, _)| *of == side).copied()
             }
             _ => None,
@@ -359,7 +308,7 @@ impl Overlay {
         let scene = self.scene.read(cx);
         let (x, y, zoom) = scene.camera();
         let s = zoom as f32;
-        let summary = scene.summary(side);
+        let summary = scene.stage.summary(side);
         let left = match side {
             Side::Left => (at.0 + SAYS_AT.0) * zoom + x,
             Side::Right => (at.0 - SAYS_AT.0 - f64::from(SAYS_W)) * zoom + x,
@@ -557,7 +506,7 @@ impl Render for Overlay {
         let up = self.up(palette, window, cx);
         let station = self.station(palette, window, cx);
         let chips = self.chips(palette, window, cx);
-        let meanwhile = self.scene.read(cx).meanwhile;
+        let meanwhile = self.scene.read(cx).stage.meanwhile;
         let meanwhile = meanwhile.map(|all| self.meanwhile(all, palette, cx));
         div()
             .size_full()

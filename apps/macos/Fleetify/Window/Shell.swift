@@ -113,6 +113,10 @@ private struct PageArea: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        FleetBeside(app: model, window: window) { page }
+    }
+
+    private var page: some View {
         ZStack(alignment: .topLeading) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -127,7 +131,7 @@ private struct PageArea: View {
                         .foregroundStyle(look.dim)
                         .frame(width: 22, height: 22)
                 }
-                .padding(.leading, chat == nil ? 84 : 100)
+                .padding(.leading, chat == nil && !model.showsFleet ? 84 : 100)
                 .frame(height: 44)
             }
             if let chat {
@@ -136,8 +140,21 @@ private struct PageArea: View {
                     .padding(.trailing, 18)
                     .id(ObjectIdentifier(chat))
             }
+            if model.showsFleet {
+                FleetHeader(app: model)
+                    .padding(.leading, model.isSidebarOpen ? 16 : 136)
+                    .padding(.trailing, 18)
+                if model.isOnMap, let map = model.fleetMap {
+                    FleetDockView(app: model, map: map, window: window)
+                        .id(ObjectIdentifier(map))
+                        .padding(.top, FleetDockView.top)
+                        // In the middle of the page, which may be narrower.
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .padding(.trailing, 8)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var chat: ChatModel? { model.start == .up ? model.chat : nil }
@@ -155,54 +172,32 @@ private struct PageArea: View {
                 switch model.here.page {
                 case .routines: Notice(notHere: "The Routines page")
                 case .plugins: Notice(notHere: "The Plugins page")
-                case .fleet: FleetPage(view: model.fleetView)
+                case .fleet: FleetPage(app: model, window: window)
                 }
             }
         }
     }
 }
 
-/// Fleet as its map or as its chat. One fades into the other: it leaves a
-/// little smaller and softer, the other comes from a touch larger.
+/// Fleet as its map or as its chat.
 private struct FleetPage: View {
-    let view: FleetView
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let app: AppModel
+    /// How wide the window is.
+    let window: CGFloat
 
     var body: some View {
-        ZStack {
-            Notice(notHere: view == .map ? "Fleet's map" : "Fleet's chat")
-                .id(view)
-                .transition(reduceMotion ? .identity : .swap)
+        if app.activity.hasFleet {
+            if app.showsFleet { FleetMapPage(app: app, window: window) }
+        } else {
+            // In the middle of what is below the window's top row.
+            FleetUnavailable()
+                .padding(.top, FleetHeader.height)
         }
-        .moves(.default, with: view)
-    }
-}
-
-extension AnyTransition {
-    @MainActor fileprivate static var swap: AnyTransition {
-        .asymmetric(
-            insertion: .modifier(active: Swap(scale: 1.012), identity: Swap())
-                .animation(Motion.Easing.emphasized.animation(0.42).delay(0.05)),
-            removal: .modifier(active: Swap(scale: 0.985), identity: Swap())
-                .animation(Motion.Easing.leave.animation(0.2))
-        )
-    }
-}
-
-private struct Swap: ViewModifier {
-    var scale: CGFloat = 1
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(scale)
-            .blur(radius: scale == 1 ? 0 : 5)
-            .opacity(scale == 1 ? 1 : 0)
     }
 }
 
 /// Words in the middle of a page.
-private struct Notice: View {
+struct Notice: View {
     let title: String
     let message: String?
 

@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::fleet::bar::IDLE;
+use fleetify_viewmodel::fleet::cockpit::fleet_says;
+use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::layout::Size;
+use fleetify_viewmodel::fleet::stage::Spot;
 use gpui::{
     actions, canvas, div, prelude::*, px, Animation, AnimationExt as _, App, Context, CursorStyle,
     DispatchPhase, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent,
@@ -18,7 +20,6 @@ use gpui::{
 
 use super::cards::Cards;
 use super::cockpit::{self, Cockpit};
-use super::dive::Inside;
 use super::dock::{self, Dock};
 use super::empty::{Begins, Empty};
 use super::feed::{self, Feed};
@@ -27,7 +28,7 @@ use super::menu;
 use super::menu::Failed;
 use super::notes::{plan_badge, plan_notice, Elsewhere};
 use super::overlay::{mark, Overlay};
-use super::scene::{Scene, Spot};
+use super::scene::Scene;
 use super::talk::Writes;
 use super::welcome::{self, greeting, Welcome};
 use super::wires::Wires;
@@ -141,7 +142,11 @@ impl FleetPage {
             this.write(window, cx);
         })
         .detach();
-        cx.observe_in(&state, window, |this, _, window, cx| {
+        cx.observe_in(&state, window, |this, state, window, cx| {
+            // The settings have some of what the control centre has.
+            if state.read(cx).is_covered() {
+                this.dock.update(cx, |dock, cx| dock.leave(cx));
+            }
             this.look_at_fleet(window, cx);
             this.look_at_kind(window, cx);
         })
@@ -291,7 +296,7 @@ impl FleetPage {
         }
         self.focus.focus(window, cx);
         self.scene.update(cx, |scene, cx| {
-            scene.keyboard = true;
+            scene.stage.keyboard = true;
             cx.notify();
         });
     }
@@ -602,7 +607,7 @@ impl FleetPage {
 
     fn who_is_fleet(&self, palette: Palette, cx: &App) -> gpui::Div {
         let runs = self.transcript.read(cx).transcript().turn.running;
-        let says = if runs { "On it…" } else { IDLE };
+        let says = fleet_says(runs);
         let lead = mark(16.0, palette.high());
         cockpit::named(lead, "Fleet".into(), palette).child(
             div()
@@ -663,8 +668,8 @@ impl FleetPage {
     fn map(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let panels = self.panels(cx);
         let scene = self.scene.read(cx);
-        let cursor = match &scene.hover {
-            _ if scene.is_dragging() => CursorStyle::ClosedHand,
+        let cursor = match &scene.stage.hover {
+            _ if scene.stage.is_dragging() => CursorStyle::ClosedHand,
             Some(Spot::Node(_) | Spot::Station(_)) => CursorStyle::PointingHand,
             Some(Spot::Body(_)) | None => CursorStyle::OpenHand,
         };
@@ -681,7 +686,7 @@ impl FleetPage {
             .cursor(cursor)
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 if event.click_count == 1 {
-                    this.scene.update(cx, |scene, _| scene.forget_click());
+                    this.scene.update(cx, |scene, _| scene.stage.forget_click());
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
@@ -689,13 +694,13 @@ impl FleetPage {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::asked))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 // While a button is down, the whole window is listened to.
-                if !this.scene.read(cx).is_pressed() {
+                if !this.scene.read(cx).stage.is_pressed() {
                     this.moved(event, window, cx);
                 }
             }))
-            .on_hover(cx.listener(|this, is_on: &bool, _, cx| {
+            .on_hover(cx.listener(|this, is_on: &bool, window, cx| {
                 if !*is_on {
-                    this.scene.update(cx, Scene::left);
+                    this.scene.update(cx, |scene, cx| scene.left(window, cx));
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
@@ -850,6 +855,11 @@ impl FleetPage {
         if shows <= 0.0 {
             return None;
         }
+        let greeting = greeting(palette, cx);
+        let up = 1.0 - landing.docked;
+        let beside = up * (greeting.height + welcome::HIGHEST);
+        self.composer
+            .update(cx, |composer, cx| composer.set_beside(beside, cx));
         let composer = self.composer(landing.composer_room(page), window, cx);
         let has_chat = self.kind == Kind::Talk && place == Place::End;
         let whole = StyleRefinement::default().size_full();
@@ -857,7 +867,6 @@ impl FleetPage {
             .w_full()
             .overflow_hidden()
             .children(has_chat.then(|| self.transcript.clone().cached(whole)));
-        let up = 1.0 - landing.docked;
         let welcome = self.welcome.clone().filter(|_| up > 0.0).map(|welcome| {
             div()
                 .flex_none()
@@ -878,7 +887,7 @@ impl FleetPage {
             .when(self.kind == Kind::Empty, |column| {
                 column.pb(px(UNDER as f32))
             })
-            .children(landing.above(greeting(palette, cx)).into_iter().flatten())
+            .children(landing.above(greeting).into_iter().flatten())
             .child(over)
             .child(composer)
             .children(welcome)
@@ -929,7 +938,7 @@ impl FleetPage {
         }
         self.focus.focus(window, cx);
         self.scene.update(cx, |scene, cx| {
-            scene.pressed(event.button, event.position, cx)
+            scene.pressed(event.button, event.position, window, cx)
         });
     }
 
@@ -960,7 +969,7 @@ impl FleetPage {
             move |_, (), window, _| {
                 let is_pressed = |page: &Entity<Self>, cx: &App| {
                     let page = page.read(cx);
-                    page.scene.read(cx).is_pressed()
+                    page.scene.read(cx).stage.is_pressed()
                 };
                 let moves = page.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {

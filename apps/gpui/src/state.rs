@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
@@ -19,6 +19,9 @@ use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
+use fleetify_viewmodel::fleet::access::Access;
+use fleetify_viewmodel::fleet::pace::ACCOUNTS_HOLD;
+use fleetify_viewmodel::fleet::{in_fleet, on_map, panel};
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
@@ -31,7 +34,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
-use crate::fleet::{Access, Own, Planner};
+use crate::fleet::{Own, Planner};
 use crate::launch::way_in::WayIn;
 use crate::launch::Launch;
 use crate::library::LibraryStore;
@@ -47,15 +50,8 @@ use crate::ui::held::Held;
 /// The sidebar's width, and how far a drag can take it.
 pub const SIDEBAR_WIDTH: f32 = 256.0;
 pub const SIDEBAR_WIDTHS: (f32, f32) = (170.0, 360.0);
-/// How wide Fleet's panel is at first, how wide at least, and what it leaves
-/// the page beside it.
-const PANEL_WIDTH: f32 = 580.0;
-const PANEL_LEAST: f32 = 280.0;
-const PANEL_LEAVES: f32 = 360.0 + 24.0;
 /// What stays free between a page and the window's right edge.
 pub const PAGE_GAP: f32 = 8.0;
-/// How long what the agents say of their accounts holds.
-const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// What the window is made from: the core's side of it.
 #[derive(Clone)]
@@ -109,9 +105,10 @@ pub struct AppState {
     pub history: History,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
-    /// Whether Fleet's panel is open beside its page, and how wide it is then.
+    /// Whether Fleet's panel is open beside its page, and how wide the user
+    /// made it.
     pub panel_open: bool,
-    pub panel_width: f32,
+    pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
     pub panel_takes: f32,
     pub search_open: bool,
@@ -270,7 +267,7 @@ impl AppState {
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
             panel_open: false,
-            panel_width: PANEL_WIDTH,
+            panel_width: None,
             panel_takes: 0.0,
             search_open: false,
             settings: None,
@@ -450,13 +447,12 @@ impl AppState {
     /// The sessions on Fleet's map: not Fleet's own, and none that is archived
     /// or wasn't given a task yet.
     pub fn agents(&self) -> impl Iterator<Item = &Arc<Session>> {
-        let hidden = &self.list().options.hidden;
-        self.sessions().filter(move |session| {
-            session.archived_at.is_none()
-                && session.title.trim() != "New chat"
-                && !hidden.contains(&session.id)
-                && !self.is_fleets(&session.id)
-        })
+        on_map(&self.sessions.snapshot.0, self.list())
+    }
+
+    /// The same with Fleet's own session.
+    pub fn in_fleet(&self) -> impl Iterator<Item = &Arc<Session>> {
+        in_fleet(&self.sessions.snapshot.0, self.list())
     }
 
     /// Whether one of the sessions works.
@@ -564,22 +560,22 @@ impl AppState {
     /// How wide Fleet's panel is in a window `whole` px wide, whose page keeps
     /// some room too.
     pub fn panel_in(&self, whole: f32) -> f32 {
-        self.panel_width.min(self.widest_panel(whole))
+        self.panel_as(self.panel_width, whole)
     }
 
-    fn widest_panel(&self, whole: f32) -> f32 {
+    fn panel_as(&self, wanted: Option<f32>, whole: f32) -> f32 {
         let sidebar = if self.sidebar_open {
             self.sidebar_width
         } else {
             0.0
         };
-        (whole - sidebar - PANEL_LEAVES).max(PANEL_LEAST)
+        panel::width(wanted, whole, sidebar)
     }
 
     /// Makes Fleet's panel `by` px wider, in a window `whole` px wide.
     pub fn widen_panel(&mut self, by: f32, whole: f32, cx: &mut Context<Self>) {
-        let most = self.widest_panel(whole);
-        self.panel_width = (self.panel_in(whole) + by).clamp(PANEL_LEAST, most);
+        let wanted = self.panel_in(whole) + by;
+        self.panel_width = Some(self.panel_as(Some(wanted), whole));
         cx.notify();
     }
 
@@ -664,28 +660,6 @@ impl AppState {
                 .update(|state| state.set_list_options(options));
         }
     }
-
-    /// Keeps what is used of the plans, and how the agents ran, for the next
-    /// launch.
-    fn remember_usage(&self) {
-        let plans = self.usage().accounts();
-        // Before the first answer, what was kept isn't in it yet.
-        if !plans.is_empty() {
-            self.remembered.update(|state| {
-                if state.plans != plans {
-                    state.plans = plans.to_vec();
-                }
-            });
-        }
-        let runs = self.usage().runs();
-        if !runs.is_empty() {
-            self.remembered.update(|state| {
-                if !Arc::ptr_eq(&state.runs, runs) {
-                    state.runs = runs.clone();
-                }
-            });
-        }
-    }
 }
 
 /// Says that a screen isn't in this app yet.
@@ -745,7 +719,7 @@ fn follow<S: Snapshot + Default>(
                 this.look_at_draft(cx);
                 this.look_at_fleet();
                 this.remember_list();
-                this.remember_usage();
+                this.remembered.remember_usage(this.usage());
                 kept
             });
             match kept {
