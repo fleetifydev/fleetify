@@ -148,6 +148,7 @@ impl Scene {
             | Deed::OpenAccounts
             | Deed::OpenProviders
             | Deed::SaveRules
+            | Deed::Mode(_)
             | Deed::Effort(_)
             | Deed::CheckServer(_)
             | Deed::CheckKeys => {}

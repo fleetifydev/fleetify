@@ -664,7 +664,14 @@ impl Sheet {
                 row.text_color(palette.dim())
                     .child(dot.border_1().border_color(palette.ghost()))
             };
-            row.child(label(choice.label))
+            let hint = choice.hint.map(|hint| {
+                div()
+                    .ml_auto()
+                    .text_size(px(11.0))
+                    .text_color(palette.ghost())
+                    .child(label(hint))
+            });
+            row.child(label(choice.label)).children(hint)
         };
         div()
             .flex()
