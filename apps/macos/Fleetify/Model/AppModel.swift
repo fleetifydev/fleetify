@@ -1029,6 +1029,9 @@ enum Menu: Equatable {
     /// What can be done with the changes beside the chat, by the button that is
     /// here.
     case changes(ChangesMenu.Which, by: CGRect)
+    /// What a row of the open session's details has more of, by the button that
+    /// is here.
+    case details([DetailButton], by: CGRect)
     /// What can be done with the files beside the chat, by the button that is
     /// here.
     case files(by: CGRect)
@@ -1062,7 +1065,7 @@ enum Menu: Equatable {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
             .serverOf(_, let button), .views(let button, _), .terminal(let button),
-            .changes(_, let button), .files(let button), .browser(_, let button, _),
+            .changes(_, let button), .details(_, let button), .files(let button), .browser(_, let button, _),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button

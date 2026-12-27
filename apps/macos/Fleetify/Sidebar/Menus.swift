@@ -61,6 +61,15 @@ struct OpenMenu: View {
             context(at: CGPoint(x: left, y: button.maxY + 4), width: ChangesMenu.width) {
                 ChangesMenu(app: model, which: which)
             }
+        case .details(let rows, let button):
+            let left = max(button.maxX - DetailMenu.width, 8)
+            // Where there is no room for it, it goes over the button.
+            let high = DetailMenu.height(of: rows.count)
+            let hasRoom = button.maxY + 4 + high <= window.height
+            let top = hasRoom ? button.maxY + 4 : button.minY - 4 - high
+            context(at: CGPoint(x: left, y: top), width: DetailMenu.width) {
+                DetailMenu(app: model, rows: rows)
+            }
         case .files(let button):
             let left = max(button.maxX - FilesMenu.width, 8)
             context(at: CGPoint(x: left, y: button.maxY + 6), width: FilesMenu.width) { FilesMenu(app: model) }
