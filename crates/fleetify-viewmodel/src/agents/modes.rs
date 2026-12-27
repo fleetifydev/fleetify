@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use serde::Deserialize;
 
 use super::Agent;
+use crate::remote::run::ModeCap;
 
 /// The ways an agent can be told how much to ask.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -212,12 +213,52 @@ pub fn current<'a>(modes: &'a [Mode], id: &str) -> Option<&'a Mode> {
     find(id).or_else(|| find("default")).or(modes.first())
 }
 
+/// Why a mode can't be picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ModeLock"))]
+pub struct Lock {
+    pub says: String,
+    /// The server that the session runs on doesn't allow it. Else the settings
+    /// don't, where the user can change that.
+    pub is_servers: bool,
+}
+
+/// Why `mode` can't be picked, if it can't, given what the settings and the
+/// server allow. The one that is on isn't asked about.
+pub fn lock(mode: &Mode, bypass_allowed: bool, cap: Option<&ModeCap>) -> Option<Lock> {
+    if let Some(cap) = cap.filter(|cap| !cap.allows(&mode.id)) {
+        let reason = cap.reason().unwrap_or_default();
+        return Some(Lock {
+            says: format!("{}: {reason}", mode.label),
+            is_servers: true,
+        });
+    }
+    (!is_allowed(&mode.id, bypass_allowed)).then(|| Lock {
+        says: format!(
+            "{}: turned off. Allow it in Settings → General → Permissions.",
+            mode.label
+        ),
+        is_servers: false,
+    })
+}
+
+/// What is said under the modes.
+pub fn note(cap: Option<&ModeCap>) -> String {
+    let reason = cap.and_then(ModeCap::reason);
+    reason.unwrap_or_else(|| "Shift+Tab switches from the message box".to_owned())
+}
+
 /// The mode after `id` among those that can be picked. `None` when there is
 /// no other.
-pub fn next<'a>(modes: &'a [Mode], id: &str, bypass_allowed: bool) -> Option<&'a Mode> {
+pub fn next<'a>(
+    modes: &'a [Mode],
+    id: &str,
+    bypass_allowed: bool,
+    cap: Option<&ModeCap>,
+) -> Option<&'a Mode> {
     let usable: Vec<_> = modes
         .iter()
-        .filter(|mode| is_allowed(&mode.id, bypass_allowed))
+        .filter(|mode| lock(mode, bypass_allowed, cap).is_none())
         .collect();
     if usable.len() < 2 {
         return None;

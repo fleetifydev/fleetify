@@ -2,10 +2,54 @@
 //! them (`lib/remote-run.ts`). The backend decides that again; its words are
 //! the same, so that the app can say it ahead.
 
-use fleetify_client::protocol::ServerPolicy;
+use fleetify_client::protocol::{ServerPolicy, Session};
 
 use crate::agents::models::AUTO;
 use crate::agents::{Kind, Lineup};
+use crate::remote::Servers;
+
+/// What the server that a session runs on lets its agent do (`modeCap`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeCap {
+    policy: ServerPolicy,
+    server: String,
+    tool: String,
+}
+
+impl ModeCap {
+    /// None for a session that runs here, or whose server was removed.
+    pub fn of(session: &Session, servers: &Servers) -> Option<Self> {
+        let id = session.remote_connection_id.as_deref();
+        let server = servers.get(id.filter(|_| session.exec_mode == "ssh")?)?;
+        Some(Self {
+            policy: server.setup.policy,
+            server: server.setup.name.clone(),
+            tool: session.tool.clone(),
+        })
+    }
+
+    pub fn allows(&self, mode: &str) -> bool {
+        capped(self.policy, mode, &self.tool) == mode
+    }
+
+    /// Why it doesn't allow all of them, if it doesn't.
+    pub fn reason(&self) -> Option<String> {
+        let server = &self.server;
+        match self.policy {
+            ServerPolicy::Full => None,
+            ServerPolicy::Ask => Some(format!(
+                "Commands on {server} ask first, so this session can't skip approvals."
+            )),
+            ServerPolicy::ReadOnly if self.allows("plan") => Some(format!(
+                "{server} is read only, so this session stays in plan mode."
+            )),
+            ServerPolicy::ReadOnly => Some(format!(
+                "{server} is read only, so this session asks first and anything but a read is \
+                 turned down."
+            )),
+        }
+    }
+}
 
 /// The agents with a program of their own that run on a server, and what they
 /// are called there.
