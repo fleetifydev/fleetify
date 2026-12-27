@@ -2339,6 +2339,19 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   colours from the core, and `session_changes.rs` in `fleetify-host` asks for it. Both apps
   draw only the lines near those in sight, so a long diff costs no more than a short one,
   and copy selected lines from the diff, not from what is drawn.
+- **The files** (`workspace/panes/files-view.tsx`) are the tree of the session's folder,
+  here or on its server, with what git says of each, and the file that shows. A file
+  opens from the tree, from the chat, from a change and from a step, at its line where
+  one is named. The field over the tree finds files by name, and after "?" lines in
+  them. Files and folders are made, renamed and deleted with a right click. A Markdown
+  file opens as its page. `workspace/files.rs` lays the rows out, and `session_files.rs`
+  in `fleetify-host` reads the open folders, what git says and the file again every few
+  seconds, but only while the view shows. The text has the colours of today's editor,
+  which are others than those of code in the chat
+  (`crates/fleetify-content/src/code/editor.rs`). The GPUI app shows it in gpui-base's
+  code editor, the macOS app in an `NSTextView`.
+- **Another than today:** a file that is renamed or deleted in the tree is followed, or
+  closed; and every language that has colours in the chat has them here.
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
@@ -2346,11 +2359,12 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   comes to the front.
 - **The tab in front** is brought in sight where there is no room for all of them.
 
-**Left out:** the browser and files, which say so in their place, and with them "Open file"
-of a change; a dev server that was started in a terminal; how many lines the branch changed, how many agents work and the
-dev server's address beside a view's name, and finding that address in a terminal's output;
-the workspace inside an agent on Fleet's map; and in the chat's head the session's
-details.
+**Left out:** the browser, which says so in its place; writing in a file, saving it, and
+finding in it; adding a line of a file to the chat; the line that a search leads to
+lights up for a moment in today's app; a dev server that was started in a terminal; how
+many lines the branch changed, how many agents work and the dev server's address beside
+a view's name, and finding that address in a terminal's output; the workspace inside an
+agent on Fleet's map; and in the chat's head the session's details.
 
 **Checked on Linux:** the GPUI app beside today's, dark: the empty list, the tabs and the
 menu. Without today's: an agent's run while it works, failed, with sample text in it, and
@@ -2364,7 +2378,9 @@ dark: all three groups and opened cards; and a note that is added, one of the ag
 is changed and one that is deleted, with their files looked at.
 The changes beside today's, in both themes: files of every kind, the menus, the
 list and the search; and gaps that open, scrolling sideways, marking files as viewed, and
-copying lines that are out of sight.
+copying lines that are out of sight. The files beside today's, dark: the tree, a file and a
+Markdown page; and both searches, the menus, a line that is gone to, and making and renaming
+a file.
 The macOS app's models without a window.
 
 **Not checked:** changes on a server; an agent's run, a side chat and tasks with a real
