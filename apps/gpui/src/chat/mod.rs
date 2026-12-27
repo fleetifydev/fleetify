@@ -296,13 +296,7 @@ impl Render for ChatPage {
                 0.0
             };
             let whole = f32::from(window.viewport_size().width);
-            // Inside an agent on the map nothing is beside it.
-            let beside = if self.is_inside {
-                0.0
-            } else {
-                state.workspace_takes
-            };
-            whole - sidebar - PAGE_GAP - beside
+            whole - sidebar - PAGE_GAP - state.workspace_takes
         };
         self.transcript
             .update(cx, |transcript, cx| transcript.set_width(page, cx));

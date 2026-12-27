@@ -395,6 +395,7 @@ impl Shell {
     /// What is open beside the chat, likewise. It is kept while it is hidden.
     fn workspace(
         &mut self,
+        id: &'static str,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -402,23 +403,27 @@ impl Shell {
         let whole = f32::from(window.viewport_size().width);
         let (session, is_open, is_wide, width) = {
             let state = self.state.read(cx);
-            let workspace = &state.workspace;
+            let workspace = state.workspaces.now();
             let width = if workspace.is_wide() {
                 (whole - PAGE_GAP) / 2.0
             } else {
                 state.panel_in(whole)
             };
-            let session = state.open()?.id.clone();
-            (session, workspace.is_open(), workspace.is_wide(), width)
+            let session = state.beside().map(|session| session.id.clone());
+            let is_open = session.is_some() && state.workspaces.is_open();
+            (session, is_open, workspace.is_wide(), width)
         };
-        let comes = Comes::now("workspace", is_open, window, cx);
+        let comes = Comes::now(id, is_open, window, cx);
         let takes = comes.slid * width;
         self.state
             .update(cx, |state, _| state.workspace_takes = takes);
         if self.workspace.is_none() && !is_open {
             return None;
         }
-        let shown = self.workspace_of(&session, cx);
+        let shown = match session {
+            Some(session) => self.workspace_of(&session, cx),
+            None => self.workspace.clone()?,
+        };
         if !is_open && shown.read(cx).has_keyboard(window, cx) {
             // What isn't seen doesn't take it.
             self.focus.focus(window, cx);
@@ -442,7 +447,7 @@ impl Shell {
         if self.is_busy(cx) || !workspace::listed(state).contains(&view) {
             return;
         }
-        let Some(session) = state.open().map(|session| session.id.clone()) else {
+        let Some(session) = state.beside().map(|session| session.id.clone()) else {
             return;
         };
         self.state.update(cx, |state, cx| {
@@ -509,6 +514,12 @@ impl Shell {
         };
         let fleet = self.fleet.as_ref().filter(|_| !self.is_busy(cx))?;
         (fleet.read(cx).has_map() && !is_typing()).then(|| fleet.clone())
+    }
+
+    /// Whether the keyboard is in what is open beside the page.
+    fn is_beside(&self, window: &Window, cx: &App) -> bool {
+        let workspace = self.workspace.as_ref();
+        workspace.is_some_and(|one| one.read(cx).has_keyboard(window, cx))
     }
 
     /// Goes on to the next session that waits for the user on Fleet's map.
@@ -695,7 +706,7 @@ impl Render for Shell {
                 if let Some(chat) = self.chat(window, cx) {
                     self.fleet = None;
                     self.panel = None;
-                    let workspace = self.workspace(palette, window, cx);
+                    let workspace = self.workspace("workspace", palette, window, cx);
                     return below.child(chat).children(workspace);
                 }
                 if let Some(plugins) = plugins {
@@ -711,7 +722,17 @@ impl Render for Shell {
                 match self.fleet(window, cx) {
                     Some(fleet) => {
                         let panel = self.panel(&fleet, palette, window, cx);
-                        below.child(fleet).children(panel)
+                        let is_inside = self.state.read(cx).workspaces.inside().is_some();
+                        let workspace = if is_inside {
+                            self.workspace("agent workspace", palette, window, cx)
+                        } else {
+                            // The next one opens anew, and until then has no room.
+                            let _ = Comes::now("agent workspace", false, window, cx);
+                            self.state
+                                .update(cx, |state, _| state.workspace_takes = 0.0);
+                            None
+                        };
+                        below.child(fleet).children(panel).children(workspace)
                     }
                     None => {
                         let state = self.state.read(cx);
@@ -726,7 +747,9 @@ impl Render for Shell {
             });
         let mut context = KeyContext::default();
         context.add("Shell");
-        if self.fleet.is_some() {
+        // Tab and the like are for what is beside an agent's page while the keyboard
+        // is there.
+        if self.fleet.is_some() && !self.is_beside(window, cx) {
             context.add(fleet::CONTEXT);
         }
         div()
@@ -785,6 +808,13 @@ impl Render for Shell {
                 this.step_waiting(false, window, cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // What is typed beside an agent's page isn't the page's, but for the
+                // key that hides it.
+                let keys = &event.keystroke;
+                let hides = keys.key == "i" && !keys.modifiers.modified();
+                if !hides && this.is_beside(window, cx) {
+                    return;
+                }
                 if let Some(fleet) = this.keyed_fleet(window, cx) {
                     let repeats = this.state.read(cx).held.is_repeated();
                     if fleet.update(cx, |fleet, cx| fleet.key(event, repeats, window, cx)) {
@@ -804,7 +834,7 @@ impl Render for Shell {
                 });
             }))
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
-                if !this.is_busy(cx) && this.state.read(cx).open().is_some() {
+                if !this.is_busy(cx) && this.state.read(cx).beside().is_some() {
                     workspace::toggle(&this.state, cx);
                 }
             }))
