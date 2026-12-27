@@ -442,6 +442,27 @@ hand key down
 hand key return
 picture files-page 3
 rm -rf /tmp/.git
+# The browser, with a page of this Mac's, and its menu.
+site=$(mktemp -d)
+cat > "$site/index.html" <<'HTML'
+<!doctype html><title>The shop</title>
+<body style="font: 16px -apple-system; margin: 48px; background: #fffaf2; color: #222">
+<h1>The shop</h1><p>Bread, tea and a bicycle bell.</p><button>Add to basket</button>
+HTML
+python3 -m http.server 5173 --bind 127.0.0.1 --directory "$site" > /dev/null 2>&1 &
+server=$!
+hand key b cmd shift
+picture browser-empty 3
+hand click 780 97
+sleep 1
+hand type localhost:5173
+hand key return
+picture browser 6
+hand click 1004 97
+picture browser-menu 2
+hand key escape
+kill $server
+rm -rf "$site"
 hand key . cmd shift
 sleep 1
 
