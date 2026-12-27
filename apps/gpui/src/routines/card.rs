@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use fleetify_viewmodel::routines::facts::{Facts, LATEST};
 use fleetify_viewmodel::routines::{Routine, Status};
 use fleetify_viewmodel::sessions::list::folder_name;
 use gpui::{
@@ -11,8 +12,8 @@ use gpui::{
 };
 
 use super::kit::{
-    chips, columns, dimmed, figure, next_run, row_button, runs_on, runs_when, stat, stop_mark,
-    success_color, Facts, Scene,
+    chips, columns, dimmed, facts_of, figure, next_run, row_button, runs_on, runs_when, stat,
+    stop_mark, success_color, Scene,
 };
 use super::RoutinesPage;
 use crate::assets::{mono, Icon};
@@ -26,8 +27,6 @@ use crate::ui::motion::Hover;
 use crate::ui::text::label;
 
 const FADES: Duration = Duration::from_millis(100);
-/// How many runs a card tells of.
-pub const LATEST: usize = 14;
 
 /// A surface to press that lights up under the pointer. What is in it stands
 /// below each other.
@@ -73,7 +72,7 @@ impl RoutinesPage {
         let id = ElementId::Name(routine.id.clone().into());
         let card = window.with_id(id.clone(), |window| {
             let hover = Hover::of("hover", window, cx);
-            let facts = Facts::of(routine, &self.personas, self.state.read(cx));
+            let facts = facts_of(routine, &self.personas, self.state.read(cx));
             let buttons = self.card_buttons(routine, scene, window, cx);
             let buttons = dimmed(buttons, hover.is_on(cx), 0.7, window, cx);
             let top = div()
@@ -177,19 +176,13 @@ fn identity(routine: &Routine, facts: &Facts, scene: &Scene, cx: &gpui::App) -> 
         .text_size(px(10.5))
         .text_color(palette.ghost())
         .child(label(more.join(" · ")).cut());
-    let about = if routine.description.is_empty() {
-        &routine.instructions
-    } else {
-        &routine.description
-    };
-    let about: Vec<_> = about.split_whitespace().collect();
-    let about = (!about.is_empty()).then(|| {
+    let about = routine.about().map(|about| {
         let about = div()
             .flex()
             .min_w_0()
             .text_size(px(11.5))
             .text_color(palette.dim())
-            .child(label(about.join(" ")).cut());
+            .child(label(about).cut());
         high(16.1, about, palette).mt(px(7.0))
     });
     div()

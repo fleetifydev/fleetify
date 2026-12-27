@@ -388,6 +388,21 @@ private struct Diagram: View {
     }
 }
 
+/// A picture that is part of a text, read once as it appears.
+private struct KeptPicture: View {
+    let address: String
+    let says: String
+
+    @State private var picture: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let picture { Picture(picture, says: says) }
+        }
+        .onAppear { if picture == nil { picture = readPicture(address) } }
+    }
+}
+
 /// An image in a text: drawn where it is part of the text itself, asked for
 /// where it is on another server.
 private struct MarkedImage: View {
@@ -395,12 +410,17 @@ private struct MarkedImage: View {
     let description: String
 
     @Environment(\.look) private var look
-    @Environment(ChatModel.self) private var chat
+    /// None on the page of a routine's run.
+    @Environment(ChatModel.self) private var chat: ChatModel?
 
     var body: some View {
         switch source {
         case .load(let address):
-            if let picture = chat.picture(address, { address }) { Picture(picture, says: description) }
+            if let chat {
+                if let picture = chat.picture(address, { address }) { Picture(picture, says: description) }
+            } else {
+                KeptPicture(address: address, says: description)
+            }
         case .ask(let url, let host):
             let name = "Load image from \(host)"
             Press(name, radius: 6, hint: description.isEmpty ? nil : description) {

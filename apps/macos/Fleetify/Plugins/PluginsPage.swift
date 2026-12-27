@@ -75,6 +75,8 @@ struct PluginColumn<Content: View>: View {
     let beside: CGFloat
     let below: CGFloat
     let comesFrom: CGFloat
+    /// It starts at its top again when this changes.
+    var place = 0
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -90,6 +92,7 @@ struct PluginColumn<Content: View>: View {
                     .frame(maxWidth: widest)
                     .frame(maxWidth: .infinity)
             }
+            .id(place)
         }
         .comesIn(Motion.Easing.arrive.animation(0.26), from: CGSize(width: 0, height: comesFrom))
     }

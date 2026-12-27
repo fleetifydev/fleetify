@@ -7,7 +7,8 @@
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, the Library, and Fleet's
 > map and chat with its cards, the control centre, the page of an agent, the panel and
-> the planner, the plugins with a page for each, and connecting GitHub.
+> the planner, the plugins with a page for each, connecting GitHub, and the routines without
+their form.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -38,7 +39,7 @@ on its own.
 | Library | [written](#library) | [written](#library-on-macos) |
 | Plugins | [written](#plugins) | [written](#plugins-on-macos) |
 | Connecting GitHub | [written](#connecting-github) | [written](#connecting-github-on-macos) |
-| Routines | [written](#routines) | to do |
+| Routines | [written](#routines) | [written](#routines-on-macos), without the form |
 | Command palette, feedback | [written](#command-palette-and-feedback) | to do |
 | The first launch's tour | [written](#the-first-launchs-tour) | to do |
 | Splash and signing in | [written](#splash-and-signing-in) | to do |
@@ -1588,6 +1589,47 @@ What is left is at most a pixel.
 **Not checked:** "Browse", which opens the system's window for a folder; a real agent; a lost
 connection during a run; older messages that can't be read; a computer that sleeps past a
 routine's time; a trackpad; Windows, Wayland, and a real GPU.
+
+## Routines on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/routines/` | What Swift sees of the routines, and of one run (`run.rs`), which follows its agent |
+| `crates/fleetify-viewmodel/src/routines/facts.rs` | What the pages of both apps say of a routine and its runs |
+| `apps/macos/Fleetify/Model/RoutinesModel.swift` | The page while it is open, and the page of a run |
+| `apps/macos/Fleetify/Routines/RoutinesPage.swift`, `RoutineCardView.swift` | The page, its search and tabs, and a routine's card with its menu |
+| `apps/macos/Fleetify/Routines/RoutineTemplates.swift` | What a routine can start from |
+| `apps/macos/Fleetify/Routines/RoutinePageView.swift`, `RoutineRuns.swift`, `RoutineRunView.swift` | The page of a routine, the rows of runs, and the page of one run |
+
+It is as in [the GPUI app](#routines), with the same routines from the shared core. The core
+runs them from its start until the app quits, also while no window is open.
+
+### What it leaves out
+
+- **The form,** which makes and changes a routine. "New routine", "Edit" and the templates
+  say that it isn't here yet.
+- **The routines of today's app** and **"Filter",** as in [the GPUI app](#routines).
+- **Selecting text** on the pages of a routine and a run.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#routines) differs here too, where it isn't about the form. The
+emoji have their colours.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with a stand-in for Claude Code: a routine that was due and
+ran by itself, one that was run and stopped, one whose agent asks for something and whose
+session shows in the sidebar until then, an older run whose messages were read, a session
+that is gone, looking for routines, pausing, the menu and the question with the keyboard,
+deleting a routine and a run, and the window closed and opened again. At rest nothing is
+drawn again. The GPUI app was tried again, as what it says of a routine moved to the shared
+core: the list, the page of a routine, and that of a run.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the ready-made agents
+among the templates, an answer that comes in on the page of a run, typing in the search, the
+keyboard's ring, and VoiceOver.
 
 ## Command palette and feedback
 

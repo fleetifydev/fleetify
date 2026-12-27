@@ -8,7 +8,7 @@ use std::time::Duration;
 use fleetify_host::routines::Routines;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Message, Transcript};
 use fleetify_viewmodel::observe::{Gap, Shown, Update};
-use fleetify_viewmodel::routines::activity::{begins_before, of_run, parts, summary, Call, Part};
+use fleetify_viewmodel::routines::activity::{lacks_start, of_run, parts, summary, Call, Part};
 use fleetify_viewmodel::routines::{labels, Routine, Run};
 use fleetify_viewmodel::steps::{Line, Names};
 use gpui::{
@@ -19,7 +19,7 @@ use gpui_base::motion::{transition, MotionReveal};
 
 use super::detail::told;
 use super::kit::{
-    aside, panel, panel_head, runs_on, standing, stop_mark, Facts, Pill, Scene, UNEASY,
+    aside, facts_of, panel, panel_head, runs_on, standing, stop_mark, Pill, Scene, UNEASY,
 };
 use crate::assets::{mono, Icon};
 use crate::chat::ink::{whole, Ink, Kept, Measure};
@@ -138,13 +138,13 @@ impl RunView {
         };
         followed.shown.update(update)?;
         let transcript = &followed.shown.snapshot;
-        let (history, messages) = (&transcript.history, &transcript.messages);
         let book = self.routines.known();
-        let begins_before = book
+        let lacks_start = book
             .run(&self.run)
-            .is_some_and(|run| begins_before(messages, run));
-        if history.loaded && history.older && !history.loading_older && begins_before {
-            let oldest = messages.first().map(|message| message.id.clone());
+            .is_some_and(|run| lacks_start(transcript, run));
+        if lacks_start {
+            let oldest = transcript.messages.first();
+            let oldest = oldest.map(|message| message.id.clone());
             // Asked for once: if they couldn't be read, they are still missing.
             if followed.read_before != oldest {
                 followed.read_before = oldest;
@@ -165,7 +165,7 @@ impl RunView {
     ) -> Div {
         let palette = scene.palette;
         let red: Hsla = gpui::rgb(RED).into();
-        let facts = Facts::of(routine, &[], self.state.read(cx));
+        let facts = facts_of(routine, &[], self.state.read(cx));
         let took = run.took();
         let took = took.map(|took| format!(" · {}", labels::duration(took)));
         let when = scene.past(run.started_at) + &took.unwrap_or_default();

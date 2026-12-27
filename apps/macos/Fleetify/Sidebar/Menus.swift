@@ -58,6 +58,7 @@ struct OpenMenu: View {
         case .agent(let id, let button): agent(id, by: button)
         case .item(let row, let button): item(row, by: button)
         case .agents(let field): agents(by: field)
+        case .routine(let id, let button): routine(id, by: button)
         }
     }
 
@@ -114,6 +115,19 @@ struct OpenMenu: View {
                     model.menuFrame = $0
                 }
                 .offset(x: button.maxX - LibraryMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    @ViewBuilder
+    private func routine(_ id: String, by button: CGRect) -> some View {
+        if let routines = model.routines {
+            let needs = RoutineMenu.height + 4
+            let opensUp = window.height - button.maxY < needs && button.minY >= needs
+            RoutineMenu(app: model, routines: routines, id: id)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(x: button.maxX - RoutineMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
         }
     }
 

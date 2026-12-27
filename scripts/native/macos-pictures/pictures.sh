@@ -191,6 +191,22 @@ if [ "$theme" = light ]; then
   hand key escape
   hand key , cmd
   picture light-settings 2
+  hand key escape
+  # The routines. Nothing here runs one.
+  hand click 64 191
+  hand over 985 640
+  picture routines 3
+  hand click 460 138
+  picture routine-templates 2
+  hand click 529 138
+  picture routine-logs
+  hand click 500 185
+  picture routine-run 2
+  hand click 380 93
+  picture routine 2
+  hand click 957 110
+  picture routine-delete
+  hand key escape
   rm "$out/hand"
   exit
 fi
