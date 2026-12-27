@@ -1,5 +1,7 @@
 //! The page of one plugin (`detail/PluginDetailPage.tsx`).
 
+use std::cell::Cell;
+
 use fleetify_client::protocol::{PluginDetail, PluginInstall, PluginScopeKind};
 use fleetify_content::markdown::Content;
 use fleetify_viewmodel::plugins::{self, provider_rows, Address, ProviderRow, Update, Wanted};
@@ -34,6 +36,7 @@ use crate::ui::rich::{rich, Look, Wrap};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
+use crate::workspace::selecting::Selecting;
 
 /// The user goes back to where they came from.
 pub struct Back;
@@ -117,6 +120,7 @@ pub struct DetailPage {
     secrets: Option<((String, String), Entity<SecretsEditor>)>,
     pub(super) pictures: Pictures,
     scroll: SmoothScroll,
+    selecting: Selecting,
     around: [FocusHandle; 4],
 }
 
@@ -171,6 +175,7 @@ impl DetailPage {
             secrets: None,
             pictures: Pictures::new(runtime),
             scroll: SmoothScroll::default(),
+            selecting: Selecting::new(cx),
             around: std::array::from_fn(|_| cx.focus_handle()),
         }
     }
@@ -405,6 +410,7 @@ impl DetailPage {
             let shown = words(shown, tab.name(), 12.0, weight);
             tabs.push(shown.on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
+                this.selecting.texts.clear();
                 cx.notify();
             })));
         }
@@ -426,17 +432,24 @@ impl DetailPage {
         let Known::Here(shown) = &self.known else {
             return div();
         };
+        let drawn = Cell::new(0);
         let paper = Paper {
             pictures: &self.pictures,
             palette,
             width,
             leading: 1.6,
+            texts: &self.selecting.texts,
+            drawn: &drawn,
         };
+        let selecting: fn(&mut Self) -> &mut Selecting = |this| &mut this.selecting;
         match self.tab {
             Tab::Overview => match &shown.readme {
-                Some(text) => on_card(&paper, |paper| {
-                    prose("readme", text, paper, window, cx).into_any_element()
-                }),
+                Some(text) => {
+                    let text = on_card(&paper, |paper| {
+                        prose("readme", text, paper, window, cx).into_any_element()
+                    });
+                    self.selecting.in_area(text, selecting, cx)
+                }
                 None => described(what(&shown.detail), palette),
             },
             Tab::Components => components(&provider_rows(&shown.detail.manifest), palette, cx),
@@ -444,7 +457,8 @@ impl DetailPage {
             Tab::Settings => div(),
             Tab::Changelog => {
                 let installed = install.map(|install| install.version.as_str());
-                shown.changelog.show(installed, &paper, window, cx)
+                let changelog = shown.changelog.show(installed, &paper, window, cx);
+                self.selecting.in_area(changelog, selecting, cx)
             }
         }
     }
@@ -524,6 +538,7 @@ const NOT_FOUND: &str = "Plugin not found";
 impl Render for DetailPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const GAP: f32 = 18.0;
+        self.selecting.texts.begin();
         let palette = palette(window, cx);
         let mut parts = vec![self.back(palette, window, cx).into_any_element()];
         let install = match &self.known {

@@ -3,6 +3,7 @@
 //! with no space between the parts. Whoever makes a plugin writes them, so a
 //! link leads only to the web, and a picture is loaded apart from the app.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,9 +21,10 @@ use super::detail::DetailPage;
 use super::kit::{button, edge, words, Skin};
 use crate::assets::mono;
 use crate::chat::markdown::{shared, task_box, BOX};
-use crate::theme::Palette;
+use crate::theme::{hsla, Palette};
 use crate::ui::picture::{plugin_picture, plugin_picture_at};
 use crate::ui::rich::{rich, Look, Rich, Wrap};
+use crate::ui::selection::Texts;
 use crate::ui::text::paragraph;
 use crate::ui::tooltip::titled;
 
@@ -120,6 +122,10 @@ pub struct Paper<'a> {
     pub width: f32,
     /// How high a line is, as part of its size.
     pub leading: f32,
+    /// The texts of the page, to select them.
+    pub texts: &'a Texts,
+    /// How many of them were drawn, which is where the next is among them.
+    pub drawn: &'a Cell<u64>,
 }
 
 /// `text` on `paper`. `name` is no other text's on the page.
@@ -135,6 +141,8 @@ pub fn prose(
         text,
         pictures: paper.pictures,
         palette: paper.palette,
+        texts: paper.texts,
+        drawn: paper.drawn,
         mono: mono(cx),
     };
     let top: Vec<_> = text.blocks().map(|(at, _)| at).collect();
@@ -154,6 +162,8 @@ struct Writer<'a> {
     text: &'a Content,
     pictures: &'a Pictures,
     palette: Palette,
+    texts: &'a Texts,
+    drawn: &'a Cell<u64>,
     mono: SharedString,
 }
 
@@ -250,6 +260,13 @@ fn is_inline(kind: &Kind) -> bool {
 impl Writer<'_> {
     fn inside(&self, at: usize) -> Vec<usize> {
         self.text.children(at).map(|(at, _)| at).collect()
+    }
+
+    /// Lets the user select `text`, after those that were drawn before it.
+    fn selectable(&self, text: Rich) -> Rich {
+        let nth = self.drawn.replace(self.drawn.get() + 1);
+        let wash = hsla(self.palette.theme.color.selection.soft);
+        text.selectable(self.texts, (0, nth), wash)
     }
 
     /// The first of `nodes` that stand in a line.
@@ -351,7 +368,8 @@ impl Writer<'_> {
             family: Some(self.mono.clone()),
             ..Look::default()
         };
-        self.wide(at, rich(vec![(text.into(), look)]).wrap(Wrap::Never))
+        let text = rich(vec![(text.into(), look)]).wrap(Wrap::Never);
+        self.wide(at, self.selectable(text))
     }
 
     fn wide(&self, at: usize, content: impl IntoElement) -> AnyElement {
@@ -381,7 +399,9 @@ impl Writer<'_> {
         for piece in pieces {
             body = match piece {
                 Piece::Text(line) if line.is_blank() => body,
-                Piece::Text(line) => body.child(line.trimmed().show().within(px(width))),
+                Piece::Text(line) => {
+                    body.child(self.selectable(line.trimmed().show()).within(px(width)))
+                }
                 Piece::Picture(at, link) => body.children(self.picture(at, link, window, cx)),
             };
         }
