@@ -319,6 +319,26 @@ pub async fn host_merge_pr(
     tag_and_reset_on_auth_failure(r)
 }
 
+/// As [`host_merge_pr`], but only on GitHub: nothing of the folder changes, and
+/// the PR's branch stays.
+pub async fn host_merge_pr_only(
+    folder: &Path,
+    requested: Option<&str>,
+    stored: Option<&str>,
+    n: u64,
+    method: &str,
+) -> Value {
+    let r = match resolve_auth_method(folder, requested, stored).await {
+        Some(AuthMethod::Gh) => super::git::merge_pr_only(folder, n, method).await,
+        Some(AuthMethod::Rest) => match oauth_token().await {
+            Some(t) => super::github_pr::merge_pr_only_rest(folder, &t, n, method).await,
+            None => no_auth(),
+        },
+        None => no_auth(),
+    };
+    tag_and_reset_on_auth_failure(r)
+}
+
 pub async fn host_rerun_check_job(
     folder: &Path,
     requested: Option<&str>,
