@@ -26,6 +26,8 @@ const ON_SERVER: Duration = Duration::from_secs(10);
 /// How long after the last letter a search begins.
 const NAMES_WAIT: Duration = Duration::from_millis(120);
 const TEXT_WAIT: Duration = Duration::from_millis(200);
+/// How long after the last letter a file is saved by itself.
+const SAVE_WAIT: Duration = Duration::from_millis(700);
 
 /// What was searched for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,11 +51,17 @@ pub struct OpenFile {
     pub path: String,
     /// From the session's folder.
     pub relative: String,
-    /// None until it was read, or if it can't be.
+    /// None until it was read, or if it can't be. What the user wrote is in it.
     pub text: Option<Arc<str>>,
-    /// Another number means another text.
+    /// Another number means another text than what the user wrote.
     pub version: usize,
     pub trouble: Option<String>,
+    /// The user wrote what isn't saved.
+    pub is_unsaved: bool,
+    /// Why that couldn't be saved.
+    pub save_trouble: Option<String>,
+    /// The file on the disk is another than the one that the user began from.
+    pub is_conflict: bool,
     /// The line to go to, and how often one was asked for.
     pub line: Option<(u32, usize)>,
 }
@@ -102,6 +110,7 @@ impl AllFiles {
                 state: Mutex::default(),
                 now: watch::Sender::default(),
                 kicked: Notify::new(),
+                saving: tokio::sync::Mutex::default(),
             }),
         };
         all.entry(session.to_owned()).or_insert_with(made).clone()
@@ -124,6 +133,8 @@ struct Kept {
     now: watch::Sender<Arc<Files>>,
     /// The folder is another one.
     kicked: Notify,
+    /// Held while files are saved.
+    saving: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -139,11 +150,53 @@ struct State {
     query: String,
     found: Found,
     file: Option<OpenFile>,
+    /// What the user wrote and isn't saved. It is kept while another file shows.
+    drafts: HashMap<DraftOf, Draft>,
+    /// Whether that is saved by itself.
+    saves_itself: bool,
+    /// How often a file was written in.
+    edits: usize,
+    /// The same, and how often one was saved. What was read before that is
+    /// too old.
+    written: usize,
     /// How often something was asked for. Of two answers to the same, the one
     /// that was asked for later counts.
     asked: usize,
     searched: usize,
     file_asked: usize,
+}
+
+/// A file's path, and the session where it is on its server.
+type DraftOf = (Option<String>, String);
+
+#[derive(Clone)]
+struct Draft {
+    text: Arc<str>,
+    /// What the file had as the user began.
+    began: Arc<str>,
+    trouble: Option<String>,
+    is_conflict: bool,
+}
+
+const CONFLICT: &str = "The file was changed on the disk while you wrote in it.";
+
+impl State {
+    /// The file that shows, as its draft is kept.
+    fn draft_of(&self) -> Option<DraftOf> {
+        let session = self.root.as_ref().and_then(|root| root.session.clone());
+        Some((session, self.file.as_ref()?.path.clone()))
+    }
+
+    /// Has the file that shows say how what the user wrote in it stands.
+    fn mark(&mut self) {
+        let draft = self.draft_of().and_then(|of| self.drafts.get(&of)).cloned();
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        file.is_unsaved = draft.is_some();
+        file.is_conflict = draft.as_ref().is_some_and(|draft| draft.is_conflict);
+        file.save_trouble = draft.and_then(|draft| draft.trouble);
+    }
 }
 
 struct Listed {
@@ -195,19 +248,26 @@ impl SessionFiles {
                 .as_ref()
                 .map_or("", |root| &root.folder)
                 .to_owned();
+            let session = state.root.as_ref().and_then(|root| root.session.clone());
+            let draft = state.drafts.get(&(session, path.clone()));
+            let draft = draft.map(|draft| draft.text.clone());
             match &mut state.file {
                 Some(file) if file.path == path => file.line = line,
                 file => {
                     *file = Some(OpenFile {
                         relative: relative(&root, &path),
                         path: path.clone(),
-                        text: None,
+                        is_unsaved: false,
+                        text: draft,
                         version: nth,
                         trouble: None,
+                        save_trouble: None,
+                        is_conflict: false,
                         line,
                     });
                 }
             }
+            state.mark();
             let folders = folders_to(&root, &path);
             let closed = folders.into_iter();
             let closed = closed.filter(|folder| state.open.insert(folder.clone()));
@@ -225,6 +285,79 @@ impl SessionFiles {
     pub fn close_file(&self) {
         self.kept.state().file = None;
         self.kept.tell();
+    }
+
+    /// The user wrote in the file at `path`, which has this text now. It is saved
+    /// a little later if it `saves_itself`.
+    pub fn edit(&self, path: &str, text: &str, saves_itself: bool) {
+        let nth = {
+            let mut state = self.kept.state();
+            state.saves_itself = saves_itself;
+            let Some(of) = state.draft_of().filter(|(_, own)| own == path) else {
+                return;
+            };
+            let text: Arc<str> = text.into();
+            let file = state.file.as_mut();
+            let before = file.and_then(|file| file.text.replace(text.clone()));
+            let draft = state.drafts.entry(of).or_insert_with(|| Draft {
+                text: text.clone(),
+                began: before.unwrap_or_default(),
+                trouble: None,
+                is_conflict: false,
+            });
+            draft.text = text;
+            state.mark();
+            state.written += 1;
+            state.edits += 1;
+            state.edits
+        };
+        self.kept.tell();
+        if saves_itself {
+            self.kept.spawn(move |kept| async move {
+                tokio::time::sleep(SAVE_WAIT).await;
+                if kept.state().edits == nth {
+                    kept.save_all().await;
+                }
+            });
+        }
+    }
+
+    /// Saves what the user wrote in the file that shows. Where the file is another
+    /// by now, and the user was told, what they wrote takes its place.
+    pub fn save(&self) {
+        let Some(of) = self.kept.state().draft_of() else {
+            return;
+        };
+        self.kept.spawn(|kept| async move {
+            let _one = kept.saving.lock().await;
+            kept.save_one(&of, true).await;
+            kept.tell();
+        });
+    }
+
+    /// Drops what the user wrote in the file that shows, and reads it again.
+    pub fn discard(&self) {
+        {
+            let mut state = self.kept.state();
+            let Some(of) = state.draft_of() else {
+                return;
+            };
+            state.drafts.remove(&of);
+            state.written += 1;
+            state.mark();
+        }
+        self.kept.tell();
+        self.kept
+            .spawn(|kept| async move { kept.read_file().await });
+    }
+
+    /// Whether what the user writes is saved by itself from now on. What waits
+    /// is saved then.
+    pub fn set_saves_itself(&self, saves_itself: bool) {
+        self.kept.state().saves_itself = saves_itself;
+        if saves_itself {
+            self.kept.spawn(|kept| async move { kept.save_all().await });
+        }
     }
 
     /// Opens a folder of the tree, or closes it.
@@ -295,6 +428,8 @@ impl SessionFiles {
     pub async fn rename(&self, path: &str, name: &str) -> Result<(), String> {
         let at = path.rfind(['/', '\\']).unwrap_or(0);
         let (to, kept) = (join(&path[..at], name), &self.kept);
+        // One that is saved meanwhile would be there again.
+        let _one = kept.saving.lock().await;
         let renamed = kept.client.rename_entry(path, &to, &kept.session).await;
         if renamed.is_ok() {
             kept.moved(path, Some(&to));
@@ -305,6 +440,7 @@ impl SessionFiles {
 
     pub async fn delete(&self, path: &str) -> Result<(), String> {
         let kept = &self.kept;
+        let _one = kept.saving.lock().await;
         let deleted = kept.client.delete_entry(path, &kept.session).await;
         if deleted.is_ok() {
             kept.moved(path, None);
@@ -484,19 +620,92 @@ impl Kept {
         while work.join_next().await.is_some() {}
     }
 
-    /// Reads the file that shows.
+    /// Saves all that the user wrote, but where they are to say what stays.
+    async fn save_all(&self) {
+        let _one = self.saving.lock().await;
+        let drafts: Vec<_> = self.state().drafts.keys().cloned().collect();
+        for of in drafts {
+            self.save_one(&of, false).await;
+        }
+        self.tell();
+    }
+
+    /// Saves one draft. The caller holds `saving`.
+    async fn save_one(&self, of: &DraftOf, is_asked: bool) {
+        let Some(draft) = self.state().drafts.get(of).cloned() else {
+            return;
+        };
+        let (session, path) = (of.0.as_deref(), &of.1);
+        if draft.is_conflict && !is_asked {
+            return;
+        }
+        if !draft.is_conflict {
+            // An agent can have written in it. One that can't be read is gone, or
+            // the saving says what is wrong.
+            let now = self.client.read_file(path, session).await;
+            let is_other = now.is_ok_and(|now| *now != *draft.began && *now != *draft.text);
+            if is_other {
+                let mut state = self.state();
+                if let Some(draft) = state.drafts.get_mut(of) {
+                    draft.is_conflict = true;
+                    draft.trouble = Some(CONFLICT.to_owned());
+                }
+                state.mark();
+                return;
+            }
+        }
+        let saved = self.client.save_file(path, &draft.text, session).await;
+        let mut state = self.state();
+        state.written += 1;
+        match (saved, state.drafts.get_mut(of)) {
+            (Ok(()), Some(now)) if now.text == draft.text => {
+                state.drafts.remove(of);
+            }
+            // What was written meanwhile isn't saved yet.
+            (Ok(()), Some(now)) => {
+                now.began = draft.text;
+                (now.is_conflict, now.trouble) = (false, None);
+            }
+            (Err(error), Some(now)) => now.trouble = Some(said(&error)),
+            (_, None) => {}
+        }
+        state.mark();
+    }
+
+    /// Reads the file that shows, unless the user is writing in it.
     async fn read_file(&self) {
-        let (path, session, asked) = {
+        let saves_again = {
+            let state = self.state();
+            let mut drafts = state.drafts.values();
+            let failed = drafts.any(|draft| draft.trouble.is_some() && !draft.is_conflict);
+            failed && state.saves_itself
+        };
+        if saves_again {
+            // Their server can be back by now.
+            self.save_all().await;
+        }
+        let is_unsaved = self
+            .state()
+            .file
+            .as_ref()
+            .is_some_and(|file| file.is_unsaved);
+        if is_unsaved {
+            return;
+        }
+        let (path, session, asked, written) = {
             let mut state = self.state();
             let session = state.root.as_ref().and_then(|root| root.session.clone());
             let Some(path) = state.file.as_ref().map(|file| file.path.clone()) else {
                 return;
             };
             state.file_asked += 1;
-            (path, session, state.file_asked)
+            (path, session, state.file_asked, state.written)
         };
         let read = self.client.read_file(&path, session.as_deref()).await;
         let mut state = self.state();
+        if state.written != written {
+            return;
+        }
         let Some(file) = state.file.as_mut().filter(|file| file.path == path) else {
             return;
         };
@@ -573,6 +782,12 @@ impl Kept {
             is_in.then(|| to.map(|to| format!("{to}{rest}")))
         };
         let mut state = self.state();
+        let drafts = std::mem::take(&mut state.drafts).into_iter();
+        let drafts = drafts.filter_map(|((session, path), draft)| {
+            let path = other(&path).unwrap_or(Some(path))?;
+            Some(((session, path), draft))
+        });
+        state.drafts = drafts.collect();
         let open = std::mem::take(&mut state.open).into_iter();
         let open = open.filter_map(|path| other(&path).unwrap_or(Some(path)));
         state.open = open.collect();

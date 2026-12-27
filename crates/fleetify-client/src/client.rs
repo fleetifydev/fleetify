@@ -479,6 +479,21 @@ impl Client {
             .await
     }
 
+    /// Writes a text file, which is on the server of the `session` if there is
+    /// one.
+    pub async fn save_file(
+        &self,
+        file: &str,
+        text: &str,
+        session: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let mut body = json!({ "path": file, "content": text });
+        if let Some(session) = session {
+            body["session"] = session.into();
+        }
+        self.act_on_files(Method::Put, "/api/fs/file", body).await
+    }
+
     /// Makes an empty file, or a folder, in a folder of the `session`. What is
     /// there already stays.
     pub async fn create_entry(
