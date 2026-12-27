@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Sidebar } from "./sidebar";
 import { ChatSurface } from "@/components/chat/chat-surface";
 import { RightPanelWrapper } from "./right-panel-wrapper";
+import { BrowserHostOpenContext } from "@/components/workspace/views/browser-view";
 import { NewAgentView } from "@/components/agent/new-agent-dialog";
 import { FirstLaunchTour } from "@/components/onboarding/first-launch-tour";
 import { WindowsTitleBar } from "./windows-title-bar";
@@ -655,12 +656,14 @@ export function AppShell({ introReveal = false }: { introReveal?: boolean }) {
           position: "absolute", top: 0, right: 0, bottom: 0,
           width: rightPanelFullscreen ? "100%" : rightWidth,
         }}>
-          <RightPanelWrapper
-            sessions={sessions}
-            onSelectAgent={id => setActiveSession(id)}
-            onNewAgent={() => setShowNewAgent(true)}
-            onClose={toggleRightPanel}
-          />
+          <BrowserHostOpenContext.Provider value={rightPanelOpen}>
+            <RightPanelWrapper
+              sessions={sessions}
+              onSelectAgent={id => setActiveSession(id)}
+              onNewAgent={() => setShowNewAgent(true)}
+              onClose={toggleRightPanel}
+            />
+          </BrowserHostOpenContext.Provider>
         </div>
       </div>
       )}

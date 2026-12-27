@@ -166,6 +166,7 @@ export function DiffView() {
   const onServer = useAppStore(s => s.sessions.find(x => x.id === (paneSid ?? s.activeSessionId))?.exec_mode === "ssh");
   const activeCwd = server ? server.workdir : onServer ? undefined : localCwd;
   const openFile = useAppStore(s => s.openFile);
+  const paneAddView = useAppStore(s => s.paneAddWorkspaceView);
   const projectName = useAppStore(s => {
     const id = s.activeSessionId;
     const sess = id ? s.sessions.find(x => x.id === id) : undefined;
@@ -173,7 +174,8 @@ export function DiffView() {
     return p.replace(/\/+$/, "").split("/").pop() || "";
   });
 
-  const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null; untrackedLeft: number } | null>(null);
+  // `dirty`: the files with uncommitted edits, whose working copy isn't a branch diff's new side
+  const [diff, setDiff] = useState<{ cwd: string; raw: string; baseBranch: string | null; scope: string | null; dirty: Set<string>; untrackedLeft: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [scope, setScopeState] = useState<DiffScope>(() => {
@@ -207,10 +209,14 @@ export function DiffView() {
     if (!activeCwd) return;
     const gen = ++loadGen.current;
     setLoading(true); setErr("");
-    apiGitDiff(activeCwd, undefined, scope, session).then(r => {
+    Promise.all([apiGitDiff(activeCwd, undefined, scope, session), apiGit(activeCwd, session)]).then(([r, g]) => {
       if (gen !== loadGen.current) return;
       if (r.error) setErr(r.error);
-      else setDiff({ cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null, untrackedLeft: r.untrackedLeft ?? 0 });
+      else setDiff({
+        cwd: activeCwd, raw: r.diff ?? "", baseBranch: r.baseBranch ?? null, scope: r.scope ?? null,
+        dirty: new Set([...(g.staged ?? []), ...(g.modified ?? []), ...(g.untracked ?? [])]),
+        untrackedLeft: r.untrackedLeft ?? 0,
+      });
       setLoading(false);
     });
   }, [activeCwd, scope, session]);
@@ -242,7 +248,9 @@ export function DiffView() {
 
   const current = diff && diff.cwd === activeCwd ? diff : null;
   const baseBranch = current?.baseBranch ?? "main";
-  const files = useMemo(() => parseUnifiedDiff(current?.raw ?? ""), [current?.raw]);
+  // parsed anew for each load, even of the same text: a file section drops
+  // what it read of the file for the load before (a refresh clears "changed since")
+  const files = useMemo(() => parseUnifiedDiff(current?.raw ?? ""), [current]);
   const shown = useMemo(() => {
     if (!q) return files;
     const lq = q.toLowerCase();
@@ -266,8 +274,24 @@ export function DiffView() {
     return next;
   });
   const toggleFile = (f: string) => setCollapsed(prev => { const n = new Set(prev); if (n.has(f)) n.delete(f); else n.add(f); return n; });
-  // the file is this pane's session's: on its server for a server session
-  const openInPane = (f: string) => { if (activeCwd) openFile(`${activeCwd.replace(/[\\/]+$/, "")}/${f}`, session ?? paneSid ?? undefined); };
+  // the file is this pane's session's: on its server for a server session. In
+  // a split pane it opens in that pane's Files; the main panel's open the global way
+  const openInPane = (f: string) => {
+    if (!activeCwd) return;
+    const p = `${activeCwd.replace(/[\\/]+$/, "")}/${f}`;
+    const owner = session ?? paneSid ?? undefined;
+    if (inPane && paneSid) {
+      useAppStore.setState(st => {
+        const row = owner ? st.sessions.find(x => x.id === owner) : undefined;
+        return {
+          openFilePath: p,
+          openFileSessionId: owner ?? null,
+          openFileServerId: row?.exec_mode === "ssh" ? (row.remote_connection_id ?? "") : null,
+        };
+      });
+      paneAddView(paneSid, "files");
+    } else openFile(p, owner);
+  };
   const jumpTo = (f: string) => {
     setActiveFile(f);
     setCollapsed(prev => { const n = new Set(prev); n.delete(f); return n; });
@@ -348,6 +372,7 @@ export function DiffView() {
           {q && files.length > 0 && shown.length === 0 && <PaneEmpty icon={<Search size={18} />} title="No match" text={`Nothing in the changes reads “${q}”.`} />}
           {shown.map(f => (
             <FileSection key={f.file} file={f} cwd={activeCwd ?? ""} q={q} session={session}
+              diskIsNewSide={current?.scope !== "branch" || !current.dirty.has(f.file)}
               collapsed={collapsed.has(f.file)} viewed={isViewed(f.file)}
               onToggle={() => toggleFile(f.file)} onViewed={() => toggleViewed(f.file)} onOpen={() => openInPane(f.file)} />
           ))}
@@ -380,8 +405,10 @@ export function DiffView() {
 }
 
 /* ─── One file ─── */
-function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOpen, session }: {
+function FileSection({ file, cwd, q, diskIsNewSide, collapsed, viewed, onToggle, onViewed, onOpen, session }: {
   file: DiffFile; cwd: string; q: string; collapsed: boolean; viewed: boolean;
+  /** the file on disk is the diff's new side, so its unchanged lines can be read from it */
+  diskIsNewSide: boolean;
   onToggle: () => void; onViewed: () => void; onOpen: () => void;
   /** a server session's id: the file is read on its server */
   session?: string;
@@ -409,22 +436,55 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
     return () => { off = true; };
   }, [sides, lang, isDark, collapsed, q]);
 
-  // the whole file, read when the user opens an unchanged stretch
+  // the whole file, read when the user opens an unchanged stretch; only while
+  // it still matches the diff's new side, and read again for a new diff
   const [full, setFull] = useState<{ lines: string[]; hl: string[] | null } | null>(null);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [tail, setTail] = useState(0);
+  const [stale, setStale] = useState(false);
+  const seen = useRef({ file, path });
+  // counts the reads of the file: one that a new diff has overtaken answers
+  // for a file that may have moved on, so it is dropped. The read on its way
+  // serves every stretch asked for while it is out.
+  const reads = useRef(0);
+  const reading = useRef<{ n: number; run: Promise<typeof full> } | null>(null);
+  useEffect(() => {
+    if (seen.current.file === file && seen.current.path === path) return;
+    seen.current = { file, path };
+    reads.current++;
+    setFull(null); setOpened(new Set()); setTail(0); setStale(false);
+  }, [file, path]);
+  const canExpand = diskIsNewSide && !stale;
   const needFull = useCallback(async () => {
-    if (full || file.status === "deleted") return full;
-    const r = await apiFile(path, session);
-    if (r.content == null) return null;
-    const lines = r.content.split("\n");
-    const got = { lines, hl: null as string[] | null };
-    setFull(got);
-    highlightLines(r.content, lang, isDark).then(h => setFull({ lines, hl: h }));
-    return got;
-  }, [full, file.status, path, lang, isDark, session]);
-  const openGap = async (i: number) => { await needFull(); setOpened(prev => new Set(prev).add(i)); };
-  const showMore = async () => { await needFull(); setTail(t => t + 40); };
+    if (full || file.status === "deleted" || !diskIsNewSide) return full;
+    if (reading.current?.n === reads.current) return reading.current.run;
+    const n = ++reads.current;
+    const run = (async () => {
+      try {
+        const r = await apiFile(path, session);
+        if (n !== reads.current || r.content == null) return null;
+        const lines = r.content.split("\n");
+        // the diff's lines must sit where it says, or the file moved on since it
+        // was read; git gives a CRLF working copy's lines without their "\r"
+        const bare = (s: string | undefined) => s?.replace(/\r$/, "");
+        if (file.hunks.some(h => h.lines.some(l => l.kind !== "del" && l.newN != null && bare(lines[l.newN - 1]) !== bare(l.text)))) { setStale(true); return null; }
+        const got = { lines, hl: null as string[] | null };
+        setFull(got);
+        highlightLines(r.content, lang, isDark).then(h => setFull(f => (f?.lines === lines ? { lines, hl: h } : f)));
+        return got;
+      } finally {
+        // a read that failed can be tried again
+        if (reading.current?.n === n) reading.current = null;
+      }
+    })();
+    reading.current = { n, run };
+    return run;
+  }, [full, file, diskIsNewSide, path, lang, isDark, session]);
+  const openGap = async (i: number) => { if (await needFull()) setOpened(prev => new Set(prev).add(i)); };
+  const showMore = async () => { if (await needFull()) setTail(t => t + 40); };
+  const noExpandWhy = !diskIsNewSide
+    ? "The file has uncommitted edits, so the branch's version of these lines can't be shown"
+    : "The file changed since these changes were read: refresh to show these lines";
 
   const hlFor = (() => {
     let ni = 0, oi = 0;
@@ -459,7 +519,7 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
       })}</>;
     }
     return (
-      <button type="button" className="cg-gap" onClick={() => void openGap(i)} title="Show these lines">
+      <button type="button" className="cg-gap" onClick={() => void openGap(i)} disabled={!canExpand} title={canExpand ? "Show these lines" : noExpandWhy}>
         <ChevronUp size={13} />
         <span className="cg-gap__count">{fmt(g.count)} unmodified {g.count === 1 ? "line" : "lines"}</span>
         {file.hunks[i]!.context && <span className="cg-gap__ctx pk-mono">{file.hunks[i]!.context}</span>}
@@ -515,7 +575,7 @@ function FileSection({ file, cwd, q, collapsed, viewed, onToggle, onViewed, onOp
             const n = tailFrom + k;
             return <Line key={`t${n}`} kind="ctx" oldN={n + tailOffset} newN={n} text={full.lines[n - 1] ?? ""} html={full.hl?.[n - 1]} q={q} />;
           })}
-          {file.hunks.length > 0 && file.status !== "deleted" && file.status !== "added" && (tailLeft == null || tail < tailLeft) && (
+          {canExpand && file.hunks.length > 0 && file.status !== "deleted" && file.status !== "added" && (tailLeft == null || tail < tailLeft) && (
             <button type="button" className="cg-more" onClick={() => void showMore()}>
               <ChevronDown size={13} /> Show more lines
             </button>

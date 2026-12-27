@@ -328,6 +328,41 @@ fn ready_graphql_body_shape() {
     assert_eq!(body["variables"]["id"], "PR_node_abc");
 }
 
+/// GraphQL answers a mutation it refused with a 200 that carries `errors`,
+/// so a 200 alone doesn't make the pull request ready: only an answer that
+/// says it is no longer a draft does.
+#[test]
+fn a_pull_request_is_ready_only_when_the_answer_says_it_is_no_draft() {
+    let ready = |is_draft: Value| json!({ "data": { "markPullRequestReadyForReview": { "pullRequest": { "isDraft": is_draft } } } });
+
+    let refused = ready_result(&json!({
+        "data": { "markPullRequestReadyForReview": null },
+        "errors": [
+            { "message": "Resource not accessible by integration" },
+            { "message": "Something else" },
+        ],
+    }));
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["code"], "GRAPHQL");
+    assert_eq!(
+        refused["error"],
+        "Resource not accessible by integration | Something else"
+    );
+
+    for body in [
+        ready(json!(true)),
+        json!({ "data": { "markPullRequestReadyForReview": { "pullRequest": {} } } }),
+        json!({}),
+        Value::Null,
+    ] {
+        let still_draft = ready_result(&body);
+        assert_eq!(still_draft["ok"], false, "{body}");
+        assert_eq!(still_draft["code"], "GRAPHQL", "{body}");
+    }
+
+    assert_eq!(ready_result(&ready(json!(false))), json!({ "ok": true }));
+}
+
 #[test]
 fn merge_and_delete_ref_request_shape() {
     let (m, url, body) = build_merge_request(&origin(), 98, "squash");

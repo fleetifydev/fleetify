@@ -3,17 +3,21 @@ import { useFleetDive } from "@/components/fleet/dive-store";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { wsManager } from "@/services/ws-manager";
-import { stopSession, archiveSession } from "@/lib/api";
+import { stopSession } from "@/lib/api";
+import { archiveSessionNow } from "@/lib/session-actions";
 import { git } from "@/lib/git-api";
 import { getPlatform, type Platform } from "@/lib/utils";
 import { isOnScreen, modalOpen } from "@/hooks/use-escape-to-stop";
 import { isDisplayOnlySession } from "@/lib/session-backends";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 
-/** A panel shortcut opens its view in the agent dived into on Fleet's map, when there is one; otherwise in the active session's panel. */
-function openView(state: ReturnType<typeof useAppStore.getState>, view: Parameters<ReturnType<typeof useAppStore.getState>["openWorkspaceView"]>[0]) {
+/** A panel shortcut opens its view in the agent dived into on Fleet's map, when there is one; otherwise in the active session's panel.
+ *  It adds the view beside the open ones and brings it to the front: replacing them would unmount a Terminal tab, which kills its PTY. */
+function openView(state: ReturnType<typeof useAppStore.getState>, view: Parameters<ReturnType<typeof useAppStore.getState>["addWorkspaceView"]>[0]) {
   const dive = useFleetDive.getState().id;
-  if (!dive) { state.openWorkspaceView(view); return; }
-  state.paneSetWorkspaceView(dive, view);
+  if (!dive) { state.addWorkspaceView(view); showWorkspaceTab("main", view); return; }
+  state.paneAddWorkspaceView(dive, view);
+  showWorkspaceTab(dive, view);
   if (!state.rightPanelOpen) state.toggleRightPanel();
 }
 
@@ -132,9 +136,10 @@ export const SHORTCUT_BINDINGS: ShortcutBinding[] = [
       if (!activeSessionId || activeSessionId === staffSessionId) return;
       // A session of another backend isn't this app's to archive.
       if (isDisplayOnlySession(activeSessionId)) return;
+      const session = state.sessions.find(s => s.id === activeSessionId);
+      if (!session) return;
       e.preventDefault();
-      state.removeSession(activeSessionId);
-      archiveSession(activeSessionId).catch(() => {});
+      archiveSessionNow(session);
     },
   },
   {

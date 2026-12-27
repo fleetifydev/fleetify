@@ -657,25 +657,31 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // Mirrors the onMergeRef pattern already used for the resolve-watcher.
   const doWorktreeNextRoundRef = useRef<(base: string) => void>(() => {});
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
-  // The session's details panel (session-details.tsx) has a Create PR button too: it asks this strip, which
-  // owns the flow (auth, preflight, the PR text), to run it.
-  const createPRRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    const onAsk = (e: Event) => {
-      if ((e as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) void createPRRef.current?.();
-    };
-    window.addEventListener("fleet:create-pr", onAsk);
-    return () => window.removeEventListener("fleet:create-pr", onAsk);
-  }, [sessionId]);
   const createMenuRef = useRef<HTMLDivElement>(null);
   // Create PR pushes and opens a real PR, so a click only asks first: a
   // stray click used to publish one.
   const [confirmCreate, setConfirmCreate] = useState(false);
+  // The session's details panel (session-details.tsx) has a Create PR button too: it asks this strip, which
+  // owns the flow (auth, preflight, the PR text), and gets the same confirm step as the strip's own button.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      if ((e as CustomEvent<{ sessionId?: string }>).detail?.sessionId !== sessionId) return;
+      // one is being created: a card asked for now would show only once that
+      // ends, with nobody asking, and take the focus
+      if (autoCreatingRef.current) return;
+      setCreateMenuOpen(false);
+      setConfirmCreate(true);
+    };
+    window.addEventListener("fleet:create-pr", onAsk);
+    return () => window.removeEventListener("fleet:create-pr", onAsk);
+  }, [sessionId]);
   // Auto-create flow state — true while we're drafting + submitting
   // a PR straight from the BranchStrip's Create PR button (no
   // dialog). The button label flips to "Creating…" and the click
   // is no-op'd until the in-flight call completes.
   const [autoCreating, setAutoCreating] = useState(false);
+  const autoCreatingRef = useRef(autoCreating);
+  autoCreatingRef.current = autoCreating;
 
   // Reactive idle gate. The next-round auto-advance (and the manual button)
   // must not fire mid-turn — carving a fresh worktree under a streaming agent
@@ -1815,6 +1821,8 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     const featureBranch = isBootstrap ? plannedBranch! : undefined;
     glog("ui", "executeCreatePR.start", { folder, branch, baseBranch, isBootstrap, featureBranch: featureBranch || null, tool: tool || null });
     setAutoCreating(true);
+    autoCreatingRef.current = true;
+    setConfirmCreate(false);
     // Clear any stale PR state from a previous round (especially a
     // just-MERGED one) so the action area doesn't briefly flash
     // "Open + Sync main" while the dispatcher runs. The new PR's
@@ -2094,7 +2102,6 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
     }
     await executeCreatePR();
   };
-  createPRRef.current = submitCreatePR;
 
   // Action button — what we render at the right edge depends on PR state.
   // `showCreatePR` covers no-git, feature branches, and main+diff+no-remote
@@ -2116,6 +2123,125 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
   // "auto-PR's optimistic setPr fired."
   const prCheckedOnce = !githubConnected || noGit || onDefaultBranch ? true : prStatusLoaded;
   const checkingPr = !prCheckedOnce || (autoPrInFlight && !pr);
+
+  // Confirm card — what Create PR is about to do, before it does it. Shown by the
+  // strip's own Create PR button and by the session details panel's (fleet:create-pr).
+  const confirmCardStyle: React.CSSProperties = {
+    position: "absolute", bottom: "calc(100% + 6px)", right: 0,
+    width: 260,
+    background: "var(--popover, #161616)",
+    border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
+    borderRadius: 8,
+    boxShadow: "0 -8px 28px rgba(0,0,0,0.42)",
+    padding: "10px 12px",
+    zIndex: 50,
+    display: "flex", flexDirection: "column", gap: 8,
+    animation: "fleet-popover-up 0.14s ease-out both",
+  };
+  const confirmCard: React.ReactNode = !confirmCreate ? null : createDisabled ? (
+    // The details panel's Create PR can ask while the strip's own is hidden
+    // (no changes, or a PR already open for the branch): the card says why
+    // instead of the click doing nothing.
+    createTooltip ? (
+      <div role="dialog" aria-label="Create pull request" style={confirmCardStyle}>
+        <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-fg, #e6e6e6)" }}>
+          Can't create a pull request
+        </div>
+        <div style={{ fontSize: 11.5, color: "var(--c-low, #9a9a9a)", lineHeight: 1.5 }}>
+          {createTooltip}
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button
+            type="button"
+            autoFocus
+            onClick={() => setConfirmCreate(false)}
+            style={{
+              padding: "4px 10px", borderRadius: 6, fontSize: 12, fontFamily: "inherit",
+              background: "transparent", color: "var(--c-low, #9a9a9a)",
+              border: "1px solid var(--c-brd, rgba(255,255,255,0.10))", cursor: "pointer",
+            }}
+          >OK</button>
+        </div>
+      </div>
+    ) : null
+  ) : (() => {
+    const bootstrap = noGit || (onDefaultBranch && !!plannedBranch);
+    const head = bootstrap ? plannedBranch : ctx?.branch;
+    const base = ctx?.baseBranch || "main";
+    return (
+      <div role="dialog" aria-label="Create pull request" style={confirmCardStyle}>
+        <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-fg, #e6e6e6)" }}>
+          Create a pull request?
+        </div>
+        <div style={{ fontSize: 11.5, color: "var(--c-low, #9a9a9a)", lineHeight: 1.5, minWidth: 0 }}>
+          <div style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            title={`${head ?? "?"} → ${base}`}>
+            {head ?? "?"} → {base}
+          </div>
+          {ctx && (ctx.plus > 0 || ctx.minus > 0) && (
+            <div style={{ fontFamily: "var(--font-mono)" }}>
+              <span style={{ color: "rgb(87,171,90)" }}>+{ctx.plus}</span>{" "}
+              <span style={{ color: "rgb(229,83,75)" }}>−{ctx.minus}</span>
+            </div>
+          )}
+          {noRepo && (
+            <div style={{ marginTop: 2 }}>
+              This folder has no git repository yet. Fleetify creates one: main with a first commit, and {head ?? "a new branch"} with the session's work. Without a remote, it also creates a private repository on your GitHub account.
+            </div>
+          )}
+          <div style={{ marginTop: 2 }}>
+            Pushes the branch and opens the PR on GitHub; the title and description are written for you.
+          </div>
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+          <button
+            type="button"
+            onClick={() => setConfirmCreate(false)}
+            style={{
+              padding: "4px 10px", borderRadius: 6, fontSize: 12, fontFamily: "inherit",
+              background: "transparent", color: "var(--c-low, #9a9a9a)",
+              border: "1px solid var(--c-brd, rgba(255,255,255,0.10))", cursor: "pointer",
+            }}
+          >Cancel</button>
+          <button
+            type="button"
+            autoFocus
+            onClick={() => { setConfirmCreate(false); void submitCreatePR(); }}
+            style={{
+              padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 500, fontFamily: "inherit",
+              background: "rgb(110,162,228)", color: "#0b0b0b",
+              border: "none", cursor: "pointer",
+            }}
+          >Create PR</button>
+        </div>
+      </div>
+    );
+  })();
+
+  // Auth-method picker — surfaces here (anchored above the
+  // Create PR button) the instant the dispatcher needs to pick
+  // between Connect with GitHub and Use GitHub CLI. Replaces
+  // the legacy modal dialog: clicking anywhere outside dismisses
+  // without ceremony, and the popover stays open through the gh
+  // device-code dance so the user sees the code without leaving
+  // the page.
+  // Rendered whenever the flow asks, even while the Create PR control is hidden
+  // (GitHub not connected yet): otherwise nothing could answer the picker.
+  const authPicker: React.ReactNode = authChoiceOpen ? (
+    <AuthChoicePopover
+      onChoose={(method) => {
+        try { localStorage.setItem("fleet:github-auth-method", method); } catch { /* private mode */ }
+        setAuthChoiceOpen(false);
+        authChoiceResolverRef.current?.(method);
+        authChoiceResolverRef.current = null;
+      }}
+      onDismiss={() => {
+        setAuthChoiceOpen(false);
+        authChoiceResolverRef.current?.(null);
+        authChoiceResolverRef.current = null;
+      }}
+    />
+  ) : null;
 
   // ── Create slot (left of the merge cluster) ──
   // Create PR is ALWAYS rendered once the branch shape can act on it,
@@ -2227,75 +2353,7 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           </button>}
         </div>
 
-        {/* Confirm card — what Create PR is about to do, before it does it. */}
-        {confirmCreate && !createDisabled && (() => {
-          const bootstrap = noGit || (onDefaultBranch && !!plannedBranch);
-          const head = bootstrap ? plannedBranch : ctx?.branch;
-          const base = ctx?.baseBranch || "main";
-          return (
-            <div
-              role="dialog"
-              aria-label="Create pull request"
-              style={{
-                position: "absolute", bottom: "calc(100% + 6px)", right: 0,
-                width: 260,
-                background: "var(--popover, #161616)",
-                border: "1px solid var(--c-brd, rgba(255,255,255,0.08))",
-                borderRadius: 8,
-                boxShadow: "0 -8px 28px rgba(0,0,0,0.42)",
-                padding: "10px 12px",
-                zIndex: 50,
-                display: "flex", flexDirection: "column", gap: 8,
-                animation: "fleet-popover-up 0.14s ease-out both",
-              }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--c-fg, #e6e6e6)" }}>
-                Create a pull request?
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--c-low, #9a9a9a)", lineHeight: 1.5, minWidth: 0 }}>
-                <div style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                  title={`${head ?? "?"} → ${base}`}>
-                  {head ?? "?"} → {base}
-                </div>
-                {ctx && (ctx.plus > 0 || ctx.minus > 0) && (
-                  <div style={{ fontFamily: "var(--font-mono)" }}>
-                    <span style={{ color: "rgb(87,171,90)" }}>+{ctx.plus}</span>{" "}
-                    <span style={{ color: "rgb(229,83,75)" }}>−{ctx.minus}</span>
-                  </div>
-                )}
-                {noRepo && (
-                  <div style={{ marginTop: 2 }}>
-                    This folder has no git repository yet. Fleetify creates one: main with a first commit, and {head ?? "a new branch"} with the session's work. Without a remote, it also creates a private repository on your GitHub account.
-                  </div>
-                )}
-                <div style={{ marginTop: 2 }}>
-                  Pushes the branch and opens the PR on GitHub; the title and description are written for you.
-                </div>
-              </div>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                <button
-                  type="button"
-                  onClick={() => setConfirmCreate(false)}
-                  style={{
-                    padding: "4px 10px", borderRadius: 6, fontSize: 12, fontFamily: "inherit",
-                    background: "transparent", color: "var(--c-low, #9a9a9a)",
-                    border: "1px solid var(--c-brd, rgba(255,255,255,0.10))", cursor: "pointer",
-                  }}
-                >Cancel</button>
-                <button
-                  type="button"
-                  autoFocus
-                  onClick={() => { setConfirmCreate(false); void submitCreatePR(); }}
-                  style={{
-                    padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 500, fontFamily: "inherit",
-                    background: "rgb(110,162,228)", color: "#0b0b0b",
-                    border: "none", cursor: "pointer",
-                  }}
-                >Create PR</button>
-              </div>
-            </div>
-          );
-        })()}
+        {confirmCard}
 
         {/* Dropdown menu — opens below the split button, right-aligned. */}
         {createMenuOpen && (
@@ -2348,29 +2406,22 @@ export function BranchStrip({ projectPath, sourcePath, tool, controlCenter, sess
           </div>
         )}
 
-        {/* Auth-method picker — surfaces here (anchored above the
-            Create PR button) the instant the dispatcher needs to pick
-            between Connect with GitHub and Use GitHub CLI. Replaces
-            the legacy modal dialog: clicking anywhere outside dismisses
-            without ceremony, and the popover stays open through the gh
-            device-code dance so the user sees the code without leaving
-            the page. */}
-        {authChoiceOpen && (
-          <AuthChoicePopover
-            onChoose={(method) => {
-              try { localStorage.setItem("fleet:github-auth-method", method); } catch { /* private mode */ }
-              setAuthChoiceOpen(false);
-              authChoiceResolverRef.current?.(method);
-              authChoiceResolverRef.current = null;
-            }}
-            onDismiss={() => {
-              setAuthChoiceOpen(false);
-              authChoiceResolverRef.current?.(null);
-              authChoiceResolverRef.current = null;
-            }}
-          />
-        )}
+        {authPicker}
       </div>
+    );
+  }
+  // The confirm card and the auth picker need an anchor while the Create PR
+  // control isn't shown (still checking, or GitHub not connected): the details
+  // panel's Create PR and the flow it starts can ask for them then too.
+  if ((createSlot == null || checkingPr) && (confirmCard || authPicker)) {
+    createSlot = (
+      <>
+        {createSlot}
+        <div ref={createMenuRef} style={{ position: "relative", flexShrink: 0 }}>
+          {confirmCard}
+          {authPicker}
+        </div>
+      </>
     );
   }
 

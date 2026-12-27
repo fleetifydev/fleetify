@@ -6,12 +6,66 @@
 import { useAppStore } from "@/stores/app-store";
 import { forkSession, stopSession, restartSession, resetSession, archiveSession, apiFetch } from "@/lib/api";
 import { isTerminalLinked } from "@/lib/cli-sessions";
+import { pushChatError, useChatStore } from "@/stores/chat-store";
+import { wsManager } from "@/services/ws-manager";
 import type { Session } from "@/types/session";
 
-/** Archive: out of the list, kept on the server (the backend's archive). */
+/** Where the user is: the session on screen, the main view, whether a
+ *  composer for a new session or generation is open, and the split panes
+ *  with the one in focus. */
+function placeOf(st: ReturnType<typeof useAppStore.getState>): string {
+  return [
+    st.activeSessionId, st.mainView, st.composer.open, st.studioComposerOpen,
+    st.splitPaneIds.join(","), st.focusedPaneIdx,
+  ].join(" ");
+}
+
+/** Archive: out of the list, kept on the server (the backend's archive).
+ *  Out of the list at once; when the archive fails, the session comes back
+ *  (its tombstone would hide it from every refresh) and its chat says why. */
 export function archiveSessionNow(session: Session): void {
+  const wasActive = useAppStore.getState().activeSessionId === session.id;
+  // What its chat shows, older pages read included: removing it clears them.
+  const shown = useChatStore.getState().sessions[session.id]?.messages ?? [];
   useAppStore.getState().removeSession(session.id);
-  archiveSession(session.id).catch(() => {});
+  // A failure reopens the session only if the user is still where archiving
+  // it left them. One who has since opened another session, a view or the
+  // "New session" composer has moved on, and switching them back would close
+  // that composer and throw out what they had typed and attached.
+  const left = placeOf(useAppStore.getState());
+  archiveSession(session.id).catch((e: unknown) => {
+    console.error(e);
+    useAppStore.setState((st) => {
+      const removed = new Set(st._removedIds);
+      removed.delete(session.id);
+      return { _removedIds: removed };
+    });
+    const st = useAppStore.getState();
+    st.addSession(session);
+    if (wasActive && placeOf(st) === left) {
+      // Still in a pane of the split: it is made active where it is, and the
+      // focused pane keeps its own session. `setActiveSession` would put it
+      // in the focused pane as well.
+      if (st.splitPaneIds.length > 1 && st.splitPaneIds.includes(session.id)) {
+        useAppStore.setState({ activeSessionId: session.id });
+      } else {
+        st.setActiveSession(session.id);
+      }
+    }
+    // A split pane kept the session on screen throughout, so its view never
+    // loads it again: removing it emptied its chat and closed its stream.
+    // Its chat comes back as it was, so a pane that had read back to the
+    // first message (and asks for no older page) still has it all; the
+    // reload brings the latest page up to date after it, the reason below
+    // staying in place, and the stream comes back.
+    const inPane = useAppStore.getState().splitPaneIds.includes(session.id);
+    if (inPane && shown.length > 0) useChatStore.getState().setMessages(session.id, shown);
+    pushChatError(session.id, `"${session.title}" wasn't archived${e instanceof Error && e.message ? ` (${e.message})` : ""}. Try again.`);
+    if (inPane) {
+      void wsManager.reloadTranscript(session.id);
+      wsManager.ensureConnected(session.id).catch(() => {});
+    }
+  });
 }
 
 export async function togglePin(session: Session): Promise<void> {

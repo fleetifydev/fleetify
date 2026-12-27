@@ -73,6 +73,9 @@ pub struct CodexBridge {
     /// Builtin template id (e.g. `"reverse_engineering"`) — opts the
     /// session into extra stdio MCPs like `fleet_reveng`.
     pub agent_template: Option<String>,
+    /// No MCP servers at all, not even Fleet's built-ins: a side question's
+    /// read-only turn. Off for every other turn.
+    pub no_mcp: bool,
     /// The MCP entries of the servers attached to the session
     /// ([`ServerEntry`](crate::services::mcp_dispatch::ServerEntry)): none
     /// for staff or a container turn.
@@ -174,6 +177,7 @@ impl CodexBridge {
             sandbox: None,
             is_staff,
             agent_template,
+            no_mcp: false,
             servers: Vec::new(),
             system_prompt: None,
             permission_handler: None,
@@ -280,16 +284,13 @@ impl CodexBridge {
         // strace-ing the spawn. On a server: only the attached servers,
         // through the tunnel, and none without one.
         let mcp_map = match &server {
+            // a side question gets none
+            _ if self.no_mcp => Default::default(),
             Some((run, _)) => run
                 .tunnel_base()
                 .map(|base| crate::services::mcp_dispatch::servers_via(&self.servers, &base))
                 .unwrap_or_default(),
-            None => crate::services::mcp_dispatch::build_session_map(
-                &self.session_id,
-                self.is_staff,
-                self.agent_template.as_deref(),
-                &self.servers,
-            ),
+            None => self.mcp_map(),
         };
         let launch = codex_launch(&self.effort, &mcp_map, in_container, &preflight.args);
         tracing::info!(
@@ -645,43 +646,52 @@ impl CodexBridge {
         }
     }
 
+    /// The MCP servers this bridge hands Codex, by name: the session's (user
+    /// registry + Fleet's built-ins), none for a side question.
+    pub(crate) fn mcp_map(&self) -> std::collections::BTreeMap<String, Value> {
+        if self.no_mcp {
+            Default::default()
+        } else {
+            crate::services::mcp_dispatch::build_session_map(
+                &self.session_id,
+                self.is_staff,
+                self.agent_template.as_deref(),
+                &self.servers,
+            )
+        }
+    }
+
+    /// The bridge a cold start runs on: this one's session and settings, with
+    /// flags of its own.
+    pub(crate) fn cold_start_copy(&self) -> Self {
+        CodexBridge {
+            session_id: self.session_id.clone(),
+            project_path: self.project_path.clone(),
+            permission_mode: self.permission_mode.clone(),
+            model_name: self.model_name.clone(),
+            effort: self.effort.clone(),
+            sandbox: self.sandbox.clone(),
+            is_staff: self.is_staff,
+            agent_template: self.agent_template.clone(),
+            no_mcp: self.no_mcp,
+            servers: self.servers.clone(),
+            system_prompt: self.system_prompt.clone(),
+            aborted: Arc::new(AtomicBool::new(false)),
+            slash_advertised: Arc::new(AtomicBool::new(false)),
+            state: self.state.clone(),
+            permission_handler: self.permission_handler.clone(),
+            question_asker: self.question_asker.clone(),
+        }
+    }
+
     fn cold_start_fut(
         &self,
         base_url_override: Option<String>,
         account_env: Vec<(String, String)>,
         mount_credentials: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        let session_id = self.session_id.clone();
-        let project_path = self.project_path.clone();
-        let permission_mode = self.permission_mode.clone();
-        let model_name = self.model_name.clone();
-        let effort = self.effort.clone();
-        let sandbox = self.sandbox.clone();
-        let is_staff = self.is_staff;
-        let agent_template = self.agent_template.clone();
-        let servers = self.servers.clone();
-        let system_prompt = self.system_prompt.clone();
-        let state = self.state.clone();
-        let permission_handler = self.permission_handler.clone();
-        let question_asker = self.question_asker.clone();
+        let bridge = self.cold_start_copy();
         Box::pin(async move {
-            let bridge = CodexBridge {
-                session_id,
-                project_path,
-                permission_mode,
-                model_name,
-                effort,
-                sandbox,
-                is_staff,
-                agent_template,
-                servers,
-                system_prompt,
-                aborted: Arc::new(AtomicBool::new(false)),
-                slash_advertised: Arc::new(AtomicBool::new(false)),
-                state,
-                permission_handler,
-                question_asker,
-            };
             bridge
                 .cold_start(base_url_override, account_env, mount_credentials)
                 .await

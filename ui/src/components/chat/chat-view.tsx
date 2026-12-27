@@ -6,6 +6,7 @@ import { useAppStore, COMPOSER_CHAT_KEY } from "@/stores/app-store";
 import { groupTurns, TurnView, foldsTurns, type TurnItem } from "./message/turn-fold";
 import { useChatStore, selectSession, typeOutAssistantMessage, pushChatError, isRendererOnlyMessage } from "@/stores/chat-store";
 import { wsManager, compactionOptimisticId, type FleetTurn, type SendOrigin } from "@/services/ws-manager";
+import { keepRendererOnly } from "@/services/ws/support";
 import { ChatInput, type Attachment } from "./chat-input";
 import { MessageContent, StreamingMessage } from "./message-content";
 import { CompactionPill } from "./compaction-pill";
@@ -38,6 +39,7 @@ import { BatchProgressCard } from "@/components/dashboard/fleet-panel/batch-prog
 import { useFleetStore, AUTO_CHAIN_CAP } from "@/stores/fleet-store";
 import { RunIndicator } from "@/components/remote/run-indicator";
 import { usePanelRows, PanelRow } from "@/components/workspace/panel-views";
+import { showWorkspaceTab } from "@/components/workspace/panes/active-tab";
 import { SessionBreadcrumb, HeaderSessionTitle, SessionDetailsPanel, TranscriptOutline, ShareMenu, DetailsToggle, useDetailsOpen } from "./session-details";
 import { isLandingLayout } from "./landing-layout";
 import { EmptyFleetMap, LandingStarts } from "./landing-extras";
@@ -281,6 +283,27 @@ interface ChatViewProps {
    *  composer too (Fleet's own conversation, written in Fleet's composer); "header" keeps it (an agent dived
    *  into on Fleet's map keeps everything its own chat has: the branch strip, mode, model, attachments). */
   bare?: boolean | "header";
+}
+
+/** Where the page of history before what is shown starts: the oldest shown
+ *  message that has a stored row. One only the renderer drew (an error
+ *  bubble) can be older than every stored message shown, and paging from it
+ *  would skip the stored ones in between. The id goes along with the time,
+ *  so a page that ends among messages of the same time leaves none out. */
+function historyCursor(shown: ChatMessage[]): { before: string; beforeId: string } | null {
+  const oldest = shown.find((m) => !isRendererOnlyMessage(m));
+  return oldest?.timestamp ? { before: oldest.timestamp, beforeId: oldest.id } : null;
+}
+
+/** An older page of history put above what is shown. What only the renderer
+ *  drew goes back in by its time, so an error older than the page shown
+ *  before ends up among the older messages, where it happened. */
+function withOlderPage(older: ChatMessage[], shown: ChatMessage[]): ChatMessage[] {
+  const have = new Set(shown.map((m) => m.id));
+  return keepRendererOnly(shown, [
+    ...older.filter((m) => !have.has(m.id)),
+    ...shown.filter((m) => !isRendererOnlyMessage(m)),
+  ]);
 }
 
 export function ChatView(props: ChatViewProps = {}) {
@@ -669,14 +692,12 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         hasMoreRef.current.get(sid) !== false &&
         !loadingMoreRef.current.get(sid)
       ) {
-        const cur = useChatStore.getState().sessions[sid]?.messages ?? [];
-        if (cur.length === 0) return;
-        const oldest = cur[0]!;
-        if (!oldest.timestamp) return;
+        const cursor = historyCursor(useChatStore.getState().sessions[sid]?.messages ?? []);
+        if (!cursor) return;
         loadingMoreRef.current.set(sid, true);
         const prevHeight = el.scrollHeight;
         const prevTop = el.scrollTop;
-        fetchMessages(sid, { limit: 50, before: oldest.timestamp })
+        fetchMessages(sid, { limit: 50, ...cursor })
           .then((older) => {
             if (!Array.isArray(older) || older.length === 0) {
               hasMoreRef.current.set(sid, false);
@@ -684,10 +705,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
             }
             const parsed = older.map(parseContent);
             const stillCur = useChatStore.getState().sessions[sid]?.messages ?? [];
-            // Prepend; dedupe by id in case of overlap.
-            const seen = new Set(stillCur.map((m) => m.id));
-            const merged = [...parsed.filter((m) => !seen.has(m.id)), ...stillCur];
-            useChatStore.getState().setMessages(sid, merged);
+            useChatStore.getState().setMessages(sid, withOlderPage(parsed, stillCur));
             if (older.length < 50) {
               hasMoreRef.current.set(sid, false);
             }
@@ -956,6 +974,13 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
 
     const ac = new AbortController();
     let cancelled = false;
+    // What only the renderer drew (an error bubble, a sign-in card) is on no
+    // stored page, so the page alone would wipe it: the reason a failed
+    // archive put this session back, say. It stays, by its time.
+    const showHistory = (fetched: ChatMessage[]) => setMessages(
+      effectiveSessionId,
+      keepRendererOnly(useChatStore.getState().sessions[effectiveSessionId]?.messages ?? [], fetched),
+    );
     (async () => {
       try {
         // Initial load: latest 50 messages only. Older history is fetched
@@ -966,7 +991,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
         const msgs = await fetchMessages(effectiveSessionId, { limit: 50 });
         if (cancelled) return;
         if (Array.isArray(msgs) && msgs.length > 0) {
-          setMessages(effectiveSessionId, msgs.map(parseContent));
+          showHistory(msgs.map(parseContent));
           // Mark that there might be more to fetch when user scrolls up.
           // The exact "older messages exist" determination happens on the
           // first scroll-up fetch — if it returns < limit, we know we hit
@@ -1006,7 +1031,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
                 )
               : [];
             if (safe.length > 0 || localMsgs.length === 0) {
-              setMessages(effectiveSessionId, safe);
+              showHistory(safe);
             }
           } else if (localMsgs.length === 0) {
             setMessages(effectiveSessionId, []);
@@ -2653,6 +2678,7 @@ function LocalChatView({ paneSessionId, paneIdx, onClosePane, bare }: ChatViewPr
               return (
                 <PanelViewMenu
                   open={inPane ? paneOpen : rightPanelOpen}
+                  tabKey={sid ?? undefined}
                   activeViews={activeViews}
                   onToggle={inPane && sid != null
                     ? () => togglePaneRight(sid)
@@ -3491,11 +3517,14 @@ export function LandingHeadline({ composing = false }: { composing?: boolean }) 
  * Ctrl+Shift+… equivalents on Windows / Linux). */
 /** Exported for tests. */
 export function PanelViewMenu({
-  open, activeViews, onSelectView, onRemoveView, sessionId, withAgent, onToggle,
+  open, activeViews, onSelectView, onRemoveView, sessionId, tabKey, withAgent, onToggle,
 }: {
   open: boolean;
   /** the session whose workspace this picks for, when it is not the active one (an agent dived into on Fleet's map) */
   sessionId?: string | null;
+  /** the panel whose tab a pick brings to the front (workspace/panes/active-tab.ts): a split pane's session, else
+   *  `sessionId`, else the main panel */
+  tabKey?: string;
   /** list the Agent view too: on Fleet every view of the agent can be opened by hand */
   withAgent?: boolean;
   activeViews: WorkspaceView[];
@@ -3538,11 +3567,14 @@ export function PanelViewMenu({
     return () => { document.removeEventListener("mousedown", click); document.removeEventListener("keydown", esc); };
   }, [menuOpen]);
 
+  // A row reads as checked only while the panel is open, so a pick with the panel closed opens that view (and
+  // brings its tab to the front) even when the closed panel still holds it; only a checked row removes it.
+  const frontKey = tabKey ?? sessionId ?? "main";
   const toggle = useCallback((v: WorkspaceView) => {
-    if (activeViews.includes(v)) onRemoveView(v);
-    else                          onSelectView(v);
+    if (open && activeViews.includes(v)) onRemoveView(v);
+    else { onSelectView(v); showWorkspaceTab(frontKey, v); }
     setMenuOpen(false);
-  }, [activeViews, onSelectView, onRemoveView]);
+  }, [open, activeViews, onSelectView, onRemoveView, frontKey]);
 
   // the panel button opens and closes the panel itself (an empty panel lists its views, panel-views.tsx);
   // the chevron beside it, or a right-click, picks a view from the menu
@@ -3694,10 +3726,10 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
   // scrolls near the top: put above it, with the reader's place kept.
   const loadOlder = useCallback(() => {
     if (!hasOlderRef.current || loadingRef.current) return;
-    const oldest = useChatStore.getState().sessions[sessionId]?.messages[0];
-    if (!oldest?.timestamp) return;
+    const cursor = historyCursor(useChatStore.getState().sessions[sessionId]?.messages ?? []);
+    if (!cursor) return;
     loadingRef.current = true;
-    fetchMessages(sessionId, { limit: READ_ONLY_PAGE, before: oldest.timestamp })
+    fetchMessages(sessionId, { limit: READ_ONLY_PAGE, ...cursor })
       .then((rows: unknown) => {
         if (!Array.isArray(rows)) return;
         if (rows.length < READ_ONLY_PAGE) hasOlderRef.current = false;
@@ -3711,7 +3743,7 @@ function BackendChatView({ sessionId, paneIdx, onClosePane }: {
         const el = scrollRef.current;
         const prevHeight = el?.scrollHeight ?? 0;
         const prevTop = el?.scrollTop ?? 0;
-        setMessages(sessionId, [...older, ...shown]);
+        setMessages(sessionId, withOlderPage(older, shown));
         requestAnimationFrame(() => {
           const now = scrollRef.current;
           if (el && now) now.scrollTop = prevTop + (now.scrollHeight - prevHeight);
