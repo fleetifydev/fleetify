@@ -55,6 +55,13 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5: zvariant, merged into zbus 6; its zbus 4 copy in Cargo.lock is keyring upstream" },
   { id = "RUSTSEC-2026-0371", reason = "zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5: zbus_names, merged into zbus 6; its zbus 4 copy in Cargo.lock is keyring upstream" },
   { id = "RUSTSEC-2026-0372", reason = "zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5: zvariant_derive, merged into zbus 6; its zbus 4 copy in Cargo.lock is keyring upstream" },
+  # Fixed in zbus 6.9.0 alone; the plugin's newest release still needs zbus 5.
+  # On Linux the app uses zbus 5 for one thing: a second start asks the running
+  # copy, over the user's own session bus, to come to the front. A program of
+  # the same user could keep that from working, and nothing else. Remove this
+  # with the plugin's move to zbus 6; a zbus 6 in Cargo.lock has to be 6.9.0 or
+  # later, for this entry hides it too.
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fixed release, via tauri-plugin-single-instance 2.4.5: a program on the user's own session bus can keep a second start from reaching the running app" },
 ]
 
 [licenses]
