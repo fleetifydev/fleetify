@@ -51,6 +51,8 @@ final class ChatModel {
     /// The cards that sign an agent in, by the message of each. What is typed there
     /// stays while it is scrolled out of sight.
     @ObservationIgnored private var signIns: [String: AgentSignInModel] = [:]
+    /// The cards on which Fleet asks where a new agent is to work, likewise.
+    @ObservationIgnored private var spawns: [String: SpawnModel] = [:]
     /// The pictures of the web that the user had loaded, by their addresses.
     private(set) var fetched: [String: FetchedPicture] = [:]
     @ObservationIgnored private lazy var frames = Frames { [weak self] in self?.type($0) ?? false }
@@ -251,6 +253,14 @@ final class ChatModel {
         if let known = signIns[card.message] { return known }
         let model = AgentSignInModel(core: core, card: card)
         signIns[card.message] = model
+        return model
+    }
+
+    /// The card in this message on which Fleet asks where a new agent is to work.
+    func spawn(_ message: String) -> SpawnModel? {
+        if let known = spawns[message] { return known }
+        let model = core.spawnCard(messageId: message).map(SpawnModel.init)
+        spawns[message] = model
         return model
     }
 
