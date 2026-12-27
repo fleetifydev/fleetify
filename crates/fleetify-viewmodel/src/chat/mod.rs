@@ -4,6 +4,7 @@ pub mod about;
 pub mod asking;
 mod board;
 pub mod branches;
+mod brands;
 mod cards;
 pub mod composer;
 mod connection;
@@ -23,6 +24,7 @@ pub mod orders;
 pub mod outline;
 #[cfg(test)]
 mod parity;
+mod programs;
 mod prompts;
 pub mod pulls;
 pub mod reading;
