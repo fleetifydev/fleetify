@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use fleetify_content::directives::{clean_user_text, strip_directives, strip_streaming};
 use fleetify_viewmodel::chat::notes::Input;
+use fleetify_viewmodel::chat::outline;
 use fleetify_viewmodel::chat::reading::{
     agent_task, compact_summary, is_command, starts_agent, written_at,
 };
@@ -20,6 +21,8 @@ use super::known::Known;
 pub struct ChatMessage {
     pub id: String,
     pub body: ChatMessageBody,
+    /// What the user said in it, for the outline.
+    pub ask: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -236,6 +239,7 @@ pub(super) fn read(message: &Message, known: &Known) -> Option<ChatMessage> {
     Some(ChatMessage {
         id: message.id.clone(),
         body,
+        ask: outline::ask(message),
     })
 }
 
@@ -523,6 +527,7 @@ pub(super) fn turn(turn: &Turn, known: &Known) -> ChatMessage {
         body: ChatMessageBody::Turn {
             turn: Box::new(turn),
         },
+        ask: None,
     }
 }
 
