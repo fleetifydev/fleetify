@@ -10,6 +10,7 @@ use gpui::Context;
 
 use super::Composer;
 use fleetify_viewmodel::draft;
+use fleetify_viewmodel::remote::run::ModeCap;
 
 /// What the composer picks from, for the session as it is now.
 #[derive(Default)]
@@ -17,6 +18,8 @@ pub(super) struct Choices {
     session: Option<Arc<Session>>,
     lineup: Lineup,
     listed: Vec<(String, String)>,
+    /// What the server that it runs on lets it do.
+    pub cap: Option<ModeCap>,
     /// The models, by the agent or provider they are picked in.
     pub groups: Vec<Group>,
     pub modes: Vec<Mode>,
@@ -73,6 +76,9 @@ impl Composer {
     pub(super) fn look_at_choices(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let session = state.session_row(&self.session);
+        let servers = state.remote.read(cx).known();
+        let cap = session.as_deref();
+        let cap = cap.and_then(|session| ModeCap::of(session, servers));
         let models = self.seen.models.iter().flat_map(|listed| &listed.models);
         let listed: Vec<_> = models
             .map(|model| (model.id.clone(), model.label.clone()))
@@ -80,6 +86,7 @@ impl Composer {
         let had = &self.choices;
         let is_known = super::same_arc(&had.session, &session)
             && is_same(&had.lineup, state.lineup())
+            && had.cap == cap
             && had.listed == listed;
         if is_known {
             return;
@@ -110,6 +117,7 @@ impl Composer {
             model: models::label(&groups, agent, model),
             context_window: lineup.context_window(agent, model),
             modes,
+            cap,
             groups,
             session,
             lineup,
@@ -165,7 +173,8 @@ impl Composer {
             return false;
         };
         let bypass = self.choices.bypass_allowed();
-        if let Some(next) = modes::next(&self.choices.modes, &mode.id, bypass) {
+        let cap = self.choices.cap.as_ref();
+        if let Some(next) = modes::next(&self.choices.modes, &mode.id, bypass, cap) {
             self.set_mode(&next.id, cx);
         }
         true

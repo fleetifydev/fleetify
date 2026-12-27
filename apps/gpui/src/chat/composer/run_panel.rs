@@ -1,12 +1,13 @@
 //! How the next message runs (`chat/run-panel.tsx`): the model by provider,
 //! and under it the permissions, the effort and the usage.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::agents::models::{effort_label, group_of, step_effort, AUTO};
-use fleetify_viewmodel::agents::modes::{is_allowed, Mode, Tone};
+use fleetify_viewmodel::agents::modes::{lock, note, Mode, Tone};
 use fleetify_viewmodel::agents::{Group, Model};
 use gpui::{
     div, prelude::*, px, relative, svg, Animation, AnimationExt as _, AnyElement, Context, Div,
@@ -23,7 +24,7 @@ use crate::ui::logo::logo;
 use crate::ui::motion::{over, Hover};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::segments::{segments, Segment};
-use crate::ui::text::label;
+use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
 const WIDTH: f32 = 300.0;
@@ -360,16 +361,16 @@ impl Composer {
         let mode = self.choices.mode()?;
         let bypass = self.choices.bypass_allowed();
         let is_red = |mode: &Mode| mode.tone() == Tone::Red;
+        let cap = self.choices.cap.as_ref();
+        // Nothing the user could change in the settings.
+        let mut on_server = HashSet::new();
         let options = self.choices.modes.iter().map(|option| {
-            let is_locked = !is_allowed(&option.id, bypass) && option.id != mode.id;
-            let title = if is_locked {
-                format!(
-                    "{}: turned off. Allow it in Settings → General → Permissions.",
-                    option.label
-                )
-            } else {
-                option.label.clone()
-            };
+            let lock = lock(option, bypass, cap).filter(|_| option.id != mode.id);
+            if lock.as_ref().is_some_and(|lock| lock.is_servers) {
+                on_server.insert(option.id.clone());
+            }
+            let is_locked = lock.is_some();
+            let title = lock.map_or_else(|| option.label.clone(), |lock| lock.says);
             Segment {
                 title: Some(title.into()),
                 is_locked,
@@ -381,16 +382,20 @@ impl Composer {
                 )
             }
         });
+        let options: Vec<_> = options.collect();
         let this = cx.weak_entity();
         let state = self.state.clone();
         let picks = segments(
             "modes",
-            options.collect(),
+            options,
             INNER + 4.0,
             palette,
             window,
             cx,
             move |id, is_locked, _, cx| {
+                if on_server.contains(&**id) {
+                    return;
+                }
                 if is_locked {
                     return state.update(cx, |state, cx| state.point_at_bypass(cx));
                 }
@@ -414,7 +419,7 @@ impl Composer {
                 .mt(px(6.0))
                 .text_size(px(sizes::S11))
                 .text_color(palette.dim())
-                .child(label("Shift+Tab switches from the message box")),
+                .child(paragraph(note(cap)).in_room_of(INNER)),
         );
         Some(row(panel, head, body, palette, window, cx))
     }

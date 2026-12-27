@@ -241,7 +241,12 @@ impl Composer {
         })
         .detach();
         let remote = state.read(cx).remote.clone();
-        cx.observe(&remote, |_, _, cx| cx.notify()).detach();
+        cx.observe(&remote, |this, _, cx| {
+            // They may let the session do more now, or less.
+            this.look_at_choices(cx);
+            cx.notify();
+        })
+        .detach();
         // The servers that need the user are in the "…".
         let mcp = state.read(cx).mcp.clone();
         cx.observe(&mcp, |_, _, cx| cx.notify()).detach();
