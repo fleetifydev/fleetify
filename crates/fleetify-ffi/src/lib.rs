@@ -58,8 +58,8 @@ pub use chat::{
     cards::{ChatArtifact, ChatCard, OtherAgent, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
     markdown::{
-        diagram_parts, read_markdown, read_plugin_markdown, DiagramPart, DiagramPartKind,
-        MarkdownNode,
+        diagram_parts, math_font_name, math_look, read_markdown, read_plugin_markdown,
+        typeset_math, DiagramPart, DiagramPartKind, MarkdownNode, MathLook,
     },
     messages::{
         AgentRun, ChatMessage, ChatMessageBody, ChatPart, ChatPiece, ChatStep, ChatTurn,

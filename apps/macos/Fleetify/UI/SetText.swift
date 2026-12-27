@@ -77,6 +77,8 @@ struct TextLook: Equatable {
     var raised: CGFloat = 0
     var frame: TextFrame?
     var link: LinkTarget?
+    /// The formula to show, whose TeX the part is.
+    var math: SetMath?
 }
 
 /// The box around a part of a line, as a browser draws one around an inline
@@ -101,11 +103,16 @@ final class SetText {
     struct Line {
         let range: NSRange
         let drawn: CTLine?
+        fileprivate(set) var top: CGFloat = 0
+        fileprivate(set) var height: CGFloat = 0
+        /// From its top.
+        fileprivate(set) var baseline: CGFloat = 0
     }
 
     let content: RichContent
-    let lineHeight: CGFloat
-    /// From the top of a line.
+    /// The height of a line without a formula.
+    private let lineHeight: CGFloat
+    /// From the top of such a line.
     private let baseline: CGFloat
     private let string: NSString
     private let typesetter: CTTypesetter
@@ -116,6 +123,7 @@ final class SetText {
     /// Where the signs are that make room beside a frame: they aren't part of
     /// what the text says.
     private let rooms: Set<Int>
+    private let signs: [Sign]
     private var laid: [(width: CGFloat?, lines: [Line])] = []
 
     private struct Framed {
@@ -123,6 +131,18 @@ final class SetText {
         let frame: TextFrame
         let ascent: CGFloat
         let descent: CGFloat
+    }
+
+    /// A sign that stands for a piece of a formula.
+    private struct Sign {
+        let at: Int
+        let piece: MathPiece
+        let em: CGFloat
+        let color: Color
+        /// Its TeX.
+        let says: String
+
+        var width: CGFloat { em * CGFloat(piece.width) }
     }
 
     /// A part with a line through it, or that is a link.
@@ -143,6 +163,7 @@ final class SetText {
         var frames: [Framed] = []
         var marked: [Marked] = []
         var rooms: Set<Int> = []
+        var signs: [Sign] = []
         for run in content.runs where !run.text.isEmpty {
             let look = run.look
             let size = content.size * look.scale
@@ -165,7 +186,17 @@ final class SetText {
             }
             if run.text.contains("\t") { attributes[.paragraphStyle] = Self.tabs(in: font) }
             let start = whole.length
-            if let frame = look.frame {
+            if let math = look.math {
+                attributes[.kern] = nil
+                for (nth, piece) in math.pieces.enumerated() {
+                    let sign = Sign(
+                        at: whole.length, piece: piece, em: size * CGFloat(Maths.look.scale), color: look.color,
+                        says: math.says(nth)
+                    )
+                    signs.append(sign)
+                    whole.append(Self.sign(sign.width, attributes))
+                }
+            } else if let frame = look.frame {
                 let room = Self.room(frame.beside + frame.edge, attributes)
                 whole.append(room)
                 whole.append(NSAttributedString(string: run.text, attributes: attributes))
@@ -193,6 +224,24 @@ final class SetText {
         self.frames = frames
         self.marked = marked
         self.rooms = rooms
+        self.signs = signs
+    }
+
+    /// A sign as wide as a piece of a formula, which is drawn in its place.
+    private static func sign(_ width: CGFloat, _ attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let kept = UnsafeMutablePointer<CGFloat>.allocate(capacity: 1)
+        kept.initialize(to: width)
+        var callbacks = CTRunDelegateCallbacks(
+            version: kCTRunDelegateCurrentVersion,
+            dealloc: { $0.deallocate() },
+            getAscent: { _ in 0 },
+            getDescent: { _ in 0 },
+            getWidth: { $0.load(as: CGFloat.self) }
+        )
+        var attributes = attributes
+        attributes[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] =
+            CTRunDelegateCreate(&callbacks, kept)
+        return NSAttributedString(string: "\u{fffc}", attributes: attributes)
     }
 
     /// A sign as wide as the room beside a frame, on which no line ends.
@@ -239,11 +288,33 @@ final class SetText {
     func lines(within width: CGFloat?) -> [Line] {
         let width = content.wrap == .never ? nil : width
         if let known = laid.first(where: { $0.width == width }) { return known.lines }
-        let lines = paragraphs.flatMap { `break`($0, within: width) }
+        let lines = placed(paragraphs.flatMap { `break`($0, within: width) })
         // A view is asked for a few widths before it gets one.
         if laid.count == 4 { laid.removeFirst() }
         laid.append((width, lines))
         return lines
+    }
+
+    /// `lines` below each other. Every one is as high as the text says, but for
+    /// one with a formula that reaches further.
+    private func placed(_ lines: [Line]) -> [Line] {
+        var top: CGFloat = 0
+        return lines.map { line in
+            var line = line
+            var (above, below) = (baseline, lineHeight - baseline)
+            for sign in signs where NSLocationInRange(sign.at, line.range) {
+                above = max(above, sign.em * CGFloat(max(sign.piece.above, Maths.look.lineAbove)))
+                below = max(below, sign.em * CGFloat(max(sign.piece.below, Maths.look.lineBelow)))
+            }
+            (line.top, line.baseline, line.height) = (top, above, above + below)
+            top += line.height
+            return line
+        }
+    }
+
+    /// How much lower a formula makes its first line, in a view this wide.
+    func lowered(at width: CGFloat) -> CGFloat {
+        lines(shownAt: width).first.map { $0.baseline - baseline } ?? 0
     }
 
     /// The lines in a view this wide. SwiftUI puts a view's edges on whole
@@ -315,7 +386,7 @@ final class SetText {
         // narrower than its longest word.
         let room = width.flatMap { isWhole(within: $0) ? nil : max($0, least, 1) }
         let lines = lines(within: room)
-        return CGSize(width: (room ?? most).rounded(.up), height: CGFloat(lines.count) * lineHeight)
+        return CGSize(width: (room ?? most).rounded(.up), height: lines.last.map { $0.top + $0.height } ?? 0)
     }
 
     // MARK: Drawing
@@ -329,14 +400,14 @@ final class SetText {
         wash: CGColor,
         lit: LinkTarget?
     ) {
-        for (nth, line) in lines.enumerated() {
-            let top = CGFloat(nth) * lineHeight
-            guard let drawn = line.drawn, top + lineHeight >= dirty.minY - 4, top <= dirty.maxY + 4 else {
+        for line in lines {
+            let (top, baseline) = (line.top, line.baseline)
+            guard let drawn = line.drawn, top + line.height >= dirty.minY - 4, top <= dirty.maxY + 4 else {
                 continue
             }
             if let (from, to) = span(of: selected, in: line) {
                 context.setFillColor(wash)
-                context.fill(CGRect(x: from, y: top, width: to - from, height: lineHeight))
+                context.fill(CGRect(x: from, y: top, width: to - from, height: line.height))
             }
             for framed in frames { draw(framed, in: context, line, baseline: top + baseline) }
             // Core Text draws upwards. It slants a font after the text's own
@@ -348,6 +419,10 @@ final class SetText {
             context.textPosition = .zero
             CTLineDraw(drawn, context)
             context.restoreGState()
+            for sign in signs where NSLocationInRange(sign.at, line.range) {
+                let at = CGPoint(x: CTLineGetOffsetForStringIndex(drawn, sign.at, nil), y: top + baseline)
+                Maths.draw(sign.piece, at: at, em: sign.em, color: NSColor(sign.color).cgColor, in: context)
+            }
             for part in marked {
                 guard let (from, to) = span(of: part.range, in: line) else { continue }
                 context.setFillColor(NSColor(part.look.color).cgColor)
@@ -417,12 +492,14 @@ final class SetText {
 
     // MARK: What is where
 
+    private func line(at point: CGPoint, in lines: [Line]) -> Line? {
+        lines.first { $0.top <= point.y && point.y < $0.top + $0.height }
+    }
+
     /// The place between two letters that is nearest to `point`.
     func place(at point: CGPoint, in lines: [Line]) -> Int {
         guard point.y >= 0 else { return 0 }
-        let nth = Int(point.y / lineHeight)
-        guard nth < lines.count else { return length }
-        let line = lines[nth]
+        guard let line = line(at: point, in: lines) else { return length }
         guard let drawn = line.drawn, point.x > 0 else { return line.range.location }
         let place = CTLineGetStringIndexForPosition(drawn, CGPoint(x: point.x, y: 0))
         return min(max(place, line.range.location), NSMaxRange(line.range))
@@ -430,10 +507,9 @@ final class SetText {
 
     /// The link at `point`.
     func link(at point: CGPoint, in lines: [Line]) -> LinkTarget? {
-        let nth = Int(point.y / lineHeight)
-        guard point.y >= 0, nth < lines.count else { return nil }
+        guard let line = line(at: point, in: lines) else { return nil }
         for part in marked {
-            guard let link = part.look.link, let (from, to) = span(of: part.range, in: lines[nth]) else { continue }
+            guard let link = part.look.link, let (from, to) = span(of: part.range, in: line) else { continue }
             if from <= point.x, point.x < to { return link }
         }
         return nil
@@ -460,12 +536,12 @@ final class SetText {
         return NSRange(location: start, length: end - start)
     }
 
-    /// What it says there.
+    /// What it says there. A formula says its TeX.
     func words(in range: NSRange) -> String {
-        guard rooms.contains(where: { NSLocationInRange($0, range) }) else { return string.substring(with: range) }
+        let others = rooms.map { ($0, "") } + signs.map { ($0.at, $0.says) }
         let said = NSMutableString(string: string.substring(with: range))
-        for room in rooms.sorted(by: >) where NSLocationInRange(room, range) {
-            said.deleteCharacters(in: NSRange(location: room - range.location, length: 1))
+        for (at, says) in others.sorted(by: { $0.0 > $1.0 }) where NSLocationInRange(at, range) {
+            said.replaceCharacters(in: NSRange(location: at - range.location, length: 1), with: says)
         }
         return said as String
     }
