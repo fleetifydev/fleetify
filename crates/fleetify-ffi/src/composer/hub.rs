@@ -2,6 +2,7 @@
 //! are selected there.
 
 use fleetify_client::protocol::{AgentMode, SessionChange};
+use fleetify_viewmodel::chat::working::{so_far, Working};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, Outgoing, Role};
 use fleetify_viewmodel::draft::{self, FLEET_ID};
 use fleetify_viewmodel::fleet::ask;
@@ -13,6 +14,8 @@ use super::files::{outgoing, Added};
 use super::sending::Unsent;
 use super::state::MentionRow;
 use super::{Composer, Now};
+use crate::chat::known::Known;
+use crate::chat::messages::{live, ChatPiece};
 use crate::fleet::below::Aim;
 
 /// What the composer under the map shows besides.
@@ -62,7 +65,7 @@ pub enum FleetSays {
 }
 
 /// What was said last in Fleet's own chat.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FleetLast {
     /// What the user wrote last.
     pub asked: Option<String>,
@@ -70,6 +73,10 @@ pub struct FleetLast {
     pub texts: Vec<String>,
     /// The answer is still to come, or to go on.
     pub is_waiting: bool,
+    /// The one that goes on, with what Fleet did for it.
+    pub live: Vec<ChatPiece>,
+    /// What it does now.
+    pub working: Option<Working>,
 }
 
 /// How much Fleet does with a message on its own.
@@ -142,8 +149,17 @@ impl From<Exchange> for FleetLast {
             asked: exchange.asked,
             texts: texts.into_iter().filter(has_words).collect(),
             is_waiting,
+            live: Vec::new(),
+            working: None,
         }
     }
+}
+
+/// For how long something goes on that started at `since`, by `now`, both in Unix
+/// milliseconds.
+#[uniffi::export]
+pub fn working_for(since: i64, now: i64) -> Option<String> {
+    so_far(since, now)
 }
 
 impl MentionRow {
@@ -259,7 +275,7 @@ impl Now {
             line: exchange.line().into(),
             has_spoken: exchange.has_spoken(),
             is_silent: self.seen.history.loaded && !exchange.has_spoken(),
-            last: exchange.into(),
+            last: self.last(exchange),
             has_target,
             plans_next,
             mode: row(on),
@@ -267,6 +283,19 @@ impl Now {
             access: map.own.access().map(Into::into),
             is_over: is_other && !self.dictation.is_dictating(),
         })
+    }
+
+    fn last(&self, exchange: Exchange) -> FleetLast {
+        let is_live = exchange.live.is_some();
+        let mut last = FleetLast::from(exchange);
+        if is_live {
+            let reads = *self.links.reads.borrow();
+            let known = Known::of(&self.seen, &self.sessions, &self.servers, reads);
+            let answer = live(&self.seen, &known);
+            last.live = answer.map(|answer| answer.pieces).unwrap_or_default();
+            last.working = self.with_names(|names| Working::of(&self.seen, reads, names));
+        }
+        last
     }
 
     /// The names that are marked in what was typed.

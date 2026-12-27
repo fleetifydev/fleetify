@@ -55,7 +55,7 @@ pub use chat::{
         gemini_keys_page, sign_in_done, sign_in_times, SignInCard, SignInCardUpdates, SignInLook,
         SignInTimes,
     },
-    cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
+    cards::{ChatArtifact, ChatCard, OtherAgent, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
     markdown::{
         diagram_parts, read_markdown, read_plugin_markdown, DiagramPart, DiagramPartKind,

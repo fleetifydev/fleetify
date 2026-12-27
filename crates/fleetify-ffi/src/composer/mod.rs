@@ -25,6 +25,7 @@ use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::element::Element;
+use fleetify_viewmodel::chat::turns::Reads;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Transcript};
 use fleetify_viewmodel::mentions::marked;
 use fleetify_viewmodel::sessions::list::{folder_name, open_elsewhere};
@@ -100,6 +101,8 @@ pub(crate) struct Links {
     pub remembered: UiStateStore,
     pub whisper: WhisperModels,
     pub runtime: Handle,
+    /// How the user wants to read the chats.
+    pub reads: watch::Receiver<Reads>,
 }
 
 /// The composer as it is.
@@ -693,7 +696,7 @@ impl Now {
     }
 
     /// Does something with the names of the servers and sessions.
-    fn with_names<Made>(&self, make: impl FnOnce(Names<'_>) -> Made) -> Made {
+    pub(super) fn with_names<Made>(&self, make: impl FnOnce(Names<'_>) -> Made) -> Made {
         let sessions = &self.sessions.0;
         let agent = |id: &str| {
             let session = sessions.iter().find(|session| session.id == id);
