@@ -27,7 +27,7 @@ use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Se
 use fleetify_viewmodel::chat::element::Element;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Transcript};
 use fleetify_viewmodel::mentions::marked;
-use fleetify_viewmodel::sessions::list::folder_name;
+use fleetify_viewmodel::sessions::list::{folder_name, open_elsewhere};
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use fleetify_viewmodel::steps::Names;
 use tokio::runtime::Handle;
@@ -607,6 +607,7 @@ impl Now {
             }),
             effects: std::mem::take(&mut self.effects),
             presence,
+            elsewhere: self.session().and_then(open_elsewhere),
             says,
             does,
             is_running: running,

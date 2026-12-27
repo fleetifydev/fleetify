@@ -10,6 +10,7 @@ use fleetify_host::backend_ready::{BackendStart, StartFailure};
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::library::LibraryStore;
 use fleetify_host::mcp_servers::McpStore;
+use fleetify_host::other_devices::OtherDevices;
 use fleetify_host::plugins::PluginStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::router_services::RouterServices;
@@ -108,6 +109,7 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         }),
         is_over: AtomicBool::new(false),
         mcp,
+        other_devices: OtherDevices::new(link.handle()),
         library: LibraryStore::new(client.clone(), runtime.clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), runtime.clone()),
         routing: RouterServices::new(client, services, runtime.clone()),
@@ -182,6 +184,8 @@ pub struct Core {
     pub(crate) servers: RemoteServers,
     /// The MCP servers that every agent gets.
     pub(crate) mcp: McpStore,
+    /// The sessions on the account's other devices.
+    pub(crate) other_devices: OtherDevices,
     /// The plugins.
     pub(crate) plugins: PluginStore,
     /// The sign-in to GitHub.
