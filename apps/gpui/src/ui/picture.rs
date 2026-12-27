@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use fleetify_desktop::pictures;
 use fleetify_viewmodel::plugins::names_no_file;
-use gpui::{div, img, prelude::*, px, App, Div, Image, ImageFormat, ObjectFit};
+use gpui::{div, img, prelude::*, px, App, Div, Image, ImageFormat, Img, ObjectFit, Window};
 
 use crate::assets::Icon;
 use crate::theme::{hsla, Palette};
@@ -55,6 +55,31 @@ fn whole_picture(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
     }
     let is_whole = std::str::from_utf8(&bytes).is_ok_and(names_no_file);
     is_whole.then(|| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)))
+}
+
+/// A picture in its own proportions, at most `wide` and `high`.
+///
+/// A browser keeps the proportions whatever limits it. GPUI does so for a width
+/// in px alone: beside a limit for the height it applies each by itself, and one
+/// that is a share of the place comes too late, once the place is as high as the
+/// whole picture. In a column the picture needs a box of its own around it, for
+/// the column takes the whole height too.
+pub fn fitted(
+    picture: Arc<Image>,
+    wide: f32,
+    high: Option<f32>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Img {
+    let wide = high
+        .and_then(|high| {
+            // Nothing shows before it is read.
+            let read = picture.clone().use_render_image(window, cx)?;
+            let own = read.size(0);
+            Some(wide.min(high * own.width.0 as f32 / own.height.0.max(1) as f32))
+        })
+        .unwrap_or(wide);
+    img(picture).max_w(px(wide))
 }
 
 /// A picture of the web that a text names, as far as it was loaded.
