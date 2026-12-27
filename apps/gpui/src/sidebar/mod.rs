@@ -6,6 +6,8 @@ pub mod footer;
 mod list;
 pub mod menus;
 
+pub use list::Dragged;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;

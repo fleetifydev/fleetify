@@ -23,6 +23,7 @@ use crate::launch::way_in::{shows, Part, WayIn};
 use crate::launch::{self, sync_notice};
 use crate::library::LibraryPage;
 use crate::overlays::Overlays;
+use crate::panes::Panes;
 use crate::plugins::PluginsPage;
 use crate::remote::Prompts;
 use crate::routines::RoutinesPage;
@@ -137,8 +138,11 @@ pub struct Shell {
     _keys: Subscription,
     /// Waits for the moment to show the tour of the first launch.
     _tour: Task<()>,
-    /// The chat of the session that is open.
+    /// The chat of the session that is open: of several the one that the keys
+    /// are for.
     chat: Option<Entity<ChatPage>>,
+    /// They draw it, or all of them.
+    panes: Entity<Panes>,
     /// Fleet's page, while it is open.
     fleet: Option<Entity<FleetPage>>,
     /// The panel beside it, from when it is first open.
@@ -205,6 +209,7 @@ impl Shell {
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
             overlays,
             chat: None,
+            panes: cx.new(|cx| Panes::new(state.clone(), cx)),
             fleet: None,
             panel: None,
             workspace: None,
@@ -331,6 +336,16 @@ impl Shell {
             let open = state.open().filter(|_| is_up);
             open.map(|session| (session.id.clone(), state.draft_number()))
         };
+        let is_split = {
+            let state = self.state.read(cx);
+            state.panes.is_split() && state.draft().is_none() && open.is_some()
+        };
+        if is_split {
+            let had = self.chat.take();
+            let panes = self.panes.clone();
+            self.chat = panes.update(cx, |panes, cx| panes.split(had, window, cx));
+            return self.chat.clone();
+        }
         let is_shown = match (&self.chat, &open) {
             (Some(chat), Some((id, draft))) => chat.read(cx).is_of(id, *draft),
             (chat, open) => chat.is_none() && open.is_none(),
@@ -338,9 +353,30 @@ impl Shell {
         if !is_shown {
             let before = self.chat.take();
             let state = self.state.clone();
-            self.chat =
-                open.map(|(id, _)| cx.new(|cx| ChatPage::new(state, &id, before, window, cx)));
+            // The last one of several goes on.
+            let left = open.as_ref().filter(|(_, draft)| draft.is_none());
+            let left = left.and_then(|(id, _)| self.panes.read(cx).left(id));
+            if let Some(left) = &left {
+                let composer = left.read(cx).composer_view().clone();
+                composer.focus_handle(cx).focus(window, cx);
+            }
+            self.chat = left.or_else(|| {
+                open.map(|(id, _)| cx.new(|cx| ChatPage::new(state, &id, before, window, cx)))
+            });
         }
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |chat, _| chat.set_room(None));
+        }
+        let shown = self.chat.clone().zip(self.state.read(cx).open());
+        let shown = shown.map(|(chat, session)| (chat, session.id.clone()));
+        let waits = shown.is_none() && self.state.read(cx).panes.is_split();
+        self.panes.update(cx, |panes, _| {
+            if waits {
+                panes.rest();
+            } else {
+                panes.show(shown);
+            }
+        });
         self.chat.clone()
     }
 
@@ -454,8 +490,15 @@ impl Shell {
             state.change_workspace(|workspace| workspace.open(view), cx);
         });
         if view == View::SideChat {
-            let workspace = self.workspace_of(&session, cx);
-            workspace.update(cx, |workspace, cx| workspace.ask_aside(window, cx));
+            let is_split = self.state.read(cx).workspaces.is_split();
+            let workspace = if is_split {
+                self.panes.update(cx, |panes, cx| panes.workspace(cx))
+            } else {
+                Some(self.workspace_of(&session, cx))
+            };
+            if let Some(workspace) = workspace {
+                workspace.update(cx, |workspace, cx| workspace.ask_aside(window, cx));
+            }
         }
     }
 
@@ -703,11 +746,19 @@ impl Render for Shell {
                     below.children(is_open.then(|| self.sidebar(width, palette, window, cx)));
                 let plugins = self.plugins(window, cx);
                 let routines = self.routines(window, cx);
-                if let Some(chat) = self.chat(window, cx) {
+                if self.chat(window, cx).is_some() {
                     self.fleet = None;
                     self.panel = None;
-                    let workspace = self.workspace("workspace", palette, window, cx);
-                    return below.child(chat).children(workspace);
+                    let is_split = self.state.read(cx).workspaces.is_split();
+                    // Each of several has its own beside it.
+                    let workspace = if is_split {
+                        self.state
+                            .update(cx, |state, _| state.workspace_takes = 0.0);
+                        None
+                    } else {
+                        self.workspace("workspace", palette, window, cx)
+                    };
+                    return below.child(self.panes.clone()).children(workspace);
                 }
                 if let Some(plugins) = plugins {
                     self.fleet = None;

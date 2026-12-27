@@ -32,7 +32,7 @@ use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Subagent, SubagentStatus};
 use fleetify_viewmodel::draft::{self, Draft};
-use fleetify_viewmodel::workspace::View;
+use fleetify_viewmodel::workspace::{View, Workspace};
 use gpui::{
     canvas, div, prelude::*, px, App, Context, Entity, Focusable as _, Pixels, StyleRefinement,
     Window,
@@ -57,6 +57,9 @@ pub fn bind_keys(cx: &mut App) {
     composer::bind_keys(cx);
 }
 
+/// How narrow the chat may get beside its details.
+const LEAST: f32 = 280.0;
+
 /// The chat of one session, over the whole page.
 pub struct ChatPage {
     state: Entity<AppState>,
@@ -78,6 +81,8 @@ pub struct ChatPage {
     column: f32,
     /// It is inside of another page, which has a header of its own.
     is_inside: bool,
+    /// How wide it is, as one of several that are side by side.
+    room: Option<f32>,
     /// The details of its session, while they show.
     details: Option<Entity<DetailsPanel>>,
     /// How many agents the chat's own has started, once that is known.
@@ -209,8 +214,14 @@ impl ChatPage {
             width: 0.0,
             column: 0.0,
             is_inside,
+            room: None,
             details: None,
         }
+    }
+
+    /// It is one of several that are side by side, and has so much `room`.
+    pub fn set_room(&mut self, room: Option<f32>) {
+        self.room = room;
     }
 
     /// How the details of the session show, if they do: only beside a chat of
@@ -221,7 +232,11 @@ impl ChatPage {
             && self.draft.is_none()
             && state.remembered.get().shows_details
             && state.session(&self.session).is_some();
-        let has_more = state.workspaces.is_open();
+        let has_more = match self.room {
+            // One of several has them in a column, if its chat keeps some room.
+            Some(room) => room < panel::WIDTH + LEAST,
+            None => state.workspaces.is_open(),
+        };
         if !shows {
             self.details = None;
             return None;
@@ -320,7 +335,8 @@ impl ChatPage {
         let begins = works && before.is_some_and(|before| before < agents.len());
         if begins && !self.is_inside {
             self.state.update(cx, |state, cx| {
-                state.change_workspace(|workspace| workspace.open(View::Agent), cx);
+                let open = |workspace: &mut Workspace| workspace.open(View::Agent);
+                state.change_beside(&self.session, open, cx);
             });
         }
     }
@@ -336,7 +352,8 @@ impl Render for ChatPage {
                 0.0
             };
             let whole = f32::from(window.viewport_size().width);
-            whole - sidebar - PAGE_GAP - state.workspace_takes
+            let beside = whole - sidebar - PAGE_GAP - state.workspace_takes;
+            self.room.unwrap_or(beside)
         };
         let shows = self.shows_details(cx);
         let taken = if shows == Some(Shows::Docked) {
@@ -345,7 +362,7 @@ impl Render for ChatPage {
             0.0
         };
         let taken = transition("details", taken, over(TAKES, easing::SNAP), window, cx);
-        let page = page - taken;
+        let page = (page - taken).max(0.0);
         self.transcript
             .update(cx, |transcript, cx| transcript.set_width(page, cx));
         let is_landing = self.is_landing(cx);

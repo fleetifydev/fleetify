@@ -30,6 +30,7 @@ use fleetify_viewmodel::fleet::pace::ACCOUNTS_HOLD;
 use fleetify_viewmodel::fleet::{in_fleet, on_map, panel};
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
+use fleetify_viewmodel::panes::{Panes, Zone};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
@@ -139,6 +140,8 @@ pub struct AppState {
     /// The session whose branch's changes are to show.
     pub for_changes: Option<String>,
     pub workspace_takes: f32,
+    /// The chats that are side by side.
+    pub panes: Panes,
     pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
     pub panel_takes: f32,
@@ -315,6 +318,7 @@ impl AppState {
             files_opened: 0,
             for_changes: None,
             workspace_takes: 0.0,
+            panes: Panes::default(),
             panel_width: None,
             panel_takes: 0.0,
             search_open: false,
@@ -564,8 +568,64 @@ impl AppState {
         }
     }
 
+    /// A session was dropped onto the chat of the session `over`.
+    pub fn drop_in(&mut self, over: &str, zone: Zone, session: &str, cx: &mut Context<Self>) {
+        // Fleet's own has its place on Fleet's page.
+        if self.is_fleets(session) {
+            return;
+        }
+        self.panes.drop_on(over, zone, session);
+        self.after_panes(cx);
+    }
+
+    /// Closes one of the chats that are side by side.
+    pub fn close_pane(&mut self, session: &str, cx: &mut Context<Self>) {
+        self.panes.close(session);
+        self.after_panes(cx);
+    }
+
+    /// Closes the chats beside others whose sessions are gone.
+    pub(crate) fn close_gone_panes(&mut self, cx: &mut Context<Self>) {
+        let known = &self.sessions.snapshot.0;
+        let is_there = |id: &str| known.iter().any(|session| session.id == id);
+        if self.panes.keep(is_there) {
+            if self.history.here().session.is_some() {
+                self.after_panes(cx);
+            } else {
+                self.keep_panes();
+            }
+        }
+    }
+
+    /// The user turns to one of the chats that are side by side.
+    pub fn focus_pane(&mut self, session: &str, cx: &mut Context<Self>) {
+        if self.panes.is_split() && self.panes.focused() != Some(session) {
+            self.panes.focus(session);
+            self.after_panes(cx);
+        }
+    }
+
+    /// Goes to the chat that is focused now.
+    fn after_panes(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.panes.focused().map(str::to_owned) {
+            if self.panes.is_split() && self.history.here().session.is_some() {
+                self.history.turn_to(&session);
+                self.moved(cx);
+            } else {
+                self.open_session(&session, cx);
+            }
+        }
+    }
+
     /// Leaves a session that is gone.
     pub fn leave_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.panes.sessions.iter().any(|session| session == id) {
+            self.panes.close(id);
+            if self.history.here().session.is_some() {
+                return self.after_panes(cx);
+            }
+            self.keep_panes();
+        }
         if self.history.here().session.as_deref() == Some(id) {
             self.show(Page::Fleet, cx);
         }
@@ -610,12 +670,38 @@ impl AppState {
         }
         // The other pages have no panel.
         self.panel_open &= here.page == Page::Fleet;
-        if here.session.is_none() && here.page != Page::Fleet {
+        if here.session.is_none() && here.page != Page::Fleet && !self.panes.is_split() {
             self.workspaces.change(Workspace::close);
         }
         let open = here.session.clone();
-        self.vm.set_open(open.into_iter().collect());
+        if let Some(open) = &open {
+            self.panes.open(open);
+        }
+        self.keep_panes();
+        let open = open.into_iter().collect::<Vec<_>>();
+        let is_split = self.panes.is_split() && !open.is_empty();
+        self.vm.set_open(if is_split {
+            self.panes.sessions.clone()
+        } else {
+            open
+        });
         cx.notify();
+    }
+
+    /// One chat alone isn't beside others, and each of several has what is open
+    /// beside it.
+    fn keep_panes(&mut self) {
+        if !self.panes.is_split() {
+            self.panes.leave();
+        }
+        self.workspaces
+            .split(&self.panes.sessions, self.panes.focused());
+    }
+
+    /// One chat has all of the page again.
+    pub(crate) fn leave_panes(&mut self) {
+        self.panes.leave();
+        self.keep_panes();
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -636,6 +722,23 @@ impl AppState {
         let is_shut = self.workspaces.is_shut_inside();
         if is_shut != was_shut {
             self.remembered.update(|kept| kept.is_shut_inside = is_shut);
+        }
+    }
+
+    /// Changes what is open beside the chat of a session, which the user may not
+    /// be in.
+    pub fn change_beside(
+        &mut self,
+        session: &str,
+        change: impl FnOnce(&mut Workspace),
+        cx: &mut Context<Self>,
+    ) {
+        if self.panes.is_split() {
+            if self.workspaces.change_beside(session, change) {
+                cx.notify();
+            }
+        } else {
+            self.change_workspace(change, cx);
         }
     }
 

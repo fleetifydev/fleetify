@@ -26,7 +26,7 @@ use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
 /// A session that is dragged.
-struct Dragged(String);
+pub struct Dragged(pub String);
 
 /// What is under the pointer while a session is dragged.
 struct DraggedRow {
