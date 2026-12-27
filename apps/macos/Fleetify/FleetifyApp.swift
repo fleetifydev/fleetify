@@ -8,7 +8,7 @@ struct FleetifyApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        Window("Fleetify", id: "main") {
+        Window("Fleetify", id: MainWindow.id) {
             switch delegate.launch {
             case .success(let launch):
                 LaunchView(launch: launch)

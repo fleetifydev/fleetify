@@ -82,6 +82,13 @@ pub fn lock_home(home: &Path) -> Result<HomeLock, LockError> {
     }
 }
 
+/// What this process was started with. A name that isn't Unicode is close to
+/// what it was.
+pub fn args() -> Vec<String> {
+    let args = std::env::args_os().skip(1);
+    args.map(|arg| arg.to_string_lossy().into_owned()).collect()
+}
+
 /// Holds `home` for this process, or hands `args`, what it was started with, to
 /// the one that has it. It waits for one that is about to end.
 ///
@@ -172,7 +179,16 @@ impl Door {
                     if closed.load(Ordering::Acquire) {
                         return;
                     }
-                    match visitor.and_then(|visitor| answer(visitor, &key)) {
+                    let visitor = match visitor {
+                        Ok(visitor) => visitor,
+                        // Out of file handles, say: it would fail again at once.
+                        Err(error) => {
+                            tracing::warn!(%error, "a second start couldn't be let in");
+                            std::thread::sleep(ANSWERS_IN);
+                            continue;
+                        }
+                    };
+                    match answer(visitor, &key) {
                         Ok(args) => open(args),
                         Err(error) => tracing::warn!(%error, "a second start wasn't understood"),
                     }

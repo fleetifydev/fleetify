@@ -57,7 +57,7 @@ impl HostOptions {
             events,
             data_dir: paths::data_dir(),
             log_dir: None,
-            args: std::env::args().skip(1).collect(),
+            args: single_instance::args(),
         }
     }
 }

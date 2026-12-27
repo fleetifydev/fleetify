@@ -32,8 +32,7 @@ pub fn take(app: &AppHandle) -> Taken {
         return Taken::GoesOn;
     }
     let folder = fleetify_core::fleetify_home();
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let mut home = match single_instance::start(&folder, &args) {
+    let mut home = match single_instance::start(&folder, &single_instance::args()) {
         Ok(Start::First(home)) => home,
         Ok(Start::HandedOver) => return Taken::HandedOver,
         Err(LockError::Held) => return Taken::Held,

@@ -52,6 +52,9 @@ final class LaunchModel {
     private(set) var isNotKept = false
 
     let core: FleetifyCore.Launch
+    /// Opens the window, or brings the open one to the front. The first view sets
+    /// it, and it holds after the window was closed.
+    @ObservationIgnored var openWindow: (() -> Void)?
     /// How long the light still rests. The set-up is out of view a while before
     /// its lockup is in the middle.
     var rests: TimeInterval {
@@ -99,9 +102,8 @@ final class LaunchModel {
     /// Shows the window to who started the app again.
     private func comeForward() {
         NSApplication.shared.activate(ignoringOtherApps: true)
-        guard let window = NSApplication.shared.windows.first(where: \.canBecomeMain) else { return }
-        window.deminiaturize(nil)
-        window.makeKeyAndOrderFront(nil)
+        for window in NSApplication.shared.windows where window.isMiniaturized { window.deminiaturize(nil) }
+        openWindow?()
     }
 
     // MARK: Signing in and out
