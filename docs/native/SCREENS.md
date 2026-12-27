@@ -7,7 +7,7 @@
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, the Library, and Fleet's
 > map and chat with its cards, the control centre, the page of an agent, the panel and
-> the planner.
+> the planner. Of the plugins it has the lists, not yet a plugin's own page.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -36,7 +36,7 @@ on its own.
 | Fleet's panel | [written](#fleets-panel) | [written](#fleets-panel-on-macos) |
 | Fleet's planner | [written](#fleets-planner) | [written](#fleets-planner-on-macos) |
 | Library | [written](#library) | [written](#library-on-macos) |
-| Plugins | [written](#plugins) | to do |
+| Plugins | [written](#plugins) | [the lists](#plugins-on-macos) |
 | Connecting GitHub | [written](#connecting-github) | to do |
 | Routines | [written](#routines) | to do |
 | Command palette, feedback | [written](#command-palette-and-feedback) | to do |
@@ -1229,8 +1229,7 @@ Settings", and lead back to it.
 
 ### What it leaves out
 
-- **The Plugins page,** to which "Browse plugins" leads: it says that it isn't here yet.
-- **Feedback,** which says so too.
+- **Feedback,** which says that it isn't here yet.
 
 ### What differs on purpose
 
@@ -1258,7 +1257,8 @@ in a low window, typing in the fields, the keyboard's ring, and VoiceOver.
 
 | Where | What |
 |---|---|
-| `apps/gpui/src/plugins/mod.rs`, `store.rs` | The page, and the plugins as the whole app knows them: at launch it reads what the sources have, and puts in the updates that need no asking |
+| `crates/fleetify-host/src/plugins.rs`, `apps/gpui/src/plugins/store.rs` | The plugins as the whole app knows them: at launch it reads what the sources have, and puts in the updates that need no asking |
+| `apps/gpui/src/plugins/mod.rs` | The page |
 | `apps/gpui/src/plugins/browse.rs`, `card.rs` | Discover: the search, the kinds, the sections and their cards |
 | `apps/gpui/src/plugins/installed.rs`, `sources.rs` | What is installed, and where plugins come from |
 | `apps/gpui/src/plugins/detail.rs`, `info.rs`, `connections.rs`, `secrets.rs` | The page of one plugin with its tabs, the card beside them, the sign-ins of its servers, and its secrets |
@@ -1339,6 +1339,47 @@ for this.
 **Not checked:** a sign-in at a plugin's server that goes through (the backend takes only
 https, so nothing on this computer could stand in for one), a picture that loads from
 another host, a trackpad, Windows, Wayland, and a real GPU.
+
+## Plugins on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/plugins.rs` | What Swift sees of the plugins, the sources and an install as it goes on |
+| `apps/macos/Fleetify/Model/PluginsModel.swift` | The view that shows, the search, what is done with a plugin or a source, and the dialogs |
+| `apps/macos/Fleetify/Plugins/PluginsPage.swift`, `PluginDiscover.swift` | The page: what is installed, the sources, and what there is to discover |
+| `apps/macos/Fleetify/Plugins/PluginDialogs.swift`, `PluginParts.swift` | Installing, uninstalling, adding a source, an update with more in it than it says, and what all of it is made of |
+
+It is as in [the GPUI app](#plugins), whose store both share. As the app starts it looks what
+the sources have, puts in the updates that need no asking, and installs the plugin for GitHub
+if it is missing. ⌘K leads to the search while there is one, and Escape closes a dialog.
+
+### What it leaves out
+
+- **A plugin's own page,** with its README, changelog, secrets and the sign-ins of its servers.
+  What leads there says that it isn't here yet, "Connect" on the card of GitHub included.
+- **"Connect" beside an installed plugin,** which comes with that page.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#plugins) differs here too, as far as it is here.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with the real catalog as it was last read and plugins from a
+repository on this computer. There: what there is to discover, looking for a word and by kind,
+installing a plugin, also one that brings more than it says and one that wants a secret,
+turning one off and on, an update that the user has to agree to, uninstalling, adding, turning
+off, reading again and removing a source, a dialog that is busy or filled in, a press beside it,
+going elsewhere while an install goes on, a chat and the Library over the page, and the window
+closed and opened again.
+
+The GPUI app was tried again, as its store moved to the host: what is installed, the sources,
+turning a plugin off, an update that the user has to agree to, uninstalling, and a search.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the pointer over the cards
+and their buttons, the row of picks as it scrolls, the dialogs, a notice of changes that were
+moved, typing in the fields, the keyboard's ring, and VoiceOver.
 
 ## Connecting GitHub
 

@@ -190,7 +190,7 @@ private struct PageArea: View {
             } else {
                 switch model.here.page {
                 case .routines: Notice(notHere: "The Routines page")
-                case .plugins: Notice(notHere: "The Plugins page")
+                case .plugins: if let plugins = model.plugins { PluginsPage(app: model, plugins: plugins) }
                 case .fleet: FleetPage(app: model, window: window)
                 }
             }

@@ -45,6 +45,11 @@ impl McpStore {
         }
     }
 
+    /// What the whole app has of them.
+    pub fn shared(&self) -> mcp_servers::McpStore {
+        self.servers.clone()
+    }
+
     pub fn known(&self) -> &McpServers {
         &self.now.servers
     }

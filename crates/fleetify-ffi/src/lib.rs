@@ -15,6 +15,7 @@ mod fleet;
 mod library;
 mod machine;
 mod navigation;
+mod plugins;
 mod running;
 mod sessions;
 mod settings;
@@ -113,6 +114,12 @@ pub use library::{
 };
 pub use machine::{Editor, FolderChanges};
 pub use navigation::{Navigation, Page, Whereabouts};
+pub use plugins::{
+    plugin_source_name, PluginAddress, PluginBackupRow, PluginBrowser, PluginCard, PluginCatalog,
+    PluginFound, PluginInstalled, PluginKind, PluginKindCount, PluginLead, PluginNames,
+    PluginOffer, PluginOfferLook, PluginPlace, PluginRow, PluginSecretField, PluginServerRow,
+    PluginShelves, PluginSourceRow, PluginUpdateReview, PluginsLook,
+};
 pub use sessions::{
     SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,
     SessionListUpdates, SessionRemoval,

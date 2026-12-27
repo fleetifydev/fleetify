@@ -10,6 +10,7 @@ use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
 use fleetify_host::library::LibraryStore;
 use fleetify_host::mcp_servers::McpStore;
+use fleetify_host::plugins::PluginStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::ui_state::UiStateStore;
@@ -126,11 +127,13 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     ));
     let (client, services) = (link.client().clone(), link.services());
     let (sessions, chats) = (view_models.sessions.clone(), view_models.chats.clone());
+    let mcp = McpStore::new(client.clone(), link.handle().clone());
     let core = Core {
         planning: Arc::new(Planning::new(&link, sessions.clone())),
         fleets_own: Arc::new(Own::new(&link, sessions, chats)),
         servers: RemoteServers::new(client.clone(), link.handle().clone()),
-        mcp: McpStore::new(client.clone(), link.handle().clone()),
+        plugins: PluginStore::new(client.clone(), link.handle().clone(), mcp.clone()),
+        mcp,
         library: LibraryStore::new(client.clone(), link.handle().clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
         routing: RouterServices::new(client, services, link.handle().clone()),
@@ -195,6 +198,8 @@ pub struct Core {
     pub(crate) servers: RemoteServers,
     /// The MCP servers that every agent gets.
     pub(crate) mcp: McpStore,
+    /// The plugins.
+    pub(crate) plugins: PluginStore,
     /// What the user wrote for the agents.
     pub(crate) library: LibraryStore,
     /// The models that write down speech on this computer.

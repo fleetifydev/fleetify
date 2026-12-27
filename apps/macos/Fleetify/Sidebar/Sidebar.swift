@@ -294,3 +294,41 @@ struct ThinScroll<Content: View>: View {
         .onHover { isHovered = $0 }
     }
 }
+
+/// The same for what scrolls to the side. It is as high as its content, and the
+/// window hands the wheel's other way on (`passesOn`).
+struct SidewaysScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    @State private var isHovered = false
+    /// How far it is scrolled, how wide its content is, and how much shows.
+    @State private var offset: CGFloat = 0
+    @State private var width: CGFloat = 0
+    @State private var shown: CGFloat = 0
+    @Environment(\.look) private var look
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(scrollSpace)) } action: { frame in
+                offset = -frame.minX
+                width = frame.width
+            }
+        }
+        .scrollIndicators(.never)
+        .coordinateSpace(.named(scrollSpace))
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shown = $0 }
+        .overlay(alignment: .bottomLeading) {
+            if isHovered, width > shown + 1, shown > 0 {
+                let thumb = max(18, shown * shown / width)
+                let way = min(max(offset / (width - shown), 0), 1)
+                Capsule()
+                    .fill(look.theme.color.border.strong)
+                    .frame(width: thumb, height: 4)
+                    .offset(x: way * (shown - thumb))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onHover { isHovered = $0 }
+    }
+}

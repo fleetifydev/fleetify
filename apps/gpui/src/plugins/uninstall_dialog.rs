@@ -72,7 +72,7 @@ impl Dialog for UninstallDialog {
         let begun = Begun {
             fails: format!("Couldn't uninstall {}", self.name),
             overlays: self.state.read(cx).overlays.clone(),
-            call: store.update(cx, |store, cx| store.uninstall(id, cx)),
+            call: store.update(cx, |store, cx| store.uninstall(&id, cx)),
         };
         begun.wait(|()| None, window, cx, |_, (), cx| cx.emit(DismissEvent));
         cx.notify();

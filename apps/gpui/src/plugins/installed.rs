@@ -229,7 +229,7 @@ impl PluginsPage {
                 let id = row.id.clone();
                 let done = this
                     .store
-                    .update(cx, |store, cx| store.switch(id, !is_on, cx));
+                    .update(cx, |store, cx| store.switch(&id, !is_on, cx));
                 tell_failure(&this.state, title, done, window, cx);
             }
         }));
@@ -250,7 +250,7 @@ impl PluginsPage {
             let update = update.on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.store
-                    .update(cx, |store, cx| store.update(id.clone(), None, cx));
+                    .update(cx, |store, cx| store.update(&id, None, cx));
             }));
             all.push(update.into_any_element());
         }

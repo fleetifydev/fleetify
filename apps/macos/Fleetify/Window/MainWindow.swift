@@ -89,6 +89,22 @@ final class MainWindowView: NSView {
         }
     }
 
+    /// Hands the wheel's way up or down on to the page around what scrolls only to
+    /// the side. SwiftUI's keeps it for itself, and the page would stop there.
+    private func passesOn(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), let content = window.contentView else {
+            return false
+        }
+        let place = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        let hit = content.hitTest(place)
+        guard let inner = hit as? NSScrollView ?? hit?.enclosingScrollView, let held = inner.documentView,
+            held.frame.width > inner.contentView.bounds.width + 1,
+            held.frame.height <= inner.contentView.bounds.height + 1, let page = inner.enclosingScrollView
+        else { return false }
+        page.scrollWheel(with: event)
+        return true
+    }
+
     private func takes(_ event: NSEvent, in window: NSWindow) -> Bool {
         if event.type == .keyDown { return model.takes(key: event) }
         if event.type == .magnify { return model.pinched(event) }
@@ -100,7 +116,7 @@ final class MainWindowView: NSView {
         }
         let height = window.contentView?.bounds.height ?? window.frame.height
         let point = CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
-        if event.type == .scrollWheel { return model.scrolled(event, at: point) }
+        if event.type == .scrollWheel { return model.scrolled(event, at: point) || passesOn(event, in: window) }
         model.pressed(at: point, count: event.clickCount)
         // macOS leaves it to the app that a press with Control held is a right one.
         let isRight = event.type == .rightMouseDown || event.modifierFlags.contains(.control)

@@ -70,6 +70,16 @@ extension AppModel {
             }
             return true
         }
+        if isEscape, held.isEmpty, showsPlugins, let plugins {
+            if let form = plugins.form {
+                form.close()
+                return true
+            }
+            if let review = plugins.review {
+                plugins.refuse(review)
+                return true
+            }
+        }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
@@ -273,6 +283,9 @@ extension AppModel {
         return true
     }
 
+    /// The page of the plugins shows, and no chat over it.
+    private var showsPlugins: Bool { chat == nil && plugins != nil }
+
     private func shortcut(_ key: String, _ held: NSEvent.ModifierFlags, isRepeat: Bool) -> Bool {
         if held == [.command, .shift], key == "s" {
             if !isRepeat { toggleSidebar() }
@@ -291,7 +304,7 @@ extension AppModel {
             if showsMap, let fleetMap {
                 fleetMap.comeOut()
                 fleetMap.dock.search()
-            } else { notHereYet("Search") }
+            } else if showsPlugins, plugins?.search() == true { return true } else { notHereYet("Search") }
         case ",": openSettings()
         case "w":
             // Held, it must not go on to close the window.

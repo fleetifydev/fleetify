@@ -189,7 +189,7 @@ impl PluginsPage {
                         let id = id.clone();
                         let done = this
                             .store
-                            .update(cx, |store, cx| store.refresh_source(id, cx));
+                            .update(cx, |store, cx| store.refresh_source(&id, cx));
                         tell_failure(&this.state, title, done, window, cx);
                     }))
                 });
