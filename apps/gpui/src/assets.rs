@@ -30,7 +30,7 @@ macro_rules! icons {
                 }
             }
 
-            fn named(name: &str) -> Option<Self> {
+            pub fn named(name: &str) -> Option<Self> {
                 match name {
                     $($file => Some(Self::$name),)+
                     _ => None,
@@ -59,6 +59,7 @@ icons! {
     ArrowUpRight = "arrow-up-right",
     AtSign = "at-sign",
     Beer = "beer",
+    BookMarked = "book-bookmark",
     BookOpen = "book-open",
     Bookmark = "bookmark",
     BookmarkCheck = "bookmark-check",
@@ -135,6 +136,7 @@ icons! {
     GitFork = "git-fork",
     GitMerge = "git-merge",
     GitPullRequest = "git-pull-request",
+    GitPullRequestDraft = "git-pull-request-draft",
     Github = "github",
     Globe = "globe",
     Hammer = "hammer",
@@ -147,6 +149,7 @@ icons! {
     Info = "info",
     KeyRound = "key-round",
     Keyboard = "keyboard",
+    Laptop = "laptop",
     Layers = "layers",
     LayoutDashboard = "layout-dashboard",
     LayoutGrid = "layout-grid",

@@ -76,6 +76,11 @@ impl Branches {
 }
 
 impl Composer {
+    /// The branches of the session's folder, for what else shows them.
+    pub fn session_branches(&self) -> Option<Arc<SessionBranches>> {
+        self.branches.of.clone()
+    }
+
     /// Follows the branches of the session's folder, which may be another.
     pub(super) fn follow_branches(&mut self, cx: &mut Context<Self>) {
         // Fleet works in no folder of the user's.
