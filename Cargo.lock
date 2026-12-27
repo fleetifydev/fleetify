@@ -3012,6 +3012,7 @@ dependencies = [
  "fleetify-core",
  "fleetify-desktop",
  "fleetify-viewmodel",
+ "percent-encoding",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -3020,6 +3021,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-appender",
+ "url",
  "uuid",
 ]
 
