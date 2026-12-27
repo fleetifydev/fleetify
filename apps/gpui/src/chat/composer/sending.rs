@@ -5,10 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fleetify_client::protocol::{SavedPrompt, SessionChange};
+use fleetify_desktop::system::on_the_clock;
 use fleetify_viewmodel::chat::composer::{
     apart, context_used, enhanced_text, joined, name_after, put, too_short_to_compact, File,
     MOST_FILES,
 };
+use fleetify_viewmodel::chat::limits::{limits, Limits};
 use fleetify_viewmodel::chat::orders::{self, Order};
 use fleetify_viewmodel::chat::saved_prompts;
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
@@ -502,6 +504,15 @@ impl Composer {
         } else if !self.send_out(text, Vec::new(), true, window, cx) {
             self.put_back(unsent(), window, cx);
         }
+    }
+
+    /// What is known of the room in the chat and of the agent's plan. None for
+    /// Fleet itself.
+    pub(super) fn limits(&self, cx: &App) -> Option<Limits> {
+        let session = self.choices.session().filter(|_| self.hub.is_none())?;
+        let usage = self.state.read(cx).usage();
+        let now = chrono::Utc::now().timestamp_millis();
+        limits(usage, Some(session), self.context(cx), now, &on_the_clock)
     }
 
     /// How full the chat's context is.

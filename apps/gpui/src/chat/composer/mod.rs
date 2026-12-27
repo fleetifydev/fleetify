@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use fleetify_client::protocol::PluginCommand;
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
+use fleetify_viewmodel::chat::limits::Limits;
 use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::sessions::list::{folder_name, open_elsewhere};
@@ -72,6 +73,8 @@ pub use hub::Leaves;
 const SIDE: f32 = 16.0;
 /// How long the field says how long a turn took.
 const SAYS_DONE: Duration = Duration::from_secs(5);
+/// How often to look when a window of a plan starts over.
+const LOOKS_AT_LIMITS: Duration = Duration::from_secs(60);
 
 gpui::actions!(
     composer,
@@ -178,6 +181,8 @@ pub struct Composer {
     branches: Branches,
     /// What it has more of under Fleet's map.
     hub: Option<Hub>,
+    /// The limits when this last looked for others.
+    limited: Option<Limits>,
     /// Escape goes back to Fleet's map: it neither stops the agent nor says no.
     only_leaves: bool,
 }
@@ -231,6 +236,15 @@ impl Composer {
             }
             this.look_at_choices(cx);
             this.look_at_voice(false, cx);
+            this.look_at_limits(cx);
+        })
+        .detach();
+        // Their windows start over as time goes by.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(LOOKS_AT_LIMITS).await;
+            if this.update(cx, Self::look_at_limits).is_err() {
+                return;
+            }
         })
         .detach();
         let overlays = state.read(cx).overlays.clone();
@@ -301,6 +315,7 @@ impl Composer {
             forgets_enhanced: Task::ready(()),
             dictation: Dictation::new(cx),
             attaching: Attaching::default(),
+            limited: None,
             setup: None,
             _warns: Task::ready(()),
             branches: Branches::default(),
@@ -319,6 +334,15 @@ impl Composer {
             this.setup = Some(setup);
         }
         this
+    }
+
+    /// Draws the limits anew, if they are others.
+    fn look_at_limits(&mut self, cx: &mut Context<Self>) {
+        let now = self.limits(cx);
+        if self.limited != now {
+            self.limited = now;
+            cx.notify();
+        }
     }
 
     /// What moves all the time, to lay over this.
