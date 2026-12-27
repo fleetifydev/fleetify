@@ -175,7 +175,7 @@ fn of_sessions(tool: &str, listed: &[SlashCommand]) -> Vec<HelpCommands> {
 /// Those that do something in this app.
 fn shortcuts(is_mac: bool) -> Vec<HelpShortcuts> {
     let new = if is_mac { "Mod N" } else { "Mod T" };
-    let groups: [(&str, &[(&str, &str)]); 2] = [
+    let groups: [(&str, &[(&str, &str)]); 4] = [
         (
             "NAVIGATION",
             &[
@@ -198,6 +198,16 @@ fn shortcuts(is_mac: bool) -> Vec<HelpShortcuts> {
                 ("Side chat", "Mod ;"),
             ],
         ),
+        (
+            "GIT & PRS",
+            &[
+                ("Commit & push", "Mod Shift Y"),
+                ("Merge PR (squash)", "Mod Shift M"),
+                ("Pull latest", "Mod Shift L"),
+                ("Open PR in GitHub", "Mod Shift G"),
+            ],
+        ),
+        ("AGENTS", &[("Abort all running agents", "Mod Shift A")]),
     ];
     let row = |(does, keys): &(&str, &str)| HelpShortcut {
         does: (*does).to_owned(),

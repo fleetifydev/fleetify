@@ -219,6 +219,67 @@ pub enum Doing {
     /// Another branch becomes the one that the others come from.
     Pinning,
     Syncing,
+    /// What isn't committed goes to the remote.
+    Pushing,
+}
+
+/// What the keys of git and GitHub do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum GitKey {
+    /// Commits all of the folder and pushes it, once the user agrees.
+    Push,
+    /// Asks whether the pull request is to be merged.
+    Merge,
+    /// Brings the branch up to its base, where that needs no merge.
+    Pull,
+    /// Opens the pull request's page.
+    OpenPull,
+}
+
+impl GitKey {
+    /// The letter that goes with Shift and the app's own key.
+    pub fn of(letter: &str) -> Option<Self> {
+        match letter {
+            "y" => Some(Self::Push),
+            "m" => Some(Self::Merge),
+            "l" => Some(Self::Pull),
+            "g" => Some(Self::OpenPull),
+            _ => None,
+        }
+    }
+}
+
+/// What the user agrees to before a folder is committed and pushed. `None` for
+/// one without a branch to push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PushQuestion {
+    pub title: String,
+    pub says: String,
+    pub agrees: String,
+}
+
+impl Git {
+    /// The message of a commit that is only there to be pushed.
+    pub fn push_message(&self) -> String {
+        let branch = self.branch.as_deref().unwrap_or("session");
+        format!("wip: {branch} update")
+    }
+
+    pub fn push_question(&self) -> Option<PushQuestion> {
+        let branch = self.branch.as_ref().filter(|_| self.has_remote)?;
+        let says = format!(
+            "Commits everything in the folder that isn't yet, as “{}”, and pushes {branch} to its \
+             remote.",
+            self.push_message()
+        );
+        Some(PushQuestion {
+            title: "Commit and push?".to_owned(),
+            says,
+            agrees: "Commit & push".to_owned(),
+        })
+    }
 }
 
 /// A branch to pick.
