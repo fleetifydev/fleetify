@@ -423,6 +423,26 @@ impl Client {
         Ok(found.files)
     }
 
+    /// The rules that the user gave this one session. Empty without any.
+    pub async fn session_rules(&self, session_id: &str) -> Result<String, ClientError> {
+        let path = format!("{}/rules", session_path(session_id));
+        let answer: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(answer["rules"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Gives the session these rules in place of those it had, and gives back
+    /// what it has now.
+    pub async fn set_session_rules(
+        &self,
+        session_id: &str,
+        rules: &str,
+    ) -> Result<String, ClientError> {
+        let path = format!("{}/rules", session_path(session_id));
+        let body = json!({ "rules": rules });
+        let answer: Value = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(answer["rules"].as_str().unwrap_or_default().to_owned())
+    }
+
     /// The prompts that can be sent, the user's own first.
     pub async fn saved_prompts(&self) -> Result<Vec<SavedPrompt>, ClientError> {
         self.call(Method::Get, "/api/prompts".to_owned(), vec![], None)

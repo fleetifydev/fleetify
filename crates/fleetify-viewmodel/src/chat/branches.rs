@@ -56,6 +56,8 @@ pub struct Git {
     pub is_repository: bool,
     pub has_commits: bool,
     pub has_remote: bool,
+    /// The page of its remote.
+    pub repository: Option<String>,
     /// Something isn't committed.
     pub is_dirty: bool,
     /// The lines that the commits of the branch add to the base, and take away.
@@ -79,6 +81,7 @@ impl Git {
             is_repository,
             has_commits,
             has_remote: !said["remoteHttpsUrl"].is_null(),
+            repository: text("remoteHttpsUrl"),
             is_dirty: false,
             branch,
             base: text("baseBranch"),

@@ -112,6 +112,19 @@ impl SessionBranches {
         });
     }
 
+    /// Takes the pull request `number` out of its draft.
+    pub async fn mark_ready(&self, number: u64) -> Result<(), String> {
+        let kept = self.kept.clone();
+        let marks = async move {
+            let said = git_host::host_pr_ready(&kept.folder, None, kept.method(), number).await;
+            let why = trouble(&said, "GitHub didn't say why.");
+            kept.look_at_pulls().await;
+            why.map_or(Ok(()), Err)
+        };
+        let marked = self.kept.links.runtime.spawn(marks).await;
+        marked.unwrap_or_else(|why| Err(why.to_string()))
+    }
+
     /// Has the agent resolve the conflicts of the branch's own pull request, and
     /// merges it once that is done.
     pub fn resolve_pull(&self) {

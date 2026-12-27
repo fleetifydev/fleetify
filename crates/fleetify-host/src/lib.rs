@@ -16,6 +16,7 @@ pub mod branches;
 pub mod browser;
 pub mod chat_export;
 pub mod containers;
+pub mod details;
 pub mod environment;
 pub mod feedback;
 pub mod first_setup;
