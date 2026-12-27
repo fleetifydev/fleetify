@@ -446,7 +446,32 @@ sleep 2
 hand key down
 hand key return
 picture files-page 3
-rm -rf /tmp/.git
+# The branches under the composer: one with a commit of its own, whose base is a
+# commit behind a remote in a folder.
+hand key . cmd shift
+remote=$(mktemp -d)
+sample switch -qc fix/the-queue
+sample commit -qam "Keep the order"
+git init -q --bare "$remote"
+sample remote add origin "$remote"
+ahead=$(sample commit-tree -p main -m "News" "main^{tree}")
+sample push -q origin "$ahead:refs/heads/main" "main:refs/heads/release-1"
+sample fetch -q origin
+sleep 6
+hand click 480 673
+picture branch-menu 2
+hand key escape
+hand click 557 673
+sleep 1
+hand click 560 637
+sleep 1
+hand type release-2
+picture branch-base
+hand key escape
+hand key escape
+hand click 600 673
+picture branch-changes 3
+rm -rf "$remote" /tmp/.git
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)
 cat > "$site/index.html" <<'HTML'
