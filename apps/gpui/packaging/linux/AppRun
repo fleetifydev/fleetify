@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts the app inside the AppImage. The libraries are the system's: the AppImage
+# sets no LD_LIBRARY_PATH, which the agents and tools that Fleetify starts would
+# inherit.
+exec "${APPDIR:-$(dirname "$(readlink -f "$0")")}/usr/lib/fleetify/fleetify" "$@"

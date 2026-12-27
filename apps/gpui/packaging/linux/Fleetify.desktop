@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Fleetify
+Comment=A command center for AI agents.
+Exec=fleetify
+Icon=fleetify
+Terminal=false
+Categories=Development;
+StartupWMClass=fleetify-app
