@@ -5,6 +5,7 @@ pub mod account;
 pub mod diagnostics;
 pub mod general;
 pub mod providers;
+pub mod remote;
 pub mod routers;
 pub mod voice;
 
@@ -130,10 +131,12 @@ impl Core {
         match self.done(async move { link.standing().await }).await {
             Ok(Standing::SignedIn(account)) => {
                 self.remembered.update(|state| state.account = account);
+                self.follow_servers();
             }
             Ok(Standing::SignedOut) => {
                 self.remembered
                     .update(|state| state.account = vm::Account::default());
+                self.follow_servers();
             }
             Ok(Standing::Unreachable) | Err(_) => {}
         }
@@ -142,6 +145,11 @@ impl Core {
 }
 
 impl Core {
+    /// Has the servers be those of who is signed in.
+    pub(crate) fn follow_servers(&self) {
+        self.servers.follow(self.remembered.get().account.id);
+    }
+
     /// Does some of the core's own work, where it runs. Swift may stop waiting
     /// for it: it is done all the same.
     async fn done<T: Send + 'static>(

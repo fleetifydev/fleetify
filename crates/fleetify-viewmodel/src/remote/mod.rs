@@ -12,12 +12,12 @@ use fleetify_client::protocol::{
 
 pub use form::{changes, is_same_place, Form, Source};
 pub use words::{
-    destination, found, in_use, mode_name, policy_name, refusal, retry_note, standing, system,
-    where_it_is, Asked, Found, MODES, POLICIES,
+    defaults, found, in_use, next_step, place, reached, refusal, retry_note, standing, where_it_is,
+    Asked, Deed, Found, Step, MODES, POLICIES,
 };
 
 /// What is known of the servers.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Servers {
     all: Vec<Server>,
     /// What the socket said last, by server.

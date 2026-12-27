@@ -240,7 +240,7 @@ private struct HoverArea: NSViewRepresentable {
 
 private final class HoverAreaView: NSView {
     var tell: (Bool) -> Void = { _ in }
-    private var tracking: NSTrackingArea?
+    private var isOver = false
 
     init() {
         super.init(frame: .zero)
@@ -255,14 +255,18 @@ private final class HoverAreaView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
-        let tracking = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
-        addTrackingArea(tracking)
-        self.tracking = tracking
+        tracksOnce([.mouseEnteredAndExited, .activeInKeyWindow])
+        // Scrolled away from under the pointer, it may not hear that it left.
+        if isOver, !isUnderPointer { Task { if !isUnderPointer { change(to: false) } } }
     }
 
-    override func mouseEntered(with _: NSEvent) { tell(true) }
+    override func mouseEntered(with _: NSEvent) { change(to: true) }
 
-    override func mouseExited(with _: NSEvent) { tell(false) }
+    override func mouseExited(with _: NSEvent) { change(to: false) }
+
+    private func change(to isOver: Bool) {
+        guard isOver != self.isOver else { return }
+        self.isOver = isOver
+        tell(isOver)
+    }
 }

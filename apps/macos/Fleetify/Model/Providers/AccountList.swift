@@ -305,6 +305,8 @@ final class Choices {
     }
 
     let name: String
+    /// The first of the values says what to pick, and is none itself.
+    let hasHint: Bool
     private(set) var options: [Option]
     private(set) var picked: Int = 0
     /// The one that the keyboard is on, while the list is open.
@@ -313,8 +315,9 @@ final class Choices {
     /// Is told of each one that the user picks.
     @ObservationIgnored var changed: (String) -> Void = { _ in }
 
-    init(_ name: String, _ options: [Option], picked: String? = nil) {
+    init(_ name: String, _ options: [Option], picked: String? = nil, hasHint: Bool = false) {
         self.name = name
+        self.hasHint = hasHint
         self.options = options
         self.picked = options.firstIndex { $0.id == picked } ?? 0
     }
@@ -330,13 +333,16 @@ final class Choices {
         let value = value
         self.options = options
         picked = options.firstIndex { $0.id == value } ?? 0
-        if on != nil { on = picked }
+        if on != nil { open() }
     }
 
-    func open() { on = picked }
+    /// The first that can be picked.
+    private var least: Int { hasHint ? 1 : 0 }
+
+    func open() { on = min(max(picked, least), options.count - 1) }
 
     func pick(_ nth: Int) {
-        guard options.indices.contains(nth) else { return }
+        guard options.indices.contains(nth), nth >= least else { return }
         picked = nth
         changed(options[nth].id)
     }
@@ -346,10 +352,11 @@ final class Choices {
 
     func move(_ way: Way) {
         let last = max(0, options.count - 1)
+        let first = min(least, last)
         switch way {
-        case .up: on = max(0, (on ?? last + 1) - 1)
-        case .down: on = min(last, (on ?? -1) + 1)
-        case .first: on = 0
+        case .up: on = max(first, (on ?? last + 1) - 1)
+        case .down: on = min(last, (on ?? first - 1) + 1)
+        case .first: on = first
         case .last: on = last
         }
     }

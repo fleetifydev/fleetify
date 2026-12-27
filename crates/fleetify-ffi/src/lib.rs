@@ -76,6 +76,12 @@ pub use settings::{
         },
         ProviderStanding, ProviderTone, ProvidersTab,
     },
+    remote::{
+        RemoteServer, ServerAgent, ServerAsks, ServerChoices, ServerDeed, ServerFindings,
+        ServerForm, ServerMode, ServerModeChoice, ServerPolicy, ServerPolicyChoice, ServerPress,
+        ServerQuestion, ServerSource, ServerSourceChoice, ServerStep, ServerTrial,
+        ServerTrialOutcome, ServersState, ServersUpdates, SshHost,
+    },
     routers::{
         RouterChoice, RouterDraft, RouterMode, RouterModeChoice, RouterRole, RouterRoleSetting,
         RouterSaving, RouterService, RouterServiceRole, RouterServicesUpdates, RouterSettings,

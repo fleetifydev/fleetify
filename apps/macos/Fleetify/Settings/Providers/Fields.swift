@@ -106,6 +106,8 @@ struct ChoiceShape: Equatable {
     var isFlat = false
     /// As wide as what it is in, not as the longest value.
     var isWide = false
+    /// Its edge is stronger while its list is open.
+    var isLit = false
 }
 
 /// The field of `Choices`: what is picked, and the list it opens under it.
@@ -135,7 +137,7 @@ struct ChoiceField: View {
             .padding(.leading, shape.before)
             .padding(.trailing, shape.after)
             .frame(maxWidth: shape.isWide ? .infinity : nil, alignment: .leading)
-            .onCard(radius: shape.radius, shape.isFlat ? look.theme.color.surface.card : look.srf, line: look.line)
+            .onCard(radius: shape.radius, shape.isFlat ? look.theme.color.surface.card : look.srf, line: edge)
             .overlay(alignment: .trailing) {
                 Icon(.chevronDown, shape.mark).foregroundStyle(look.dim).padding(.trailing, shape.arrow + 1)
             }
@@ -144,6 +146,8 @@ struct ChoiceField: View {
         .accessibilityValue(choices.shown)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { frame = $0 }
     }
+
+    private var edge: Color { shape.isLit && isOpen ? look.theme.color.border.strong : look.line }
 
     private var isOpen: Bool {
         if case .choices(let open, _) = app.menu { open.choices === choices } else { false }
@@ -185,7 +189,7 @@ struct ChoiceList: View {
             AtMost(height: min(Self.most, room) - 2) {
                 VStack(spacing: 0) {
                     ForEach(Array(choices.options.enumerated()), id: \.offset) { nth, option in
-                        row(nth, option).id(nth)
+                        if nth == 0, choices.hasHint { hint(option).id(nth) } else { row(nth, option).id(nth) }
                     }
                 }
                 .padding(3)
@@ -196,6 +200,14 @@ struct ChoiceList: View {
         .modifier(AsWideAs(least: field.width - 2, most: 600))
         .onCard(radius: open.shape.radius + 1, look.theme.color.surface.popover, line: look.line)
         .shadows([TokenShadow(.black.opacity(0.45), y: 10, blur: 24)], radius: open.shape.radius + 1)
+    }
+
+    private func hint(_ option: Choices.Option) -> some View {
+        Line(option.name, open.shape.size)
+            .foregroundStyle(look.dim)
+            .padding(.vertical, 5)
+            .padding(.horizontal, open.shape.before - 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func row(_ nth: Int, _ option: Choices.Option) -> some View {

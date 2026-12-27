@@ -237,11 +237,8 @@ impl AppState {
             }),
         ];
         let voice = cx.new(|cx| VoiceModels::new(runtime.clone(), cx));
-        let remote = cx.new(|cx| {
-            let mut remote = RemoteServers::new(runtime.clone(), client.clone());
-            remote.follow(account.id.clone(), cx);
-            remote
-        });
+        let remote = cx
+            .new(|cx| RemoteServers::new(runtime.clone(), client.clone(), account.id.clone(), cx));
         let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
         let library = cx.new(|_| LibraryStore::new(runtime.clone(), client.clone()));
         let plugins = {

@@ -13,7 +13,8 @@ struct DialogView: View {
         ZStack {
             Color.black.opacity(0.55)
                 .contentShape(Rectangle())
-                .onTapGesture { model.cancelDialog() }
+                // Beside a question of ssh's it doesn't throw away what was typed.
+                .onTapGesture { if dialog.ssh == nil { model.cancelDialog() } }
                 .comesIn(Motion.Easing.easeOut.animation(0.16))
                 .accessibilityHidden(true)
             panel
@@ -37,7 +38,11 @@ struct DialogView: View {
             if let message = dialog.message {
                 Paragraph(message, 12).foregroundStyle(look.dim).padding(.top, 6)
             }
+            if let key = dialog.ssh?.key { self.key(key) }
             if dialog.hasField { field }
+            if let note = dialog.ssh?.note {
+                Paragraph(note, 11.5).foregroundStyle(look.dim).padding(.top, 10)
+            }
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
                 if !dialog.isNotice {
@@ -102,19 +107,42 @@ struct DialogView: View {
         }
     }
 
+    /// What a server is known by.
+    private func key(_ key: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let name = dialog.ssh?.keyName { Line(name, 11).foregroundStyle(look.dim) }
+            RichText(content: RichContent(key, 11.5, TextLook(color: look.high, isCode: true), wrap: .letters))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .onCard(radius: 7, look.theme.color.surface.hover, line: look.theme.color.border.sidebar)
+        .padding(.top, 12)
+    }
+
     private var field: some View {
-        TextField("", text: $dialog.typed)
+        // ssh's is a little higher, and less round.
+        let radius: CGFloat = dialog.ssh == nil ? 8 : 7
+        return typed
             .textFieldStyle(.plain)
             .font(.geist(12.5))
             .foregroundStyle(look.high)
             .focused($focus, equals: .field)
             .frame(height: 12.5 * Typography.Body.leading)
-            .padding(.vertical, 6)
+            .padding(.vertical, dialog.ssh == nil ? 6 : 8)
             .padding(.horizontal, 11)
-            .background(box(8).fill(look.theme.color.surface.hover))
-            .overlay(box(8).strokeBorder(look.theme.color.border.sidebar, lineWidth: 1).allowsHitTesting(false))
+            .background(box(radius).fill(look.theme.color.surface.hover))
+            .overlay(box(radius).strokeBorder(look.theme.color.border.sidebar, lineWidth: 1).allowsHitTesting(false))
             .padding(.top, 12)
             .accessibilityLabel(dialog.title)
+    }
+
+    @ViewBuilder private var typed: some View {
+        if dialog.ssh?.isSecret == true {
+            SecureField("", text: $dialog.typed)
+        } else {
+            TextField("", text: $dialog.typed)
+        }
     }
 
     private func button(

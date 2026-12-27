@@ -51,6 +51,7 @@ struct OpenMenu: View {
         case .device(let which, let button): device(which, by: button)
         case .choices(let open, let field): choices(open, by: field)
         case .models(_, let card): models(under: card)
+        case .server(let id, let button): server(id, by: button)
         }
     }
 
@@ -61,6 +62,15 @@ struct OpenMenu: View {
                 model.menuFrame = $0
             }
             .offset(x: button.maxX - DeviceMenu.width, y: min(button.maxY + 4, window.height - menu.height - 8))
+    }
+
+    private func server(_ id: String, by button: CGRect) -> some View {
+        let size = ServerMenu.size
+        return ServerMenu(app: model, id: id)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .offset(x: button.maxX - size.width, y: min(button.maxY + 4, window.height - size.height - 8))
     }
 
     /// Under its field, or over it where there is no room under it.

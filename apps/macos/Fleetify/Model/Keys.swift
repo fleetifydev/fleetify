@@ -33,11 +33,26 @@ extension AppModel {
                 return true
             }
             if key == " ", held.isEmpty, dialog.focus == nil || !reachesButtons && !dialog.hasField { return true }
+            guard dialog.hasField else {
+                // A field under it may still have the keyboard: ssh's question
+                // whether to trust a server comes while the user types.
+                let isPress = key == " " && held.isEmpty
+                let isQuit = key == "q" && held.contains(.command)
+                return !isPress && !isQuit
+            }
             // Editing keys are the field's; the rest does nothing under a dialog.
             let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.isEmpty
             return held.contains(.command) && !isEditing && key != "q"
         }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if let form = remote?.form {
+            if isEscape, held.isEmpty {
+                form.close()
+                return true
+            }
+            // It would throw the form away. The rest is the fields' and macOS's.
+            return key == "," && held == .command
+        }
         if settings != nil {
             // What is under them doesn't hear of the keyboard.
             if isEscape, held.isEmpty { closeSettings() } else if key == ",", held == .command {
@@ -64,6 +79,7 @@ extension AppModel {
             return true
         }
         if case .choices(let open, _) = menu { return takes(key, held, in: open.choices) }
+        if case .server(let id, _) = menu { return takes(key, held, onServer: id) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
@@ -78,6 +94,20 @@ extension AppModel {
         default: return false
         }
         act(action, on: session)
+        return true
+    }
+
+    /// The keys that lead through a server's menu, and pick a row.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onServer id: String) -> Bool {
+        guard held.isEmpty, let remote, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: remote.moveInMenu(back: true)
+        case NSDownArrowFunctionKey: remote.moveInMenu(back: false)
+        case 13, 3, 32:
+            guard let action = remote.lit else { return false }
+            act(action, onServer: id)
+        default: return false
+        }
         return true
     }
 

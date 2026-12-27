@@ -79,10 +79,12 @@ private struct TopRow: View {
             TopButton("Hide sidebar") { model.toggleSidebar() } label: { SidebarGlyph() }
             // In a narrow sidebar they make room for the switch.
             if width - topRowLead - Self.trail > 133 {
-                TopButton("Back") { model.goBack() } label: { Icon(.chevronLeft, 20, stroke: 1.75) }
-                    .disabled(!model.here.canGoBack)
-                TopButton("Forward") { model.goForward() } label: { Icon(.chevronRight, 20, stroke: 1.75) }
-                    .disabled(!model.here.canGoForward)
+                TopButton("Back", isFree: model.here.canGoBack) { model.goBack() } label: {
+                    Icon(.chevronLeft, 20, stroke: 1.75)
+                }
+                TopButton("Forward", isFree: model.here.canGoForward) { model.goForward() } label: {
+                    Icon(.chevronRight, 20, stroke: 1.75)
+                }
             }
             Spacer(minLength: 0)
             ViewSwitch(model: model)
@@ -98,20 +100,23 @@ private struct TopRow: View {
 struct TopButton<Label: View>: View {
     let name: String
     let hint: String
+    /// It can be pressed. Under a form it can't either, but looks as it did.
+    let isFree: Bool
     let action: @MainActor () -> Void
     @ViewBuilder let label: Label
 
     @Environment(\.look) private var look
-    @Environment(\.isEnabled) private var isEnabled
 
     init(
         _ name: String,
         hint: String? = nil,
+        isFree: Bool = true,
         action: @escaping @MainActor () -> Void,
         @ViewBuilder label: () -> Label
     ) {
         self.name = name
         self.hint = hint ?? name
+        self.isFree = isFree
         self.action = action
         self.label = label()
     }
@@ -119,11 +124,12 @@ struct TopButton<Label: View>: View {
     var body: some View {
         Press(name, radius: 7, ring: .own, hint: hint, action: action) { isHovered in
             label
-                .foregroundStyle(isHovered ? look.high : look.ink(isEnabled ? 0.82 : 0.38))
+                .foregroundStyle(isHovered ? look.high : look.ink(isFree ? 0.82 : 0.38))
                 .frame(width: 28, height: 28)
                 .background(box(7).fill(look.ink(isHovered ? 0.08 : 0)))
                 .moves(Motion.Easing.ease.animation(0.12), with: isHovered)
         }
+        .disabled(!isFree)
     }
 }
 
