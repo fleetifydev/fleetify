@@ -101,6 +101,8 @@ pub struct UiState {
     pub files: FilesSettings,
     /// The browser's bookmarks, and how its pages show.
     pub browser: BrowserSettings,
+    /// The user wants nothing open beside the agents on Fleet's map.
+    pub is_shut_inside: bool,
 }
 
 /// Something shared, as what it is of.
