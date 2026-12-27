@@ -8,6 +8,7 @@ use std::task::Poll;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
+use fleetify_host::github::GitHubSetup;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_host::ui_state::UiStateStore;
@@ -63,6 +64,7 @@ pub struct Chat {
     client: Client,
     remembered: UiStateStore,
     whisper: WhisperModels,
+    github: GitHubSetup,
     runtime: Handle,
     /// Keeps up with an agent whose run it is.
     _run: Option<Follows>,
@@ -131,6 +133,7 @@ impl Chat {
             client: core.link.client().clone(),
             remembered: core.remembered.clone(),
             whisper: core.whisper.clone(),
+            github: core.github.clone(),
             runtime: core.link.handle().clone(),
             _run: None,
         }
@@ -213,6 +216,7 @@ impl Chat {
             client: self.client.clone(),
             remembered: self.remembered.clone(),
             whisper: self.whisper.clone(),
+            github: self.github.clone(),
             runtime: self.runtime.clone(),
         }))
     }
