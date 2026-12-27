@@ -855,6 +855,11 @@ impl FleetPage {
         if shows <= 0.0 {
             return None;
         }
+        let greeting = greeting(palette, cx);
+        let up = 1.0 - landing.docked;
+        let beside = up * (greeting.height + welcome::HIGHEST);
+        self.composer
+            .update(cx, |composer, cx| composer.set_beside(beside, cx));
         let composer = self.composer(landing.composer_room(page), window, cx);
         let has_chat = self.kind == Kind::Talk && place == Place::End;
         let whole = StyleRefinement::default().size_full();
@@ -862,7 +867,6 @@ impl FleetPage {
             .w_full()
             .overflow_hidden()
             .children(has_chat.then(|| self.transcript.clone().cached(whole)));
-        let up = 1.0 - landing.docked;
         let welcome = self.welcome.clone().filter(|_| up > 0.0).map(|welcome| {
             div()
                 .flex_none()
@@ -883,7 +887,7 @@ impl FleetPage {
             .when(self.kind == Kind::Empty, |column| {
                 column.pb(px(UNDER as f32))
             })
-            .children(landing.above(greeting(palette, cx)).into_iter().flatten())
+            .children(landing.above(greeting).into_iter().flatten())
             .child(over)
             .child(composer)
             .children(welcome)

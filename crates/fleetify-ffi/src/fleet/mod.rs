@@ -26,6 +26,7 @@ use card::FleetCard;
 use dive::Fore;
 use following::Follower;
 use own::Own;
+use planner::Planning;
 use state::{
     counted, FleetBox, FleetCamera, FleetCardSpot, FleetChip, FleetCursor, FleetDrawing, FleetFold,
     FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile, FleetNode, FleetOpening,
@@ -41,6 +42,7 @@ pub(crate) mod following;
 pub(crate) mod open;
 pub(crate) mod own;
 pub(crate) mod panel;
+pub(crate) mod planner;
 pub(crate) mod state;
 pub(crate) mod top;
 pub(crate) mod welcome;
@@ -71,6 +73,8 @@ pub struct FleetMap {
     follower: Follower,
     ruler: Arc<dyn FleetRuler>,
     pub(crate) own: Arc<Own>,
+    /// Takes the user's goals.
+    pub(crate) planning: Arc<Planning>,
 }
 
 struct Seat {
@@ -125,6 +129,7 @@ impl FleetMap {
             follower: Follower::start(core),
             ruler,
             own: core.fleets_own.clone(),
+            planning: core.planning.clone(),
         }
     }
 

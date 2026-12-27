@@ -588,7 +588,7 @@ impl Render for Composer {
                     .child(filled(raised))
             });
         let over = self.over(palette, window, cx);
-        let planned = self.planned(palette, cx);
+        let planned = self.planned(palette, window, cx);
         div()
             .key_context("Composer")
             .size_full()

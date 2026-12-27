@@ -166,6 +166,16 @@ if [ "$theme" = map ]; then
   hand click 800 384
   hand click 690 160
   picture map-panel-ask 2
+  # A mode in which Fleet plans. There is no planner here, which its box says.
+  hand click 992 61
+  sleep 1
+  hand click 390 634
+  hand click 410 310
+  picture map-plans-next
+  hand click 600 596
+  hand type "Get rid of the old API"
+  hand key 36
+  picture map-plan 3
   rm "$out/hand"
   exit
 fi

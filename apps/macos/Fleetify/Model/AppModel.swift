@@ -14,6 +14,8 @@ final class AppModel {
 
     let list = SessionListModel()
     let servers: ServersModel
+    /// What Fleet does for the user's goals.
+    let planner: FleetPlannerModel
 
     /// Where the user is.
     private(set) var here: Whereabouts {
@@ -75,7 +77,9 @@ final class AppModel {
         theme = core.theme()
         fleetView = core.fleetView()
         servers = ServersModel(core: core)
+        planner = FleetPlannerModel(core: core)
         servers.asks = { [weak self] in self?.put($0) }
+        planner.tells = { [weak self] in self?.tell($0, $1) }
         put(servers.now.question)
         showChat()
     }
@@ -90,6 +94,7 @@ final class AppModel {
             group.addTask { await self.watchStart() }
             group.addTask { await self.askWhoIsHere() }
             group.addTask { await self.servers.follow() }
+            group.addTask { await self.planner.follow() }
         }
     }
 

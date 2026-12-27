@@ -24,6 +24,7 @@ use crate::draft::LastDraft;
 use crate::fleet::control::RulesDraft;
 use crate::fleet::following::AccountsRead;
 use crate::fleet::own::Own;
+use crate::fleet::planner::Planning;
 use crate::fleet::{FleetMap, FleetRuler};
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
@@ -125,6 +126,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     let (client, services) = (link.client().clone(), link.services());
     let (sessions, chats) = (view_models.sessions.clone(), view_models.chats.clone());
     let core = Core {
+        planning: Arc::new(Planning::new(&link, sessions.clone())),
         fleets_own: Arc::new(Own::new(&link, sessions, chats)),
         servers: RemoteServers::new(client.clone(), link.handle().clone()),
         mcp: McpStore::new(client.clone(), link.handle().clone()),
@@ -181,6 +183,8 @@ pub struct Core {
     pub(crate) rules_draft: RulesDraft,
     /// The session behind Fleet's own chat.
     pub(crate) fleets_own: Arc<Own>,
+    /// What Fleet does for the user's goals.
+    pub(crate) planning: Arc<Planning>,
     /// What was found of the agents on this computer, and their sign-ins.
     pub(crate) agent_setup: AgentSetup,
     /// The services that route.

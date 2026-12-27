@@ -16,12 +16,16 @@ struct ComposerView: View {
     /// How large the page is, and how much of its width there is for this.
     let page: CGSize
     let room: CGFloat
+    /// How much of the page's height is for what else stands over and under it.
+    var beside: CGFloat = 0
 
     /// The widest that it is.
     private static let most: CGFloat = 780
     /// What is free around it.
     private static let side: CGFloat = 16
 
+    /// How high the unit is.
+    @State private var height: CGFloat = 0
     @Environment(\.look) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -32,6 +36,16 @@ struct ComposerView: View {
             if let draft {
                 SetupRow(app: app, composer: composer, draft: draft, window: page.height)
                     .frame(width: width, alignment: .leading)
+                    .padding(.bottom, 8)
+            }
+            // What opens over the unit lies over it.
+            if let onMap = composer.state.onMap, !app.planner.isIdle || onMap.plansNext != nil {
+                // Where the unit is at the moment says nothing of the room for it:
+                // before anything was said, it goes down as this gets higher.
+                let end = page.height - beside - Self.side - height
+                FleetPlanned(planner: app.planner, plansNext: onMap.plansNext, end: end)
+                    .modifier(OverMap(map: map, cover: .plan))
+                    .frame(width: width)
                     .padding(.bottom, 8)
             }
             unit
@@ -86,8 +100,11 @@ struct ComposerView: View {
                     OverComposer(composer: composer, width: width)
                 }
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { composer.place = $0 }
-        .modifier(OverMap(map: map))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+            composer.place = $0
+            height = $0.height
+        }
+        .modifier(OverMap(map: map, cover: .composer))
     }
 
     /// What is over the line at the unit's end.
@@ -139,9 +156,11 @@ struct ComposerView: View {
     }
 }
 
-/// Keeps the pointer from Fleet's map where the composer is over that.
+/// Keeps the pointer from Fleet's map where the composer, or what stands on it,
+/// is over that.
 private struct OverMap: ViewModifier {
     let map: FleetMapModel?
+    let cover: FleetCover
 
     func body(content: Content) -> some View {
         if let map {
@@ -150,7 +169,7 @@ private struct OverMap: ViewModifier {
                 // what opens over the composer.
                 .background(Color.clear.contentShape(box(12)).onTapGesture {})
                 .pointer(.arrow)
-                .liesOver(map, as: .composer)
+                .liesOver(map, as: cover)
         } else {
             content
         }

@@ -81,6 +81,10 @@ pub use fleet::{
         },
         FleetMemoryChange, FleetPanel, FleetPanelWords,
     },
+    planner::{
+        fleet_plan_highest, FleetPlanAgent, FleetPlanLook, FleetPlanPhase, FleetPlanStanding,
+        FleetPlanTask, FleetPlanTrouble, FleetPlanner,
+    },
     state::{
         FleetBox, FleetCamera, FleetCardSpot, FleetChip, FleetCursor, FleetDrawing, FleetEdge,
         FleetFold, FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile,

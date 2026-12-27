@@ -221,7 +221,7 @@ private struct FleetKeysView: View {
 
 /// What lies over the map where the pointer and the wheel don't reach it.
 enum FleetCover {
-    case island, feed, keys, composer, peek, question
+    case island, feed, keys, composer, peek, question, plan
 }
 
 extension View {

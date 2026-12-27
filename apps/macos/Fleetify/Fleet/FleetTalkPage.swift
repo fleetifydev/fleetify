@@ -134,7 +134,8 @@ private struct Column: View, Animatable {
             }
             ComposerView(
                 app: app, composer: talk.composer, map: map, window: CGSize(width: window, height: page.height),
-                page: page, room: Docking.room(in: page.width, wide: wide)
+                page: page, room: Docking.room(in: page.width, wide: wide),
+                beside: (1 - docked) * (FleetHello.height + FleetWays.highest)
             )
             .id(ObjectIdentifier(talk.composer))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { talk.setHeight($0) }
