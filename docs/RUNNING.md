@@ -76,7 +76,8 @@ run one part of the Rust suite:
 ```bash
 npm run build:sidecars                 # once: Tauri's build script needs the staged sidecars
 cargo test -p fleetify-backend --lib   # backend unit tests (sqlx + bridges + services)
-cargo test -p fleetify-app --lib       # Tauri shell unit tests (auth, config, git, git_ai, …)
+cargo test -p fleetify-desktop --lib --features local-whisper  # desktop services (auth, config, git, git_ai, voice, …)
+cargo test -p fleetify-app --lib       # Tauri shell unit tests (startup window, lifecycle, updater, tray, commands)
 ```
 
 The suite is in-memory sqlx + duplex-pipe mocks for the bridges, so it

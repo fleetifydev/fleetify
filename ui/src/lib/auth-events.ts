@@ -1,7 +1,7 @@
 import { useAppStore } from "@/stores/app-store";
 import { resetIdentity } from "@/lib/posthog";
 
-/** Payload of the shell's `fleet:auth-event` (src-tauri/src/shell/auth.rs). */
+/** Payload of the shell's `fleet:auth-event` (crates/fleetify-desktop/src/auth.rs). */
 export interface AuthEvent {
   kind: string;
   [k: string]: unknown;

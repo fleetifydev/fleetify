@@ -20,39 +20,13 @@
 //! Debug builds load the UI from the Vite dev server and serve none.
 
 use std::collections::HashSet;
-use std::fmt;
 
 use fleetify_backend::ui::{UiAsset, UiAssets};
+pub use fleetify_host::backend_ready::UiFilesMissing;
 
 /// The key of the page `/` stands for. Tauri's asset keys start with a
 /// slash (tauri-utils `AssetKey`).
 pub const INDEX_KEY: &str = "/index.html";
-
-/// Why a release build has no UI files to serve.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UiFilesMissing {
-    /// The binary has none embedded: a release build compiled without
-    /// `tauri build` (a plain `cargo build --release`), which embeds
-    /// nothing and expects Vite.
-    NotEmbedded,
-    /// The embedded files have no `index.html`.
-    NoIndexHtml,
-}
-
-impl fmt::Display for UiFilesMissing {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotEmbedded => f.write_str(
-                "this build has no UI files embedded (a release binary needs `tauri build`)",
-            ),
-            Self::NoIndexHtml => {
-                f.write_str("the UI files embedded in this build have no index.html")
-            }
-        }
-    }
-}
-
-impl std::error::Error for UiFilesMissing {}
 
 /// What the embedded backend serves as the UI, by build ([`ui_decision`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

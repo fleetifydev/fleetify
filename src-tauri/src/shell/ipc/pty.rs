@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::shell::desktop_host::TauriHost;
 use crate::shell::pty;
 
 // ── PTY ──────────────────────────────────────────────────────────
@@ -14,7 +15,7 @@ pub async fn pty_spawn(
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> serde_json::Value {
-    match pty::spawn(app, shell, cwd, env, cols, rows) {
+    match pty::spawn(TauriHost::events(app), shell, cwd, env, cols, rows) {
         Ok(id) => serde_json::json!({ "ok": true, "id": id }),
         Err(e) => serde_json::json!({ "error": e }),
     }

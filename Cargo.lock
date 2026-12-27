@@ -1888,18 +1888,14 @@ dependencies = [
 name = "fleetify-app"
 version = "0.4.0"
 dependencies = [
- "anyhow",
- "arboard",
  "base64 0.22.1",
  "block2",
  "chrono",
- "cpal",
  "dispatch2",
  "fleetify-backend",
  "fleetify-core",
- "hound",
- "keyring",
- "libc",
+ "fleetify-desktop",
+ "fleetify-host",
  "notify",
  "notify-debouncer-mini",
  "objc2",
@@ -1907,12 +1903,8 @@ dependencies = [
  "objc2-foundation",
  "percent-encoding",
  "plist",
- "portable-pty",
- "rand 0.10.4",
  "reqwest 0.12.28",
- "serde",
  "serde_json",
- "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -1921,20 +1913,12 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-runtime-wry",
  "tempfile",
- "tiny_http",
  "tokio",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "url",
- "uuid",
- "which",
- "whisper-rs",
  "windows-sys 0.61.2",
  "winreg 0.55.0",
  "x11-dl",
  "zbus 5.19.0",
- "zip",
 ]
 
 [[package]]
@@ -1999,6 +1983,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetify-client"
+version = "0.4.0"
+dependencies = [
+ "fleetify-core",
+ "futures-util",
+ "percent-encoding",
+ "rand 0.10.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "fleetify-core"
 version = "0.4.0"
 dependencies = [
@@ -2012,6 +2013,59 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "fleetify-desktop"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64 0.22.1",
+ "chrono",
+ "cpal",
+ "fleetify-backend",
+ "fleetify-core",
+ "hound",
+ "keyring",
+ "libc",
+ "notify-debouncer-mini",
+ "portable-pty",
+ "rand 0.10.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "which",
+ "whisper-rs",
+ "zip",
+]
+
+[[package]]
+name = "fleetify-host"
+version = "0.4.0"
+dependencies = [
+ "dirs",
+ "fleetify-backend",
+ "fleetify-client",
+ "fleetify-core",
+ "fleetify-desktop",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-appender",
 ]
 
 [[package]]

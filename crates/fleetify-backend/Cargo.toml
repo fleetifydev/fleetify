@@ -70,7 +70,7 @@ glob = "0.3"
 # Antigravity SDK bridge reads `GEMINI_API_KEY` from the OS keyring under
 # `Fleetify-Provider-antigravity-sdk` — same store the Tauri shell writes
 # to via providers_link, so a single source of truth flows through.
-# One feature set for every crate (src-tauri, fleet-wipe): Keychain on macOS,
+# One feature set for every crate (fleetify-desktop, fleet-wipe): Keychain on macOS,
 # Credential Manager on Windows, Secret Service on Linux. Plain `linux-native`
 # (the kernel keyring) is in-memory and loses every credential on reboot. The
 # Secret Service store needs libdbus-1-dev + pkg-config to build on Linux;

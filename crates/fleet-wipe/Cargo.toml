@@ -17,13 +17,13 @@ linux-keyutils = "0.2"
 
 # The Secret Service test stores its throwaway item through keyring, the way
 # the app does, so a keyring upgrade that changes item attributes fails it.
-# Keep version and features in step with src-tauri and fleetify-backend.
+# Keep version and features in step with fleetify-desktop and fleetify-backend.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 
 # macOS (Keychain) / Windows (Credential Manager): delete the fixed login
 # entry via the same `keyring` crate the app uses, as a belt-and-suspenders to
-# wipe.mjs's `security` / `cmdkey` enumeration. Feature set mirrors src-tauri
-# so the backend resolves identically.
+# wipe.mjs's `security` / `cmdkey` enumeration. Feature set mirrors
+# fleetify-desktop so the backend resolves identically.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
