@@ -37,7 +37,12 @@ struct FilesPane: View {
                     FileTree(app: app, files: files, width: shown).frame(width: shown)
                     edge(shown)
                 }
-                FileShown(app: app, files: files).frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    if let file = files.file, let why = file.saveTrouble {
+                        trouble(why, isConflict: file.isConflict)
+                    }
+                    FileShown(app: app, files: files).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 if files.settings.hasTree, !isLeft, !tree.liesOver {
                     edge(shown)
                     FileTree(app: app, files: files, width: shown).frame(width: shown)
@@ -53,6 +58,37 @@ struct FilesPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+    }
+
+    /// Says that what was written couldn't be saved, and that it isn't lost.
+    private func trouble(_ why: String, isConflict: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Paragraph(isConflict ? why : "Couldn't save: \(why)", 11.5).foregroundStyle(look.med)
+                Paragraph(isConflict ? "Yours isn't saved yet. Which one stays?" : "Your edits are kept.", 11.5)
+            }
+            HStack(spacing: 8) {
+                act(isConflict ? "Save mine" : "Try again") { files.save() }
+                if isConflict { act("Take the new one") { files.discard() } }
+            }
+        }
+        .foregroundStyle(look.dim)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(look.ink(0.03))
+        .overlay(alignment: .bottom) { look.line.frame(height: 1) }
+    }
+
+    private func act(_ name: String, _ action: @escaping @MainActor () -> Void) -> some View {
+        Press(name, radius: 6, action: action) { _ in
+            Line(name, 11.5, .medium)
+                .foregroundStyle(look.med)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .overlay(box(6).strokeBorder(look.theme.color.border.strong, lineWidth: 1))
+        }
+        .fixedSize()
     }
 
     /// The line beside the tree, which makes it wider.
@@ -98,7 +134,17 @@ private struct FilesBar: View {
     var body: some View {
         let hasTree = files.settings.hasTree
         HStack(spacing: 8) {
-            if let file = files.file { crumbs(file) }
+            if let file = files.file {
+                crumbs(file)
+                if file.isUnsaved {
+                    Circle()
+                        .fill(look.high.opacity(0.7))
+                        .frame(width: 7, height: 7)
+                        .padding(.leading, -2)
+                        .help("Unsaved changes")
+                        .accessibilityLabel("Unsaved changes")
+                }
+            }
             Spacer(minLength: 0)
             HStack(spacing: 2) {
                 if files.file?.isMarkdown == true {
@@ -196,9 +242,10 @@ private struct FileShown: View {
                 page
             } else {
                 FileText(
-                    text: files.text, colors: files.colors, stamp: files.stamp, path: file.path,
-                    wraps: files.settings.wraps, tab: files.settings.tab, line: file.line, asked: file.asked
-                )
+                    files: files, colors: files.colors, stamp: files.stamp, colorStamp: files.colorStamp,
+                    path: file.path, wraps: files.settings.wraps, tab: files.settings.tab, line: file.line,
+                    asked: file.asked
+                ) { [weak app] in app?.addToChat($0, of: files) }
                 .onChange(of: Wants(path: file.path, version: file.version, isDark: look.isDark), initial: true) {
                     files.paint(isDark: look.isDark)
                 }
@@ -298,6 +345,7 @@ struct FilesMenu: View {
             row("Collapse all folders") { files.foldAll() }.disabled(!look.isAnyOpen)
             MenuLine()
             row("Word wrap", ends: tick(settings.wraps)) { files.set(settings.with(wraps: !settings.wraps)) }
+            row("Auto save", ends: tick(settings.savesItself)) { files.turnSaving() }
             MenuRow("Tab size", ends: [.note("\(settings.tab)"), .more]) { app.menuPage = .tabs }
             MenuRow("More settings", ends: [.more]) { app.menuPage = .moreFiles }
         }
@@ -327,6 +375,9 @@ struct FilesMenu: View {
         let file = look.file
         return MenuPageView {
             MenuRow.back("More settings") { app.menuPage = .main }
+            row("Save now", ends: [.key("⌘S")]) { files.save() }.disabled(file?.isUnsaved != true)
+            row("Find in file", ends: [.key("⌘F")]) { files.find() }.disabled(!files.canFind)
+            MenuLine()
             Group {
                 row("Copy path") { copyToPasteboard(file?.path ?? "") }
                 row("Copy relative path") { copyToPasteboard(file?.relative ?? "") }
