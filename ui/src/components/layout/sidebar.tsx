@@ -237,7 +237,7 @@ function StashNoticeDialog() {
   useEffect(() => () => show(null), [show]);
   if (!notice) return null;
   const close = () => show(null);
-  return (
+  return createPortal(
     <ConfirmDialog
       title="Uncommitted work kept in a git stash"
       message={`What "${notice.title}" left uncommitted is in a git stash in ${notice.project}. There, \`git stash list\` shows it as "${notice.stashMessage}". Restore it with \`git stash apply ${notice.stash}\`.`}
@@ -245,7 +245,8 @@ function StashNoticeDialog() {
       hideCancel
       onConfirm={close}
       onCancel={close}
-    />
+    />,
+    document.body,
   );
 }
 
@@ -475,14 +476,16 @@ function AgentRowImpl({ session, isActive, stats, onClick, onPin, onFork, onStop
         {depth === 0 && <span className="agent-row__l2"><span>{line}</span></span>}
       </button>
 
-      {menu && (
+      {/* On the page, not in the row: see `feedbackOpen` below. */}
+      {menu && createPortal(
         <SessionContextMenu x={menu.x} y={menu.y} menuRef={menuRef} session={session}
           onClose={() => setMenu(null)} onPin={onPin} onFork={onFork}
           onStop={onStop} onRestart={onRestart} onReset={onReset} onArchive={onArchive}
           onDelete={del.ask}
-          nested={onToggleNest ? { count: nestCount, hidden: nestHidden, toggle: onToggleNest } : undefined} />
+          nested={onToggleNest ? { count: nestCount, hidden: nestHidden, toggle: onToggleNest } : undefined} />,
+        document.body,
       )}
-      {del.dialog}
+      {del.dialog && createPortal(del.dialog, document.body)}
       <SessionHoverPreview
         session={session}
         cost={useLine?.text ?? null}
@@ -846,8 +849,10 @@ export function Sidebar() {
   // Give-Feedback modal — mounted at the bottom of the sidebar's JSX
   // and triggered from the footer's "Give Feedback" row. Lives here
   // (not at the app root) because the trigger is part of this
-  // component; the modal itself is position:fixed so DOM placement
-  // doesn't affect stacking.
+  // component. It is drawn into the page's body, as every menu and
+  // dialog of the sidebar has to be: the sidebar's backdrop-filter
+  // makes it the box that position:fixed is measured from, and it cuts
+  // off what reaches past it.
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   // the chat header's session menu asks for it too
   useEffect(() => {
@@ -1181,7 +1186,7 @@ export function Sidebar() {
             { icon: <HelpCircle size={16} strokeWidth={1.75} />, label: "Help", trailing: <ArrowUpRight size={14} />, onClick: openDocs },
             { icon: <MessageCircle size={16} strokeWidth={1.75} />, label: "Send feedback", onClick: () => setFeedbackOpen(true) },
           ]} />
-          <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
+          {createPortal(<FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />, document.body)}
           <StashNoticeDialog />
         </div>
       }
@@ -1309,7 +1314,7 @@ export function Sidebar() {
               onArchiveAll={() => { for (const s of sorted) handleArchive(s); }}
               onDeleteAll={() => setConfirmDeleteAll(true)} />
           )}
-          {confirmDeleteAll && (
+          {confirmDeleteAll && createPortal(
             <ConfirmDialog
               title={`Delete all ${sorted.length} sessions?`}
               message="This permanently removes every session in the list and its messages. Worktrees Fleetify made are removed too; what they left uncommitted is not saved. This can't be undone."
@@ -1317,7 +1322,8 @@ export function Sidebar() {
               destructive
               onConfirm={() => { setConfirmDeleteAll(false); for (const s of sorted) { sidebarRemove(s.id); deleteSession(s.id).catch(() => {}); } }}
               onCancel={() => setConfirmDeleteAll(false)}
-            />
+            />,
+            document.body,
           )}
             {sorted.length === 0 ? (
               !searchVal && appMode !== "studio" ? (

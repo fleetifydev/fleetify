@@ -111,7 +111,8 @@ export function onTranscriptImported(mgr: WSManager, sessionId: string, _data: E
 /** `error` */
 export function onError(mgr: WSManager, sessionId: string, data: Extract<WSServerMessage, { type: "error" }>, store: ChatStore): void {
   mgr.flushDelta(sessionId); // Commit any buffered text before clearing
-  const current = store.sessions[sessionId];
+  // Read fresh: `store` is from before the flush, without that text.
+  const current = useChatStore.getState().sessions[sessionId];
 
   // ── Transient auth failure: try one silent recovery ──
   // Backend sends this when the JWT in the WS query string was
@@ -138,7 +139,8 @@ export function onError(mgr: WSManager, sessionId: string, data: Extract<WSServe
   if (current && current.contentSoFar.length > 0) {
     store.finalizeAssistantMessage(sessionId, crypto.randomUUID(), current.contentSoFar);
   }
-  store.clearStreaming(sessionId);
+  mgr.dropTurnLeftovers(sessionId);
+  mgr.clearTurnView(sessionId);
   // If the failure interrupted a compaction, clear the running pill
   // so there's no dangling "Compacting…" spinner — the shared
   // <ChatError> the generic handler pushes below is the single
