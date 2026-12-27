@@ -46,6 +46,17 @@ pub struct Run {
     pub setup: Option<Setup>,
     /// How its last turns went, the latest last.
     pub turns: Vec<TurnReport>,
+    /// How full its chat was after the last answer.
+    pub held: Option<Held>,
+}
+
+/// How many tokens a chat holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Held {
+    pub tokens: u64,
+    /// Of how many, where the agent said that.
+    pub most: Option<u64>,
 }
 
 /// What an agent started with.
@@ -214,6 +225,22 @@ impl Usage {
             plugins: setup.plugins.len(),
             agents: setup.agents.len(),
         });
+    }
+
+    /// Notes how full the chat of `session` is. Whether that is new.
+    pub(crate) fn hold(&mut self, session: &str, held: Held) -> bool {
+        if self.run(session).and_then(|run| run.held) == Some(held) {
+            return false;
+        }
+        let runs = Arc::make_mut(&mut self.runs);
+        runs.entry(session.to_owned()).or_default().held = Some(held);
+        true
+    }
+
+    /// How full the chat of `session` was when that was known last.
+    pub fn held(&self, session: &str) -> Held {
+        let run = self.run(session);
+        run.and_then(|run| run.held).unwrap_or_default()
     }
 
     /// Takes in how a turn of `session` went.

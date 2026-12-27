@@ -4,7 +4,7 @@ pub mod about;
 pub mod asking;
 mod board;
 pub mod branches;
-mod brands;
+pub mod brands;
 mod cards;
 pub mod composer;
 mod connection;
