@@ -3,13 +3,15 @@
 use std::sync::Arc;
 
 use fleetify_client::protocol::{Session, SessionChange};
-use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, AUTO};
+use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, Routed, AUTO};
 use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
 use fleetify_viewmodel::agents::reach;
 use fleetify_viewmodel::agents::{Group, Lineup, Model};
 use fleetify_viewmodel::remote::run::ModeCap;
 
-use super::state::{ComposerChoices, EffortChoice, ModeChoice, ModelChoice, ModelGroup};
+use super::state::{
+    ComposerChoices, ComposerRouted, EffortChoice, ModeChoice, ModelChoice, ModelGroup,
+};
 use super::{same, Came, Composer, Now};
 
 /// What the composer picks from, for the session as it is now.
@@ -25,6 +27,8 @@ pub(super) struct Choices {
     cap: Option<ModeCap>,
     /// The levels of effort its model has.
     efforts: Vec<String>,
+    /// What the last turn ran with, on "Auto".
+    routed: Option<Routed>,
     /// The model's name.
     model: String,
     /// How many tokens a chat with it can hold.
@@ -117,12 +121,15 @@ impl Now {
                 sessions.find(|session| session.id == id).cloned()
             }
         };
+        let usage = links.chats.usage().snapshot();
         let cap = {
             let known = links.remote.watch();
             let known = known.borrow();
             let session = session.as_deref();
             session.and_then(|session| ModeCap::of(session, &known.servers))
         };
+        let turn = session.as_deref();
+        let turn = turn.and_then(|session| usage.routed(session)).cloned();
         let models = self.seen.models.iter().flat_map(|listed| &listed.models);
         let listed: Vec<_> = models
             .map(|model| (model.id.clone(), model.label.clone()))
@@ -130,6 +137,7 @@ impl Now {
         let had = &self.choices;
         let is_known = same(had.session.as_ref(), session.as_ref())
             && had.cap == cap
+            && had.routed.as_ref().map(|routed| &routed.turn) == turn.as_ref()
             && had.lineup == lineup
             && had.listed == listed
             && self.choices_number > 0;
@@ -157,10 +165,20 @@ impl Now {
                 .spawn(async move { agents.discover_one(&agent).await });
         }
 
+        let routed = turn.map(|turn| Routed::of(&turn, &groups));
+        // The room in the chat is the model's that answers.
+        let (runs, on) = match &routed {
+            Some(Routed { turn, .. }) => (&*turn.agent, Some(&*turn.model)),
+            None => (agent, model),
+        };
         self.choices = Choices {
             efforts: models::efforts(&groups, agent, model),
-            model: models::label(&groups, agent, model),
-            context_window: lineup.context_window(agent, model),
+            model: match &routed {
+                Some(routed) => routed.model.clone(),
+                None => models::label(&groups, agent, model),
+            },
+            context_window: lineup.context_window(runs, on),
+            routed,
             modes,
             cap,
             groups,
@@ -259,6 +277,10 @@ impl Now {
 
     pub(super) fn turn_effort(&self, up: bool) {
         let choices = &self.choices;
+        // What the last turn got shows then, not what would change.
+        if choices.routed.is_some() {
+            return;
+        }
         if let Some(next) = step_effort(&choices.efforts, choices.effort(), up) {
             self.set_effort(next);
         }
@@ -301,7 +323,15 @@ impl Now {
         let agents = session.filter(|_| self.links.map.is_none());
         ComposerChoices {
             model: choices.model.clone(),
-            effort: effort_label(effort).to_owned(),
+            effort: match &choices.routed {
+                Some(routed) => routed.effort.clone(),
+                None => effort_label(effort).to_owned(),
+            },
+            picked_effort: effort_label(effort).to_owned(),
+            routed: choices.routed.as_ref().map(|routed| ComposerRouted {
+                agent: routed.turn.agent.clone(),
+                title: routed.title.clone(),
+            }),
             mode: choices.mode().map(|mode| choices.mode_choice(mode)),
             groups: groups.unwrap_or_default(),
             group: on.map(|group| group.id.clone()),

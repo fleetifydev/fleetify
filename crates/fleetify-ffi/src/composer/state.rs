@@ -5,6 +5,7 @@ use fleetify_viewmodel::agents::reach::{Sandbox, ToolRules};
 use fleetify_viewmodel::chat::branches::Side;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
+use fleetify_viewmodel::chat::limits::Limits;
 use fleetify_viewmodel::chat::pulls::{Outcome, Standing};
 use fleetify_viewmodel::help::Help;
 
@@ -40,10 +41,9 @@ pub struct ComposerState {
     pub enhanced: ComposerEnhanced,
     pub can_enhance: bool,
     pub dictation: ComposerDictation,
-    /// How full the chat's context is.
-    pub context_percent: u64,
-    /// The same in tokens: "45k of 200k".
-    pub context: String,
+    /// The room in the chat and the windows of the agent's plan, once
+    /// something is known of them.
+    pub limits: Option<Limits>,
     pub can_compact: bool,
     /// The branches the session works on.
     pub place: Option<WorkPlace>,
@@ -439,12 +439,25 @@ pub struct WorkBranch {
     pub is_faint: bool,
 }
 
+/// What the last turn ran with on "Auto".
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ComposerRouted {
+    pub agent: String,
+    /// What it is, as a sentence.
+    pub title: String,
+}
+
 /// What a session's agent runs with, and what else it could.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ComposerChoices {
     /// The name of the model.
     pub model: String,
     pub effort: String,
+    /// The effort that the user picked. On "Auto" the last turn may have got
+    /// another.
+    pub picked_effort: String,
+    /// What the last turn ran with, on "Auto".
+    pub routed: Option<ComposerRouted>,
     /// The mode, for an agent with more than one.
     pub mode: Option<ModeChoice>,
     /// The models, by the agent or provider they are picked in.
