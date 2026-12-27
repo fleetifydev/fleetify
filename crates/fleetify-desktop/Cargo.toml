@@ -29,11 +29,16 @@ thiserror.workspace = true
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 sha2.workspace = true
+# The updates of an app without Tauri: the signature, the versions, and the file
+# until it is in its place. All three come with the updater plugin already.
+minisign-verify = "0.2"
+semver = "1"
+tempfile = "3"
 base64 = "0.22"
 rand = "0.10"
 # The loopback listener the browser comes back to after a sign-in.
 tiny_http = "0.12"
-url = "2"
+url = { version = "2", features = ["serde"] }
 # The GitHub authorize link, when no browser opens.
 arboard = "3"
 uuid = { version = "1", features = ["v4"] }
@@ -74,7 +79,6 @@ local-whisper = ["dep:whisper-rs", "dep:hound"]
 test-util = []
 
 [dev-dependencies]
-tempfile = "3"
 # `git::trap`, for the tests that check the git calls, and the guard that keeps
 # the tests' helper runs out of the developer's own Fleetify home
 # (`fleetify_core::helper_cwd`).
