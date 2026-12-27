@@ -248,6 +248,11 @@ signed in, here or anywhere else in the app, every message that waited goes out 
 folds away. `chat/agent_sign_in.rs` in the view models says what the card shows, and
 `agent_setup.rs` in `fleetify-host` runs the login. Neither writes an address or a code to the log.
 
+**Work that goes to another session shows in the chat it comes from:** that the session is at
+it, with the end of what it writes, uses or thinks right now, then what came of it, and what a
+session reports by itself. The mark of the session's agent stands beside each, and its name opens
+its own chat. `chat/given.rs` in the view models says what they show.
+
 **An image on the web loads once the user presses its button,** as today: its host learns
 then that somebody looks at it. `fleetify-desktop` fetches it, never from the user's own
 machine or network, and without saying where it is shown.
@@ -320,7 +325,7 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **In the transcript:** the cards of Fleet's own chat, and math.
+- **In the transcript:** the card with which Fleet asks where a new agent is to work, and math.
 - **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
@@ -340,6 +345,9 @@ These say that they aren't here yet where the user can reach them.
 - **The answers to the app's own commands** stay in the chat until the app is closed. Today
   they go with every return to the chat. The titles have the agent's name, where today's
   have its ID.
+- **The result of work given to a session** has no "Reply" and no "Retry". Today's ask the backend
+  for something that it doesn't have, and nothing happens. Neither is there the card on which Fleet
+  says what it would do next: no session can be put in the mode for it.
 - **`/diff`** also shows what is staged and the new files, as the workspace's changes do.
   Today it says that there is nothing to diff while there are some. It works for a session on
   a server too. `/skills`, `/hooks`, `/commands` and `/memory` say there that they can't
@@ -766,14 +774,13 @@ are picked, to every one that works, or, with none of them, to Fleet. The bar on
 who that is and what can be done with them, and what the keys do while they are used.
 `R` goes there from a card. What the user writes to Fleet first starts Fleet's own
 session, which is on neither the map nor the list; its last answer stands in the bar, and
-in full over it. Before there is an agent, the page shows the programs that were found
+in full over it, with what Fleet does and thinks while it still writes. Before there is an agent, the page shows the programs that were found
 and four ways to start.
 
 ### What it leaves out
 
 - **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
   head of the overview, and the commands for the look, the island and the demo.
-- **In Fleet's last answer:** what Fleet thinks while it answers.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
