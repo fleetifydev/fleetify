@@ -16,6 +16,8 @@ struct FileText: NSViewRepresentable {
     /// The line to go to, and how often one was asked for.
     let line: UInt32?
     let asked: Int
+    /// Something lies over a part of it.
+    let isCovered: Bool
     /// Names lines in the message that is being written.
     let add: @MainActor (ClosedRange<Int>) -> Void
 
@@ -33,6 +35,7 @@ final class FileTextScroll: NSScrollView {
     private var shown: (path: String, stamp: Int)?
     private var look: (colorStamp: Int, tab: UInt8, isDark: Bool)?
     private var asked = 0
+    private var isCovered = false
 
     init() {
         super.init(frame: .zero)
@@ -55,7 +58,28 @@ final class FileTextScroll: NSScrollView {
         code.fit(within: size.width)
     }
 
+    override var findBarView: NSView? { didSet { ringFind() } }
+
+    override func findBarViewDidChangeHeight() {
+        super.findBarViewDidChangeHeight()
+        ringFind()
+    }
+
+    /// The system draws the ring of the field in the find bar over all else,
+    /// also over what covers the bar. It has none there.
+    private func ringFind() {
+        var views = [findBarView].compactMap(\.self)
+        while let view = views.popLast() {
+            if view is NSTextField { view.focusRingType = isCovered ? .none : .default }
+            views += view.subviews
+        }
+    }
+
     fileprivate func show(_ next: FileText, _ look: Look) {
+        if isCovered != next.isCovered {
+            isCovered = next.isCovered
+            ringFind()
+        }
         next.files.writer = code
         code.typed = { [weak files = next.files] in files?.typed($0) }
         code.add = next.add

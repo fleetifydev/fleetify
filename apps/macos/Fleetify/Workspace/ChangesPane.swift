@@ -330,21 +330,18 @@ private struct FileHead: View {
     var body: some View {
         let isViewed = changes.viewed.contains(file.path)
         let isThere = file.status != .deleted
-        // The buttons aren't in the one that folds the file.
-        ZStack(alignment: .trailing) {
+        // The buttons aren't in the one that folds the file, but all of it is
+        // one row: what has no room goes out at its end.
+        ZStack(alignment: .leading) {
             Press(file.path, radius: 0) {
                 changes.turn(file)
             } content: { isHovered in
-                title(isViewed: isViewed)
-                    .padding(.trailing, isThere ? 108 : 74)
-                    // Where there is no room for all of it, its start stays.
-                    .frame(width: width, height: ChangePlace.head, alignment: .leading)
-                    .clipped()
-                    .background(look.theme.color.text.primary.opacity(isHovered ? 0.06 : 0.04))
+                look.theme.color.text.primary.opacity(isHovered ? 0.06 : 0.04)
                     .background(look.theme.color.surface.card)
             }
             .accessibilityValue(changes.folded.contains(file.path) ? "Collapsed" : "Expanded")
             HStack(spacing: 8) {
+                title(isViewed: isViewed).allowsHitTesting(false).accessibilityHidden(true)
                 ChangesButton(
                     app: app, name: isViewed ? "Viewed" : "Mark as viewed", icon: isViewed ? .circleCheck : .circle,
                     color: isViewed ? look.added : nil
@@ -356,6 +353,9 @@ private struct FileHead: View {
             }
             .padding(.trailing, 6)
         }
+        .frame(width: width, height: ChangePlace.head, alignment: .leading)
+        .clipped()
+        .contentShape(Rectangle())
     }
 
     private func title(isViewed: Bool) -> some View {
@@ -365,7 +365,8 @@ private struct FileHead: View {
             RichText(content: name)
                 .environment(\.pageTexts, nil)
                 .allowsHitTesting(false)
-                .modifier(AsWideAs(most: width * 0.6))
+                .modifier(AsWideAs(most: (width - 18) * 0.6))
+                .fixedSize(horizontal: true, vertical: false)
                 .clipped()
                 .opacity(isViewed ? 0.55 : 1)
             if !file.folder.isEmpty { Line(file.folder, 12.5) }
