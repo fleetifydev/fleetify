@@ -286,9 +286,9 @@ private struct LongCode: View {
                     made.content, Typography.Size.s12, TextLook(color: look.high, isCode: true), leading: 1.7,
                     wrap: .never
                 ),
-                beside: 16
+                beside: 16, under: 14
             )
-            .padding(.vertical, 14)
+            .padding(.top, 14)
             .background(look.theme.color.surface.code.allowsHitTesting(false))
             .modifier(CutAt(height: isLong && !state.isOpen ? 200 : nil))
             if isLong {
@@ -334,21 +334,23 @@ private struct FirstRows: View {
 
     var body: some View {
         let rows = content.lines
-        VStack(alignment: .leading, spacing: 4) {
+        let hasMore = rows.count > Self.shown
+        VStack(alignment: .leading, spacing: 0) {
             WideText(
                 content: RichContent(
                     rows.prefix(Self.shown).joined(separator: "\n"), Typography.Size.s11_5,
                     TextLook(color: look.med, isCode: true), leading: 1.65, wrap: .never
                 ),
-                beside: 16
+                beside: 16, under: hasMore ? 4 : 12
             )
-            if rows.count > Self.shown {
+            if hasMore {
                 Line("… \(rows.count - Self.shown) more rows", Typography.Size.s11_5, isCode: true, leading: 1.65)
                     .foregroundStyle(look.ghost)
                     .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
             }
         }
-        .padding(.vertical, 12)
+        .padding(.top, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(look.theme.color.surface.code.allowsHitTesting(false))
     }

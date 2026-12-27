@@ -441,7 +441,7 @@ private struct FileLines: View {
         Group {
             // One that has nowhere to go would keep the wheel from the page.
             if whole > width {
-                ScrollView(.horizontal) { rows }.scrollIndicators(.never)
+                SidewaysScroll { rows }
             } else {
                 rows
             }

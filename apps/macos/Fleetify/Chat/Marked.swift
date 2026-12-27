@@ -433,10 +433,9 @@ struct CodeBlock: View {
                     runs: colors.runs(of: text, in: language, look), size: Typography.Size.s12_5,
                     leading: 1.6, wrap: .never, isCode: true
                 ),
-                beside: 12
+                beside: 12, under: 12
             )
             .padding(.top, 4)
-            .padding(.bottom, 12)
         }
         .onCard(radius: 8, look.theme.color.surface.sidebar, line: look.cardLine)
     }
@@ -460,10 +459,9 @@ private struct Diagram: View {
                 content: RichContent(
                     runs: runs, size: Typography.Size.s12_5, leading: 1.5, wrap: .never, isCode: true
                 ),
-                beside: 14
+                beside: 14, under: 12
             )
             .padding(.top, 6)
-            .padding(.bottom, 12)
         }
         .onCard(radius: 10, look.theme.color.surface.sidebar.opacity(0.55), line: look.cardLine)
     }

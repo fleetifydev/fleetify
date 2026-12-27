@@ -49,7 +49,7 @@ final class PagePlace {
 /// unless the user went away from it. SwiftUI can't be told that much, so this
 /// works on the scroll view that SwiftUI makes for the page.
 @MainActor
-final class PageScroll {
+final class PageScroll: MovesScroll {
     /// The space of the whole page, from its top left.
     nonisolated static let space = "page"
 
@@ -336,14 +336,15 @@ struct PageThumb: View {
     }
 }
 
-/// The bar of something that shows this much of its height, from `offset` on. The
-/// pointer can take it.
+/// The bar of something that shows this much of its height, or of its width along
+/// the other `axis`, from `offset` on. The pointer can take it.
 struct Thumb: View {
     let offset: CGFloat
     let height: CGFloat
     let shown: CGFloat
     @Binding var isHeld: Bool
     let to: @MainActor (CGFloat) -> Void
+    var axis = Axis.vertical
 
     @State private var isHovered = false
     /// What the offset was when the pointer took it.
@@ -352,11 +353,13 @@ struct Thumb: View {
 
     var body: some View {
         if height > shown + 1, shown > 0 {
-            let thumb = max(24, shown * shown / height)
+            let isBeside = axis == .vertical
+            let thumb = max(isBeside ? 24 : 18, shown * shown / height)
             let most = height - shown
+            let start = min(max(offset / most, 0), 1) * (shown - thumb)
             Capsule()
                 .fill(isHovered || isHeld ? look.low : look.theme.color.border.strong)
-                .frame(width: 4, height: thumb)
+                .frame(width: isBeside ? 4 : thumb, height: isBeside ? thumb : 4)
                 .contentShape(Rectangle())
                 .onHover { isHovered = $0 }
                 .gesture(
@@ -365,11 +368,12 @@ struct Thumb: View {
                         .onChanged { drag in
                             let from = taken ?? offset
                             (taken, isHeld) = (from, true)
-                            to(from + drag.translation.height * most / max(shown - thumb, 1))
+                            let way = isBeside ? drag.translation.height : drag.translation.width
+                            to(from + way * most / max(shown - thumb, 1))
                         }
                         .onEnded { _ in (taken, isHeld) = (nil, false) }
                 )
-                .offset(y: min(max(offset / most, 0), 1) * (shown - thumb))
+                .offset(x: isBeside ? 0 : start, y: isBeside ? start : 0)
                 .accessibilityHidden(true)
         }
     }
