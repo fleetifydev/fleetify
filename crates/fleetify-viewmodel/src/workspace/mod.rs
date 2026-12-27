@@ -4,6 +4,7 @@
 //! runs.
 
 pub mod changes;
+pub mod files;
 pub mod memories;
 pub mod shells;
 pub mod side_chat;

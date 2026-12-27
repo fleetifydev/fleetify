@@ -37,6 +37,7 @@ pub mod routing_setup;
 pub mod server_folders;
 pub mod servers;
 pub mod session_changes;
+pub mod session_files;
 pub mod session_memories;
 pub mod session_removal;
 pub mod session_tasks;

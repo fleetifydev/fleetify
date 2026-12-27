@@ -84,6 +84,42 @@ pub struct FoundFile {
     pub kind: String,
 }
 
+/// What is in a folder (`/api/fs/dir`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    /// `file` or `folder`.
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+impl FolderEntry {
+    pub fn is_folder(&self) -> bool {
+        self.kind == "folder"
+    }
+}
+
+/// A line that has what was searched for (`/api/fs/grep`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TextHit {
+    /// From the folder searched.
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
+/// What git says of a folder (`/api/fs/git`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct GitState {
+    pub branch: Option<String>,
+    pub staged: Vec<String>,
+    pub modified: Vec<String>,
+    /// A folder with only new files ends in `/`.
+    pub untracked: Vec<String>,
+}
+
 impl FoundFile {
     pub fn is_folder(&self) -> bool {
         self.kind == "folder"

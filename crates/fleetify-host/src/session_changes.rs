@@ -3,11 +3,13 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use fleetify_client::{Client, ClientError};
+use fleetify_client::Client;
 use fleetify_viewmodel::sessions::SessionListVm;
 use fleetify_viewmodel::workspace::changes::{parse, project_of, ChangedFile, Place, Scope};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+
+use crate::session_files::said;
 
 /// The files that the user marked as viewed, for as long as they are signed in.
 #[derive(Clone, Default)]
@@ -220,18 +222,5 @@ impl Kept {
 
     fn change(&self, change: impl FnOnce(&mut Changes)) {
         self.now.send_modify(|now| change(Arc::make_mut(now)));
-    }
-}
-
-fn said(error: &ClientError) -> String {
-    match error {
-        ClientError::Refused { message, .. } if message.trim().is_empty() => "Failed".to_owned(),
-        ClientError::Refused { message, .. } => {
-            // A server that can't be reached answers so.
-            let said: Option<serde_json::Value> = serde_json::from_str(message).ok();
-            let said = said.and_then(|said| said["error"].as_str().map(str::to_owned));
-            said.unwrap_or_else(|| message.clone())
-        }
-        error => error.to_string(),
     }
 }

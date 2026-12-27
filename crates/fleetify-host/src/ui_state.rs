@@ -17,6 +17,7 @@ use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs, Usage};
 use fleetify_viewmodel::workspace::changes::Scope;
+use fleetify_viewmodel::workspace::files::FilesSettings;
 use fleetify_viewmodel::workspace::shells::{SIZES, USUAL_SIZE};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
@@ -95,6 +96,8 @@ pub struct UiState {
     pub terminal_size: Option<u8>,
     /// What the changes of a session compare.
     pub changes_scope: Scope,
+    /// How the files of a session show.
+    pub files: FilesSettings,
 }
 
 /// Something shared, as what it is of.
