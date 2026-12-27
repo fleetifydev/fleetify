@@ -214,7 +214,7 @@ impl DetailsPanel {
                 session,
                 nested: &nested,
                 transcript: self.transcript.read(cx).transcript(),
-                context: self.composer.read(cx).context(),
+                context: self.composer.read(cx).context(cx),
                 plan: &state.usage().line(session, now),
                 connectors: known.is_listed().then(|| known.all()),
                 served_at: served_at.as_deref(),
@@ -572,28 +572,7 @@ impl DetailsPanel {
     ) -> Div {
         let opens = !row.parts.is_empty();
         let is_open = opens && self.open.contains(&row.key);
-        let sign = match &row.icon {
-            DetailIcon::Named { name } => {
-                Icon::named(name).map(|sign| icon(sign, 15.0).into_any_element())
-            }
-            DetailIcon::Agent { tool } => Some(logo(tool.clone(), 15.0).into_any_element()),
-            DetailIcon::Brand { name, color } => Some(
-                div()
-                    .text_color(color.map_or(palette.med(), |color| rgb(color).into()))
-                    .child(logo(format!("brand/{name}"), 15.0))
-                    .into_any_element(),
-            ),
-            DetailIcon::Letter { letter, color } => Some(
-                div()
-                    .text_size(px(14.0))
-                    .line_height(relative(1.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color.map_or(palette.med(), |color| rgb(color).into()))
-                    .child(label(letter.clone()))
-                    .into_any_element(),
-            ),
-            DetailIcon::Spinner => Some(spinner(13.0, 1.7, palette.med()).into_any_element()),
-        };
+        let sign = sign_of(&row.icon, 15.0, palette);
         let note = row.note.as_ref().map(|note| {
             div()
                 .flex()
@@ -1968,4 +1947,30 @@ fn bare_button(
         .text_color(palette.dim())
         .hover(|button| button.bg(palette.fg(0.08)).text_color(palette.high()))
         .child(icon(sign, 15.0))
+}
+
+/// The icon of a row, or what stands for whom it is of.
+pub(super) fn sign_of(of: &DetailIcon, size: f32, palette: Palette) -> Option<AnyElement> {
+    match of {
+        DetailIcon::Named { name } => {
+            Icon::named(name).map(|sign| icon(sign, size).into_any_element())
+        }
+        DetailIcon::Agent { tool } => Some(logo(tool.clone(), size).into_any_element()),
+        DetailIcon::Brand { name, color } => Some(
+            div()
+                .text_color(color.map_or(palette.med(), |color| rgb(color).into()))
+                .child(logo(format!("brand/{name}"), size))
+                .into_any_element(),
+        ),
+        DetailIcon::Letter { letter, color } => Some(
+            div()
+                .text_size(px(size - 1.0))
+                .line_height(relative(1.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color.map_or(palette.med(), |color| rgb(color).into()))
+                .child(label(letter.clone()))
+                .into_any_element(),
+        ),
+        DetailIcon::Spinner => Some(spinner(13.0, 1.7, palette.med()).into_any_element()),
+    }
 }

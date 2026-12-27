@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
+use fleetify_viewmodel::chat::brands::{troubles, ServerTrouble};
 use fleetify_viewmodel::chat::composer::{Does, Moment};
 use fleetify_viewmodel::chat::dictation::Mic;
 use fleetify_viewmodel::chat::turns::{Reads, Style, View};
@@ -16,6 +17,8 @@ use gpui::{
 
 use super::{noted, Composer, Enhanced, Open};
 use crate::assets::Icon;
+use crate::chat::panel::sign_of;
+use crate::settings::Tab;
 use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, pressable, soft_ring};
 use crate::ui::icon::icon;
@@ -124,12 +127,92 @@ impl Composer {
         });
         let button = quiet(title, shown, is_open, look, palette, window, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(which, cx)));
+        // One of the MCP servers needs the user.
+        let troubles = if which == Menu::More {
+            self.troubles(cx)
+        } else {
+            Vec::new()
+        };
+        let dot = (!troubles.is_empty()).then(|| {
+            div()
+                .absolute()
+                .top(px(5.0))
+                .right(px(5.0))
+                .size(px(7.0))
+                .rounded_full()
+                .border_1()
+                .border_color(hsla(palette.theme.color.surface.sidebar))
+                .bg(trouble_color(troubles.iter().any(|one| one.has_failed)))
+        });
         div()
             .relative()
             .flex_none()
             .children(is_open.then(|| noted(&self.opener)))
             .child(button)
+            .children(dot)
             .children(menu)
+    }
+
+    /// The MCP servers that failed, or wait for the user to sign in.
+    fn troubles(&self, cx: &App) -> Vec<ServerTrouble> {
+        troubles(self.state.read(cx).mcp.read(cx).known().all())
+    }
+
+    /// One of them, which leads to the settings.
+    fn trouble_row(
+        &self,
+        trouble: ServerTrouble,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mark = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .w(px(12.0))
+            .children(sign_of(&trouble.mark, 14.0, palette))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(-3.0))
+                    .bottom(px(-2.0))
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(trouble_color(trouble.has_failed)),
+            );
+        let id = SharedString::from(format!("trouble {}", trouble.name));
+        let row = pressable(id, trouble.says.clone())
+            .w_full()
+            .min_h(px(30.0))
+            .gap(px(8.0))
+            .px(px(9.0))
+            .rounded(px(7.0))
+            .text_size(px(sizes::S12_5))
+            .text_color(palette.med())
+            .hover(|row| row.bg(palette.fg(0.05)).text_color(palette.high()))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(mark)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label(trouble.says).cut()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(sizes::S11_5))
+                    .text_color(palette.dim())
+                    .child(label(trouble.act)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_menu(cx);
+                this.state
+                    .update(cx, |state, cx| state.open_settings(Tab::Tools, cx));
+            }));
+        titled(row, trouble.hint).into_any_element()
     }
 
     pub(super) fn toggle_menu(&mut self, which: Menu, cx: &mut Context<Self>) {
@@ -283,9 +366,22 @@ impl Composer {
         ];
         let styles = styles.map(|(style, name)| (Reads { style, ..reads }, name));
         let style = choice("Chat style", &styles);
+        let troubles = self.troubles(cx).into_iter();
+        let troubles: Vec<_> = troubles
+            .map(|trouble| self.trouble_row(trouble, palette, cx))
+            .collect();
+        let line = (!troubles.is_empty()).then(|| {
+            div()
+                .h(px(1.0))
+                .my(px(3.0))
+                .mx(px(8.0))
+                .bg(hsla(palette.theme.color.border.subtle))
+        });
         let menu = self
             .menu("more-menu", palette, cx)
             .right_0()
+            .children(troubles)
+            .children(line)
             .children(enhance)
             .child(view)
             .child(style);
@@ -544,6 +640,11 @@ fn quiet(
 }
 
 /// A row of the menus, with a key at its end.
+/// How a server stands that needs the user.
+fn trouble_color(has_failed: bool) -> gpui::Rgba {
+    gpui::rgb(if has_failed { 0xe8_6e_6e } else { 0xd6_aa_5a })
+}
+
 pub(super) fn item(
     name: &'static str,
     shown: Option<Icon>,

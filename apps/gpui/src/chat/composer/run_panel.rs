@@ -467,7 +467,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let context = self.context();
+        let context = self.context(cx);
         let percent = context.percent();
         if percent == 0 {
             return None;
