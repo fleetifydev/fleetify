@@ -504,11 +504,15 @@ struct PageLink: View {
     let text: String
     let size: CGFloat
     let address: String
+    let mark: CGFloat
+    let color: Color
 
-    init(_ text: String, _ size: CGFloat, to address: String) {
+    init(_ text: String, _ size: CGFloat, to address: String, mark: CGFloat = 10, color: Color = linkBlue) {
         self.text = text
         self.size = size
         self.address = address
+        self.mark = mark
+        self.color = color
     }
 
     var body: some View {
@@ -517,9 +521,9 @@ struct PageLink: View {
         } content: { _ in
             HStack(spacing: 4) {
                 Line(text, size)
-                Icon(.externalLink, 10)
+                Icon(.externalLink, mark)
             }
-            .foregroundStyle(linkBlue)
+            .foregroundStyle(color)
         }
         .fixedSize()
         .accessibilityAddTraits(.isLink)

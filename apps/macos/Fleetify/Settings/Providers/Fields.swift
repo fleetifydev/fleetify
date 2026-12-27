@@ -11,6 +11,8 @@ struct BoxedField: View {
         var isCode = true
         /// On the card's colour, not on a surface of its own.
         var isFlat = false
+        /// On the darker of the two surfaces.
+        var isDeep = false
         /// Its edge is stronger while it has the keyboard.
         var isLit = false
     }
@@ -46,7 +48,7 @@ struct BoxedField: View {
             .padding(.vertical, shape.above)
             .padding(.leading, shape.beside)
             .padding(.trailing, hasEye ? 32 : shape.beside)
-            .onCard(radius: shape.radius, shape.isFlat ? look.theme.color.surface.card : look.srf, line: edge)
+            .onCard(radius: shape.radius, ground, line: edge)
             // The room around the words is the field's too.
             .contentShape(Rectangle())
             .onTapGesture { focus = part }
@@ -54,6 +56,11 @@ struct BoxedField: View {
                 if hasEye { eye.padding(.trailing, 6) }
             }
             .onAppear { if startsFocused { focus = part } }
+    }
+
+    private var ground: Color {
+        if shape.isFlat { return look.theme.color.surface.card }
+        return shape.isDeep ? look.srf2 : look.srf
     }
 
     private var part: Part { isSecret && !isShown ? .hidden : .shown }

@@ -8,6 +8,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
+use fleetify_host::router_services::RouterServices;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
 use fleetify_viewmodel::sessions::SessionListVm;
@@ -110,7 +111,8 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     ));
     let (client, services) = (link.client().clone(), link.services());
     Ok(Arc::new(Core {
-        agent_setup: AgentSetup::new(client, services, link.handle().clone()),
+        agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
+        routing: RouterServices::new(client, services, link.handle().clone()),
         pulls,
         link,
         view_models,
@@ -147,6 +149,8 @@ pub struct Core {
     pub(crate) last_draft: LastDraft,
     /// What was found of the agents on this computer, and their sign-ins.
     pub(crate) agent_setup: AgentSetup,
+    /// The services that route.
+    pub(crate) routing: RouterServices,
     /// What the pulls of Ollama's models say.
     pub(crate) pulls: broadcast::Sender<Value>,
     /// Where the settings are.

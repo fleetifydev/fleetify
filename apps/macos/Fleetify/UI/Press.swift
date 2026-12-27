@@ -10,6 +10,8 @@ struct Press<Content: View>: View {
     let ring: Ring
     /// Shows after the pointer rests on it.
     let hint: String?
+    /// The pointer's shape over it.
+    let pointer: Pointer
     let action: @MainActor () -> Void
     @ViewBuilder let content: (Bool) -> Content
 
@@ -48,6 +50,7 @@ struct Press<Content: View>: View {
         radius: CGFloat,
         ring: Ring = .system,
         hint: String? = nil,
+        pointer: Pointer = .hand,
         action: @escaping @MainActor () -> Void,
         @ViewBuilder content: @escaping (Bool) -> Content
     ) {
@@ -55,6 +58,7 @@ struct Press<Content: View>: View {
         self.radius = radius
         self.ring = ring
         self.hint = hint
+        self.pointer = pointer
         self.action = action
         self.content = content
     }
@@ -77,7 +81,7 @@ struct Press<Content: View>: View {
             }
         }
         .onHover { isHovered = $0 }
-        .pointer(isEnabled ? .hand : .arrow)
+        .pointer(isEnabled ? pointer : .arrow)
         .help(hint ?? "")
         .accessibilityLabel(name)
     }
@@ -96,20 +100,28 @@ enum Pointer {
     case hand
     /// Over an edge that moves sideways.
     case column
+
+    @available(macOS 15, *)
+    fileprivate var style: PointerStyle {
+        switch self {
+        case .arrow: .default
+        case .hand: .link
+        case .column: .columnResize
+        }
+    }
 }
 
 extension View {
-    /// The pointer's shape over this.
+    /// The pointer's shape over this. `nil` leaves it to what is in here.
     @ViewBuilder
-    func pointer(_ shape: Pointer) -> some View {
+    func pointer(_ shape: Pointer?) -> some View {
         if #available(macOS 15, *) {
-            switch shape {
-            case .arrow: pointerStyle(.default)
-            case .hand: pointerStyle(.link)
-            case .column: pointerStyle(.columnResize)
-            }
+            // Not a view of its own for each shape: another shape would make
+            // what it is over anew, without the keyboard or what moves in it.
+            pointerStyle(shape?.style)
         } else {
             onContinuousHover { phase in
+                guard let shape else { return }
                 switch (phase, shape) {
                 case (.active, .hand): NSCursor.pointingHand.set()
                 case (.active, .column): NSCursor.resizeLeftRight.set()

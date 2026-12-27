@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The logo of an agent (`ui/provider-logo.tsx`), by the name of its tool.
+/// The logo of an agent (`ui/provider-logo.tsx`), by the name of its tool, or
+/// of a service that routes (`routers/router-logo.tsx`).
 /// `apps/gpui/src/ui/logo.rs` has the same list.
 struct Logo: View {
     let tool: String
@@ -76,6 +77,13 @@ struct Logo: View {
         case "pi-agent": .image("pi.svg")
         case "openclaw": .image("openclaw-color.svg")
         case "aider": .image("drawn/aider.svg")
+        case "router/builtin": .mask("drawn/fleetify.svg")
+        case "router/notdiamond": .mask("routers/notdiamond.svg")
+        case "router/openrouter": .mask("routers/openrouter.svg")
+        case "router/vercel": .mask("routers/vercel.svg")
+        case "router/requesty": .image("routers/requesty.png")
+        case "router/portkey": .image("routers/portkey.png")
+        case "router/weave": .image("routers/weave.png")
         default: .image("drawn/custom.svg")
         }
     }

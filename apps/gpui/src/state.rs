@@ -9,10 +9,10 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_desktop::host::DesktopHost;
-use fleetify_desktop::routers::list_routers;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::account::Account;
@@ -70,6 +70,7 @@ pub struct Core {
     /// What the desktop services ask of the app, and where its settings are.
     pub services: Arc<dyn DesktopHost>,
     pub setup: AgentSetup,
+    pub routing: RouterServices,
     /// The user's GitHub sign-in.
     pub github: GitHubSetup,
     /// The routines, and what runs them.
@@ -93,6 +94,8 @@ pub struct AppState {
     chats: ChatsVm,
     pub agents: AgentsVm,
     pub setup: AgentSetup,
+    /// Reads the services that route, and changes them.
+    pub routing: RouterServices,
     /// The user's GitHub sign-in.
     pub github: GitHubSetup,
     pub routines: Routines,
@@ -124,11 +127,6 @@ pub struct AppState {
     pub account: Account,
     /// The services that route, once they were asked for.
     pub routers: Option<Arc<Routers>>,
-    /// How often they were.
-    routers_asked: usize,
-    /// Those that were connected for the first time and haven't accepted a key
-    /// yet: they are still to be put to use.
-    pub unproven_routers: HashSet<String>,
     /// The models that write down speech on this computer.
     pub voice: Entity<VoiceModels>,
     /// The user's servers.
@@ -165,7 +163,7 @@ pub struct AppState {
     accounts_read: Option<Instant>,
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
-    _tasks: [Task<()>; 6],
+    _tasks: [Task<()>; 7],
     _prepared: watch::Receiver<bool>,
     /// The sessions that are being deleted, which can take git a while.
     pub deleting: HashSet<String>,
@@ -187,6 +185,7 @@ impl AppState {
             client,
             services,
             setup,
+            routing,
             github,
             routines,
             pulls,
@@ -197,6 +196,7 @@ impl AppState {
         let start = started.borrow_and_update().clone();
         let kept = remembered.get();
         chats.restore_usage(kept.plans, kept.runs);
+        let mut routers = routing.routers();
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
         let tasks = [
@@ -210,6 +210,18 @@ impl AppState {
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
             follow(agents.lineup().clone(), |this| &mut this.lineup, cx),
             follow(chats.usage().clone(), |this| &mut this.usage, cx),
+            cx.spawn(async move |this, cx| {
+                while routers.changed().await.is_ok() {
+                    let now = routers.borrow_and_update().clone();
+                    let told = this.update(cx, |this, cx| {
+                        this.routers = now;
+                        cx.notify();
+                    });
+                    if told.is_err() {
+                        return;
+                    }
+                }
+            }),
             cx.spawn(async move |this, cx| {
                 while started.changed().await.is_ok() {
                     let start = started.borrow_and_update().clone();
@@ -248,6 +260,7 @@ impl AppState {
             chats,
             agents,
             setup,
+            routing,
             github,
             routines,
             pulls,
@@ -269,8 +282,6 @@ impl AppState {
             points_at_bypass: false,
             account,
             routers: None,
-            routers_asked: 0,
-            unproven_routers: HashSet::new(),
             voice,
             remote,
             mcp,
@@ -647,30 +658,6 @@ impl AppState {
 
     pub fn sign_out(&self, cx: &App) {
         self.launch.read(cx).sign_out();
-    }
-
-    /// Reads the services that route again. Done once they are here.
-    pub fn read_routers(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.routers_asked += 1;
-        let asked = self.routers_asked;
-        let services = self.services.clone();
-        let listed = self
-            .runtime
-            .spawn(async move { list_routers(&*services).await });
-        cx.spawn(async move |this, cx| {
-            let answer = listed.await.unwrap_or_default();
-            let routers = serde_json::from_value(answer).unwrap_or_else(|error| {
-                tracing::warn!(%error, "the routers can't be read");
-                Routers::default()
-            });
-            let _ = this.update(cx, |this, cx| {
-                // One that was asked for later knows more.
-                if this.routers_asked == asked {
-                    this.routers = Some(Arc::new(routers));
-                    cx.notify();
-                }
-            });
-        })
     }
 
     fn remember_list(&self) {

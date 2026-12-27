@@ -5,12 +5,9 @@ mod kit;
 mod role;
 mod service;
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
-use fleetify_desktop::routers::set_master_toggle;
-use fleetify_viewmodel::settings::routers::Role;
+use fleetify_viewmodel::settings::routers::{about_routing, Role};
 use gpui::{div, prelude::*, px, relative, Context, Div, Entity, FontWeight, Window};
 
 use self::kit::card;
@@ -27,13 +24,13 @@ pub struct RoutersPage {
     roles: [Entity<RoleSwitch>; 2],
     /// By the service's ID.
     cards: HashMap<String, Entity<ServiceCard>>,
-    /// What smart routing was turned to, until that is saved.
-    turned: Rc<Cell<Option<bool>>>,
 }
 
 impl RoutersPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        state.update(cx, AppState::read_routers).detach();
+        let routing = state.read(cx).routing.clone();
+        let runtime = state.read(cx).runtime.clone();
+        runtime.spawn(async move { routing.read().await });
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.follow(window, cx);
             cx.notify();
@@ -43,7 +40,6 @@ impl RoutersPage {
             roles: Role::ALL.map(|role| cx.new(|cx| RoleSwitch::new(state.clone(), role, cx))),
             state,
             cards: HashMap::new(),
-            turned: Rc::default(),
         };
         page.follow(window, cx);
         page
@@ -64,31 +60,6 @@ impl RoutersPage {
         }
     }
 
-    /// Turns smart routing on or off. One turn is saved after the other, so the
-    /// last one stays.
-    fn turn(&self, on: bool, cx: &mut Context<Self>) {
-        cx.notify();
-        if self.turned.replace(Some(on)).is_some() {
-            return;
-        }
-        let state = self.state.read(cx);
-        let (services, runtime) = (state.services.clone(), state.runtime.clone());
-        let (state, turned) = (self.state.clone(), self.turned.clone());
-        cx.spawn(async move |this, cx| {
-            while let Some(on) = turned.get() {
-                let services = services.clone();
-                let done = runtime.spawn(async move { set_master_toggle(&*services, on).await });
-                let _ = done.await;
-                state.update(cx, AppState::read_routers).await;
-                if turned.get() == Some(on) {
-                    turned.set(None);
-                }
-            }
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-    }
-
     fn master(
         &self,
         is_on: bool,
@@ -96,16 +67,9 @@ impl RoutersPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let about = if is_on {
-            "Your router picks the agent and model for Fleet's tasks."
-        } else {
-            "Off: each session runs on the agent you pick. You can still set routers up below."
-        };
         let name = "Smart routing";
-        let this = cx.weak_entity();
-        let switch = bright_switch(name, is_on, window, cx, move |_, cx| {
-            let _ = this.update(cx, |this, cx| this.turn(!is_on, cx));
-        });
+        let routing = self.state.read(cx).routing.clone();
+        let switch = bright_switch(name, is_on, window, cx, move |_, _| routing.turn(!is_on));
         card(palette)
             .flex()
             .items_center()
@@ -122,7 +86,7 @@ impl RoutersPage {
                             .line_height(relative(1.3))
                             .font_weight(FontWeight::MEDIUM),
                     )
-                    .child(small_text(about, palette.low()).mt(px(3.0))),
+                    .child(small_text(about_routing(is_on), palette.low()).mt(px(3.0))),
             )
             .child(switch)
     }
@@ -152,7 +116,6 @@ impl Render for RoutersPage {
         for (nth, card) in cards.iter().enumerate() {
             card.update(cx, |card, _| card.set_place(nth == 0, nth == last));
         }
-        let is_on = self.turned.get().unwrap_or(routers.enabled);
         let services = div()
             .flex()
             .flex_col()
@@ -170,7 +133,7 @@ impl Render for RoutersPage {
             .flex()
             .flex_col()
             .gap(px(18.0))
-            .child(self.master(is_on, palette, window, cx))
+            .child(self.master(routers.enabled, palette, window, cx))
             .child(roles)
             .child(services)
     }

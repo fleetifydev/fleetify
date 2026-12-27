@@ -45,6 +45,7 @@ struct SettingsPage: View {
             case .theme: ThemeTab(app: app)
             case .providers(let providers): ProvidersPage(app: app, providers: providers)
             case .plugins: PluginsTab(app: app)
+            case .routers(let routers): RoutersPage(routers: routers)
             case .rules(let rules): RulesTab(rules: rules)
             case .diagnostics(let diagnostics): DiagnosticsTab(diagnostics: diagnostics)
             case .notHere:

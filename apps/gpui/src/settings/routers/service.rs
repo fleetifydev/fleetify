@@ -1,24 +1,26 @@
 //! A service of the page's list (`routers/router-card.tsx`): what it is for
 //! and how it stands, and the form that connects it.
 
-use std::future::Future;
 use std::time::Duration;
 
-use fleetify_desktop::routers::{connect, disconnect, get_key_preview, set_active, test_router};
+use fleetify_host::router_services::{key_preview, NOT_CONNECTED};
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::settings::providers::{Standing, Tone as Mood};
-use fleetify_viewmodel::settings::routers::{Draft, Mode, Role, RoutingModel, Saving, Service};
+use fleetify_viewmodel::settings::providers::{Standing as Pill, Tone as Mood};
+use fleetify_viewmodel::settings::routers::{
+    Draft, Mode, Role, RoutingModel, Saving, Service, Standing,
+};
 use gpui::{
     div, prelude::*, px, relative, App, Context, Div, Entity, Focusable, FontWeight, Hsla,
     SharedString, Stateful, Window,
 };
 use gpui_base::input::InputState;
 use gpui_base::motion::transition;
+use tokio::task::JoinHandle;
 
 use super::kit::{choices, mark, wrong, Choice, Looks, FADES, INK};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{button, filled, line, Tone, Tones};
-use crate::settings::providers::kit::{clear, link, pill, prose, secret, typed, why, words, Boxed};
+use crate::settings::providers::kit::{clear, link, pill, prose, secret, typed, words, Boxed};
 use crate::state::AppState;
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::{faded, pressable, ringed};
@@ -90,11 +92,7 @@ impl ServiceCard {
             cx.notify();
         })
         .detach();
-        let example = match &*service.id {
-            "litellm" => "http://localhost:4000",
-            _ => "https://router.your-domain.example",
-        };
-        let base_url = field::field(example, window, cx);
+        let base_url = field::field(service.example_url(), window, cx);
         let example = service.routing_model().map_or("", |model| model.example);
         let model = field::field(example, window, cx);
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
@@ -162,10 +160,10 @@ impl ServiceCard {
         self.mode = service.mode();
         self.put_url(&service, window, cx);
         self.ask_for_key(window, cx);
-        if let Some(model) = service.routing_model() {
+        if service.routing_model().is_some() {
             self.saved_model = None;
             clear(&self.model, window, cx);
-            self.ask_for_model(model, window, cx);
+            self.ask_for_model(window, cx);
         }
         cx.notify();
     }
@@ -202,16 +200,16 @@ impl ServiceCard {
         }
         self.saved_key = SavedKey::Asked;
         let opened = self.opened;
-        let asked = get_key_preview(self.id.clone());
+        let asked = key_preview(self.id.clone());
         let asked = self.state.read(cx).runtime.spawn(asked);
         cx.spawn_in(window, async move |this, cx| {
-            let answer = asked.await.unwrap_or_default();
+            let preview = asked.await.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.is_open || this.opened != opened {
                     return;
                 }
-                this.saved_key = match answer["preview"].as_str() {
-                    Some(preview) => SavedKey::Masked(preview.to_owned().into()),
+                this.saved_key = match preview {
+                    Some(preview) => SavedKey::Masked(preview.into()),
                     None => {
                         this.focus_key(window, cx);
                         SavedKey::None
@@ -223,27 +221,21 @@ impl ServiceCard {
         .detach();
     }
 
-    fn ask_for_model(&mut self, model: RoutingModel, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_for_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (id, opened) = (self.id.clone(), self.opened);
         let state = self.state.read(cx);
-        let client = state.client.clone();
+        let routing = state.routing.clone();
         let asked = state
             .runtime
-            .spawn(async move { client.routing_models().await });
+            .spawn(async move { routing.routing_model(&id).await });
         cx.spawn_in(window, async move |this, cx| {
-            let models = match asked.await {
-                Ok(Ok(models)) => models,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "the routing models can't be read");
-                    return;
-                }
-                Err(_) => return,
+            let Ok(Some(saved)) = asked.await else {
+                return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.opened != opened {
                     return;
                 }
-                let saved = model.in_use(models.get(&id).map(String::as_str));
                 // What was typed or picked meanwhile stays.
                 if typed(&this.model, cx).is_empty() {
                     this.put_model(saved.clone(), window, cx);
@@ -287,9 +279,9 @@ impl ServiceCard {
             key: typed(&self.key, cx),
             base_url: typed(&self.base_url, cx),
             model: typed(&self.model, cx),
-            saved_model: self.saved_model.clone().unwrap_or_default(),
+            saved_model: self.saved_model.clone(),
         };
-        let details = match draft.saving(&service) {
+        match draft.saving(&service) {
             Saving::Refused(why) => {
                 self.error = Some(why.into());
                 return;
@@ -300,56 +292,15 @@ impl ServiceCard {
                 return;
             }
             Saving::Nothing => return self.close(window, cx),
-            Saving::Model => None,
-            Saving::Connect(details) => Some(details),
-        };
-        let is_new = details.is_some();
-        if is_new && !service.connected {
-            let id = service.id.clone();
-            self.state
-                .update(cx, |state, _| state.unproven_routers.insert(id));
+            Saving::Model | Saving::Connect(_) => {}
         }
-        let state = self.state.read(cx);
-        let first_use = state
-            .routers
-            .as_ref()
-            .filter(|_| state.unproven_routers.contains(&service.id))
-            .and_then(|routers| routers.first_use(&service));
-        let (services, client) = (state.services.clone(), state.client.clone());
-        // An empty one takes the saved one's place only if that was seen.
-        let is_known = self.saved_model.is_some() || !draft.model.is_empty();
-        let model = service.routing_model().filter(|_| is_known);
-        let model = model.map(|_| draft.model);
-        self.run(is_new, window, cx, async move {
-            let Service { id, name, .. } = service;
-            if let Some(details) = details {
-                let answer = connect(&*services, id.clone(), draft.key, details).await;
-                if answer["ok"] != true {
-                    return Err(why(&answer, "Connection failed"));
-                }
-            }
-            if let Some(model) = model {
-                let set = client.set_routing_model(&id, &model).await;
-                set.map_err(|error| error.to_string())?;
-            }
-            if !is_new {
-                return Ok(());
-            }
-            // A key that is saved needn't be one that works.
-            let answer = test_router(&*services, id.clone()).await;
-            if answer["ok"] != true {
-                let more = match answer["error"].as_str() {
-                    Some(why) if !why.is_empty() => format!(": {why}"),
-                    _ => ".".to_owned(),
-                };
-                let why = format!("Connected, but {name} didn't accept the key{more}");
-                return Err(why.into());
-            }
-            if let Some(role) = first_use {
-                set_active(&*services, role.id().to_owned(), id).await;
-            }
-            Ok(())
-        });
+        let (routing, id) = (self.state.read(cx).routing.clone(), self.id.clone());
+        let saved = self
+            .state
+            .read(cx)
+            .runtime
+            .spawn(async move { routing.save(&id, draft).await });
+        self.wait(saved, window, cx);
     }
 
     fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -357,43 +308,30 @@ impl ServiceCard {
             return;
         }
         self.error = None;
-        let (services, id) = (self.state.read(cx).services.clone(), self.id.clone());
-        self.run(true, window, cx, async move {
-            disconnect(&*services, id).await;
+        let (routing, id) = (self.state.read(cx).routing.clone(), self.id.clone());
+        let left = self.state.read(cx).runtime.spawn(async move {
+            routing.disconnect(id).await;
             Ok(())
         });
+        self.wait(left, window, cx);
     }
 
-    /// Does `work` and reads the services again. The form closes, or says what
-    /// went wrong. Whether the service `settles` with it: its key was accepted,
-    /// or it was left.
-    fn run(
+    /// Waits for what was begun. The form closes, or says what went wrong.
+    fn wait(
         &mut self,
-        settles: bool,
+        work: JoinHandle<Result<(), String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        work: impl Future<Output = Result<(), SharedString>> + Send + 'static,
     ) {
         self.is_busy = true;
         cx.notify();
-        let done = self.state.read(cx).runtime.spawn(work);
-        let (state, id) = (self.state.clone(), self.id.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let done = done
-                .await
-                .unwrap_or_else(|_| Err("Connection failed".into()));
-            let read = state.update(cx, |state, cx| {
-                if settles && done.is_ok() {
-                    state.unproven_routers.remove(&id);
-                }
-                state.read_routers(cx)
-            });
-            read.await;
+            let done = work.await.unwrap_or_else(|_| Err(NOT_CONNECTED.to_owned()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
                 match done {
                     Ok(()) => this.close(window, cx),
-                    Err(why) => this.error = Some(why),
+                    Err(why) => this.error = Some(why.into()),
                 }
                 cx.notify();
             });
@@ -422,15 +360,11 @@ impl ServiceCard {
         let about = service.about().summary;
         let about = said(about, palette).map(|about| about.mt(px(2.0)));
         let texts = div().flex_1().min_w_0().child(named).children(about);
-        let standing = if service.is_built_in() {
-            Some(words("Built in", 11.0, palette.dim()))
-        } else if service.connected {
-            Some(pill(&Standing::new(Mood::Good, "Connected"), palette))
-        } else if service.modes.is_empty() {
-            None
-        } else {
-            Some(pill(&Standing::new(Mood::Idle, "Needs setup"), palette))
-        };
+        let standing = service.standing().map(|standing| match standing {
+            Standing::BuiltIn => words("Built in", 11.0, palette.dim()),
+            Standing::Connected => pill(&Pill::new(Mood::Good, "Connected"), palette),
+            Standing::NeedsSetup => pill(&Pill::new(Mood::Idle, "Needs setup"), palette),
+        });
         let quarter = if self.is_open { 90.0 } else { 0.0 };
         let turns = over(Duration::from_millis(120), easing::EASE);
         let quarter = transition("arrow", quarter, turns, window, cx);
@@ -500,19 +434,9 @@ impl ServiceCard {
                 }
             },
         );
-        let about = match (self.mode, service.about().hosted_at) {
-            (Mode::Managed, Some(at)) => {
-                format!("Uses the hosted API at {at}. Provide your API key below.")
-            }
-            (Mode::Managed, None) => "Uses the hosted API. Provide your API key below.".to_owned(),
-            (Mode::SelfHosted, _) => {
-                "Self-hosted deployment. Provide the base URL of your instance + an API key."
-                    .to_owned()
-            }
-        };
         part(name, palette)
             .child(all)
-            .child(hint(about, 6.0, 1.5, palette))
+            .child(hint(service.about_mode(self.mode), 6.0, 1.5, palette))
     }
 
     fn model_field(

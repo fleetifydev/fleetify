@@ -5,7 +5,7 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, the page of a new session, and seven of the settings' pages.
+> dictation included, the page of a new session, and eight of the settings' pages.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -28,7 +28,7 @@ on its own.
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
-| Settings | [written](#settings) | [seven of eleven pages](#settings-on-macos) |
+| Settings | [written](#settings) | [eight of eleven pages](#settings-on-macos) |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
@@ -1413,6 +1413,7 @@ Windows, Wayland, a real GPU.
 | `crates/fleetify-host/src/agent_setup.rs`, `provider_health.rs` | The scan of the agents and their sign-ins, which go on while the page is closed, and whether each key and Ollama answer |
 | `crates/fleetify-viewmodel/src/settings/providers.rs`, `sign_in.rs`, `ollama.rs` | What a card says of its agent or provider, how a sign-in goes on, and the models that can be pulled |
 | `crates/fleetify-viewmodel/src/settings/routers.rs` | What is said of each service, which can be picked, and what saving its form comes to |
+| `crates/fleetify-host/src/router_services.rs` | The services as the whole app knows them: connecting one with the test of its key, and what is put to use |
 | `crates/fleetify-viewmodel/src/settings/voice.rs` | The engines, the languages and the models, and what picking another engine does |
 | `crates/fleetify-host/src/telemetry.rs` | Turning dashboard sync and product analytics on and off |
 | `crates/fleetify-viewmodel/src/settings/devices.rs` | The devices, and what can be done with each |
@@ -1464,6 +1465,8 @@ and Escape leave them.
   Today only the model is saved, and the rest is gone without a word.
 - **Routers: a service whose first key is refused** is put to use once it accepts
   another one, as it is when the first one works. Today it isn't.
+- **Routers: a service that is still being tested** doesn't take the place of one that
+  was picked meanwhile, and isn't put to use if it was left. Today it is.
 - **Routers: a row that is connecting** stays open until it is done.
 - **Voice: a model on its way** still shows how far it is, and can be cancelled, after
   the settings were closed and opened again. Today it turns red and can't. Several can
@@ -1563,6 +1566,7 @@ Of Tools & MCPs: a real service, and a client of the user's own.
 | `apps/macos/Fleetify/Settings/ThemeTab.swift`, `OtherTabs.swift` | Theme; Plugins, Rules and Diagnostics |
 | `apps/macos/Fleetify/Settings/Providers/` | Providers: the page (`ProvidersPage.swift`), what new sessions start with and its picker (`ModelPicker.swift`), the agents (`AgentCards.swift`, `SignIn.swift`), the providers with a key and Cloudflare (`ProviderCards.swift`), Ollama (`OllamaCards.swift`), the accounts of all (`AccountRows.swift`), and what the cards are made of (`CardParts.swift`, `Fields.swift`) |
 | `apps/macos/Fleetify/Model/Providers/` | What those cards show, what is typed in them, and what they wait for |
+| `apps/macos/Fleetify/Settings/Routers/`, `Model/RoutersModel.swift` | Routers: the page with smart routing, what routes and what carries the calls (`RoutersPage.swift`), a service with its form (`RouterCardView.swift`), and the choices in a row (`PickRow.swift`) |
 | `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
 | `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
 | `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
@@ -1576,7 +1580,7 @@ back, and the row says why.
 
 ### What it leaves out
 
-- **Remote, Voice, Routers and Tools & MCPs.** Each says that it comes later.
+- **Remote, Voice and Tools & MCPs.** Each says that it comes later.
 - **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
   of all". They say that they aren't here yet, because the page to sign in again isn't.
 - **Feedback,** which says so too.
@@ -1587,11 +1591,12 @@ back, and the row says why.
 
 ### What differs on purpose
 
-What differs in [the GPUI app](#settings) in General, Account, Theme, Providers, Rules
-and Diagnostics does here too: the keyboard's ring, the scroll bar, what "Copy
-diagnostic info" has, the drawn dots, a `FLEET.md` that can't be read, what is typed
-while it is being saved, and all that is said there of Providers. Arrows and "⋯" are
-Geist's here too. The dialog that saves the logs has the system's title.
+What differs in [the GPUI app](#settings) in General, Account, Theme, Providers,
+Routers, Rules and Diagnostics does here too: the keyboard's ring, the scroll bar, what
+"Copy diagnostic info" has, the drawn dots, a `FLEET.md` that can't be read, what is
+typed while it is being saved, and all that is said there of Providers and Routers.
+Arrows and "⋯" are Geist's here too. The dialog that saves the logs has the system's
+title.
 
 A device's menu stays in the window, and closes when the page is scrolled. So do the
 picker of the model and the lists of sizes and of model providers.
@@ -1621,6 +1626,14 @@ a stand-in for Ollama: its models found, offered and not, one pulled while the c
 closed, one cancelled, one deleted after that had failed once, a closed card that stays
 closed when the providers are asked again, and an Ollama that starts to want a key.
 
+Of Routers, the same way, with a keychain of its own and a stand-in for LiteLLM: smart
+routing turned three times at once; a form without a key and without an address; a key
+that is refused, kept, and replaced by one that is accepted, which puts the service to
+use; the saved key's preview; a new model alone, and one with a new address, which asks
+for the key; what carries the calls; a page left while a service connects; another
+service picked, or that one left, while its key is tested; and "Disconnect", also of
+the service that is in use.
+
 **Not checked:** all that needs a Mac and CI's pictures don't show: the pointer and the
 keyboard on the page, the way to the switch from the run panel, the system's windows
 for a folder and for the logs, the sound, and the keyboard's way back into the
@@ -1628,4 +1641,5 @@ composer. A real account's devices, their menu, renaming one and signing one out
 setting that can't be saved: only by reading. Of Providers: a key that is saved, and
 with it replacing one and "Disconnect"; installing an agent or Ollama; a sign-in that
 succeeds, or that asks for a code; the form for a model provider's key; and how the
-lists of sizes and of model providers lie over the page.
+lists of sizes and of model providers lie over the page. Of Routers: a real service, and
+macOS's own keychain.
