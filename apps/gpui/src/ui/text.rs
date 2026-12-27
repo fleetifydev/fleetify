@@ -9,7 +9,7 @@ use fleetify_tokens::typography::body;
 use gpui::{
     point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, Font,
     FontFeatures, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString,
-    Style, Styled, TextAlign, TextRun, Window,
+    Style, Styled, TextAlign, TextRun, Window, WindowTextSystem,
 };
 
 use crate::assets::FAMILY;
@@ -388,6 +388,11 @@ pub fn natural_height(font: &Font, window: &Window) -> f32 {
 
 /// How wide a line of `text` is, in a font of the size `size`.
 pub fn width_of(text: &str, font: Font, size: f32, window: &Window) -> f32 {
+    wide_in(window.text_system(), text, font, size)
+}
+
+/// The same by the window's texts alone.
+pub fn wide_in(system: &WindowTextSystem, text: &str, font: Font, size: f32) -> f32 {
     let run = TextRun {
         len: text.len(),
         font,
@@ -397,9 +402,7 @@ pub fn width_of(text: &str, font: Font, size: f32, window: &Window) -> f32 {
         strikethrough: None,
     };
     let text = on_one_line(SharedString::new(text));
-    let line = window
-        .text_system()
-        .shape_line(text, px(size), &[run], None);
+    let line = system.shape_line(text, px(size), &[run], None);
     line.width.into()
 }
 

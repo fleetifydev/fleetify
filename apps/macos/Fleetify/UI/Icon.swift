@@ -20,7 +20,9 @@ enum Glyph: String {
     case chevronRight = "chevron-right"
     case chevronsUpDown = "chevrons-up-down"
     case circleAlert = "circle-exclamation-point"
+    case circleCheckBig = "circle-check-big"
     case circleHelp = "circle-question-mark"
+    case circleX = "circle-x"
     case clock
     case cloud
     case codeXml = "code-xml"
@@ -60,6 +62,7 @@ enum Glyph: String {
     case package
     case palette
     case panelLeft = "panel-left"
+    case panelRight = "panel-right"
     case pencil
     case pencilLine = "pencil-line"
     case pin

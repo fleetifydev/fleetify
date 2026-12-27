@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use fleetify_viewmodel::fleet::feed::{ago, EntryKind};
+use fleetify_viewmodel::fleet::unfold::EASE;
 use gpui::{
     div, font, prelude::*, px, relative, Animation, AnimationExt as _, Context, Div, Entity,
     FontWeight, Render, SharedString, Stateful, Window,
 };
 
-use super::open::EASE;
 use super::scene::{unix_now, Scene};
 use super::{colored, small_button, AMBER, GREEN, RED};
 use crate::assets::{mono, Icon};

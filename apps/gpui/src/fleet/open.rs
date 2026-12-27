@@ -5,117 +5,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use fleetify_client::protocol::{Answer, Question};
-use fleetify_tokens::CubicBezier;
 use fleetify_viewmodel::chat::asking::{choice, one_choice, Form};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, QuestionRequest, Transcript};
-use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::fleet::map::Node;
 use fleetify_viewmodel::fleet::work::{Asks, Work};
 use gpui::{Context, Window};
 
-use super::cards::is_seen;
-use super::scene::{Scene, CARD_H};
-use crate::theme::curve;
+use super::scene::{Scene, Stage};
 
-pub const EASE: CubicBezier = CubicBezier {
-    x1: 0.2,
-    y1: 0.7,
-    x2: 0.2,
-    y2: 1.0,
-};
-/// How long a body takes to open, to close, and to show or fade meanwhile, ms.
-pub const OPENS: f64 = 340.0;
-pub const CLOSES: f64 = 320.0;
-pub const FADES: f64 = 240.0;
 /// How long after an answer the next one is gone to.
 const AFTER_ANSWER: Duration = Duration::from_millis(1200);
-/// How long after a project's cards opened it is brought into view.
-const FITS_AFTER: Duration = Duration::from_millis(80);
-/// While the camera flies, a text breaks here and there as its size goes
-/// through whole pixels: how much a height has to change to count then, and at
-/// rest, px of the map.
-const FLYING: f64 = 3.0;
-const RESTING: f64 = 0.5;
-
-/// A card that is open, or on its way there or back.
-#[derive(Debug, Clone, Copy)]
-pub struct Unfold {
-    pub is_open: bool,
-    since: f64,
-    /// How far it was and how strong it showed then.
-    from: (f64, f64),
-    /// How high its face and its body are, px of the map, once measured.
-    measured: Option<(f64, f64)>,
-}
-
-/// How far a body is out, and how strong it shows.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Shown {
-    pub height: f64,
-    pub opacity: f64,
-}
-
-impl Unfold {
-    fn new(now: f64) -> Self {
-        Self {
-            is_open: true,
-            since: now,
-            from: (0.0, 0.0),
-            measured: None,
-        }
-    }
-
-    pub fn shown(&self, now: f64) -> Shown {
-        let to = if self.is_open { 1.0 } else { 0.0 };
-        let takes = if self.is_open { OPENS } else { CLOSES };
-        let part = |takes: f64, along: CubicBezier| {
-            let part = ((now - self.since) / takes).clamp(0.0, 1.0);
-            f64::from(curve(along)(part as f32))
-        };
-        let fades = fleetify_tokens::motion::easing::EASE;
-        Shown {
-            height: self.from.0 + (to - self.from.0) * part(takes, EASE),
-            opacity: self.from.1 + (to - self.from.1) * part(FADES, fades),
-        }
-    }
-
-    fn turn(&mut self, is_open: bool, now: f64) {
-        let shown = self.shown(now);
-        self.from = (shown.height, shown.opacity);
-        self.since = now;
-        self.is_open = is_open;
-    }
-
-    fn is_moving(&self, now: f64) -> bool {
-        now - self.since < if self.is_open { OPENS } else { CLOSES }
-    }
-
-    /// How high the card's face is.
-    pub fn face(&self) -> f64 {
-        match self.measured {
-            Some((face, _)) if self.is_open => face,
-            _ => CARD_H,
-        }
-    }
-
-    /// How high its body is when all of it shows.
-    pub fn body(&self) -> f64 {
-        self.measured.map_or(0.0, |(_, body)| body)
-    }
-
-    fn height(&self, now: f64) -> f64 {
-        self.face() + self.body() * self.shown(now).height
-    }
-
-    /// How high it is going to be.
-    fn end(&self) -> f64 {
-        match self.measured {
-            Some((face, body)) if self.is_open => face + body,
-            _ => CARD_H,
-        }
-    }
-}
-
 /// An answer that was picked by its number.
 pub struct Keyed {
     session: String,
@@ -148,21 +47,6 @@ impl Told {
 }
 
 impl Scene {
-    // ── Which are open ──
-
-    pub fn is_open(&self, id: &str) -> bool {
-        let state = self.states.get(id).copied().unwrap_or(NodeState::Done);
-        self.opened.is_open(id, state, self.selection.session())
-    }
-
-    pub fn has_open_card(&self) -> bool {
-        self.carded().any(|(id, _)| self.is_open(id))
-    }
-
-    pub fn unfold(&self, id: &str) -> Option<&Unfold> {
-        self.unfolds.get(id)
-    }
-
     /// What an open card tells of its session.
     pub fn work(&self, id: &str) -> Rc<Work> {
         let told = self.chats.get(id).map(|chat| chat.told.work.clone());
@@ -177,77 +61,6 @@ impl Scene {
         self.chats.get_mut(id)?.told.form.as_mut()
     }
 
-    /// The sessions with a card, each with how it stands.
-    fn carded(&self) -> impl Iterator<Item = (&str, NodeState)> {
-        let rows = self.map.columns().iter().flat_map(|column| &column.rows);
-        rows.map(|row| (row.id.as_str(), row.state))
-    }
-
-    /// Starts to open and to close cards, by what is open now.
-    pub(super) fn turn_cards(&mut self, reduced: bool) {
-        let now = self.now();
-        let cards: Vec<_> = self
-            .carded()
-            .map(|(id, state)| {
-                let is_open = self.opened.is_open(id, state, self.selection.session());
-                (id.to_owned(), is_open)
-            })
-            .collect();
-        self.unfolds
-            .retain(|id, _| cards.iter().any(|(card, _)| card == id));
-        for (id, is_open) in cards {
-            match self.unfolds.get_mut(&id) {
-                Some(unfold) if unfold.is_open != is_open => unfold.turn(is_open, now),
-                None if is_open => {
-                    self.unfolds.insert(id, Unfold::new(now));
-                }
-                _ => {}
-            }
-        }
-        if reduced {
-            for unfold in self.unfolds.values_mut() {
-                unfold.since = f64::NEG_INFINITY;
-            }
-        }
-        self.unfolds
-            .retain(|_, unfold| unfold.is_open || unfold.is_moving(now));
-    }
-
-    /// Whether a card opens or closes at the moment.
-    pub(super) fn is_turning(&self) -> bool {
-        let now = self.now();
-        // One that is closed and still here has to go.
-        let mut unfolds = self.unfolds.values();
-        unfolds.any(|unfold| unfold.is_moving(now) || !unfold.is_open)
-    }
-
-    pub(super) fn card_height(&self, id: &str) -> f64 {
-        let unfold = self.unfolds.get(id);
-        unfold.map_or(CARD_H, |unfold| unfold.height(self.now()))
-    }
-
-    /// How much a card is still going to grow by.
-    pub(super) fn grows(&self, id: &str) -> f64 {
-        let unfold = self.unfolds.get(id);
-        unfold.map_or(0.0, |unfold| unfold.end() - unfold.height(self.now()))
-    }
-
-    /// Whether the face and the body of a card, drawn as high as this, measure
-    /// something else than what the map was laid out for.
-    pub fn is_new_measure(&self, id: &str, face: f64, body: f64) -> bool {
-        let Some(unfold) = self.unfolds.get(id) else {
-            return false;
-        };
-        let least = if self.map.is_flying() {
-            FLYING
-        } else {
-            RESTING
-        };
-        unfold.measured.is_none_or(|(was_face, was_body)| {
-            (was_face - face).abs() > least || (was_body - body).abs() > least
-        })
-    }
-
     pub fn measure(
         &mut self,
         id: &str,
@@ -256,139 +69,17 @@ impl Scene {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let now = self.now();
-        let Some(unfold) = self.unfolds.get_mut(id) else {
-            return;
-        };
-        if unfold.measured.is_none() {
-            // It opens from here on.
-            unfold.since = now;
-        }
-        unfold.measured = Some((face, body));
-        self.arrange(window, cx);
-        if self.brings.as_deref() == Some(id) {
-            self.brings = None;
-            self.bring(id);
-        }
-        self.wake(window, cx);
-        cx.notify();
-    }
-
-    /// Brings a card into view with all that it is going to show.
-    fn bring(&mut self, id: &str) {
-        let (grows, now) = (self.grows(id), self.now());
-        self.map.focus(&Node::Card(id.to_owned()), grows, now);
-    }
-
-    /// A card that opened as high as it was measured before isn't brought into
-    /// view any later.
-    pub(super) fn note_brought(&mut self) {
-        let now = self.now();
-        let unfold = self.brings.as_ref().and_then(|id| self.unfolds.get(id));
-        if unfold.is_some_and(|unfold| unfold.measured.is_some() && !unfold.is_moving(now)) {
-            self.brings = None;
-        }
+        self.with_stage(window, cx, |stage| stage.measure(id, face, body));
     }
 
     /// Opens a card or closes it.
     pub fn toggle(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.turn(id, !self.is_open(id), window, cx);
-    }
-
-    /// Opens a card or closes it. One that `opens` is selected, and comes into
-    /// view with all it shows.
-    pub(super) fn turn(
-        &mut self,
-        id: &str,
-        opens: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !opens {
-            self.opened.close(id);
-            self.brings = None;
-            if self.selection.session() == Some(id) {
-                // The camera is free again.
-                self.map.pick(None);
-            }
-        } else {
-            self.opened.open(id);
-            let node = Node::Card(id.to_owned());
-            self.choose(Some(node.clone()), window, cx);
-            // One that is drawn says how high it gets.
-            let is_measured = self.unfold(id).is_some_and(|u| u.measured.is_some());
-            let is_drawn = || {
-                let place = self.place(&node).map(|place| self.in_view(place));
-                place.is_some_and(|at| is_seen(self, at))
-            };
-            if is_measured || !is_drawn() {
-                self.bring(id);
-            }
-            self.brings = Some(id.to_owned());
-        }
-        self.turned(window, cx);
-    }
-
-    /// What is open changed.
-    pub(super) fn turned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.arrange(window, cx);
-        self.wake(window, cx);
-        cx.notify();
+        self.with_stage(window, cx, |stage| stage.toggle(id));
     }
 
     /// Closes every card, or opens those that wait for the user.
     pub(super) fn toggle_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.map.pick(None);
-        let cards: Vec<_> = self.carded().map(|(id, s)| (id.to_owned(), s)).collect();
-        if self.has_open_card() {
-            let cards = cards.iter().map(|(id, state)| (id.as_str(), *state));
-            self.opened.close_all(cards, self.selection.session());
-            self.map.center_hub(self.now());
-            self.say(
-                "All cards closed · double-click Fleetify to open what needs you",
-                cx,
-            );
-        } else {
-            let needs = cards.iter().filter(|(_, s)| *s == NodeState::Needs);
-            let needs: Vec<_> = needs.map(|(id, _)| id.as_str()).collect();
-            self.opened.open_only(needs.iter().copied());
-            match needs.len() {
-                0 => self.say("Nothing needs you right now", cx),
-                1 => self.say("Opened 1 that needs you", cx),
-                count => self.say(format!("Opened {count} that need you"), cx),
-            }
-        }
-        self.turned(window, cx);
-    }
-
-    /// Closes the cards of a project if any is open, or else opens them all.
-    pub(super) fn toggle_project(
-        &mut self,
-        key: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let columns = self.map.columns();
-        let Some(column) = columns.iter().find(|column| column.key == key) else {
-            return;
-        };
-        let stacks = columns.iter().filter(|c| c.project == column.project);
-        let rows = stacks.flat_map(|column| &column.rows);
-        let ids: Vec<_> = rows.map(|row| row.id.clone()).collect();
-        let opens = !ids.iter().any(|id| self.is_open(id));
-        self.opened.set(ids.iter().map(String::as_str), opens);
-        self.turned(window, cx);
-        if opens {
-            let key = key.to_owned();
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(FITS_AFTER).await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.fit_project(&key);
-                    this.wake(window, cx);
-                });
-            })
-            .detach();
-        }
+        self.with_stage(window, cx, Stage::toggle_all);
     }
 
     // ── What is done in them ──
@@ -449,7 +140,7 @@ impl Scene {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.selection.session().map(str::to_owned) {
+        if let Some(id) = self.stage.selection.session().map(str::to_owned) {
             self.permit_waiting(id, allow, always, window, cx);
         }
     }
@@ -481,7 +172,7 @@ impl Scene {
     /// the bar on the composer, which both may be a moment behind.
     fn permission_of(&self, id: &str) -> Option<String> {
         let chat = self.chats.get(id)?;
-        if self.is_open(id) {
+        if self.stage.is_open(id) {
             return match &chat.told.work.asks {
                 Asks::Permission { request, .. } => Some(request.id.clone()),
                 _ => None,
@@ -494,7 +185,11 @@ impl Scene {
 
     /// The questions of the selected card, if it shows them.
     fn asked_openly(&self) -> Option<(&str, &Form)> {
-        let id = self.selection.session().filter(|id| self.is_open(id))?;
+        let id = self
+            .stage
+            .selection
+            .session()
+            .filter(|id| self.stage.is_open(id))?;
         let asks = &self.chats.get(id)?.told.work.asks;
         let form = self.asked(id)?;
         matches!(asks, Asks::Questions(_)).then_some((id, form))
@@ -529,7 +224,7 @@ impl Scene {
             return;
         };
         // The next question may have the same answers as the one that shows.
-        if !self.is_open(id) && !self.asks_as_told(id) {
+        if !self.stage.is_open(id) && !self.asks_as_told(id) {
             return;
         }
         let keyed = Keyed {
@@ -537,7 +232,7 @@ impl Scene {
             request: request.id.clone(),
             option,
         };
-        if self.is_open(&keyed.session) {
+        if self.stage.is_open(&keyed.session) {
             if let Some(form) = self.form_mut(&keyed.session) {
                 form.pick(0, &keyed.option);
             }
@@ -548,8 +243,8 @@ impl Scene {
 
     /// What the selected session asks: by what its card shows if that is open.
     fn asked_here(&self) -> Option<(&str, &QuestionRequest)> {
-        let id = self.selection.session()?;
-        if self.is_open(id) {
+        let id = self.stage.selection.session()?;
+        if self.stage.is_open(id) {
             return self.asked_openly().map(|(id, form)| (id, form.request()));
         }
         let asked = &self.chats.get(id)?.shown.snapshot.questions;
@@ -563,7 +258,7 @@ impl Scene {
         let keyed = self.keyed.as_ref()?;
         let (id, request) = self.asked_here()?;
         let is_picked = || {
-            let form = self.form(id).filter(|_| self.is_open(id));
+            let form = self.form(id).filter(|_| self.stage.is_open(id));
             form.is_none_or(|form| form.is_picked(0, &keyed.option))
         };
         let is_it = id == keyed.session && request.id == keyed.request && is_picked();
@@ -598,7 +293,7 @@ impl Scene {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AFTER_ANSWER).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.selection.session() == Some(&id) && !this.is_busy_inside(window, cx) {
+                if this.stage.selection.session() == Some(&id) && !this.is_busy_inside(window, cx) {
                     this.go_on_from(&id, window, cx);
                 }
             });
@@ -608,25 +303,21 @@ impl Scene {
 
     fn go_on_from(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // It asks for the next thing already.
-        if self.map.asking().any(|asks| asks == id) {
+        if self.stage.map.asking().any(|asks| asks == id) {
             return;
         }
-        let mut waiting = self.map.asking().chain(self.map.waiting());
+        let mut waiting = self.stage.map.asking().chain(self.stage.map.waiting());
         let next = waiting.find(|next| *next != id).map(str::to_owned);
         drop(waiting);
         if let Some(next) = next {
             let title = self.title_of(&next);
-            self.go_to(Node::Card(next), false, window, cx);
+            self.go_to(Node::Card(next), window, cx);
             self.say(format!("Next: {title}"), cx);
         } else {
             self.deselect(window, cx);
-            self.map.show_work(self.now());
+            self.stage.map.show_work(self.stage.now());
             self.wake(window, cx);
             self.say("All clear · nothing is waiting on you", cx);
         }
-    }
-
-    pub fn works(&self, id: &str) -> bool {
-        self.states.get(id) == Some(&NodeState::Working)
     }
 }

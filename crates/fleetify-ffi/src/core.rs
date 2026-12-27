@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 
 use crate::chat::Chat;
 use crate::draft::LastDraft;
+use crate::fleet::{FleetMap, FleetRuler};
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
 
@@ -124,6 +125,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         remembered,
         last_draft: LastDraft::default(),
         data_dir,
+        locale: locale.to_owned(),
         host: Mutex::new(Some(host)),
     };
     core.follow_servers();
@@ -165,6 +167,8 @@ pub struct Core {
     pub(crate) pulls: broadcast::Sender<Value>,
     /// Where the settings are.
     pub(crate) data_dir: PathBuf,
+    /// The one names are sorted for.
+    pub(crate) locale: String,
 }
 
 #[uniffi::export]
@@ -190,14 +194,26 @@ impl Core {
 
     /// The list of sessions, which every window shares.
     pub fn sessions(&self) -> Arc<SessionList> {
-        let sessions = self.view_models.sessions.clone();
-        Arc::new(SessionList::new(sessions, self.link.handle().clone()))
+        let ViewModels {
+            sessions, agents, ..
+        } = self.view_models.clone();
+        Arc::new(SessionList::new(
+            sessions,
+            agents,
+            self.link.handle().clone(),
+        ))
     }
 
     /// A window on the chat of a session. It starts with what the chat showed
     /// last, and the messages are fetched.
     pub fn chat(&self, session_id: String) -> Arc<Chat> {
         Arc::new(Chat::open(self, &session_id))
+    }
+
+    /// Fleet's map, for as long as it shows. `ruler` measures its texts, and
+    /// `is_reduced` says that the user asked for less motion.
+    pub fn fleet_map(&self, ruler: Arc<dyn FleetRuler>, is_reduced: bool) -> Arc<FleetMap> {
+        Arc::new(FleetMap::open(self, ruler, is_reduced))
     }
 
     /// Where the user is in a window, from Fleet on. Each window has its own.

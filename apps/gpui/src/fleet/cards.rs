@@ -7,8 +7,11 @@ use std::time::Duration;
 use fleetify_viewmodel::fleet::face::text_size;
 use fleetify_viewmodel::fleet::layout::{NodeState, Placed, Side, TreeColumn};
 use fleetify_viewmodel::fleet::map::Node;
-use fleetify_viewmodel::fleet::motion::RING;
 use fleetify_viewmodel::fleet::selection::numbered;
+use fleetify_viewmodel::fleet::stage::{
+    fold_text, Drawn, Ring, Spot, CARD_H, DOT, HEAD_GAP, HEAD_TEXT,
+};
+use fleetify_viewmodel::fleet::unfold::Unfold;
 use gpui::{
     div, prelude::*, px, rgba, AnyElement, App, BoxShadow, Context, Div, Entity, FontWeight, Hsla,
     Pixels, Render, SharedString, Stateful, Window,
@@ -16,11 +19,10 @@ use gpui::{
 
 use super::body::{under, Ink, Look};
 use super::card::{face, open_height, Scale, OPEN_TEXT};
-use super::open::Unfold;
-use super::scene::{fold_text, unix_now, Scene, Spot, CARD_H, DOT, HEAD_GAP, HEAD_TEXT};
+use super::scene::{unix_now, Scene};
 use super::{bounds, colored, length, urgent, AMBER, RED};
 use crate::assets::{mono, system_ui, Icon};
-use crate::theme::{cast, curve, hsla, palette, Palette};
+use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::faded;
 use crate::ui::icon::icon;
 use crate::ui::text::label;
@@ -32,12 +34,6 @@ const FADE: Duration = Duration::from_millis(280);
 /// How strong what the filter leaves out is, and how long it takes to get there.
 const DIM: f32 = 0.22;
 const DIMS: Duration = Duration::from_millis(200);
-/// How far out of the view a node is still drawn, for its shadow.
-const MARGIN: f64 = 40.0;
-/// The ring of a card that changed its state: it opens until here, then grows
-/// as it goes out.
-const RING_OPENS: f32 = 0.18;
-const RING_WIDTHS: [f32; 2] = [3.0, 16.0];
 
 pub struct Cards {
     pub(super) scene: Entity<Scene>,
@@ -55,39 +51,11 @@ impl Cards {
     }
 }
 
-/// Where a node is drawn, how large and how strong.
-struct Drawn {
-    at: Placed,
-    scale: f32,
-    opacity: f32,
-}
-
-/// Everything on the map is as large as the camera makes it.
-fn drawn(scene: &Scene, node: &Node, now: f64) -> Option<Drawn> {
-    let look = scene.motion.look(node, now);
-    if look.opacity <= 0.0 {
-        return None;
-    }
-    let mut place = scene.place(node)?;
-    place.x += look.slide + place.w * (1.0 - look.scale) / 2.0;
-    place.y += place.h * (1.0 - look.scale) / 2.0;
-    let mut at = scene.in_view(place);
-    at.w *= look.scale;
-    at.h *= look.scale;
-    is_seen(scene, at).then(|| Drawn {
-        at,
-        scale: (scene.camera().2 * look.scale) as f32,
-        opacity: look.opacity as f32,
-    })
-}
-
-/// Whether something is drawn `at` this place in the view.
-pub fn is_seen(scene: &Scene, at: Placed) -> bool {
-    let view = scene.field();
-    at.x < view.w + MARGIN
-        && at.x + at.w > -MARGIN
-        && at.y < view.h + MARGIN
-        && at.y + at.h > -MARGIN
+/// Where a node is drawn, with how large and how strong. Everything on the map
+/// is as large as the camera makes it.
+fn drawn(scene: &Scene, node: &Node, now: f64) -> Option<(Placed, f32, f32)> {
+    let Drawn { at, scale, opacity } = scene.stage.drawn(node, scene.camera(), now)?;
+    Some((at, scale as f32, opacity as f32))
 }
 
 fn placed(at: Placed) -> Div {
@@ -113,35 +81,22 @@ fn line(color: Hsla, width: f32, scale: f32, least: Pixels) -> Div {
         .border_color(color.opacity((width / least).min(1.0)))
 }
 
-/// The light around a card whose state changed `u` of the ring's time ago.
-fn ring(state: NodeState, u: f32, scale: f32) -> BoxShadow {
-    let color = match state {
+/// The light around a card whose state just changed.
+fn light(ring: Ring, scale: f32) -> BoxShadow {
+    let color = match ring.state {
         NodeState::Needs => colored(AMBER),
         NodeState::Failed => colored(RED),
         NodeState::Working => rgba(0xebeb_f0b3).into(),
         NodeState::Done => rgba(0xa0a0_a099).into(),
     };
-    let ease = curve(fleetify_tokens::CubicBezier {
-        x1: 0.2,
-        y1: 0.7,
-        x2: 0.2,
-        y2: 1.0,
-    });
-    let [open, out] = RING_WIDTHS;
-    let (width, strength) = if u < RING_OPENS {
-        let u = ease(u / RING_OPENS);
-        (open * u, 1.0)
-    } else {
-        let u = ease((u - RING_OPENS) / (1.0 - RING_OPENS));
-        (open + (out - open) * u, 1.0 - u)
-    };
-    cast(color.opacity(strength), [0.0, 0.0], 0.0, width * scale)
+    let width = ring.width as f32;
+    cast(color.opacity(ring.strength), [0.0, 0.0], 0.0, width * scale)
 }
 
 impl Cards {
     /// How strong a node is while a filter may leave it out.
     fn strength(&self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        let is_kept = self.scene.read(cx).is_kept(node);
+        let is_kept = self.scene.read(cx).stage.is_kept(node);
         let to = gpui::black().opacity(if is_kept { 1.0 } else { DIM });
         let (Node::Head(key) | Node::Fold(key) | Node::Card(key)) = node else {
             return 1.0;
@@ -168,25 +123,25 @@ impl Cards {
         let node = Node::Card(id.to_owned());
         let strength = self.strength(&node, window, cx);
         let scene = self.scene.read(cx);
-        let now = scene.now();
-        let Drawn { at, scale, opacity } = drawn(scene, &node, now)?;
+        let now = scene.stage.now();
+        let (at, scale, opacity) = drawn(scene, &node, now)?;
         let opacity = opacity * strength;
-        let session = scene.session(id)?.clone();
+        let session = scene.stage.session(id)?.clone();
         let says = scene.face(&session, state, cx);
         let parent = session.parent_id.as_deref();
-        let parent = parent.and_then(|id| scene.session(id));
+        let parent = parent.and_then(|id| scene.stage.session(id));
         let title = match parent.map(|parent| &parent.title) {
             Some(parent) if !parent.is_empty() => format!("Started by {parent}"),
             _ => session.title.clone(),
         };
         let zoom = scene.camera().2;
-        let is_on_face = scene.hover == Some(Spot::Node(node.clone()));
-        let is_hovered = is_on_face || scene.hover == Some(Spot::Body(id.to_owned()));
-        let is_selected = scene.selection.current() == Some(&node);
-        let is_picked = scene.picked.contains(id);
-        let changed = scene.rings.get(id).copied();
-        let badge = number.filter(|_| scene.keyboard);
-        let unfold = scene.unfold(id).copied();
+        let is_on_face = scene.stage.hover == Some(Spot::Node(node.clone()));
+        let is_hovered = is_on_face || scene.stage.hover == Some(Spot::Body(id.to_owned()));
+        let is_selected = scene.stage.selection.current() == Some(&node);
+        let is_picked = scene.stage.picked.contains(id);
+        let ring = scene.stage.ring(id, now);
+        let badge = number.filter(|_| scene.stage.keyboard);
+        let unfold = scene.stage.unfold(id).copied();
         let is_open = unfold.is_some_and(|unfold| unfold.is_open);
 
         let edge = match urgent(state) {
@@ -222,9 +177,7 @@ impl Cards {
                 ),
             ],
         );
-        if let Some((state, since)) = changed {
-            shadows.push(ring(state, ((now - since) / RING) as f32, scale));
-        }
+        shadows.extend(ring.map(|ring| light(ring, scale)));
         // GPUI draws them under the whole card, where they would show through as
         // it comes in.
         for shadow in &mut shadows {
@@ -313,7 +266,7 @@ impl Cards {
     ) -> Div {
         let (width, face) = at;
         let (width, top) = (length(width), face * f64::from(scale));
-        let shown = unfold.shown(self.scene.read(cx).now());
+        let shown = unfold.shown(self.scene.read(cx).stage.now());
         let palette = palette(window, cx);
         let ink = Ink::new(scale, unix_now(), palette, cx);
         let body = window.with_id(SharedString::from(id.to_owned()), |window| {
@@ -324,7 +277,7 @@ impl Cards {
         let measured = move |height: Pixels, window: &mut Window, cx: &mut App| {
             let body = f64::from(f32::from(height) / scale);
             let is_new = scene
-                .read_with(cx, |scene, _| scene.is_new_measure(&of, face, body))
+                .read_with(cx, |scene, _| scene.stage.is_new_measure(&of, face, body))
                 .unwrap_or(false);
             if !is_new {
                 return;
@@ -354,13 +307,14 @@ impl Cards {
         let node = Node::Head(column.key.clone());
         let strength = self.strength(&node, window, cx);
         let scene = self.scene.read(cx);
-        if scene.merged.contains(&column.key) {
+        if scene.stage.merged.contains(&column.key) {
             return None;
         }
-        let Drawn { at, scale, opacity } = drawn(scene, &node, scene.now())?;
-        let is_on = scene.hover == Some(Spot::Node(node.clone()))
-            || scene.selection.current() == Some(&node);
+        let (at, scale, opacity) = drawn(scene, &node, scene.stage.now())?;
+        let is_on = scene.stage.hover == Some(Spot::Node(node.clone()))
+            || scene.stage.selection.current() == Some(&node);
         let is_left = scene
+            .stage
             .map
             .placement()
             .is_some_and(|placement| placement.sides.get(&column.key) == Some(&Side::Left));
@@ -369,7 +323,7 @@ impl Cards {
             (false, true) => palette.dim(),
             (false, false) => palette.ghost(),
         };
-        let dot = urgent(scene.map.project_state(&column.project)).filter(|_| column.lead);
+        let dot = urgent(scene.stage.map.project_state(&column.project)).filter(|_| column.lead);
         let dot = dot.map(|color| {
             div()
                 .flex_none()
@@ -381,7 +335,7 @@ impl Cards {
             div()
                 .flex_none()
                 .text_color(palette.ghost())
-                .child(label(scene.count_of(&column.project).to_string()).tabular())
+                .child(label(scene.stage.count_of(&column.project).to_string()).tabular())
         });
         let head = placed(at)
             .opacity(opacity * strength)
@@ -417,13 +371,13 @@ impl Cards {
         let node = Node::Fold(column.key.clone());
         let strength = self.strength(&node, window, cx);
         let scene = self.scene.read(cx);
-        let Drawn { at, scale, opacity } = drawn(scene, &node, scene.now())?;
-        let color = if scene.hover == Some(Spot::Node(node)) {
+        let (at, scale, opacity) = drawn(scene, &node, scene.stage.now())?;
+        let color = if scene.stage.hover == Some(Spot::Node(node)) {
             palette.high()
         } else {
             palette.ghost()
         };
-        let is_unfolded = scene.map.is_unfolded(&column.project);
+        let is_unfolded = scene.stage.map.is_unfolded(&column.project);
         let check = (!is_unfolded).then(|| icon(Icon::Check, 11.0 * scale).stroke(2.4));
         let fold = placed(at)
             .opacity(opacity * strength)
@@ -442,7 +396,7 @@ impl Cards {
     /// The hub is drawn with the lines; this is what it says of itself.
     fn hub(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let scene = self.scene.read(cx);
-        let Drawn { at, .. } = drawn(scene, &Node::Hub, scene.now())?;
+        let (at, ..) = drawn(scene, &Node::Hub, scene.stage.now())?;
         let says = "Click: back to the middle · double-click: close every card";
         Some(titled(placed(at).id("hub"), says))
     }
@@ -450,12 +404,12 @@ impl Cards {
     /// The ring around what is selected. It glides from one to the next.
     fn cursor(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let scene = self.scene.read(cx);
-        let at = scene.cursor.at();
-        let is_on = scene.cursor.is_on();
+        let at = scene.stage.cursor.at();
+        let is_on = scene.stage.cursor.is_on();
         // Its shadow would show through it, so it has one only under a card.
-        let card = scene.selection.current();
+        let card = scene.stage.selection.current();
         let card = card.filter(|node| matches!(node, Node::Card(_)));
-        let card = card.and_then(|node| scene.place(node));
+        let card = card.and_then(|node| scene.stage.place(node));
         let is_there = card.zip(at).is_some_and(|(card, at)| {
             (card.x - at.x).abs() < 1.0
                 && (card.y - at.y).abs() < 1.0
@@ -534,10 +488,16 @@ impl Render for Cards {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
         let scene = self.scene.read(cx);
-        self.looks.retain(|id, _| scene.unfold(id).is_some());
-        let columns = self.scene.read(cx).map.columns().to_vec();
+        self.looks.retain(|id, _| scene.stage.unfold(id).is_some());
+        let columns = self.scene.read(cx).stage.map.columns().to_vec();
         let numbers = numbered(&columns);
-        let selected = self.scene.read(cx).selection.session().map(str::to_owned);
+        let selected = self
+            .scene
+            .read(cx)
+            .stage
+            .selection
+            .session()
+            .map(str::to_owned);
         let mut nodes: Vec<AnyElement> = Vec::new();
         // The card in the ring lies over the ring's shadow.
         let mut top = None;
@@ -561,7 +521,7 @@ impl Render for Cards {
         let mut looks = self.looks.values();
         let is_typing = looks.any(|look| look.fields.has_keyboard(window, cx));
         self.scene
-            .update(cx, |scene, _| scene.map.set_typing(is_typing));
+            .update(cx, |scene, _| scene.stage.map.set_typing(is_typing));
         div()
             .size_full()
             .children(self.hub(cx))

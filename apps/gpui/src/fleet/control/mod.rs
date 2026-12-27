@@ -82,12 +82,12 @@ struct Foot {
 
 impl Foot {
     fn of(scene: &Scene) -> Self {
-        let mode = scene.map.camera_mode();
+        let mode = scene.stage.map.camera_mode();
         Self {
             mode,
-            is_steered: scene.map.camera_base() == Base::User && mode != CameraMode::Still,
-            zoom: (scene.map.camera().2 * 100.0).round() as i32,
-            has_open_card: scene.has_open_card(),
+            is_steered: scene.stage.map.camera_base() == Base::User && mode != CameraMode::Still,
+            zoom: (scene.stage.map.camera().2 * 100.0).round() as i32,
+            has_open_card: scene.stage.has_open_card(),
             unread: scene.unread(),
         }
     }
@@ -277,6 +277,7 @@ impl Control {
         let query = self.query.trim();
         let idle = Rc::new(About::default());
         let abouts: Vec<_> = scene
+            .stage
             .map
             .sessions()
             .iter()
@@ -285,9 +286,9 @@ impl Control {
                 chat.map_or_else(|| idle.clone(), |chat| chat.about())
             })
             .collect();
-        let agents = scene.map.sessions().iter().zip(&abouts);
+        let agents = scene.stage.map.sessions().iter().zip(&abouts);
         let agents = agents.filter_map(|(of, about)| {
-            let session = scene.session(&of.id)?;
+            let session = scene.stage.session(&of.id)?;
             let chat = scene.chats.get(&of.id);
             let shown = chat.map(|chat| &chat.shown.snapshot);
             let last = chat.and_then(|chat| chat.trail.last_at);
@@ -316,7 +317,7 @@ impl Control {
             since: scene.since(),
             servers: state.mcp.read(cx).known().all(),
             keys: self.keys.as_ref(),
-            camera: scene.map.camera_mode(),
+            camera: scene.stage.map.camera_mode(),
             effort: self.default.effort.as_deref(),
             model: model.map(|(agent, model)| (agent.as_str(), model.as_str())),
             rules: match &self.rules {

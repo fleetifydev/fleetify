@@ -10,6 +10,7 @@ use fleetify_tokens::Color;
 use fleetify_viewmodel::chat::{Outgoing, StepStatus};
 use fleetify_viewmodel::fleet::face::{Kind, Lines};
 use fleetify_viewmodel::fleet::layout::NodeState;
+use fleetify_viewmodel::fleet::unfold::{CLOSES, EASE, FADES, OPENS};
 use fleetify_viewmodel::fleet::work::{
     counted, since, Asks, Broke, Came, File, Helped, Helper, Hunk, Item, Reply, Step, Todo, Turn,
     Work, LATEST,
@@ -24,7 +25,6 @@ use gpui_base::motion::{transition, MotionReveal};
 
 use super::cards::Cards;
 use super::dive::Inside;
-use super::open::{CLOSES, EASE, FADES, OPENS};
 use super::questions::Fields;
 use super::scene::Scene;
 use super::{colored, AMBER, GREEN, RED};
@@ -877,7 +877,10 @@ impl Cards {
     ) -> Div {
         let scene = self.scene.read(cx);
         let work = scene.work(id);
-        let created_at = scene.session(id).map(|session| session.created_at.clone());
+        let created_at = scene
+            .stage
+            .session(id)
+            .map(|session| session.created_at.clone());
         let created_at = created_at.unwrap_or_default();
         let room = width - 2.0 * ink.px(SIDE);
         let first = match state {
@@ -966,8 +969,8 @@ impl Cards {
             .max_h(ink.px(most))
             .on_scroll(move |_, _, cx| {
                 scene.update(cx, |scene, _| {
-                    let now = scene.now();
-                    scene.map.card_scrolled(now);
+                    let now = scene.stage.now();
+                    scene.stage.map.card_scrolled(now);
                 });
             })
             .child(content.flex_none())

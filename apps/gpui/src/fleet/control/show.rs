@@ -745,7 +745,7 @@ impl Control {
         .font_family(mono(cx))
         .child(label(format!("{}%", foot.zoom)).tabular())
         .on_click(cx.listener(|this, _, window, cx| {
-            this.on_map(window, cx, |scene, now| scene.map.zoom_full(now));
+            this.on_map(window, cx, |scene, now| scene.stage.map.zoom_full(now));
         }));
         let mut small = |id, title, sign, size, pressed: Pressed| {
             shaped(id, title, palette.dim(), palette, window, cx)
@@ -760,7 +760,7 @@ impl Control {
             11.0,
             |this, window, cx| {
                 this.on_map(window, cx, |scene, now| {
-                    scene.map.zoom_by(1.0 / ZOOM_STEP, now);
+                    scene.stage.map.zoom_by(1.0 / ZOOM_STEP, now);
                 });
             },
         );
@@ -770,7 +770,9 @@ impl Control {
             Icon::Plus,
             11.0,
             |this, window, cx| {
-                this.on_map(window, cx, |scene, now| scene.map.zoom_by(ZOOM_STEP, now));
+                this.on_map(window, cx, |scene, now| {
+                    scene.stage.map.zoom_by(ZOOM_STEP, now)
+                });
             },
         );
         let fit = small(
@@ -778,7 +780,7 @@ impl Control {
             "Fit everything (0)",
             Icon::Maximize,
             11.0,
-            |this, window, cx| this.on_map(window, cx, |scene, now| scene.map.fit(now)),
+            |this, window, cx| this.on_map(window, cx, |scene, now| scene.stage.map.fit(now)),
         );
         let (cards, cards_title) = if foot.has_open_card {
             (Icon::ChevronsDownUp, "Close every card (C)")
@@ -868,7 +870,7 @@ impl Control {
         does: impl FnOnce(&mut crate::fleet::scene::Scene, f64),
     ) {
         self.scene.update(cx, |scene, cx| {
-            let now = scene.now();
+            let now = scene.stage.now();
             does(scene, now);
             scene.wake(window, cx);
             cx.notify();

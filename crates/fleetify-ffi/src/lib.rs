@@ -11,6 +11,7 @@ mod composer;
 mod core;
 mod draft;
 mod facts;
+mod fleet;
 mod machine;
 mod navigation;
 mod running;
@@ -46,6 +47,20 @@ pub use draft::{
     DraftUpdates, SessionDraft,
 };
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
+pub use fleet::{
+    card::{
+        FleetCard, FleetChanged, FleetGraphic, FleetLines, FleetNote, FleetPlanStep, FleetRow,
+        FleetRowTone, FleetServer, FleetTick, FleetTurn, FleetTurnEnd,
+    },
+    fleet_pace,
+    state::{
+        FleetBox, FleetCamera, FleetCardSpot, FleetChip, FleetCursor, FleetDrawing, FleetEdge,
+        FleetFold, FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile,
+        FleetNode, FleetPiece, FleetPoint, FleetProject, FleetRing, FleetSide, FleetSpot,
+        FleetStanding, FleetStation, FleetStir, FleetStroke, FleetWayUp, FleetWiring,
+    },
+    FleetMap, FleetPace, FleetRuler,
+};
 pub use machine::{Editor, FolderChanges};
 pub use navigation::{Navigation, Page, Whereabouts};
 pub use sessions::{

@@ -3,12 +3,36 @@
 
 use std::sync::Arc;
 
-use fleetify_backend::intelligence::BasicIntelligence;
+use fleetify_backend::intelligence::{BasicIntelligence, Features, FleetIntelligence};
 use fleetify_ffi::{Core, CoreError};
 use fleetify_host::backend::AppParts;
 
 uniffi::setup_scaffolding!();
 fleetify_ffi::export_to_swift!();
+
+/// Fleet's surfaces with nothing behind them, to work on how they look: this
+/// repository's build offers none of what they show.
+struct FleetPreview;
+
+impl FleetIntelligence for FleetPreview {
+    fn features(&self) -> Features {
+        Features {
+            fleet: true,
+            missions: true,
+            ..Features::default()
+        }
+    }
+}
+
+/// The preview, for a debug build that runs with `FLEETIFY_FLEET_PREVIEW=1`. A
+/// release build never reads the variable.
+fn intelligence() -> Arc<dyn FleetIntelligence> {
+    if cfg!(debug_assertions) && std::env::var("FLEETIFY_FLEET_PREVIEW").as_deref() == Ok("1") {
+        Arc::new(FleetPreview)
+    } else {
+        Arc::new(BasicIntelligence)
+    }
+}
 
 /// Boots the core. `locale` (`tr-TR`) is the one names are sorted for. It
 /// returns without waiting for the backend, which `Core.ready` does.
@@ -20,7 +44,7 @@ fleetify_ffi::export_to_swift!();
 #[uniffi::export]
 pub fn boot(locale: String) -> Result<Arc<Core>, CoreError> {
     let parts = AppParts {
-        intelligence: Arc::new(BasicIntelligence),
+        intelligence: intelligence(),
         session_backends: Vec::new(),
     };
     fleetify_ffi::boot(parts, &locale)

@@ -150,7 +150,7 @@ impl Dock {
 
     fn entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // While the map is dragged over it, the pointer is the map's.
-        let is_dragged = cx.has_active_drag() || self.scene.read(cx).is_pressed();
+        let is_dragged = cx.has_active_drag() || self.scene.read(cx).stage.is_pressed();
         if self.is_quiet || is_dragged {
             self.is_armed = false;
             return;

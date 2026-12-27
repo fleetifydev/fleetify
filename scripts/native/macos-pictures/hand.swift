@@ -6,6 +6,8 @@
 //   hand drag <x> <y> <to x> <to y>
 //   hand scroll <x> <y> <points, down when positive>
 //   hand window <app>    waits for a window of the app; fails when none comes
+//   hand front <app>     fails unless keys go to the app
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -89,5 +91,6 @@ case "window":
     }
     for _ in 0..<60 where !isThere() { rest(0.25) }
     exit(isThere() ? 0 : 1)
+case "front": exit(NSWorkspace.shared.frontmostApplication?.localizedName == given[1] ? 0 : 1)
 default: exit(2)
 }

@@ -209,12 +209,12 @@ impl Scene {
 
     pub fn dive_look(&self) -> Look {
         let dive = self.dive.as_ref();
-        dive.map_or(Look::NONE, |dive| dive.look(self.now()))
+        dive.map_or(Look::NONE, |dive| dive.look(self.stage.now()))
     }
 
     /// Where the camera is, with how far it is into what the user dives into.
     pub fn camera(&self) -> (f64, f64, f64) {
-        let (x, y, s) = self.map.camera();
+        let (x, y, s) = self.stage.map.camera();
         let Some(zoom) = self.dive.as_ref().and_then(|dive| dive.zoom) else {
             return (x, y, s);
         };
@@ -227,10 +227,13 @@ impl Scene {
     /// on the map.
     fn zoom_into(&self, inside: &Inside) -> Option<Zoom> {
         let node = inside.node();
-        let at = self.place(&node).filter(|_| self.motion.is_shown(&node))?;
-        let (x, y, s) = self.map.camera();
+        let at = self
+            .stage
+            .place(&node)
+            .filter(|_| self.stage.motion.is_shown(&node))?;
+        let (x, y, s) = self.stage.map.camera();
         let (w, h) = (at.w * s, (at.h * s).min(HEAD));
-        let view = self.field();
+        let view = self.stage.field();
         let fills = (view.w / w).min(view.h / h);
         Some(Zoom {
             at: (at.x * s + x + w / 2.0, at.y * s + y + h / 2.0),
@@ -244,7 +247,7 @@ impl Scene {
         if self.dived() == Some(&inside) {
             return;
         }
-        let (now, is_still) = (self.now(), cx.reduce_motion());
+        let (now, is_still) = (self.stage.now(), cx.reduce_motion());
         let is_seen = self.is_map_seen();
         let between_agents = matches!(
             (self.dived(), &inside),
@@ -267,12 +270,12 @@ impl Scene {
             });
         }
         // Behind the page it stays as it is.
-        self.map.set_behind(true);
-        self.set_hover(None, cx);
+        self.stage.map.set_behind(true);
+        self.stage.set_hover(None);
         // What a message or a key is for is what is in front.
         let node = inside.node();
-        let is_there = self.motion.at(&node).is_some();
-        if self.selection.current() != Some(&node) && (is_there || inside == Inside::Fleet) {
+        let is_there = self.stage.motion.at(&node).is_some();
+        if self.stage.selection.current() != Some(&node) && (is_there || inside == Inside::Fleet) {
             self.choose(Some(node), window, cx);
         }
         self.wake(window, cx);
@@ -307,7 +310,7 @@ impl Scene {
             return self.end_dive(cx);
         }
         let zoom = self.zoom_into(&inside);
-        let now = self.now();
+        let now = self.stage.now();
         if let Some(dive) = &mut self.dive {
             dive.zoom = zoom;
             dive.since = now;
@@ -321,7 +324,7 @@ impl Scene {
     /// The map is there again at once.
     pub fn end_dive(&mut self, cx: &mut Context<Self>) {
         if self.dive.take().is_some() {
-            self.map.set_behind(self.talks);
+            self.stage.map.set_behind(self.talks);
             cx.notify();
         }
     }

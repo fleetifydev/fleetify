@@ -15,11 +15,35 @@ pub mod map;
 pub mod motion;
 pub mod nav;
 pub mod opened;
+pub mod pace;
 pub mod panel;
 pub mod plan;
 pub mod selection;
+pub mod stage;
 pub mod text;
 pub mod turn;
+pub mod unfold;
+pub mod wires;
 pub mod work;
 
+use std::sync::Arc;
+
+use fleetify_client::protocol::Session;
+
+use crate::sessions::SessionList;
+
 pub use map::FleetMapVm;
+
+/// Those of `sessions` that are on the map: not Fleet's own, and none that is
+/// archived or wasn't given a task yet.
+pub fn on_map<'a>(
+    sessions: &'a [Arc<Session>],
+    list: &'a SessionList,
+) -> impl Iterator<Item = &'a Arc<Session>> {
+    sessions.iter().filter(|session| {
+        session.archived_at.is_none()
+            && session.title.trim() != "New chat"
+            && !list.options.hidden.contains(&session.id)
+            && list.fleet.as_deref() != Some(&*session.id)
+    })
+}

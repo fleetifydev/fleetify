@@ -19,6 +19,7 @@ use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
+use fleetify_viewmodel::fleet::on_map;
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
@@ -450,13 +451,7 @@ impl AppState {
     /// The sessions on Fleet's map: not Fleet's own, and none that is archived
     /// or wasn't given a task yet.
     pub fn agents(&self) -> impl Iterator<Item = &Arc<Session>> {
-        let hidden = &self.list().options.hidden;
-        self.sessions().filter(move |session| {
-            session.archived_at.is_none()
-                && session.title.trim() != "New chat"
-                && !hidden.contains(&session.id)
-                && !self.is_fleets(&session.id)
-        })
+        on_map(&self.sessions.snapshot.0, self.list())
     }
 
     /// Whether one of the sessions works.
