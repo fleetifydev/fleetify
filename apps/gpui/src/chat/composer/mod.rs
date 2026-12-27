@@ -175,6 +175,8 @@ pub struct Composer {
 
     /// What the session is going to work in, until it is started.
     setup: Option<Entity<Setup>>,
+    /// Nothing was said yet in the chat of a session that is there already.
+    is_unset: bool,
     /// The warning that is being written into the chat.
     _warns: Task<()>,
 
@@ -317,6 +319,7 @@ impl Composer {
             attaching: Attaching::default(),
             limited: None,
             setup: None,
+            is_unset: false,
             _warns: Task::ready(()),
             branches: Branches::default(),
             hub: None,
@@ -426,6 +429,7 @@ impl Composer {
                 });
             }
         }
+        self.look_at_place(window, cx);
         self.look_at_work(cx);
         self.look_at_questions(window, cx);
         self.look_at_permission(window, cx);
