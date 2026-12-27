@@ -207,6 +207,19 @@ if [ "$theme" = light ]; then
   hand click 957 110
   picture routine-delete
   hand key escape
+  # The form. Nothing here is saved.
+  hand click 340 93
+  sleep 1
+  hand click 940 93
+  picture routine-form 2
+  hand click 935 418
+  picture routine-modes
+  hand key escape
+  hand click 600 644
+  picture routine-models 2
+  hand key escape
+  hand scroll 640 400 2000
+  picture routine-form-end
   rm "$out/hand"
   exit
 fi

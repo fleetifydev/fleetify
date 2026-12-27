@@ -69,7 +69,7 @@ struct RoutinePageView: View {
                 Line(turn, 11.5, .medium)
             }
             RoutinePill(name: "Edit", kind: .outlined) {
-                app.writeRoutine()
+                routines.write(.saved(id: card.id))
             } content: {
                 Icon(.pencil, 11)
                 Line("Edit", 11.5, .medium)

@@ -55,10 +55,16 @@ final class ModelPicking {
     var isSourceOpen = false
     /// What the user looks for among the models.
     var query = ""
-    @ObservationIgnored private let kept: DefaultModel
+    @ObservationIgnored private let kept: any PicksModel
+    /// What it follows by itself.
+    @ObservationIgnored private let standard: DefaultModel?
+    /// Is told that something was picked.
+    @ObservationIgnored var picked: () -> Void = {}
 
-    init(of kept: DefaultModel) {
+    /// Whoever has `kept` reads it again when something is new.
+    init(of kept: any PicksModel) {
         self.kept = kept
+        standard = kept as? DefaultModel
         state = kept.now()
     }
 
@@ -66,13 +72,13 @@ final class ModelPicking {
     /// cancelled.
     func follow() async {
         await withTaskCancellationHandler {
-            while await kept.next() { read() }
+            while await standard?.next() == true { read() }
         } onCancel: {
-            kept.close()
+            standard?.close()
         }
     }
 
-    private func read() {
+    func read() {
         let now = kept.now()
         if now != state { state = now }
     }
@@ -122,6 +128,7 @@ final class ModelPicking {
     func pick(_ model: PickerModel, of group: PickerGroup) {
         kept.pick(agent: group.agent, model: model.id)
         read()
+        picked()
     }
 
     /// Picks the group that picks a model of its own, or shows another's models.
@@ -129,18 +136,32 @@ final class ModelPicking {
         guard group.picksItself else { return show(group.id) }
         kept.pick(agent: group.id, model: group.id)
         read()
+        picked()
     }
 
     func pick(effort: EffortChoice) {
         kept.pickEffort(level: effort.id)
         read()
+        picked()
     }
 
     func clear() {
-        kept.clear()
+        standard?.clear()
         read()
     }
 }
+
+/// What a model is picked for.
+protocol PicksModel: AnyObject, Sendable {
+    func now() -> DefaultModelState
+    func pick(agent: String, model: String)
+    func pickEffort(level: String)
+    /// Asks again which models there are.
+    func refresh()
+}
+
+extension DefaultModel: PicksModel {}
+extension RoutineForm: PicksModel {}
 
 /// What is typed, without the spaces around it.
 func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

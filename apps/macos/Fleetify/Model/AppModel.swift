@@ -777,13 +777,17 @@ enum Menu: Equatable {
     /// What can be done with the routine that has this ID, by the button that is
     /// here.
     case routine(String, by: CGRect)
+    /// What the agent of a routine may do without asking, and its models, each by
+    /// the button that is here.
+    case routineModes(by: CGRect)
+    case routineModels(by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
-            .routine(_, let button):
+            .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button
         case .card(_, .over(let button)): button
         case .session, .draft, .list, .selection, .account, .card: nil

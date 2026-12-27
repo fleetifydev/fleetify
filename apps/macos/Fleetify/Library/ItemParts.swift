@@ -201,9 +201,8 @@ struct ItemBody: View {
 
     private static let line: CGFloat = 19.5
 
-    /// How high the user made it, and how high it was as that began.
+    /// How high the user made it.
     @State private var height: CGFloat?
-    @State private var before: CGFloat?
     @Environment(\.look) private var look
 
     var body: some View {
@@ -217,22 +216,37 @@ struct ItemBody: View {
         .frame(height: height)
         .modifier(ItemBox())
         .overlay(alignment: .bottomTrailing) {
-            Grip()
-                .contentShape(Rectangle())
-                .pointer(.row)
-                .gesture(
-                    // It moves along with the corner, whose own place is no measure.
-                    DragGesture(minimumDistance: 0, coordinateSpace: .named(Shell.space))
-                        .onChanged { drag in
-                            let start = before ?? height
-                            before = start
-                            self.height = max(Self.line, start + drag.translation.height)
-                        }
-                        .onEnded { _ in before = nil }
-                )
-                .padding(1)
-                .accessibilityHidden(true)
+            HeightCorner(height: $height, now: height, least: Self.line)
         }
+    }
+}
+
+/// The corner of a field, which makes it higher or lower.
+struct HeightCorner: View {
+    @Binding var height: CGFloat?
+    /// How high the text's part of the field is, and at least.
+    let now: CGFloat
+    let least: CGFloat
+
+    /// How high it was as the user took the corner.
+    @State private var before: CGFloat?
+
+    var body: some View {
+        Grip()
+            .contentShape(Rectangle())
+            .pointer(.row)
+            .gesture(
+                // It moves along with the corner, whose own place is no measure.
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Shell.space))
+                    .onChanged { drag in
+                        let start = before ?? now
+                        before = start
+                        height = max(least, start + drag.translation.height)
+                    }
+                    .onEnded { _ in before = nil }
+            )
+            .padding(1)
+            .accessibilityHidden(true)
     }
 
     /// The two lines that a browser draws in the corner, each with a dark one

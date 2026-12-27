@@ -234,7 +234,9 @@ struct PluginField: View {
     var isLit = true
     var startsFocused = false
     @Binding var text: String
-    let submit: @MainActor () -> Void
+    /// Is told whether it has the keyboard.
+    var focused: @MainActor (Bool) -> Void = { _ in }
+    var submit: @MainActor () -> Void = {}
 
     @FocusState private var isFocused: Bool
     @Environment(\.look) private var look
@@ -262,6 +264,7 @@ struct PluginField: View {
         .contentShape(Rectangle())
         .onTapGesture { isFocused = true }
         .onAppear { if startsFocused { isFocused = true } }
+        .onChange(of: isFocused) { focused(isFocused) }
     }
 }
 

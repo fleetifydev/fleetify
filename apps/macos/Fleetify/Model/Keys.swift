@@ -88,6 +88,16 @@ extension AppModel {
                 return true
             }
         }
+        if chat == nil, let form = routines?.form {
+            if isEscape, held.isEmpty, form.showsFolders {
+                form.closeFolders()
+                return true
+            }
+            if key == "i", held == .command, form.writesInstructions {
+                if !event.isARepeat { form.enhance() }
+                return true
+            }
+        }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
@@ -135,6 +145,7 @@ extension AppModel {
         if case .card(let id, _) = menu { return takes(key, held, onCard: id) }
         if case .item(let row, _) = menu { return takes(key, held, onItem: row) }
         if case .routine(let id, _) = menu { return takes(key, held, onRoutine: id) }
+        if case .routineModes = menu, let form = routines?.form { return takes(key, held, inModesOf: form) }
         if case .agents = menu, let form = library?.form { return takes(key, held, inAgentsOf: form) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
@@ -209,6 +220,25 @@ extension AppModel {
         case 13, 3, 32:
             guard let lit = routines.lit else { return false }
             act(lit, onRoutine: id)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the modes of a routine's agent. Its number picks one too.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, inModesOf form: RoutineFormModel) -> Bool {
+        guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
+        let modes = form.look.modes
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: form.moveInModes(back: true)
+        case NSDownArrowFunctionKey: form.moveInModes(back: false)
+        case 13, 3, 32:
+            guard let lit = form.lit, modes.indices.contains(lit) else { return false }
+            pick(modes[lit], for: form)
+        case 49...57:
+            let nth = Int(sign.value) - 49
+            guard modes.indices.contains(nth) else { return false }
+            pick(modes[nth], for: form)
         default: return false
         }
         return true

@@ -285,6 +285,50 @@ struct RoutinePill<Content: View>: View {
     }
 }
 
+/// One of a few values.
+struct RoutineChoice {
+    let name: String
+    let isOn: Bool
+    /// How many there are of it.
+    var count: Int?
+    let pick: @MainActor () -> Void
+}
+
+/// Those beside each other, to pick one of.
+struct RoutineChoices: View {
+    let all: [RoutineChoice]
+    let above: CGFloat
+    let beside: CGFloat
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(all, id: \.name) { choice in
+                let isOn = choice.isOn
+                Press(choice.name, radius: 5, ring: .own, action: choice.pick) { isHovered in
+                    HStack(spacing: 6) {
+                        Line(choice.name, 11.5, isOn ? .medium : .regular)
+                        if let count = choice.count {
+                            Line(String(count), 10, isCode: true, leading: 1)
+                                .foregroundStyle(isOn ? look.dim : look.ghost)
+                        }
+                    }
+                    .foregroundStyle(isOn || isHovered ? look.high : look.low)
+                    .padding(.vertical, above)
+                    .padding(.horizontal, beside)
+                    .background(box(5).fill(look.srf2.opacity(isOn ? 1 : 0)))
+                    .moves(Motion.Easing.ease.animation(0.08), with: isHovered)
+                }
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .onCard(radius: 7, look.theme.color.surface.sidebar, line: look.cardLine)
+        .fixedSize()
+    }
+}
+
 /// Words that lead elsewhere on the page.
 struct RoutineLink<Content: View>: View {
     let name: String
@@ -452,9 +496,10 @@ struct RoutineSurface: View {
 struct RoutineColumns: Layout {
     /// The least width of each, and its part of the rest.
     let all: [(least: CGFloat, part: CGFloat)]
+    var gap: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        let width = proposal.width ?? all.reduce(0) { $0 + $1.least }
+        let width = proposal.width ?? all.reduce(gaps) { $0 + $1.least }
         return CGSize(width: width, height: height(of: subviews, within: width))
     }
 
@@ -464,9 +509,11 @@ struct RoutineColumns: Layout {
             view.place(
                 at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height)
             )
-            x += width
+            x += width + gap
         }
     }
+
+    private var gaps: CGFloat { gap * CGFloat(max(0, all.count - 1)) }
 
     private func height(of subviews: Subviews, within whole: CGFloat) -> CGFloat {
         zip(subviews, widths(within: whole))
@@ -479,7 +526,7 @@ struct RoutineColumns: Layout {
         while true {
             let taken = zip(all, isLeast).reduce(0) { $0 + ($1.1 ? $1.0.least : 0) }
             let parts = zip(all, isLeast).reduce(0) { $0 + ($1.1 ? 0 : $1.0.part) }
-            let part = parts > 0 ? max(0, whole - taken) / parts : 0
+            let part = parts > 0 ? max(0, whole - gaps - taken) / parts : 0
             guard let short = all.indices.first(where: { !isLeast[$0] && all[$0].part * part < all[$0].least }) else {
                 return all.indices.map { isLeast[$0] ? all[$0].least : all[$0].part * part }
             }

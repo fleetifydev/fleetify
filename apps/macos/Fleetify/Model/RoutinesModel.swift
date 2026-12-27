@@ -47,6 +47,7 @@ final class RoutinesModel {
         case start
         case routine(String)
         case run(RoutineRunModel)
+        case form(RoutineFormModel)
     }
 
     @ObservationIgnored private let app: Core
@@ -123,6 +124,27 @@ final class RoutinesModel {
     func goToStart() {
         place = .start
         routine = nil
+    }
+
+    /// The form, while it is open.
+    var form: RoutineFormModel? { if case .form(let form) = place { form } else { nil } }
+
+    /// Opens the form that makes a routine or changes one. What it starts from may
+    /// be gone meanwhile.
+    func write(_ start: RoutineStart) {
+        guard let form = core.write(start: start) else { return }
+        routine = nil
+        place = .form(RoutineFormModel(core: form))
+    }
+
+    /// Goes from the form to the routine that it changes, or to the list.
+    func leaveForm() {
+        guard let form else { return }
+        if let id = form.id { open(id) } else { goToStart() }
+    }
+
+    func saveForm() {
+        if form?.save() == true { leaveForm() }
     }
 
     // MARK: What is done
@@ -208,14 +230,11 @@ extension AppModel {
     func act(_ act: RoutineAct, onRoutine id: String) {
         closeMenu()
         switch act {
-        case .edit: writeRoutine()
+        case .edit: routines?.write(.saved(id: id))
         case .delete:
             // It may be gone since the menu opened.
             guard let routine = routines?.core.routine(id: id) else { return }
             routines?.ask(toDelete: id, routine.card.name)
         }
     }
-
-    /// Opens the form that makes or changes a routine.
-    func writeRoutine() { notHereYet("The form of a routine") }
 }
