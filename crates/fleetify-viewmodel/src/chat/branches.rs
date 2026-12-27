@@ -5,6 +5,7 @@
 use fleetify_client::protocol::Session;
 use serde_json::Value;
 
+use super::pulls::Pulls;
 use crate::draft::{self, branches::Branches};
 use crate::sessions::list::folder_name;
 
@@ -74,6 +75,16 @@ impl Git {
             minus: count("minus"),
             behind: count("baseBehind"),
         }
+    }
+
+    /// The branch, if it isn't the one that the others come from.
+    pub fn own_branch(&self) -> Option<&str> {
+        let branch = self.branch.as_deref()?;
+        let is_base = match &self.base {
+            Some(base) => base == branch,
+            None => USUAL.contains(&branch),
+        };
+        (!is_base).then_some(branch)
     }
 
     /// Whether the menus of its branches open.
@@ -156,6 +167,7 @@ pub struct Strip {
     pub is_worktree: bool,
     pub menu: Option<Menu>,
     pub doing: Option<Doing>,
+    pub pulls: Pulls,
 }
 
 /// Which of the two branches a menu is about.
@@ -195,6 +207,8 @@ pub struct Row {
     pub is_current: bool,
     /// It is being checked out.
     pub is_coming: bool,
+    /// The open pull request that is from it.
+    pub pull: Option<u64>,
 }
 
 /// The button that brings the base up to its remote.
@@ -285,6 +299,7 @@ impl Strip {
             name: name.to_owned(),
             is_current: Some(name) == current,
             is_coming: matches!(&self.doing, Some(Doing::Switching(to)) if to == name),
+            pull: self.pulls.from(name),
         };
         Some(names.into_iter().map(row).collect())
     }
