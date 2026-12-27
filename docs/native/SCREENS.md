@@ -240,6 +240,10 @@ branch, and does what was picked. Git itself refuses what would lose work.
 Shift+Tab. The panel says why the others are off. `remote/run.rs` in the view models knows
 what a server allows; the backend decides it again.
 
+**An image on the web loads once the user presses its button,** as today: its host learns
+then that somebody looks at it. `fleetify-desktop` fetches it, never from the user's own
+machine or network, and without saying where it is shown.
+
 **What the next message uses up** is in the run panel: the room in the chat, and the windows of
 the plan that the agent runs on, each with when it starts over. The ring and the figure under
 the composer are the tightest one's. `chat/limits.rs` in the view models puts them together. For
@@ -309,7 +313,7 @@ theme's colours in the light one too.
 These say that they aren't here yet where the user can reach them.
 
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
-  sign-in, images from a host, and math.
+  sign-in, and math.
 - **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
@@ -318,9 +322,8 @@ These say that they aren't here yet where the user can reach them.
 - **The introduction** that an empty session writes itself. Today's app keeps in its web
   view which sessions are past that, also those whose chat was cleared. Without this, a
   cleared session would start its agent by itself.
-- **SVG images** in an answer or a message don't show, and a file's chip has its
-  icon. GPUI reads the files that an SVG names, and an agent's text must not make
-  the app open any.
+- **An SVG image that names another file** doesn't show, and an SVG that is attached has
+  its icon in the composer. An agent's text must not make the app open any file.
 
 ### What differs on purpose
 
