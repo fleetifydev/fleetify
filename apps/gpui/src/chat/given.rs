@@ -17,6 +17,7 @@ use gpui::{
 use crate::assets::Icon;
 use crate::chat::ink::{whole, Ink};
 use crate::chat::markdown::markdown;
+use crate::chat::spawn::Spawning;
 use crate::theme::{cast, curve, hsla};
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
@@ -35,8 +36,10 @@ const PULSES: Duration = Duration::from_millis(1600);
 /// The most that shows of what a session does right now.
 const HIGHEST: f32 = 110.0;
 
-/// The card of a block about another session, with the room around it.
+/// The card of a block about another session, in the message with this ID, with the
+/// room around it.
 pub fn card(
+    message: &str,
     block: &Block,
     transcript: &Transcript,
     ink: &Ink,
@@ -78,6 +81,16 @@ pub fn card(
             let shown = report(&who, message, *level, ink, cx);
             Some(shown.mt(px(4.0)).mb(px(14.0)))
         }
+        Block::SpawnForm(form) => {
+            let card =
+                window.use_keyed_state(SharedString::from(message.to_owned()), cx, |_, cx| {
+                    Spawning::new(ink.state.clone(), message, form, cx)
+                });
+            card.update(cx, |card, _| card.set_width(told_in(ink).width));
+            let (tool, works) = card.read(cx).agent(cx)?;
+            let shown = told_of(tool.as_deref(), works, div().child(card), ink, cx);
+            Some(shown.mb(px(12.0)))
+        }
         _ => None,
     }
 }
@@ -111,46 +124,46 @@ impl Who {
         let (state, id) = (ink.state.clone(), self.id.clone());
         move |cx| state.update(cx, |state, cx| state.open_session(&id, cx))
     }
+}
 
-    /// `told`, beside the mark of its agent. That breathes while it `works`.
-    fn tells(&self, works: bool, told: Div, ink: &Ink, cx: &App) -> Div {
-        let palette = ink.palette;
-        let mark = match self.tool.as_deref().filter(|tool| !tool.is_empty()) {
-            Some(tool) => logo(tool.to_owned(), MARK).into_any_element(),
-            None => icon(Icon::Bot, MARK).into_any_element(),
-        };
-        let tile = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(TILE))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(ink.line())
-            .bg(palette.srf())
-            .text_color(palette.dim())
-            .child(mark);
-        let tile = if works && !cx.reduce_motion() {
-            let pulse = Animation::new(PULSES).repeat().with_max_fps(20.0);
-            let along = curve(easing::EASE_IN_OUT);
-            tile.with_animation("pulse", pulse, move |tile, time| {
-                let out = along(1.0 - (2.0 * time - 1.0).abs());
-                let color = palette.fg(0.1 - 0.04 * out);
-                tile.shadow(vec![halo(color, 3.0 * out)])
-            })
-            .into_any_element()
-        } else {
-            tile.into_any_element()
-        };
-        div()
-            .w_full()
-            .flex()
-            .items_start()
-            .gap(px(GAP))
-            .child(tile)
-            .child(told.flex_1().min_w_0().pt(px(2.0)))
-    }
+/// `told`, beside the mark of the agent `tool`. That breathes while it `works`.
+pub fn told_of(tool: Option<&str>, works: bool, told: Div, ink: &Ink, cx: &App) -> Div {
+    let palette = ink.palette;
+    let mark = match tool.filter(|tool| !tool.is_empty()) {
+        Some(tool) => logo(tool.to_owned(), MARK).into_any_element(),
+        None => icon(Icon::Bot, MARK).into_any_element(),
+    };
+    let tile = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TILE))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(ink.line())
+        .bg(palette.srf())
+        .text_color(palette.dim())
+        .child(mark);
+    let tile = if works && !cx.reduce_motion() {
+        let pulse = Animation::new(PULSES).repeat().with_max_fps(20.0);
+        let along = curve(easing::EASE_IN_OUT);
+        tile.with_animation("pulse", pulse, move |tile, time| {
+            let out = along(1.0 - (2.0 * time - 1.0).abs());
+            let color = palette.fg(0.1 - 0.04 * out);
+            tile.shadow(vec![halo(color, 3.0 * out)])
+        })
+        .into_any_element()
+    } else {
+        tile.into_any_element()
+    };
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(GAP))
+        .child(tile)
+        .child(told.flex_1().min_w_0().pt(px(2.0)))
 }
 
 /// An even edge around something, `wide` px.
@@ -158,7 +171,8 @@ fn halo(color: Hsla, wide: f32) -> BoxShadow {
     cast(color, [0.0, 0.0], 0.0, wide)
 }
 
-fn told_in(ink: &Ink) -> Ink {
+/// The room beside such a mark.
+pub fn told_in(ink: &Ink) -> Ink {
     ink.narrower(TILE + GAP)
 }
 
@@ -227,7 +241,13 @@ fn pending(
         );
     let doing = now.doing.map(|doing| does(&doing, ink, cx));
     let _ = window;
-    who.tells(true, div().child(line).children(doing), ink, cx)
+    told_of(
+        who.tool.as_deref(),
+        true,
+        div().child(line).children(doing),
+        ink,
+        cx,
+    )
 }
 
 /// What the session does right now, under a line of its own.
@@ -364,7 +384,7 @@ fn result(
     let told = div()
         .child(div().flex().mb(px(8.0)).child(head))
         .children(summary);
-    who.tells(false, told, ink, cx)
+    told_of(who.tool.as_deref(), false, told, ink, cx)
 }
 
 /// Something that a session has to say by itself.
@@ -462,5 +482,5 @@ fn report(who: &Who, message: &str, level: ReportLevel, ink: &Ink, cx: &App) -> 
         .overflow_hidden()
         .child(head)
         .child(body);
-    who.tells(false, div().child(card), ink, cx)
+    told_of(who.tool.as_deref(), false, div().child(card), ink, cx)
 }

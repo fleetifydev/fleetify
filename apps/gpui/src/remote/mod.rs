@@ -57,6 +57,11 @@ impl RemoteServers {
         }
     }
 
+    /// The servers themselves, for what works with them out of the window's sight.
+    pub fn kept(&self) -> remote_servers::RemoteServers {
+        self.servers.clone()
+    }
+
     pub fn known(&self) -> &Servers {
         &self.now.servers
     }
