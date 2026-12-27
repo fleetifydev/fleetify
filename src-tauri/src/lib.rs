@@ -276,6 +276,7 @@ pub fn run_with(parts: AppParts) {
             shell::ipc::voice::voice_list_devices,
             shell::ipc::voice::voice_start_recording,
             shell::ipc::voice::voice_stop_recording,
+            shell::ipc::voice::voice_discard_recording,
             shell::ipc::voice::voice_transcribe,
             shell::ipc::voice::voice_set_byok_key,
             shell::ipc::voice::voice_has_byok_key,

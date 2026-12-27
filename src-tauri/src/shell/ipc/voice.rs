@@ -5,8 +5,9 @@ use tauri::Manager;
 use crate::shell::voice;
 
 // ── Voice dictation ───────────────────────────────────────────────
-// Native cpal capture: renderer calls start_recording / stop_recording;
-// audio never crosses IPC — only the final transcript returns.
+// Native cpal capture: renderer calls start_recording, then stop_recording, or
+// discard_recording to drop what was said; audio never crosses IPC — only the
+// final transcript returns.
 // The legacy voice_transcribe command is kept for backward compat.
 
 #[tauri::command]
@@ -54,6 +55,20 @@ pub async fn voice_stop_recording(
     };
     let wav = voice::capture::stop_and_encode(rec);
     voice::transcribe_bytes(wav, engine, language, model, prompt).await
+}
+
+/// Closes the microphone and throws away what it recorded: nothing is
+/// transcribed, so no audio leaves the machine.
+#[tauri::command]
+pub async fn voice_discard_recording(app: tauri::AppHandle) -> serde_json::Value {
+    // Clone Arc, as in voice_stop_recording. The lock also waits for a start
+    // that is still opening the device.
+    let mutex = std::sync::Arc::clone(&app.state::<voice::VoiceCaptureState>().0);
+    let rec = mutex.lock().await.take();
+    if let Some(rec) = rec {
+        voice::capture::discard(rec);
+    }
+    serde_json::json!({ "ok": true })
 }
 
 #[tauri::command]

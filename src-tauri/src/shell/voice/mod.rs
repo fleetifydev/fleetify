@@ -282,7 +282,6 @@ async fn transcribe_broker(wav: Vec<u8>, language: &str, model: &str, prompt: &s
                 language = lang,
                 duration_s = dur,
                 text_chars = text.len(),
-                text_preview = %text.chars().take(120).collect::<String>(),
                 "broker ← ok"
             );
             json!({
