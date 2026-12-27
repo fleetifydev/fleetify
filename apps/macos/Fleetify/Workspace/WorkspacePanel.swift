@@ -87,13 +87,15 @@ struct WorkspacePanel: View {
                     }
                     .modifier(ViewComes())
                     .onChange(of: chat.session, initial: true) { workspace.needSide(of: chat.session) }
-                case .some(let view):
-                    EmptyPane(
-                        icon: view.icon, title: workspaceViewMissing(view: view),
-                        text: "This part of Fleetify hasn't moved to the native app so far."
-                    )
+                case .browser:
+                    Group {
+                        if let browser = workspace.browser {
+                            BrowserPane(app: app, chat: chat, browser: browser)
+                        } else {
+                            Color.clear.onAppear { workspace.needBrowser() }
+                        }
+                    }
                     .modifier(ViewComes())
-                    .id(view)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -219,12 +221,19 @@ private struct WorkspaceTab: View {
     var body: some View {
         // The files' has the name of the one that shows.
         let file = view == .files ? workspace.files?.file?.name : nil
+        // The browser's has that of its page.
+        let page = view == .browser ? workspace.browser : nil
+        let name = file ?? page?.title
         Press(view.name, radius: 9, pointer: .arrow) {
             workspace.change { $0.show(view: view) }
         } content: { _ in
             HStack(spacing: 8) {
-                Icon(file == nil ? view.icon : .file, 14, stroke: 1.75)
-                Line(file ?? view.name, 13.5).modifier(AsWideAs(most: 180))
+                if let icon = page?.icon {
+                    Image(nsImage: icon).resizable().scaledToFit().frame(width: 15, height: 15).clipShape(box(3))
+                } else {
+                    Icon(file == nil ? view.icon : .file, 14, stroke: 1.75)
+                }
+                Line(name ?? view.name, 13.5).modifier(AsWideAs(most: 180))
             }
             .foregroundStyle(isFront || isHovered ? look.high : look.dim)
             .padding(.leading, 10)
@@ -344,6 +353,8 @@ struct EmptyPane<Under: View>: View {
     let icon: Glyph
     let title: String
     let text: String
+    /// What its text has, where that isn't the usual.
+    var tone: Color?
     /// What is under the text.
     @ViewBuilder let under: Under
 
@@ -361,7 +372,7 @@ struct EmptyPane<Under: View>: View {
                 .font(.geist(12.5))
                 .lineSpacing(3)
                 .multilineTextAlignment(.center)
-                .foregroundStyle(look.dim)
+                .foregroundStyle(tone ?? look.dim)
                 .frame(maxWidth: 260)
             under
         }

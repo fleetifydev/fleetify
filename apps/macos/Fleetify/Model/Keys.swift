@@ -120,6 +120,8 @@ extension AppModel {
             guard held.contains(.command), !["a", "c", "k", "v"].contains(key) else { return false }
             return shortcut(key, held, isRepeat: event.isARepeat)
         }
+        // Every key is the page's while it has the keyboard, as in a browser.
+        if menu == nil, workspace.browser?.page?.holdsKeyboard == true { return false }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
@@ -155,6 +157,7 @@ extension AppModel {
                     if files.writer?.isFinding == true { return false }
                     if files.query.isEmpty { event.window?.makeFirstResponder(nil) } else { files.query = "" }
                 }
+                if workspace.now.front == .browser { event.window?.makeFirstResponder(nil) }
                 if workspace.now.front == .changes, let changes = workspace.changes, changes.isSearching {
                     changes.turnSearch()
                 }

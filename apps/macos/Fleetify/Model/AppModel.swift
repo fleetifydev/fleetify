@@ -974,6 +974,9 @@ enum Menu: Equatable {
     case files(by: CGRect)
     /// What can be done with a row of their tree, or with the folder itself.
     case treeRow(TreeRow?, at: CGPoint)
+    /// What the browser beside the chat knows, and what can be done with its
+    /// page, by the button that is here, in this bar.
+    case browser(BrowserMenu.Which, by: CGRect, of: CGRect)
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
@@ -999,7 +1002,7 @@ enum Menu: Equatable {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
             .serverOf(_, let button), .views(let button, _), .terminal(let button),
-            .changes(_, let button), .files(let button),
+            .changes(_, let button), .files(let button), .browser(_, let button, _),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button
@@ -1039,6 +1042,8 @@ enum MenuPage {
     case letters
     /// Those of the files.
     case treePlace, tabs, moreFiles
+    /// Those of the browser.
+    case viewport, moreBrowser
 }
 
 /// What a session's menu does.

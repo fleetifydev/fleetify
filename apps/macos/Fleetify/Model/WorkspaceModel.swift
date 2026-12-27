@@ -24,6 +24,8 @@ final class WorkspaceModel {
     private(set) var changes: ChangesModel?
     /// The files of a session's folder.
     private(set) var files: FilesModel?
+    /// The browser, for as long as its view is open.
+    private(set) var browser: BrowserModel?
     @ObservationIgnored private let core: Core
     @ObservationIgnored private let own = Workspace()
 
@@ -48,6 +50,10 @@ final class WorkspaceModel {
         if !next.views.contains(.terminal), !shells.isEmpty {
             for shells in shells.values { shells.closeAll() }
             shells = [:]
+        }
+        if !next.views.contains(.browser), let browser {
+            browser.close()
+            self.browser = nil
         }
     }
 
@@ -85,6 +91,18 @@ final class WorkspaceModel {
     /// Has the files of `session`.
     func needFiles(of session: String) {
         if files?.session != session { files = FilesModel(core: core, session: session) }
+    }
+
+    /// Has the browser.
+    func needBrowser() {
+        if browser == nil { browser = BrowserModel(core: core) }
+    }
+
+    /// Opens a page in the browser.
+    func browse(to address: String) {
+        needBrowser()
+        browser?.go(address)
+        open(.browser)
     }
 
     /// Has what goes on beside the chat of `session`.
@@ -178,7 +196,8 @@ extension AppModel {
     var workspaceViews: [WorkspaceEntry] {
         guard let chat else { return [] }
         let folder = sessions.facts(sessionId: chat.session)?.folder ?? ""
-        return workspaceEntries(isStarted: chat.draft == nil, folder: folder)
+        let server = core.devServer(sessionId: chat.session)
+        return workspaceEntries(isStarted: chat.draft == nil, folder: folder, server: server)
     }
 
     func turnViews(by button: CGRect, below: CGFloat) {

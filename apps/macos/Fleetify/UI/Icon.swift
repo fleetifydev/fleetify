@@ -122,6 +122,7 @@ enum Glyph: String {
     case shieldCheck = "shield-check"
     case sparkles
     case square
+    case star
     case store
     case stickyNote = "sticky-note"
     case sun

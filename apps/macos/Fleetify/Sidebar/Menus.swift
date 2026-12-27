@@ -69,6 +69,12 @@ struct OpenMenu: View {
             context(at: CGPoint(x: left, y: min(point.y, window.height - 40)), width: TreeMenu.width) {
                 TreeMenu(app: model, row: row)
             }
+        case .browser(let which, _, let bar):
+            let width = BrowserMenu.width(of: which, model.workspace.browser)
+            let left = which == .history ? bar.minX + 90 : bar.maxX - (which == .servers ? 40 : 6) - width
+            context(at: CGPoint(x: max(left, 8), y: bar.minY + 40), width: width) {
+                BrowserMenu(app: model, which: which)
+            }
         case .views(let button, let below):
             let left = button.maxX - ViewsMenu.width
             context(at: CGPoint(x: left, y: button.maxY + below), width: ViewsMenu.width) { ViewsMenu(app: model) }

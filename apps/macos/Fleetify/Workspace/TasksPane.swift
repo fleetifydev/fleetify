@@ -232,7 +232,7 @@ private struct TaskCardView: View {
                 if let folder = taskFolder(task: task) {
                     Paragraph(folder, 12.5, leading: 1.5).foregroundStyle(look.dim)
                 }
-                link("Open in Browser") { _ = openPage(address) }
+                link("Open in Browser") { app.workspace.browse(to: address) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
