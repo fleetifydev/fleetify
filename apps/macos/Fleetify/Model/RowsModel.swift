@@ -20,6 +20,8 @@ final class RowsModel {
     private(set) var dropTarget: String?
     /// It is over the place that pins and unpins.
     private(set) var isOverPinZone = false
+    /// The chat that would take it.
+    private(set) var paneTarget: PaneTarget?
 
     @ObservationIgnored private var frames = Places()
     @ObservationIgnored private var headings = Places()
@@ -131,8 +133,11 @@ final class RowsModel {
 
     // MARK: Dragging
 
-    /// The pointer moved with a row. `canDrop` says whether a row takes it.
-    func drag(_ row: SessionRow, from start: CGPoint, to point: CGPoint, canDrop: (String) -> Bool) {
+    /// The pointer moved with a row. `canDrop` says whether a row takes it, and
+    /// `pane` which chat.
+    func drag(
+        _ row: SessionRow, from start: CGPoint, to point: CGPoint, pane: PaneTarget?, canDrop: (String) -> Bool
+    ) {
         if dragged?.id != row.id {
             guard let frame = frames[row.id] else { return }
             closeCard()
@@ -150,18 +155,20 @@ final class RowsModel {
         let under = isOver ? nil : session(at: point)
         let target = under.flatMap { $0 != row.id && canDrop($0) ? $0 : nil }
         if target != dropTarget { dropTarget = target }
+        if pane != paneTarget { paneTarget = pane }
     }
 
     /// Where a dragged row was let go.
     enum Drop {
         case on(String)
         case onPinZone
+        case onPane(PaneTarget)
     }
 
     /// Lets go of the dragged row. Nothing where nothing takes it.
     func drop() -> (row: DraggedRow, at: Drop)? {
         guard let row = dragged else { return nil }
-        let place: Drop? = isOverPinZone ? .onPinZone : dropTarget.map(Drop.on)
+        let place: Drop? = isOverPinZone ? .onPinZone : dropTarget.map(Drop.on) ?? paneTarget.map(Drop.onPane)
         endDrag()
         return place.map { (row, $0) }
     }
@@ -171,6 +178,7 @@ final class RowsModel {
         guard dragged != nil else { return }
         dragged = nil
         dropTarget = nil
+        paneTarget = nil
         isOverPinZone = false
         pinZone = .null
         hasJustDropped = true

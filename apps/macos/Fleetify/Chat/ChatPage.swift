@@ -10,6 +10,8 @@ struct ChatPage: View {
     /// It is on the page of an agent in front of Fleet's map, which has a header
     /// of its own.
     let isInside: Bool
+    /// How wide it is as one of several that are side by side.
+    let room: CGFloat?
 
     /// How much of the way from the middle of the page to its end is behind the
     /// composer, and how much of the greeting over it shows. Another chat goes on
@@ -18,8 +20,8 @@ struct ChatPage: View {
     @State private var greets: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(app: AppModel, chat: ChatModel, isInside: Bool = false) {
-        (self.app, self.chat, self.isInside) = (app, chat, isInside)
+    init(app: AppModel, chat: ChatModel, isInside: Bool = false, room: CGFloat? = nil) {
+        (self.app, self.chat, self.isInside, self.room) = (app, chat, isInside, room)
         let isLanding = chat.status.isLanding
         _docked = State(initialValue: isLanding ? 0 : 1)
         _greets = State(initialValue: isLanding ? 1 : 0)
@@ -28,7 +30,8 @@ struct ChatPage: View {
     var body: some View {
         // Only a chat of its own that has a session has details.
         let hasDetails = app.showsDetails && !isInside && chat.draft == nil
-        let floats = app.showsWorkspace
+        // One of several has them in a column, if its chat keeps some room.
+        let floats = room.map { $0 < DetailsPanel.width + 280 } ?? app.showsWorkspace
         LandingPage(app: app, chat: chat, isInside: isInside, docked: docked, greets: greets)
             .padding(.trailing, hasDetails && !floats ? DetailsPanel.width : 0)
             .moves(Motion.Easing.snap.animation(0.28), with: hasDetails && !floats)
@@ -202,6 +205,49 @@ struct HeaderCover: View {
                 .frame(height: 10)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// What is over a chat: its name, and the ways to what is beside it.
+struct ChatHead: View {
+    let app: AppModel
+    let chat: ChatModel
+    /// How wide the window is.
+    let window: CGFloat
+    /// What is open beside it.
+    let workspace: WorkspaceModel
+    /// It is this one of several that are side by side.
+    var pane: PaneModel?
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ChatHeader(app: app, chat: chat, window: window)
+            Spacer(minLength: 0)
+            ServerChipView(app: app, chat: chat).layoutPriority(1)
+            if chat.draft == nil {
+                WorkspaceButton(name: "Share session", icon: .share, size: 16, isOn: app.sharing != nil) {
+                    app.share(chat.session)
+                }
+                WorkspaceButton(
+                    name: app.showsDetails ? "Hide session details" : "Show session details",
+                    icon: .list, size: 16, isOn: app.showsDetails
+                ) { app.showsDetails.toggle() }
+            }
+            if !workspace.now.isOpen { WorkspaceButtons(app: app) }
+            if let pane {
+                Press("Close pane", radius: 5, hint: "Close pane") {
+                    app.closePane(pane.id)
+                } content: { isHovered in
+                    Icon(.x, 12, stroke: 2.25)
+                        .foregroundStyle(isHovered ? look.high : look.low)
+                        .frame(width: 22, height: 22)
+                        .background(box(5).fill(look.ink(isHovered ? 0.08 : 0)))
+                }
+            }
+        }
+        .padding(.trailing, 10)
     }
 }
 

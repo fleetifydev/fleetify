@@ -70,6 +70,13 @@ final class WorkspaceModel {
         }
     }
 
+    /// Ends what goes on in its views: the chat that they are beside closes.
+    func closeAll() {
+        change { own in
+            for view in now.views { own.closeView(view: view) }
+        }
+    }
+
     func setLetters(_ size: UInt8) {
         letters = size
         core.setTerminalLetters(size: size)
@@ -212,6 +219,10 @@ extension AppModel {
     /// Whether a field that the keyboard is in is in the workspace.
     func workspaceHolds(_ field: NSTextView?) -> Bool {
         guard showsWorkspace, let field, let whole = field.window?.contentView?.bounds.width else { return false }
+        if let pane {
+            let middle = field.convert(field.bounds, to: nil).midX
+            return middle > pane.frame.minX + pane.frame.width * 0.6 && middle < pane.frame.maxX
+        }
         return field.convert(field.bounds, to: nil).midX > whole - workspaceWidth(in: whole)
     }
 

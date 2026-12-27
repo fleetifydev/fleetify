@@ -16,8 +16,11 @@ final class AppModel {
 
     let list = SessionListModel()
     let servers: ServersModel
-    /// What is open beside the chats.
-    let workspace: WorkspaceModel
+    /// What is open beside the chats, one at a time.
+    @ObservationIgnored private let chats: WorkspaceModel
+    /// What is open beside the chat that the user is in: each of several has its
+    /// own.
+    var workspace: WorkspaceModel { pane?.workspace ?? chats }
     /// What Fleet does for the user's goals.
     let planner: FleetPlannerModel
 
@@ -35,6 +38,11 @@ final class AppModel {
     private(set) var routines: RoutinesModel?
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
+    /// The chats that are side by side, `chat` among them. None while that one has
+    /// all of the page.
+    private(set) var panes: [PaneModel] = []
+    /// Where that is then, in the window.
+    @ObservationIgnored var chatFrame = CGRect.zero
     /// Follows that chat's composer, also while the window is closed.
     @ObservationIgnored private var composing: Task<Void, Never>?
     private(set) var activity = FleetActivity(agents: 0, isWorking: false, isOnMap: false, hasFleet: true)
@@ -130,7 +138,7 @@ final class AppModel {
         fleetView = core.fleetView()
         showsDetails = core.showsDetails()
         servers = ServersModel(core: core)
-        workspace = WorkspaceModel(core: core)
+        chats = WorkspaceModel(core: core)
         planner = FleetPlannerModel(core: core)
         servers.asks = { [weak self] in self?.put($0) }
         planner.tells = { [weak self] in self?.tell($0, $1) }
@@ -241,7 +249,7 @@ final class AppModel {
     private func lookAround() {
         let (before, now) = (here, navigation.here())
         if now != before { here = now }
-        if now.session != before.session || now.page != before.page { showChat() }
+        if now.session != before.session || now.page != before.page || now.panes != before.panes { showChat() }
     }
 
     /// Goes somewhere, also from a session that isn't started yet.
@@ -251,9 +259,41 @@ final class AppModel {
         showChat()
     }
 
+    /// The same, among the chats that are side by side.
+    func move(_ way: (Navigation) -> Void) { go(way) }
+
     private func showChat() {
-        guard chat?.draft != nil || chat?.session != here.session else { return }
-        enter(here.session.map { ChatModel(core: core, session: $0) })
+        let wasSplit = !panes.isEmpty
+        // The last one of several goes on.
+        let left = panes.first { $0.id == here.session }?.chat
+        followPanes()
+        let isIt = chat?.draft == nil && chat?.session == here.session
+        if isIt, wasSplit == !panes.isEmpty, pane == nil || pane?.chat === chat { return }
+        enter(
+            here.session.map { session in
+                // One that was among others, or is now, goes on.
+                pane?.chat ?? left ?? (isIt ? chat : nil) ?? ChatModel(core: core, session: session)
+            }
+        )
+    }
+
+    /// Has a model for each of the chats that are side by side.
+    private func followPanes() {
+        let sessions = here.panes.sessions
+        guard sessions != panes.map(\.id) else { return }
+        // On another page they wait.
+        if here.session == nil { return }
+        let next = sessions.map { session in
+            if let had = panes.first(where: { $0.id == session }) { return had }
+            let alone = panes.isEmpty && chat?.draft == nil && chat?.session == session ? chat : nil
+            if alone != nil { composing?.cancel() }
+            let pane = PaneModel(chat: alone ?? ChatModel(core: core, session: session), core: core)
+            prepare(pane.chat.composer) { [weak chat = pane.chat] in chat?.scroll.goToEnd() }
+            return pane
+        }
+        let gone = panes.filter { pane in !next.contains { $0 === pane } }
+        panes = next
+        for pane in gone { pane.close() }
     }
 
     private func enter(_ next: ChatModel?) {
@@ -265,8 +305,12 @@ final class AppModel {
         chat = next
         draft?.leave()
         if let chat { prepare(chat.composer) { [weak chat] in chat?.scroll.goToEnd() } }
+        // Of several that appear at once only this one has the keyboard.
+        for pane in panes { pane.chat.composer.startsFocused = false }
+        chat?.composer.startsFocused = true
         composing?.cancel()
-        composing = (chat?.composer).map { composer in Task { await composer.follow() } }
+        // Each of several is followed as it is.
+        composing = pane != nil ? nil : (chat?.composer).map { composer in Task { await composer.follow() } }
     }
 
     /// Does for a composer what that can't do itself. `sent` is for its page.
@@ -350,6 +394,11 @@ final class AppModel {
     var shownChat: ChatModel? { chat ?? (showsFleet ? fleetMap?.shownChat : nil) }
 
     // MARK: How it looks
+
+    /// How large the letters of all terminals are.
+    func setLetters(_ size: UInt8) {
+        for workspace in [chats] + panes.map(\.workspace) { workspace.setLetters(size) }
+    }
 
     func setTheme(_ mode: ThemeMode) {
         core.setTheme(mode: mode)
@@ -729,8 +778,11 @@ final class AppModel {
     }
 
     private func open(_ draft: SessionDraft) {
+        navigation.leavePanes()
         navigation.show(page: .fleet)
         here = navigation.here()
+        for pane in panes { pane.close() }
+        panes = []
         let before = chat?.draft == nil ? nil : chat?.composer.core
         let next = ChatModel(draft: draft)
         enter(next)
