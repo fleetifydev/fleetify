@@ -70,24 +70,23 @@ struct RunPanel: View {
             Icon(icon(mode.tone), 14, stroke: 1.9).foregroundStyle(mode.tone == .red ? rgb(0xec6868) : look.dim)
         } content: {
             Segments(options: choices.modes.map(segment)) { option in
-                if option.isLocked {
-                    composer.pick { composer.leadsToBypass() }
-                } else {
-                    composer.act { $0.setMode(mode: option.id) }
+                switch choices.modes.first(where: { $0.id == option.id })?.lock {
+                case let lock? where lock.isServers: break
+                case .some: composer.pick { composer.leadsToBypass() }
+                case nil: composer.act { $0.setMode(mode: option.id) }
                 }
             }
             .padding(.horizontal, -2)
-            Line("Shift+Tab switches from the message box", Typography.Size.s11)
+            Paragraph(choices.modesNote, Typography.Size.s11)
                 .foregroundStyle(look.dim)
                 .padding(.top, 6)
         }
     }
 
     private func segment(_ mode: ModeChoice) -> Segment {
-        let off = "\(mode.label): turned off. Allow it in Settings → General → Permissions."
-        return Segment(
-            id: mode.id, name: mode.short, hint: mode.isLocked ? off : mode.label, isPicked: mode.isOn,
-            isLocked: mode.isLocked, isRed: mode.tone == .red
+        Segment(
+            id: mode.id, name: mode.short, hint: mode.lock?.says ?? mode.label, isPicked: mode.isOn,
+            isLocked: mode.lock != nil, isRed: mode.tone == .red
         )
     }
 
