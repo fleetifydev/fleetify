@@ -25,6 +25,7 @@ struct FleetHubRow: View {
             Tool(composer: composer, which: .more, title: "More actions", icon: .ellipsis) {
                 MoreMenu(app: app, composer: composer)
             }
+            .marked(app.troubles)
             .small()
         }
         .padding(.top, 2)

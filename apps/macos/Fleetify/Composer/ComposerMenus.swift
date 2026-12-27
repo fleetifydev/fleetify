@@ -32,6 +32,8 @@ struct Tool<Menu: View>: View {
     @ViewBuilder let menu: Menu
     private var moved: CGFloat = 0
     private var isSmall = false
+    /// Whether one of the MCP servers needs the user, and whether it failed.
+    private var trouble: Bool?
 
     @Environment(\.look) private var look
 
@@ -50,6 +52,13 @@ struct Tool<Menu: View>: View {
     func menuMoved(by way: CGFloat) -> Tool {
         var tool = self
         tool.moved = way
+        return tool
+    }
+
+    /// Has a dot while one of these needs the user.
+    func marked(_ troubles: [ServerTrouble]) -> Tool {
+        var tool = self
+        tool.trouble = troubles.isEmpty ? nil : troubles.contains { $0.hasFailed }
         return tool
     }
 
@@ -72,6 +81,12 @@ struct Tool<Menu: View>: View {
                 .frame(width: size, height: size)
                 .background(box(radius).fill(look.ink(isOn ? 0.07 : 0)))
                 .moves(Motion.Easing.ease.animation(0.15), with: isOn)
+                .overlay(alignment: .topTrailing) {
+                    if let trouble {
+                        TroubleDot(hasFailed: trouble, size: 5, ground: look.theme.color.surface.sidebar)
+                            .padding(6)
+                    }
+                }
         }
         .opens(which, in: composer)
         .overlay(alignment: which == .attach ? .bottomLeading : .bottomTrailing) {
@@ -323,6 +338,22 @@ struct AttachMenu: View {
     }
 }
 
+/// How an MCP server stands that needs the user.
+private struct TroubleDot: View {
+    let hasFailed: Bool
+    let size: CGFloat
+    /// What it is on, which parts it from what is under it.
+    let ground: Color
+
+    var body: some View {
+        Circle()
+            .fill(rgb(hasFailed ? 0xe86e6e : 0xd6aa5a))
+            .frame(width: size, height: size)
+            .background(Circle().fill(ground).padding(-2))
+            .accessibilityHidden(true)
+    }
+}
+
 struct MoreMenu: View {
     let app: AppModel
     let composer: ComposerModel
@@ -338,10 +369,39 @@ struct MoreMenu: View {
 
     var body: some View {
         ComposerMenu(composer: composer) {
+            if !app.troubles.isEmpty {
+                ForEach(app.troubles, id: \.name) { row($0) }
+                look.line.frame(height: 1).padding(.vertical, 3).padding(.horizontal, 8)
+            }
             if composer.choices.hasEnhancer { enhance }
             let reads = app.chatReads
             choice("Transcript view", Self.views, reads.view) { app.read(as: ChatReads(style: reads.style, view: $0)) }
             choice("Chat style", Self.styles, reads.style) { app.read(as: ChatReads(style: $0, view: reads.view)) }
+        }
+    }
+
+    /// A server that needs the user. It leads to the settings.
+    private func row(_ trouble: ServerTrouble) -> some View {
+        Press(trouble.says, radius: 7, hint: trouble.hint) {
+            composer.pick { app.openSettings(.tools) }
+        } content: { isHovered in
+            HStack(spacing: 8) {
+                DetailSign(icon: trouble.mark, size: 14)
+                    .frame(width: 12)
+                    .overlay(alignment: .bottomTrailing) {
+                        TroubleDot(hasFailed: trouble.hasFailed, size: 6, ground: look.theme.color.surface.float)
+                            .offset(x: 3, y: 2)
+                    }
+                Line(trouble.says, Typography.Size.s12_5)
+                    .foregroundStyle(isHovered ? look.high : look.med)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Line(trouble.act, Typography.Size.s11_5)
+                    .foregroundStyle(isHovered ? look.high : look.dim)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 9)
+            .frame(minHeight: 30)
+            .background(box(7).fill(look.ink(isHovered ? 0.05 : 0)))
         }
     }
 

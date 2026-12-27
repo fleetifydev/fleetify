@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var routines: RoutinesModel?
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
+    /// The MCP servers that failed, or wait for the user to sign in.
+    private(set) var troubles: [ServerTrouble] = []
     /// The app is the one that the user works in.
     private(set) var isInFront = true
     /// The chats that are side by side, `chat` among them. None while that one has
@@ -163,9 +165,21 @@ final class AppModel {
             group.addTask { await self.planner.follow() }
             group.addTask { await self.waitForTour() }
             group.addTask { await self.watchFront() }
+            group.addTask { await self.followTroubles() }
         }
         // The window is closed. The next one waits for the tour anew.
         tour = nil
+    }
+
+    /// Knows which MCP servers need the user.
+    private func followTroubles() async {
+        let updates = core.serverTroubles()
+        await withTaskCancellationHandler {
+            while let now = await updates.next() { troubles = now }
+        } onCancel: {
+            // Rust doesn't hear of the cancellation: this ends the wait.
+            updates.close()
+        }
     }
 
     /// Knows whether the app is the one that the user works in.
