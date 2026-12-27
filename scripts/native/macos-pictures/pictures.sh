@@ -877,6 +877,8 @@ waits idle
 # Formulas, in a chat that nothing else shows.
 messages "Review the new sidebar" formulas
 hand key 3 cmd
+# Away from the list, whose card would lie over them.
+hand over 640 560
 picture formulas 3
 hand scroll 640 400 -500
 picture formulas-up
