@@ -111,8 +111,10 @@ background; and nothing put in before the user picks Restart to update.
 - **How the app knows its package:** each package puts a file `package-format` beside the
   program, with `deb`, `rpm`, `appimage` or `nsis` in it. Without that file there are no
   updates, so nothing that was built on one's own computer replaces itself.
-- **How an update gets in:** `pkexec` with `dpkg -i` or `rpm -U`; a new AppImage in the place
-  of the old one, in one step; or the NSIS installer, which starts after the app has ended.
+- **How an update gets in:** `pkexec` with the package manager that `install.sh` takes
+  (`apt-get`, `dnf` or `zypper`); a new AppImage in the place of the old one, in one step; or
+  the NSIS installer, which starts after the app has ended. Today's app runs `dpkg -i` or
+  `rpm -U`, which bring no package that the new version needs besides.
   Where `pkexec` doesn't work, today's app asks for the password in a window of its own and
   hands it to `sudo`. This one doesn't: Fleetify is not to see that password. The update stays
   ready then, and the install scripts still work.
@@ -153,11 +155,17 @@ key, installs nothing and downloads nothing, and says which tool is missing.
 - **The Windows installer waits** until the app and its MCP servers have ended. If they don't,
   an update gives up after half a minute and starts the version that is there.
 - **An installed app uses the system's folders**: the home, the settings and the log of the
-  Tauri app, which it takes over from. Any other build still has to be given a home
-  (`FLEETIFY_HOME`), as before. The file `package-format` tells them apart.
+  Tauri app, which it takes over from. As there, `FLEETIFY_HOME` moves only the home. Any
+  other build still has to be given one, and has its settings and log in it, as before. The
+  file `package-format` tells them apart.
 - **CI** packs its debug build on each pull request that can change the app, and installs,
   starts and removes it there: the `.deb` on Ubuntu 22.04 and the installer on Windows, with
   an update in between. It also builds the `.rpm`. Nothing of it is kept.
+
+**The step from the Tauri app** is made by that app's updater, with `dpkg -i` or `rpm -U`.
+Where a library is missing that only the native app needs (`libxkbcommon-x11-0` is the likely
+one, though GNOME and KDE have it), `dpkg` would leave the app half installed, and `rpm` would
+refuse. So a Tauri release before the switch has to depend on what the native packages need.
 
 What a release still needs, which is the switch of the release workflows: building on Ubuntu
 22.04, `THIRD-PARTY-NOTICES` for the crates of the native apps (`--notices`), the signatures

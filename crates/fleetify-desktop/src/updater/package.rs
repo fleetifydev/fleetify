@@ -139,8 +139,8 @@ impl Package {
     pub(super) fn install(&self, version: &str, file: &[u8]) -> anyhow::Result<Next> {
         ensure!(self.kind.is_of(file), "the update is no {}", self.name());
         match self.kind {
-            Kind::Deb => with_manager(&["dpkg", "-i"], "update.deb", file)?,
-            Kind::Rpm => with_manager(&["rpm", "-U"], "update.rpm", file)?,
+            Kind::Deb => with_manager(DEB_MANAGERS, "update.deb", file)?,
+            Kind::Rpm => with_manager(RPM_MANAGERS, "update.rpm", file)?,
             Kind::AppImage => replace(&self.program, file)?,
             Kind::Nsis => {
                 let next = installer(version, file)?;
@@ -180,14 +180,33 @@ fn own_folder() -> std::io::Result<tempfile::TempDir> {
     folder.tempdir()
 }
 
+/// What puts a package in, the first that is there. The last of each brings no
+/// other package that the new version needs: `dpkg` would even leave it half
+/// installed then. The others are what `scripts/release/install.sh` takes, and
+/// they change nothing if something is missing.
+const DEB_MANAGERS: &[&[&str]] = &[&["apt-get", "install", "--yes"], &["dpkg", "-i"]];
+const RPM_MANAGERS: &[&[&str]] = &[
+    &["dnf", "install", "--assumeyes"],
+    &[
+        "zypper",
+        "--non-interactive",
+        "install",
+        "--allow-unsigned-rpm",
+    ],
+    &["rpm", "-U"],
+];
+
 /// Has the system's package manager put `file` in. The system asks the user for
 /// that; Fleetify itself never takes a password.
-fn with_manager(manager: &[&str], name: &str, file: &[u8]) -> anyhow::Result<()> {
+fn with_manager(managers: &[&[&str]], name: &str, file: &[u8]) -> anyhow::Result<()> {
+    let is_there = |manager: &&&[&str]| which::which(manager[0]).is_ok();
+    let manager = managers.iter().find(is_there);
+    let manager = manager.context("the system has no package manager for it")?;
     let folder = own_folder()?;
     let package = folder.path().join(name);
     std::fs::write(&package, file)?;
     let mut asks = command("pkexec");
-    let ended = asks.args(manager).arg(&package).status();
+    let ended = asks.args(*manager).arg(&package).status();
     let ended = ended.context("pkexec couldn't be started")?;
     ensure!(ended.success(), "{} ended with {ended}", manager[0]);
     Ok(())
