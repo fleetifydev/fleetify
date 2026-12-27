@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fleetify_client::Client;
-use fleetify_viewmodel::chat::ChatsVm;
+use fleetify_viewmodel::chat::{ChatsVm, Transcript};
 use fleetify_viewmodel::sessions::SessionListVm;
 use fleetify_viewmodel::workspace::tasks::{folder_of, plain, tasks, Board, Heard, Tasks};
 use tokio::runtime::Handle;
 use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
+
+use crate::browser::KnownServers;
 
 /// How often it is asked whether the servers still answer.
 const ASKS: Duration = Duration::from_secs(4);
@@ -25,6 +27,7 @@ pub struct SessionTasks {
     runtime: Handle,
     chats: ChatsVm,
     sessions: SessionListVm,
+    servers: KnownServers,
     all: Arc<Mutex<HashMap<String, Arc<Kept>>>>,
 }
 
@@ -52,12 +55,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SessionTasks {
-    pub fn new(client: Client, runtime: Handle, chats: ChatsVm, sessions: SessionListVm) -> Self {
+    pub fn new(
+        client: Client,
+        runtime: Handle,
+        chats: ChatsVm,
+        sessions: SessionListVm,
+        servers: KnownServers,
+    ) -> Self {
         Self {
             client,
             runtime,
             chats,
             sessions,
+            servers,
             all: Arc::default(),
         }
     }
@@ -103,6 +113,13 @@ impl SessionTasks {
         })
     }
 
+    /// What the chat of a session says, and all the servers that there are for it.
+    fn heard(&self, session: &str, said: &Transcript) -> Heard {
+        let heard = Heard::of(&said.messages, &said.answer);
+        let servers = self.servers.list(&self.folder(session), &heard);
+        heard.with_servers(servers)
+    }
+
     /// Whether nobody looks any more, and then this is no longer followed.
     fn lets_go(&self, kept: &Kept) -> bool {
         let _all = lock(&self.all);
@@ -124,7 +141,8 @@ async fn follow(all: SessionTasks, session: Box<str>, kept: Arc<Kept>) {
     let chat = all.chats.open(&session);
     let mut changes = chat.transcript().subscribe();
     let mut now = chat.transcript().snapshot();
-    let mut heard = Heard::of(&now.messages, &now.answer);
+    let mut servers = all.servers.watch();
+    let mut heard = all.heard(&session, &now);
     let mut ports = heard.ports();
     let mut asks_at = Instant::now();
     let mut asking = None;
@@ -153,7 +171,7 @@ async fn follow(all: SessionTasks, session: Box<str>, kept: Arc<Kept>) {
                     None => std::future::pending().await,
                 }
             };
-            tokio::select! {
+            let has_said = tokio::select! {
                 change = changes.next() => {
                     if change.is_none() {
                         *lock(&kept.is_followed) = false;
@@ -164,19 +182,13 @@ async fn follow(all: SessionTasks, session: Box<str>, kept: Arc<Kept>) {
                         || next.answer.len() != now.answer.len();
                     let has_agents = !Arc::ptr_eq(&next.subagents, &now.subagents);
                     now = next;
-                    if has_messages {
-                        heard = Heard::of(&now.messages, &now.answer);
-                        let next = heard.ports();
-                        if next != ports {
-                            ports = next;
-                            asks_at = Instant::now();
-                            asking = None;
-                        }
-                    }
-                    if has_messages || has_agents {
+                    if has_agents && !has_messages {
                         break;
                     }
+                    has_messages
                 }
+                // A terminal told of one.
+                changed = servers.changed() => changed.is_ok(),
                 answer = answer => {
                     asking = None;
                     asks_at = Instant::now() + ASKS;
@@ -184,13 +196,25 @@ async fn follow(all: SessionTasks, session: Box<str>, kept: Arc<Kept>) {
                         lock(&kept.board).hear(&open, since_epoch());
                         break;
                     }
+                    false
                 }
                 () = kept.cleared.notified() => break,
                 () = kept.now.closed() => {
                     if all.lets_go(&kept) {
                         return;
                     }
+                    false
                 }
+            };
+            if has_said {
+                heard = all.heard(&session, &now);
+                let next = heard.ports();
+                if next != ports {
+                    ports = next;
+                    asks_at = Instant::now();
+                    asking = None;
+                }
+                break;
             }
         }
     }

@@ -8,7 +8,9 @@ use std::sync::{Arc, LazyLock};
 use fleetify_client::protocol::Session;
 use regex::Regex;
 use serde_json::Value;
+use url::Url;
 
+use super::browser::{host_of, DevServer};
 use crate::chat::{Block, Message, Subagent, SubagentStatus};
 use crate::clock;
 
@@ -135,6 +137,8 @@ struct Server {
     address: String,
     port: u16,
     name: String,
+    /// What it serves, where that isn't the folder of the session.
+    folder: Option<String>,
 }
 
 /// What the messages of a chat say of its commands. It is only read again when
@@ -208,6 +212,7 @@ impl Heard {
                             address: format!("http://localhost:{port}"),
                             port,
                             name: name.to_owned(),
+                            folder: None,
                         });
                     }
                 }
@@ -224,6 +229,28 @@ impl Heard {
     pub fn ports(&self) -> Vec<u16> {
         let ports: BTreeSet<u16> = self.servers.iter().map(|server| server.port).collect();
         ports.into_iter().collect()
+    }
+
+    /// The servers, the newest first: where they answer, and what started them.
+    pub fn servers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let servers = self.servers.iter();
+        servers.map(|server| (&*server.address, &*server.name))
+    }
+
+    /// With all the servers of the session, in place of those that its agent
+    /// started.
+    pub fn with_servers(mut self, all: Vec<DevServer>) -> Self {
+        let servers = all.into_iter().filter_map(|server| {
+            let port = Url::parse(&server.address).ok()?.port_or_known_default()?;
+            Some(Server {
+                address: server.address,
+                port,
+                name: server.name,
+                folder: server.folder,
+            })
+        });
+        self.servers = servers.collect();
+        self
     }
 }
 
@@ -274,10 +301,14 @@ pub fn tasks(agents: &[Arc<Subagent>], heard: &Heard, folder: &str, board: &Boar
             } else {
                 TaskState::Stopped
             },
-            about: format!("localhost:{}", server.port),
+            about: host_of(&server.address),
             started_at: since.copied(),
             address: Some(server.address.clone()),
-            folder: Some(folder.to_owned()).filter(|folder| !folder.is_empty()),
+            folder: server
+                .folder
+                .clone()
+                .or_else(|| Some(folder.to_owned()))
+                .filter(|folder| !folder.is_empty()),
             ..empty(
                 format!("s:{}", server.address),
                 TaskKind::Server,
@@ -458,7 +489,7 @@ fn output_file(command: &Command) -> Option<String> {
 }
 
 /// The port of the last address of this computer in what a program printed.
-fn served(printed: &str) -> Option<u16> {
+pub(super) fn served(printed: &str) -> Option<u16> {
     static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
         let address = r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})\b";
         Regex::new(address).expect("a constant pattern is valid")

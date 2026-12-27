@@ -16,6 +16,7 @@ use fleetify_viewmodel::routines::Book;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs, Usage};
+use fleetify_viewmodel::workspace::browser::BrowserSettings;
 use fleetify_viewmodel::workspace::changes::Scope;
 use fleetify_viewmodel::workspace::files::FilesSettings;
 use fleetify_viewmodel::workspace::shells::{SIZES, USUAL_SIZE};
@@ -98,6 +99,8 @@ pub struct UiState {
     pub changes_scope: Scope,
     /// How the files of a session show.
     pub files: FilesSettings,
+    /// The browser's bookmarks, and how its pages show.
+    pub browser: BrowserSettings,
 }
 
 /// Something shared, as what it is of.

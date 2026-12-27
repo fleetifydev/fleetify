@@ -14,6 +14,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::backend_ready::wait_until_bound;
+use crate::browser::Browser;
 use crate::session_changes::Viewed;
 use crate::session_files::AllFiles;
 use crate::session_tasks::SessionTasks;
@@ -32,6 +33,7 @@ pub struct ViewModels {
     /// The changed files that the user has looked at.
     pub viewed: Viewed,
     pub files: AllFiles,
+    pub browser: Browser,
     /// Whether the agents' models have been asked for once. They are no longer
     /// once nobody has this.
     pub prepared: watch::Receiver<bool>,
@@ -71,11 +73,13 @@ impl Link {
                 () = is_prepared.closed() => false,
             };
         });
+        let browser = Browser::new(chats.clone(), sessions.clone());
         let tasks = SessionTasks::new(
             client.clone(),
             self.handle().clone(),
             chats.clone(),
             sessions.clone(),
+            browser.servers.clone(),
         );
         let files = AllFiles::new(client.clone(), self.handle().clone(), sessions.clone());
         ViewModels {
@@ -84,6 +88,7 @@ impl Link {
             tasks,
             viewed: Viewed::default(),
             files,
+            browser,
             agents,
             side_chats: SideChats::new(client.clone(), self.handle().clone()),
             prepared,

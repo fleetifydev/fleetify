@@ -3,6 +3,7 @@
 //! `workspace/panel-views.tsx`). One for all sessions, for as long as the app
 //! runs.
 
+pub mod browser;
 pub mod changes;
 pub mod files;
 pub mod memories;
@@ -61,27 +62,24 @@ impl View {
         }
     }
 
-    /// What stands in the place of one that the app doesn't have yet.
-    pub fn missing(self) -> String {
-        let is = match self {
-            Self::Changes | Self::Files | Self::Tasks | Self::Memories => "aren't",
-            Self::Browser | Self::Terminal | Self::SideChat | Self::Agent => "isn't",
-        };
-        format!("{} {is} here yet", self.name())
-    }
-
     /// In a list, a line is over it.
     pub fn starts_group(self) -> bool {
         matches!(self, Self::Files | Self::Tasks)
     }
 }
 
-/// What is said beside a view in a list: the folder's name, by its path, beside
-/// that of its files.
-pub fn note(view: View, folder: &str) -> Option<&str> {
-    let folder = folder.trim_end_matches(['/', '\\']);
-    let name = folder.rsplit(['/', '\\']).next()?;
-    (view == View::Files && !name.is_empty()).then_some(name)
+/// What is said beside a view in a list: beside that of the files the name of
+/// the folder, by its path, and beside the browser where its dev server is.
+pub fn note(view: View, folder: &str, server: Option<&str>) -> Option<String> {
+    match view {
+        View::Files => {
+            let folder = folder.trim_end_matches(['/', '\\']);
+            let name = folder.rsplit(['/', '\\']).next()?;
+            (!name.is_empty()).then(|| name.to_owned())
+        }
+        View::Browser => server.map(browser::host_of),
+        _ => None,
+    }
 }
 
 /// The views that are open.
