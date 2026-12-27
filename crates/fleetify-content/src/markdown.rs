@@ -172,6 +172,54 @@ impl Content {
         }
     }
 
+    /// The blocks that footnotes lead to, by their place in [`Content::nodes`],
+    /// each with the name of an [anchor](LinkTarget::Anchor): the notes, and what
+    /// refers to them.
+    pub fn notes(&self) -> Vec<(usize, String)> {
+        const NOTE: &str = "user-content-fn-";
+        const REFERENCE: &str = "user-content-fnref-";
+        let mut notes: Vec<(usize, String)> = Vec::new();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        // The blocks that hold the node, and where each ends.
+        let mut around: Vec<(usize, usize)> = Vec::new();
+        for (at, node) in self.nodes.iter().enumerate() {
+            around.retain(|(_, end)| at < *end);
+            match &node.kind {
+                Kind::Paragraph | Kind::Heading { .. } | Kind::ListItem { .. } | Kind::Table => {
+                    around.push((at, at + 1 + node.inside));
+                }
+                Kind::Link {
+                    target: LinkTarget::Anchor(name),
+                    ..
+                } => {
+                    if let Some(id) = name.strip_prefix(REFERENCE) {
+                        let is_item =
+                            |at: usize| matches!(self.nodes[at].kind, Kind::ListItem { .. });
+                        let item = around.iter().rev().find(|(at, _)| is_item(*at));
+                        // Its other arrows have a number at the end.
+                        let known = |item: usize| notes.iter().any(|(at, _)| *at == item);
+                        if let Some((item, _)) = item.filter(|(item, _)| !known(*item)) {
+                            notes.push((*item, format!("{NOTE}{id}")));
+                        }
+                    } else if let Some(id) = name.strip_prefix(NOTE) {
+                        let count = counts.entry(id).or_default();
+                        *count += 1;
+                        if let Some((block, _)) = around.last() {
+                            let nth = if *count > 1 {
+                                format!("-{count}")
+                            } else {
+                                String::new()
+                            };
+                            notes.push((*block, format!("{REFERENCE}{id}{nth}")));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        notes
+    }
+
     /// The nodes at the top, each with its place in [`Content::nodes`].
     pub fn blocks(&self) -> Children<'_> {
         Children {
