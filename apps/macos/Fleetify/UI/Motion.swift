@@ -18,8 +18,8 @@ extension View {
     }
 
     /// Fades it in and out, unless motion is reduced. Its place and its size
-    /// change at once meanwhile.
-    func fadesAlone(_ animation: Animation, isShown: Bool) -> some View {
+    /// change at once meanwhile. Without an animation it is there or gone.
+    func fadesAlone(_ animation: Animation?, isShown: Bool) -> some View {
         modifier(Fades(animation: animation, isShown: isShown))
     }
 }
@@ -57,7 +57,7 @@ private struct Moves<Value: Equatable>: ViewModifier {
 }
 
 private struct Fades: ViewModifier {
-    let animation: Animation
+    let animation: Animation?
     let isShown: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

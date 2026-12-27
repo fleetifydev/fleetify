@@ -1,26 +1,22 @@
 //! Dictation: the microphone listens, and what was said goes into the field.
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use fleetify_desktop::voice::capture::{self, RecordingState, VoiceDevice};
-use fleetify_desktop::voice::{list_models, transcribe_bytes};
+use fleetify_desktop::voice::transcribe_bytes;
 use fleetify_viewmodel::chat::composer::Does;
 use fleetify_viewmodel::chat::dictation::{heard, is_gone, is_ready, put_in, Mic, CANT_LISTEN};
-use fleetify_viewmodel::settings::voice::{Engine, Models, VoicePrefs};
+use fleetify_viewmodel::settings::voice::{Engine, VoicePrefs};
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
 use super::state::{ComposerDictation, ComposerEffect, MicButton, Microphone};
-use super::{Came, Now};
+use super::{Came, Composer, Now};
 
 /// How long it says why it didn't work.
 const SAYS_WHY: Duration = Duration::from_secs(8);
-
-/// The models on this computer, once somebody looked for them.
-pub(crate) type KnownModels = Arc<Mutex<Option<Models>>>;
 
 /// What goes when its stage goes, the microphone above all: one that opens for
 /// nobody closes again.
@@ -74,17 +70,37 @@ impl Dictation {
     }
 }
 
+impl Composer {
+    /// Has the composer looked at once more whenever another model is on this
+    /// computer, or one is gone from it.
+    pub(super) fn models_change(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut whisper = self.links.whisper.watch();
+        let mut known = whisper.borrow_and_update().models.clone();
+        let door = self.now().door.clone();
+        async move {
+            // One may have come before this looked.
+            door.knock();
+            while whisper.changed().await.is_ok() {
+                // How far a download is says nothing here.
+                let models = whisper.borrow_and_update().models.clone();
+                if models != known {
+                    known = models;
+                    door.knock();
+                }
+            }
+        }
+    }
+}
+
 impl Now {
     /// What the window shows of it, with a button that `does` this.
     pub(super) fn dictation(&self, does: Does) -> ComposerDictation {
         let Dictation { prefs, failed, .. } = &self.dictation;
         let failed = failed.as_ref().map(|(why, _)| why);
         let can_start = does == Does::Listen && {
-            let models = self.links.models.lock();
-            is_ready(
-                prefs,
-                models.unwrap_or_else(PoisonError::into_inner).as_ref(),
-            )
+            let whisper = self.links.whisper.watch();
+            let whisper = whisper.borrow();
+            is_ready(prefs, whisper.models.as_ref())
         };
         let mic = self.dictation.mic(can_start).map(|mic| MicButton {
             does: mic,
@@ -111,14 +127,10 @@ impl Now {
         if self.dictation.prefs.engine != Engine::Local {
             return;
         }
-        let (known, door) = (self.links.models.clone(), self.door.clone());
-        // The first time, that reads all of each.
-        self.links.runtime.spawn_blocking(move || {
-            if let Some(models) = Models::from_answer(list_models()) {
-                *known.lock().unwrap_or_else(PoisonError::into_inner) = Some(models);
-                door.knock();
-            }
-        });
+        let whisper = self.links.whisper.clone();
+        self.links
+            .runtime
+            .spawn(async move { whisper.read().await });
     }
 
     /// The button was pressed: starts to listen, or writes down what was said.

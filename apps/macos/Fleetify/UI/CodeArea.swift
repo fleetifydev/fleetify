@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// A field for several lines of code, or of what is written like it. It gets
-/// the keyboard as it appears.
+/// A field for several lines of code, or of other words that macOS is to leave
+/// as they are typed.
 struct CodeArea: NSViewRepresentable {
     /// `nil` once the field is closed.
     @Binding var text: String?
@@ -13,16 +13,21 @@ struct CodeArea: NSViewRepresentable {
     let line: CGFloat
     /// How many lines it is high.
     let rows: Int
+    var isCode = true
+    /// It gets the keyboard as it appears.
+    var startsFocused = true
     let color: Color
     /// What lies behind what is selected.
     let wash: Color
 
     func makeNSView(context _: Context) -> NSScrollView {
         let view = CodeAreaView.make(text ?? "", size: size, line: line)
+        view.isCode = isCode
+        view.startsFocused = startsFocused
         // A press under the last line is one on the field.
         view.minSize = NSSize(width: 0, height: height)
         view.setAccessibilityLabel(name)
-        let scroll = NSScrollView(frame: .zero)
+        let scroll = CodeAreaScroll(frame: .zero)
         scroll.drawsBackground = false
         scroll.verticalScrollElasticity = .none
         scroll.documentView = view
@@ -43,8 +48,39 @@ struct CodeArea: NSViewRepresentable {
     }
 }
 
+/// Scrolls the text while there is more of it that way, and else leaves the
+/// wheel to the page around it, as a browser does.
+private final class CodeAreaScroll: NSScrollView {
+    /// Whether what the fingers do now, until they start anew, is the text's.
+    private var isOwn = false
+
+    override func scrollWheel(with event: NSEvent) {
+        let isOneOfAMouse = event.phase.isEmpty && event.momentumPhase.isEmpty
+        if event.phase == .began || isOneOfAMouse { isOwn = hasMore(event.scrollingDeltaY) }
+        if isOwn {
+            super.scrollWheel(with: event)
+        } else {
+            nextResponder?.scrollWheel(with: event)
+        }
+    }
+
+    /// Whether text is out of sight on the side that a turn `way` leads to: over
+    /// what shows where that is positive.
+    private func hasMore(_ way: CGFloat) -> Bool {
+        // Of a height that isn't a whole number something may always be left.
+        let least: CGFloat = 1
+        let shown = contentView.bounds
+        let isOver = shown.minY >= least
+        let isUnder = (documentView?.frame.height ?? 0) - shown.maxY >= least
+        if way == 0 { return isOver || isUnder }
+        return way > 0 ? isOver : isUnder
+    }
+}
+
 final class CodeAreaView: NSTextView {
     fileprivate var typed: (String) -> Void = { _ in }
+    fileprivate var isCode = true
+    fileprivate var startsFocused = true
     private var size: CGFloat = 0
     private var line: CGFloat = 0
     private var color: NSColor?
@@ -61,7 +97,7 @@ final class CodeAreaView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.makeFirstResponder(self)
+        if startsFocused { window?.makeFirstResponder(self) }
     }
 
     fileprivate func look(color: NSColor, wash: NSColor) {
@@ -70,7 +106,8 @@ final class CodeAreaView: NSTextView {
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = line
         style.maximumLineHeight = line
-        let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let geist = isCode ? nil : NSFont(name: Font.geistName(.regular), size: size)
+        let font = geist ?? .monospacedSystemFont(ofSize: size, weight: .regular)
         // AppKit puts all that a line is higher above its letters; CSS half of it.
         let more = line - (font.ascender - font.descender)
         let letters: [NSAttributedString.Key: Any] = [

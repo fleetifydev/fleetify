@@ -81,6 +81,11 @@ pub use settings::{
         RouterSaving, RouterService, RouterServiceRole, RouterServicesUpdates, RouterSettings,
         RouterStanding, RoutingModelChoice, RoutingModelSetting,
     },
+    voice::{
+        VoiceChoices, VoiceEngine, VoiceEngineChoice, VoiceKeyChange, VoiceLanguage,
+        VoiceModelChoice, VoiceProvider, VoiceProviderChoice, VoiceSettings, WhisperModel,
+        WhisperModelsUpdates, WhisperState,
+    },
     Account, FleetView, ThemeMode,
 };
 

@@ -55,6 +55,8 @@ struct Logo: View {
         case "kimi-code", "kimi-api": .image("kimi.svg")
         case "openai": .mask("drawn/openai.svg")
         case "groq": .image("drawn/groq.svg")
+        // Without its tile, where it is drawn larger.
+        case "groq-mark": .mask("drawn/groq-mark.svg")
         case "deepseek": .image("deepseek.svg")
         case "grok", "grok-build": .themed(dark: "grok-dark.png", light: "grok.svg")
         case "nvidia-nim": .image("nvidia.svg")

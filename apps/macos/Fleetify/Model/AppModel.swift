@@ -285,7 +285,10 @@ final class AppModel {
 
     func closeSettings() {
         closeMenu()
+        guard settings != nil else { return }
         settings = nil
+        // Dictation may have been set up.
+        chat?.composer.act { $0.lookAtVoice() }
     }
 
     /// Leaves the settings for a page.

@@ -10,13 +10,13 @@ use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::voice::WhisperModels;
 use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::chat::Chat;
-use crate::composer::dictating::KnownModels;
 use crate::draft::LastDraft;
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
@@ -113,11 +113,11 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     Ok(Arc::new(Core {
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
         routing: RouterServices::new(client, services, link.handle().clone()),
+        whisper: WhisperModels::new(link.handle().clone()),
         pulls,
         link,
         view_models,
         remembered,
-        voice_models: KnownModels::default(),
         last_draft: LastDraft::default(),
         data_dir,
         host: Mutex::new(Some(host)),
@@ -144,13 +144,13 @@ pub struct Core {
     pub(crate) link: Link,
     pub(crate) view_models: ViewModels,
     pub(crate) remembered: UiStateStore,
-    /// What dictation can work with on this computer, for every chat.
-    pub(crate) voice_models: KnownModels,
     pub(crate) last_draft: LastDraft,
     /// What was found of the agents on this computer, and their sign-ins.
     pub(crate) agent_setup: AgentSetup,
     /// The services that route.
     pub(crate) routing: RouterServices,
+    /// The models that write down speech on this computer.
+    pub(crate) whisper: WhisperModels,
     /// What the pulls of Ollama's models say.
     pub(crate) pulls: broadcast::Sender<Value>,
     /// Where the settings are.

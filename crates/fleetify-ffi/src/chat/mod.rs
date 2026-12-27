@@ -10,6 +10,7 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
@@ -18,7 +19,6 @@ use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-use crate::composer::dictating::KnownModels;
 use crate::composer::{Composer, Links};
 use crate::core::Core;
 use crate::draft::Drafting;
@@ -46,7 +46,7 @@ pub struct Chat {
     servers: watch::Receiver<Vec<Attachment>>,
     client: Client,
     remembered: UiStateStore,
-    voice_models: KnownModels,
+    whisper: WhisperModels,
     runtime: Handle,
 }
 
@@ -87,7 +87,7 @@ impl Chat {
             servers,
             client: core.link.client().clone(),
             remembered: core.remembered.clone(),
-            voice_models: core.voice_models.clone(),
+            whisper: core.whisper.clone(),
             runtime: core.link.handle().clone(),
         }
     }
@@ -148,7 +148,7 @@ impl Chat {
             servers: self.servers.clone(),
             client: self.client.clone(),
             remembered: self.remembered.clone(),
-            models: self.voice_models.clone(),
+            whisper: self.whisper.clone(),
             runtime: self.runtime.clone(),
         }))
     }

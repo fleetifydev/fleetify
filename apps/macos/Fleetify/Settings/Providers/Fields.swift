@@ -99,9 +99,13 @@ struct ChoiceShape: Equatable {
     var size: CGFloat
     /// How far the arrow is from the end.
     var arrow: CGFloat
+    /// How large that is.
+    var mark: CGFloat = 12
     var isCode = false
     /// On the card's colour, not on a surface of its own.
     var isFlat = false
+    /// As wide as what it is in, not as the longest value.
+    var isWide = false
 }
 
 /// The field of `Choices`: what is picked, and the list it opens under it.
@@ -130,12 +134,13 @@ struct ChoiceField: View {
             .padding(.vertical, shape.above)
             .padding(.leading, shape.before)
             .padding(.trailing, shape.after)
+            .frame(maxWidth: shape.isWide ? .infinity : nil, alignment: .leading)
             .onCard(radius: shape.radius, shape.isFlat ? look.theme.color.surface.card : look.srf, line: look.line)
             .overlay(alignment: .trailing) {
-                Icon(.chevronDown, 12).foregroundStyle(look.dim).padding(.trailing, shape.arrow + 1)
+                Icon(.chevronDown, shape.mark).foregroundStyle(look.dim).padding(.trailing, shape.arrow + 1)
             }
         }
-        .fixedSize()
+        .fixedSize(horizontal: !shape.isWide, vertical: true)
         .accessibilityValue(choices.shown)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { frame = $0 }
     }

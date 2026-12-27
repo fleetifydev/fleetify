@@ -151,6 +151,16 @@ picture settings-models
 hand key escape
 hand click 120 262
 picture settings-plugins
+# Nothing here saves a key or downloads a model.
+hand click 120 326
+picture settings-voice 2
+hand click 500 276
+picture settings-voice-key 2
+hand click 500 403
+picture settings-voice-languages
+hand key escape
+hand click 500 321
+picture settings-voice-models 2
 # Nothing here connects a service.
 hand click 120 358
 picture settings-routers 2

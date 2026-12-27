@@ -310,9 +310,13 @@ final class Choices {
     /// The one that the keyboard is on, while the list is open.
     private(set) var on: Int?
 
-    init(_ name: String, _ options: [Option]) {
+    /// Is told of each one that the user picks.
+    @ObservationIgnored var changed: (String) -> Void = { _ in }
+
+    init(_ name: String, _ options: [Option], picked: String? = nil) {
         self.name = name
         self.options = options
+        self.picked = options.firstIndex { $0.id == picked } ?? 0
     }
 
     /// What is picked: the first until the user picks another.
@@ -332,7 +336,9 @@ final class Choices {
     func open() { on = picked }
 
     func pick(_ nth: Int) {
-        if options.indices.contains(nth) { picked = nth }
+        guard options.indices.contains(nth) else { return }
+        picked = nth
+        changed(options[nth].id)
     }
 
     /// Where a key leads to in the open list.
