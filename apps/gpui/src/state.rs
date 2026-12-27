@@ -134,6 +134,8 @@ pub struct AppState {
     pub workspaces: Workspaces,
     /// What goes into the message that is being written to this session.
     pub for_composer: Option<(String, String)>,
+    /// The session whose branch's changes are to show.
+    pub for_changes: Option<String>,
     pub workspace_takes: f32,
     pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
@@ -308,6 +310,7 @@ impl AppState {
             panel_open: false,
             workspaces: Workspaces::new(kept.is_shut_inside),
             for_composer: None,
+            for_changes: None,
             workspace_takes: 0.0,
             panel_width: None,
             panel_takes: 0.0,
@@ -631,6 +634,13 @@ impl AppState {
         if is_shut != was_shut {
             self.remembered.update(|kept| kept.is_shut_inside = is_shut);
         }
+    }
+
+    /// Shows what the branch of a session changed beside its chat.
+    pub fn show_branch_changes(&mut self, session: String, cx: &mut Context<Self>) {
+        self.for_changes = Some(session);
+        self.change_workspace(|open| open.open(View::Changes), cx);
+        cx.notify();
     }
 
     /// The user is inside of the agent that works in this session, or of none.

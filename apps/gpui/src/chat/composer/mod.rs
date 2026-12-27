@@ -2,6 +2,7 @@
 //! goes with a message, and what the agent asks of the user.
 
 mod asks;
+mod branches;
 mod card;
 mod choices;
 mod dictation;
@@ -25,7 +26,6 @@ use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::PluginCommand;
 use fleetify_viewmodel::chat::asking::Answering;
-use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
@@ -46,6 +46,7 @@ use crate::ui::strut;
 use crate::ui::text::label;
 
 use asks::{Asking, Own};
+use branches::Branches;
 use card::Card;
 use choices::Choices;
 use dictation::{Dictation, Wave};
@@ -165,12 +166,7 @@ pub struct Composer {
     /// The warning that is being written into the chat.
     _warns: Task<()>,
 
-    git: Git,
-    /// The folder git is asked about.
-    git_folder: String,
-    _asks_git: Task<()>,
-    /// The branch whose name was just copied.
-    copied: Option<(String, Task<()>)>,
+    branches: Branches,
     /// What it has more of under Fleet's map.
     hub: Option<Hub>,
     /// Escape goes back to Fleet's map: it neither stops the agent nor says no.
@@ -238,6 +234,7 @@ impl Composer {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.look_at_voice(true, cx);
+                this.branches.look_again();
             }
         })
         .detach();
@@ -280,10 +277,7 @@ impl Composer {
             attaching: Attaching::default(),
             setup: None,
             _warns: Task::ready(()),
-            git: Git::default(),
-            git_folder: String::new(),
-            _asks_git: Task::ready(()),
-            copied: None,
+            branches: Branches::default(),
             hub: None,
             only_leaves: false,
             state,
@@ -293,7 +287,6 @@ impl Composer {
         this.look_at_chat(window, cx);
         this.speak(cx);
         this.ask_for_plugins(cx);
-        this._asks_git = this.ask_git(cx);
         if this.choices.is_draft() && !this.is_new_fleet() {
             let setup = cx.new(|cx| Setup::new(this.state.clone(), window, cx));
             cx.observe(&setup, |_, _, cx| cx.notify()).detach();
@@ -448,7 +441,7 @@ impl Composer {
         if self.hub.is_some() {
             return self.escape_here(cx);
         }
-        if self.dismiss_picking(cx) || self.close_open(cx) {
+        if self.dismiss_picking(cx) || self.stop_naming(cx) || self.close_open(cx) {
             return true;
         }
         let setup = self.setup.as_ref();
@@ -553,6 +546,7 @@ impl Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_naming(window, cx);
         let palette = palette(window, cx);
         let line = if self.dragging {
             palette.fg(0.3)

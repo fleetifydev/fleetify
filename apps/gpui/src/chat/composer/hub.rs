@@ -19,7 +19,7 @@ use fleetify_viewmodel::fleet::turn::{
 use gpui::{
     canvas, div, prelude::*, px, relative, rgba, Animation, AnimationExt as _, AnyElement,
     AsyncApp, Bounds, BoxShadow, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Hsla,
-    MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Task, Window,
+    MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Window,
 };
 use gpui_base::motion::transition;
 
@@ -171,8 +171,7 @@ impl Composer {
             place: Rc::default(),
             chip: Rc::default(),
         });
-        // Fleet works in no folder of the user's.
-        this._asks_git = Task::ready(());
+        this.follow_branches(cx);
         this.look_at_map(cx);
         this.look_at_questions(window, cx);
         this.ask_for_access(cx);

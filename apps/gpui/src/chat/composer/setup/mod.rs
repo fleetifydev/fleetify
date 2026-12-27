@@ -4,7 +4,7 @@
 mod branches;
 mod container;
 mod history;
-mod parts;
+pub(super) mod parts;
 mod remote;
 mod source;
 

@@ -41,7 +41,7 @@ const ICONS = [
   "file-braces", "file-braces-corner", "file-code", "file-code-corner", "file-diff", "file-pen", "file-plus",
   "file-question-mark", "file-text", "film", "flask-conical", "folder", "folder-git-2",
   "folder-input", "folder-open", "folder-plus", "folder-search", "folder-tree",
-  "funnel", "gauge", "gem", "git-branch", "git-fork", "git-pull-request", "globe",
+  "funnel", "gauge", "gem", "git-branch", "git-fork", "git-merge", "git-pull-request", "globe",
   "hammer", "hard-drive", "hash", "hexagon", "image", "inbox", "info", "key-round",
   "layers", "layout-grid", "layout-template", "library", "link", "link-horizontal", "list", "list-checks", "list-plus", "list-todo",
   "loader-circle", "locate", "lock", "log-in", "log-out", "message-circle",

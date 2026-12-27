@@ -6,7 +6,6 @@ use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::agents::models;
 use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
 use fleetify_viewmodel::agents::{Group, Lineup};
-use fleetify_viewmodel::chat::branches::Git;
 use gpui::Context;
 
 use super::Composer;
@@ -122,20 +121,9 @@ impl Composer {
         if is_new_agent {
             self.ask_for_plugins(cx);
         }
-        self.look_at_folder(cx);
+        self.follow_branches(cx);
         self.speak(cx);
         cx.notify();
-    }
-
-    /// Asks git anew once a session that isn't started gets another folder.
-    fn look_at_folder(&mut self, cx: &mut Context<Self>) {
-        let folder = self.choices.session().filter(|_| self.choices.is_draft());
-        let folder = folder.map_or("", |session| &*session.project_path);
-        if self.git_folder != folder {
-            self.git_folder = folder.to_owned();
-            self.git = Git::default();
-            self._asks_git = self.ask_git(cx);
-        }
     }
 
     /// The commands of the plugins that the session's agent has.

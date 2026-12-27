@@ -42,6 +42,8 @@ pub(super) enum Menu {
     Fleet,
     /// The servers whose tools the agent gets.
     Servers,
+    /// The session's branch, or the one it comes from.
+    Branches,
 }
 
 impl Composer {
@@ -569,9 +571,14 @@ pub(super) fn item(
 
 /// Lets a menu come in over its button, and over the composer's own lines.
 pub(super) fn rising(menu: Stateful<Div>, palette: Palette) -> AnyElement {
+    rising_over(menu, 34.0, palette)
+}
+
+/// The same, `over` the bottom of what it is in.
+pub(super) fn rising_over(menu: Stateful<Div>, over: f32, palette: Palette) -> AnyElement {
     let rises = Animation::new(COMES).with_easing(curve(easing::GLIDE));
-    let menu = lettered(menu, palette).with_animation("in", rises, |menu, time| {
-        menu.opacity(time).bottom(px(34.0 - 5.0 * (1.0 - time)))
+    let menu = lettered(menu, palette).with_animation("in", rises, move |menu, time| {
+        menu.opacity(time).bottom(px(over - 5.0 * (1.0 - time)))
     });
     deferred(menu).into_any_element()
 }

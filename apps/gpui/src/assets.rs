@@ -132,6 +132,7 @@ icons! {
     Gem = "gem",
     GitBranch = "git-branch",
     GitFork = "git-fork",
+    GitMerge = "git-merge",
     GitPullRequest = "git-pull-request",
     Github = "github",
     Globe = "globe",
