@@ -130,8 +130,11 @@ impl Host {
             None => logging::init(paths::fallback_log_dir),
         };
         let (tell, starts) = mpsc::unbounded_channel();
-        // Nobody listens once the app has quit.
-        let opened = home.on_start(&folder, move |args| drop(tell.send(args)));
+        let opened = home.on_start(&folder, move |args| {
+            tracing::info!("started again while it runs; its window is to show");
+            // Nobody listens once the app has quit.
+            let _ = tell.send(args);
+        });
         if let Err(error) = opened {
             tracing::warn!(%error, "starting Fleetify again won't show its window");
         }

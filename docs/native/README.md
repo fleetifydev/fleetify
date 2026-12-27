@@ -371,9 +371,9 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - The sign-in screen signs in and out through `Link`, which tells the backend of it,
   and drops the last user's view models: that closes their socket, and the next
   one opens with the new user's token.
-- The home's lock refuses a second app. It doesn't yet hand the second launch's
-  arguments to the first, and the Tauri app doesn't take it
-  ([ADR-0010](adr/0010-packaging-signing-updates.md)).
+- The home's lock refuses a second app, which hands what it was started with to the
+  first and ends. The Tauri app takes the lock too
+  ([ADR-0010](adr/0010-packaging-signing-updates.md#one-app-per-home)).
 
 ## M3 progress
 
