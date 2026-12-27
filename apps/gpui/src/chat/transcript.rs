@@ -122,6 +122,8 @@ pub struct TranscriptView {
     width: f32,
     /// Whether a header lies over its start.
     has_header: bool,
+    /// It is beside a chat, which has the outline then.
+    is_beside: bool,
     /// The agent whose run it shows, in place of the chat.
     run: Option<Run>,
     /// What the user said, to go back to.
@@ -258,6 +260,7 @@ impl TranscriptView {
             drawn: Instant::now(),
             width: 0.0,
             has_header: true,
+            is_beside: false,
             run: None,
             outline: Outline::default(),
             jump: None,
@@ -279,9 +282,10 @@ impl TranscriptView {
         }
     }
 
-    /// Without a header over its start.
-    pub fn bare(mut self) -> Self {
+    /// Beside a chat, without a header over its start.
+    pub fn beside(mut self) -> Self {
         self.has_header = false;
+        self.is_beside = true;
         self
     }
 
@@ -294,8 +298,7 @@ impl TranscriptView {
             log: Transcript::default(),
             around,
         });
-        self.has_header = false;
-        self
+        self.beside()
     }
 
     /// Takes over what the agent did since. Whether that is anything.
@@ -997,8 +1000,7 @@ impl Render for TranscriptView {
         )
         .size_full()
         .pr(px(THUMB));
-        // Only over a page of its own.
-        let has_outline = self.has_header && self.run.is_none();
+        let has_outline = !self.is_beside;
         let active = if has_outline { self.passed() } else { 0 };
         let outline = has_outline.then(|| self.outline.draw(active, palette, window, cx));
         let outline = outline.flatten();
