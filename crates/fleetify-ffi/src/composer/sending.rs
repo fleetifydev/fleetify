@@ -6,13 +6,12 @@ use std::time::{Duration, Instant};
 use fleetify_client::protocol::SessionChange;
 use fleetify_viewmodel::chat::composer::{
     apart, context_used, enhanced_text, joined, name_after, put, too_short_to_compact, File,
-    MOST_FILES,
 };
 use fleetify_viewmodel::chat::orders::{self, Order};
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
 use fleetify_viewmodel::draft;
 
-use super::files::Added;
+use super::files::{keep_most, outgoing, Added, What};
 use super::state::{ComposerEffect, ComposerEnhanced, QueuedMessage};
 use super::{units, Came, Now};
 
@@ -34,10 +33,10 @@ impl Unsent {
     pub(super) fn refused(draft: &Draft) -> Self {
         let files = draft.images.iter().map(|image| Added {
             number: 0,
-            file: File {
+            what: What::File(File {
                 name: image.name.clone().unwrap_or_else(|| "image".to_owned()),
                 content: image.clone(),
-            },
+            }),
         });
         Self {
             text: draft.text.clone(),
@@ -48,8 +47,12 @@ impl Unsent {
     pub(super) fn shown(&self) -> QueuedMessage {
         let words = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let words = if words.is_empty() {
-            let count = self.files.len();
-            format!("{count} file{}", if count == 1 { "" } else { "s" })
+            let count = self.files.iter().filter_map(Added::file).count();
+            let element = self.files.iter().find_map(Added::element);
+            match element.filter(|_| count == 0) {
+                Some(element) => element.name(),
+                None => format!("{count} file{}", if count == 1 { "" } else { "s" }),
+            }
         } else {
             words
         };
@@ -246,7 +249,7 @@ impl Now {
             let files = files.to_vec();
             self.sent_it(keeps);
             self.files.splice(0..0, files);
-            self.files.truncate(MOST_FILES);
+            keep_most(&mut self.files);
             return true;
         }
         let gone = match self.model_now() {
@@ -274,32 +277,30 @@ impl Now {
             effort: is_ultra.then(|| "ultra_code".to_owned()),
             ..SessionChange::default()
         };
-        let message = Outgoing {
-            text: if compacts {
-                format!("[fleet:compaction]{text}")
-            } else {
-                text.to_owned()
-            },
-            images: files.iter().map(Added::content).collect(),
-            ..Outgoing::default()
-        };
         let message = if compacts {
-            message
+            Outgoing {
+                text: format!("[fleet:compaction]{text}"),
+                ..outgoing(text, files)
+            }
         } else {
-            self.with_roster(message)
+            self.with_roster(outgoing(text, files))
         };
         if self.is_new_fleet() {
-            if !self.start_fleet(message, files, change) {
+            if !self.start_fleet(message, text, files, change) {
                 return false;
             }
         } else if is_draft {
-            if !self.start(message, files, change) {
+            if !self.start(message, text, files, change) {
                 return false;
             }
         } else {
             self.change(change);
             if !compacts {
-                self.name_after(text);
+                let about = files.iter().find_map(Added::element);
+                match about.filter(|_| text.is_empty()) {
+                    Some(element) => self.name_after(&element.name()),
+                    None => self.name_after(text),
+                }
                 self.tell_everyone(&message);
             }
             self.links.chat.send(message);
@@ -311,14 +312,20 @@ impl Now {
 
     /// Starts the chat's session with `message`, set up as `change` says. False
     /// when it is being started already.
-    fn start(&mut self, message: Outgoing, files: &[Added], change: SessionChange) -> bool {
+    fn start(
+        &mut self,
+        message: Outgoing,
+        text: &str,
+        files: &[Added],
+        change: SessionChange,
+    ) -> bool {
         let Some(draft) = self.links.draft.clone().filter(|own| !own.is_starting()) else {
             return false;
         };
         if draft.is_ready() {
             self.change(change);
             let unsent = Unsent {
-                text: message.text.clone(),
+                text: text.to_owned(),
                 files: files.to_vec(),
             };
             draft.start(message, unsent);
@@ -490,9 +497,9 @@ impl Now {
     /// Puts what didn't go out before what is in the field.
     pub(super) fn put_back(&mut self, Unsent { text, files }: Unsent) {
         // They may be another composer's: here they get numbers of their own.
-        let files: Vec<_> = files.into_iter().map(|had| self.added(had.file)).collect();
+        let files: Vec<_> = files.into_iter().map(|had| self.added(had.what)).collect();
         self.files.splice(0..0, files);
-        self.files.truncate(MOST_FILES);
+        keep_most(&mut self.files);
         let text = match (&*text, &*self.text) {
             (text, "") => text.to_owned(),
             ("", typed) => typed.to_owned(),

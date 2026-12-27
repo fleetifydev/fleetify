@@ -39,9 +39,9 @@ mod updates;
 mod workspace;
 
 pub use browser::{
-    is_page_address, page_address, page_host, page_may_load, page_refusal, page_target,
-    page_widths, AgentPath, BrowserBook, BrowserPage, PageOpened, PageRead, PageWidth,
-    SavedPicture,
+    is_page_address, page_address, page_host, page_pick_modes, page_picker, page_picks,
+    page_refusal, page_step, page_target, page_widths, AgentPath, BrowserBook, BrowserPage,
+    PageOpened, PageRead, PageStep, PageWidth, PickChoice, SavedPicture,
 };
 pub use changes::{
     code_columns, searched_parts, ChangeFile, ChangeLine, ChangePaint, ChangeRow, ChangeSide,
@@ -70,9 +70,9 @@ pub use composer::{
     servers::{ComposerServer, ComposerServers, ComposerServersNote},
     state::{
         CommandRow, ComposerChoices, ComposerEffect, ComposerEnhanced, ComposerFile,
-        ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion, ComposerState,
-        ComposerText, EffortChoice, FileRow, MentionRow, ModeChoice, ModelChoice, ModelGroup,
-        OwnAnswer, PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
+        ComposerFileKind, ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion,
+        ComposerState, ComposerText, EffortChoice, FileRow, MentionRow, ModeChoice, ModelChoice,
+        ModelGroup, OwnAnswer, PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
     },
     Composer, ComposerUpdates,
 };
