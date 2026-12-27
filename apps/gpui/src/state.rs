@@ -129,6 +129,8 @@ pub struct AppState {
     /// What is open beside a chat, and how much of the window it takes in this
     /// frame. It is as wide as Fleet's panel.
     pub workspace: Workspace,
+    /// What goes into the message that is being written to this session.
+    pub for_composer: Option<(String, String)>,
     pub workspace_takes: f32,
     pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
@@ -300,6 +302,7 @@ impl AppState {
             sidebar_width: SIDEBAR_WIDTH,
             panel_open: false,
             workspace: Workspace::default(),
+            for_composer: None,
             workspace_takes: 0.0,
             panel_width: None,
             panel_takes: 0.0,

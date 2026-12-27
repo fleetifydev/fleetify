@@ -207,7 +207,12 @@ impl Composer {
             },
         )
         .detach();
-        cx.observe(&state, |this, state, cx| {
+        cx.observe_in(&state, window, |this, state, window, cx| {
+            let mine = |(session, _): &mut (String, String)| *session == this.session;
+            let words = state.update(cx, |state, _| state.for_composer.take_if(mine));
+            if let Some((_, words)) = words {
+                this.put_in_heard(&words, window, cx);
+            }
             // The settings take the window's place, and what is open here goes.
             if state.read(cx).is_covered() {
                 this.open = None;
