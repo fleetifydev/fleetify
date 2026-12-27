@@ -16,6 +16,7 @@ mod frames;
 pub mod glow;
 pub mod held;
 pub mod icon;
+pub mod light;
 pub mod logo;
 pub mod mark;
 pub mod menu;
