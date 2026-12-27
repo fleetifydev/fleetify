@@ -270,6 +270,7 @@ impl Composer {
         });
         let chip = self.pull_chip(&look, palette, cx);
         let has_counts = counts.is_some();
+        let review = self.review(&look, palette, cx);
         let making = self.making(&look, has_counts, palette, cx);
         let pull = self.pull_actions(&look, palette, cx);
         let row = div()
@@ -291,6 +292,7 @@ impl Composer {
             .children(worktree)
             .child(div().flex_1())
             .children(sync)
+            .children(review)
             .children(making)
             .children(pull.map(|pull| pull.ml(px(2.0))));
         Some(row)

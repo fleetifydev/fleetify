@@ -9,7 +9,7 @@ mod launch;
 mod memories;
 mod menu;
 mod quick_menu;
-mod selecting;
+pub(crate) mod selecting;
 mod side_chat;
 mod tasks;
 mod terminals;

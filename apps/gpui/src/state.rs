@@ -134,6 +134,8 @@ pub struct AppState {
     pub workspaces: Workspaces,
     /// What goes into the message that is being written to this session.
     pub for_composer: Option<(String, String)>,
+    /// How often a file was opened beside a chat, for what lies over it to go.
+    pub files_opened: usize,
     /// The session whose branch's changes are to show.
     pub for_changes: Option<String>,
     pub workspace_takes: f32,
@@ -310,6 +312,7 @@ impl AppState {
             panel_open: false,
             workspaces: Workspaces::new(kept.is_shut_inside),
             for_composer: None,
+            files_opened: 0,
             for_changes: None,
             workspace_takes: 0.0,
             panel_width: None,
@@ -824,6 +827,8 @@ pub fn open_file(
     state.update(cx, |state, cx| {
         state.files.of(session).open(path, line);
         state.change_workspace(|open| open.open(View::Files), cx);
+        state.files_opened += 1;
+        cx.notify();
     });
 }
 

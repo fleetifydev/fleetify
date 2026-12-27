@@ -50,7 +50,7 @@ const ICONS = [
   "package-open", "palette", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
   "pin-off", "play", "plug", "plus", "power", "radio", "refresh-cw", "repeat", "replace",
   "rotate-ccw", "rotate-ccw-clock", "rotate-cw", "route",
-  "scissors", "scroll-text", "search", "search-code", "send", "server", "settings",
+  "scan-eye", "scissors", "scroll-text", "search", "search-code", "send", "server", "settings",
   "settings-2", "share", "share-2", "shield", "shield-check", "shield-exclamation-point",
   "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "star", "sticky-note", "code", "file-image", "arrows-to-axis-dashed-horizontal", "square", "square-mouse-pointer",
   "square-terminal", "store", "sun", "terminal", "text-search", "timer", "trash",
