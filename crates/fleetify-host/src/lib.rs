@@ -17,6 +17,7 @@ pub mod environment;
 pub mod first_setup;
 pub mod github;
 mod host;
+pub mod library;
 pub mod mcp_servers;
 mod models;
 pub mod new_session;

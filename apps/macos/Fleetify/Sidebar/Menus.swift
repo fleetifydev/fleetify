@@ -56,6 +56,8 @@ struct OpenMenu: View {
         case .card(let id, .at(let point)): card(id, at: point)
         case .card(let id, .over(let button)): card(id, over: button)
         case .agent(let id, let button): agent(id, by: button)
+        case .item(let row, let button): item(row, by: button)
+        case .agents(let field): agents(by: field)
         }
     }
 
@@ -97,6 +99,39 @@ struct OpenMenu: View {
                     model.menuFrame = $0
                 }
                 .offset(x: button.maxX - ToolMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// The same with an item of the library.
+    @ViewBuilder
+    private func item(_ row: LibraryRow, by button: CGRect) -> some View {
+        if let library = model.library {
+            let menu = LibraryMenu(app: model, library: library, row: row)
+            let needs = menu.height + 4
+            let opensUp = window.height - button.maxY < needs && button.minY >= needs
+            menu
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(x: button.maxX - LibraryMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// Under its field, or over it where there is more room.
+    @ViewBuilder
+    private func agents(by field: CGRect) -> some View {
+        if let library = model.library, let form = library.form {
+            let (above, under) = (field.minY - 14, window.height - field.maxY - 14)
+            let opensUp = under < AgentPicks.most && above > under
+            AgentPicks(
+                app: model, library: library, form: form, width: field.width, room: opensUp ? above : under
+            )
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .padding(.leading, field.minX)
+            .padding(opensUp ? .bottom : .top, opensUp ? window.height - field.minY + 6 : field.maxY + 6)
+            .frame(width: window.width, height: window.height, alignment: opensUp ? .bottomLeading : .topLeading)
         }
     }
 

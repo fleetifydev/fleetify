@@ -337,6 +337,35 @@ picture settings-diagnostics
 hand key escape
 picture settings-left
 
+# The library. Its lists' names are as far apart as the settings' pages. The
+# prompt is written into the throwaway home, and no hook is saved.
+hand click 64 255
+picture library 3
+hand click 943 182
+hand type "Release notes"
+hand click 512 500
+hand type "Write the notes of this release."
+picture library-form
+hand click 735 619
+picture library-items 3
+hand click 947 280
+picture library-menu
+hand key escape
+hand click 120 230
+hand click 943 182
+hand click 512 165
+picture library-agents
+hand click 400 211
+picture library-hook
+hand key escape
+hand click 120 262
+hand click 943 182
+picture library-rule
+hand key escape
+hand click 120 358
+picture library-mcp
+hand key escape
+
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
 messages "Staff Agent"

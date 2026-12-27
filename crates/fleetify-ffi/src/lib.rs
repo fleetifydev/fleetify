@@ -12,6 +12,7 @@ mod core;
 mod draft;
 mod facts;
 mod fleet;
+mod library;
 mod machine;
 mod navigation;
 mod running;
@@ -103,6 +104,12 @@ pub use fleet::{
         FleetStep, FleetStepKind, FleetStepStanding, FleetTodo, FleetWork, FleetWorkTurn,
     },
     FleetMap, FleetPace, FleetRuler,
+};
+pub use library::{
+    library_about, library_limits, library_seconds, library_slug, svg_names_no_file, Library,
+    LibraryAgent, LibraryForm, LibraryFormLook, LibraryFormat, LibraryHandler, LibraryHookMode,
+    LibraryKind, LibraryLimits, LibraryLook, LibraryPart, LibraryPicked, LibraryPlugin, LibraryRow,
+    LibraryRulePlace, LibraryScope, LibrarySection, LibraryTrigger, LibraryWriting,
 };
 pub use machine::{Editor, FolderChanges};
 pub use navigation::{Navigation, Page, Whereabouts};

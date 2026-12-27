@@ -80,7 +80,7 @@ pub struct LibraryPage {
 impl LibraryPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = state.read(cx).library.clone();
-        store.update(cx, LibraryStore::read);
+        store.read(cx).read();
         cx.observe(&store, |this, _, cx| this.follow(cx)).detach();
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let mut page = Self {

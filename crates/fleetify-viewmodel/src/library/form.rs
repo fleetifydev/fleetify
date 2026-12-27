@@ -273,6 +273,13 @@ impl RuleForm {
     }
 }
 
+/// The digits of what is `typed` for a number of seconds.
+pub fn seconds_of(typed: &str) -> String {
+    const MOST: usize = 9;
+    let digits = typed.chars().filter(char::is_ascii_digit);
+    digits.take(MOST).collect()
+}
+
 /// The form of a hook. It is for one agent, which says how the hook is run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookForm {

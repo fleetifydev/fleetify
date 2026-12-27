@@ -16,6 +16,7 @@ enum Glyph: String {
     case box
     case brain
     case bug
+    case cable
     case chartColumn = "chart-column"
     case chartNoAxesColumn = "chart-no-axes-column"
     case check
@@ -59,6 +60,7 @@ enum Glyph: String {
     case keyboard
     case keyRound = "key-round"
     case layoutDashboard = "layout-dashboard"
+    case layoutTemplate = "layout-template"
     case library
     case link
     case listChecks = "list-checks"
@@ -91,6 +93,7 @@ enum Glyph: String {
     case rotateBack = "rotate-ccw"
     case route
     case scissors
+    case scrollText = "scroll-text"
     case search
     case send
     case server
@@ -107,6 +110,7 @@ enum Glyph: String {
     case trash
     case triangleAlert = "triangle-exclamation-point"
     case undo = "undo-2"
+    case upload
     case user
     case userRound = "user-round"
     case users

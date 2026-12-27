@@ -55,6 +55,10 @@ final class AppModel {
     var dialog: Dialog? { question ?? dialogs.last }
     /// The settings, while they take the whole window.
     private(set) var settings: SettingsModel?
+    /// The library, while it does. The settings may lie over it.
+    private(set) var library: LibraryModel?
+    /// One of them does: what is under it doesn't hear of the user.
+    var isAway: Bool { settings != nil || library != nil }
 
     /// The rows of the sidebar, and what is done with them by the pointer.
     let rows = RowsModel()
@@ -178,7 +182,7 @@ final class AppModel {
             }
         }
         composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
-        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.settings != nil }
+        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.isAway == true }
     }
 
     func show(_ page: Page) {
@@ -291,7 +295,7 @@ final class AppModel {
     }
 
     /// Something is open over the page and the sidebar.
-    var isCovered: Bool { menu != nil || dialog != nil || settings != nil }
+    var isCovered: Bool { menu != nil || dialog != nil || isAway }
 
     func open(_ menu: Menu) {
         rows.closeCard()
@@ -374,12 +378,7 @@ final class AppModel {
         guard start != .pending else { return }
         closeMenu()
         if let settings { return settings.show(tab) }
-        rows.closeCard()
-        keepName()
-        composer?.close()
-        composer?.givesKeyboardAway()
-        // It has some of the same, which may be changed there meanwhile.
-        fleetMap?.dock.leave()
+        leavePage()
         settings = SettingsModel(core: core, servers: servers, tab: tab, pointsAtBypass: pointsAtBypass)
     }
 
@@ -391,10 +390,46 @@ final class AppModel {
         composer?.act { $0.lookAtVoice() }
     }
 
-    /// Leaves the settings for a page.
-    func leaveSettings(for page: Page) {
-        closeSettings()
+    /// Closes what is open on the page as something comes over all of it.
+    private func leavePage() {
+        rows.closeCard()
+        keepName()
+        composer?.close()
+        composer?.givesKeyboardAway()
+        // The settings have some of the same, which may be changed there meanwhile.
+        fleetMap?.dock.leave()
+    }
+
+    /// Leaves what takes the whole window for a page.
+    func leave(for page: Page) {
+        comeBack()
         show(page)
+    }
+
+    /// Closes what takes the whole window.
+    private func comeBack() {
+        closeSettings()
+        closeLibrary()
+    }
+
+    // MARK: The library
+
+    func openLibrary() {
+        guard start != .pending, library == nil else { return }
+        closeMenu()
+        leavePage()
+        library = LibraryModel(core: core) { [weak self] in self?.tell($0, $1) }
+    }
+
+    func closeLibrary() {
+        guard library != nil else { return }
+        closeMenu()
+        library = nil
+    }
+
+    /// The field whose agents are open went somewhere else.
+    func agentsMoved(to field: CGRect) {
+        if case .agents = menu { menu = .agents(by: field) }
     }
 
     // MARK: What is done with sessions
@@ -443,7 +478,7 @@ final class AppModel {
                     Dialog(title: "Couldn't start the session", message: why, agree: "Open it again") {
                         [weak self] _ in
                         guard let self else { return }
-                        closeSettings()
+                        comeBack()
                         open(core.reopen(draft: draft.core))
                     }
                 )
@@ -691,12 +726,16 @@ enum Menu: Equatable {
     /// What is rarely done with the agent that the user is inside of, by the
     /// button that is here.
     case agent(String, by: CGRect)
+    /// What can be done with an item of the library, by the button that is here.
+    case item(LibraryRow, by: CGRect)
+    /// The agents that one can be for, by the field that is here.
+    case agents(by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
-            .tool(_, let button), .agent(_, let button):
+            .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button):
             button
         case .card(_, .over(let button)): button
         case .session, .draft, .list, .selection, .account, .card: nil
@@ -712,7 +751,7 @@ enum CardMenuPlace: Equatable {
     case over(CGRect)
 }
 
-/// A form that is open over the settings.
+/// A form that is open over the settings, or over the library.
 @MainActor
 protocol PageForm: AnyObject {
     /// Closes it, unless what it does goes on.
@@ -721,7 +760,10 @@ protocol PageForm: AnyObject {
 
 extension AppModel {
     /// The form that is over the others, if one is open.
-    var pageForm: (any PageForm)? { remote?.form ?? tools?.bundle ?? tools?.form }
+    var pageForm: (any PageForm)? {
+        // Of what is under the settings none shows.
+        remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+    }
 }
 
 /// A page of a menu, which turns to it in place.

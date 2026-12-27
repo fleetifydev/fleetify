@@ -1,7 +1,7 @@
 //! Writing a hook, and changing one (`library/hook-form.tsx`).
 
 use fleetify_client::protocol::{HandlerFile, HookMode, LibraryDraft, LibraryItem, LibraryKind};
-use fleetify_viewmodel::library::{agents_for, command_for, HookForm, GATEWAY_EVENTS};
+use fleetify_viewmodel::library::{agents_for, command_for, seconds_of, HookForm, GATEWAY_EVENTS};
 use gpui::{
     div, prelude::*, px, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, SharedString, Toggled, Window,
@@ -100,13 +100,6 @@ fn options(form: &HookForm) -> Vec<(String, SharedString)> {
     [hint].into_iter().chain(triggers).collect()
 }
 
-/// The digits of what is typed for a number of seconds.
-fn seconds(typed: &str) -> String {
-    const MOST: usize = 9;
-    let digits = typed.chars().filter(char::is_ascii_digit);
-    digits.take(MOST).collect()
-}
-
 impl HookDialog {
     /// For a new one, or to change `item`.
     pub fn new(
@@ -148,7 +141,7 @@ impl HookDialog {
         let command = filled("npx prettier --write ${file}", &first.command);
         let timeout = filled("30", &first.timeout);
         let about = filled("", &first.about);
-        limit(&timeout, seconds, window, cx);
+        limit(&timeout, seconds_of, window, cx);
         Self {
             state,
             agents,
