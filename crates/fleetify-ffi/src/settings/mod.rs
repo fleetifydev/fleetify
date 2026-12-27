@@ -144,7 +144,7 @@ impl Core {
 
     /// Does some of the core's own work, where it runs. Swift may stop waiting
     /// for it: it is done all the same.
-    async fn done<T: Send + 'static>(
+    pub(crate) async fn done<T: Send + 'static>(
         &self,
         work: impl Future<Output = T> + Send + 'static,
     ) -> Result<T, JoinError> {

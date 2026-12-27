@@ -38,6 +38,7 @@ use details::StepDetail;
 use known::Known;
 use messages::{AgentRun, Call, ChatMessage, LiveAnswer};
 
+pub(crate) mod agent_sign_in;
 pub(crate) mod cards;
 pub(crate) mod details;
 mod known;
