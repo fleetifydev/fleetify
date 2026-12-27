@@ -17,7 +17,7 @@ use gpui_base::input::{InputEvent, InputState};
 use tokio::sync::watch;
 
 use super::kit::{clear, prose, secret, tag, typed, why, words, Boxed, GREEN, NOT_SAVED};
-use super::sign_in::{KeyForm, KeyTaken, SignInPanel};
+use super::sign_in::{KeyForm, KeyFormNeeds, KeyTaken, SignInPanel};
 use crate::assets::Icon;
 use crate::settings::parts::{button, filled, line, strong_line, Tone, Tones, RED};
 use crate::state::AppState;
@@ -187,8 +187,8 @@ impl Accounts {
             if self.kind == AccountKind::Cli {
                 if !self.panels.contains_key(&account.id) {
                     let of = self.key(account);
-                    let (state, name) = (self.state.clone(), self.name.clone());
-                    let panel = cx.new(|cx| SignInPanel::new(state, of, name, window, cx));
+                    let (setup, name) = (self.state.read(cx).setup.clone(), self.name.clone());
+                    let panel = cx.new(|cx| SignInPanel::new(setup, of, name, window, cx));
                     self.panels.insert(account.id.clone(), panel);
                 }
             } else if is_managed(account) {
@@ -299,9 +299,10 @@ impl Accounts {
     }
 
     fn open_key_form(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
-        let (state, of, name) = (self.state.clone(), self.key(account), self.name.clone());
+        let (needs, of) = (KeyFormNeeds::of(&self.state, cx), self.key(account));
+        let name = self.name.clone();
         let providers = &self.login.key_providers;
-        let form = cx.new(|cx| KeyForm::new(state, of, name, providers, window, cx));
+        let form = cx.new(|cx| KeyForm::new(needs, of, name, providers, window, cx));
         cx.subscribe(&form, |this, _, _: &KeyTaken, cx| {
             // The sign-in that this is has the list read again.
             this.key_form = None;

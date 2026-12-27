@@ -151,14 +151,18 @@ pub fn give_back(focus: &FocusHandle, ringed: bool, window: &mut Window, cx: &mu
 }
 
 /// The ring a browser itself puts around a control that has the keyboard, for
-/// one whose CSS has none: 2 px within its edge, and a light one around it. Goes
-/// into the control, whose corners are `radius` and whose border is `border`.
+/// one whose CSS has none: 2 px, and a light one around it. It starts on the
+/// control's border, or 1 px outside a control that has none. Goes into the
+/// control, whose corners are `radius` and whose border is `border`.
 pub fn own_ring(shown: bool, radius: f32, border: f32) -> Option<impl IntoElement> {
-    let ring = |out: f32| {
+    // How far it is from the inside of the border, and from the outside.
+    let start = border.max(1.0);
+    let outside = start - border;
+    let ring = move |out: f32| {
         div()
             .absolute()
-            .inset(px(-out - border))
-            .rounded(px(radius + out))
+            .inset(px(-out - start))
+            .rounded(px(radius + outside + out))
     };
     shown.then(|| {
         let light = ring(1.0).border_1().border_color(gpui::white());

@@ -331,14 +331,16 @@ impl Setup {
         });
         let open = is_open.then(|| {
             let content = self.branch_menu(draft, palette, window, cx);
-            menu(
+            let menu = menu(
                 "branches-menu",
                 300.0,
                 content,
                 &self.menu_at,
                 palette,
                 window,
-            )
+            );
+            // Over the card with the last folder.
+            self.over_page(menu, 1, cx)
         });
         div().relative().flex_none().child(shell).children(open)
     }

@@ -7,23 +7,31 @@ use fleetify_host::backend_ready::BackendStart;
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
+use fleetify_viewmodel::tour::Spot;
 use gpui::{
-    actions, div, prelude::*, px, App, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
-    Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Window,
+    actions, div, prelude::*, px, AnyView, App, Context, CursorStyle, Decorations, DragMoveEvent,
+    Empty, Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Task, Window,
 };
 use gpui_base::motion::transition;
 
 use crate::chat::{self, ChatPage};
+use crate::command_palette;
 use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
+use crate::launch::way_in::{shows, Part, WayIn};
+use crate::launch::{self, sync_notice};
+use crate::library::LibraryPage;
 use crate::overlays::Overlays;
+use crate::plugins::PluginsPage;
 use crate::remote::Prompts;
+use crate::routines::RoutinesPage;
 use crate::settings::parts::line;
 use crate::settings::{SettingsPage, Tab};
 use crate::sidebar::{self, Sidebar};
-use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
+use crate::state::{AppState, PAGE_GAP, SIDEBAR_WIDTHS};
 use crate::theme::{hsla, palette, Palette};
 use crate::title_bar::{self, TitleBar};
+use crate::tour;
 use crate::ui::glow::Glow;
 use crate::ui::held::Held;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
@@ -89,6 +97,8 @@ pub struct Shell {
     overlays: Entity<Overlays>,
     _prompts: Entity<Prompts>,
     _keys: Subscription,
+    /// Waits for the moment to show the tour of the first launch.
+    _tour: Task<()>,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
     /// Fleet's page, while it is open.
@@ -97,6 +107,10 @@ pub struct Shell {
     panel: Option<Entity<FleetPanel>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
+    /// The library, while it is. The settings may be over it.
+    library: Option<Entity<LibraryPage>>,
+    plugins: Option<Entity<PluginsPage>>,
+    routines: Option<Entity<RoutinesPage>>,
     glow: Glow,
     focus: FocusHandle,
     /// Where the pointer last was while it drags an edge.
@@ -106,13 +120,17 @@ pub struct Shell {
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let launch = state.read(cx).launch.clone();
+        cx.observe(&launch, |_, _, cx| cx.notify()).detach();
         cx.observe_window_appearance(window, |_, window, _| window.refresh())
             .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // The shortcuts reach the window's views only along the focused one.
         cx.on_focus_lost(window, |this, window, cx| {
-            let open = this.overlays.read(cx).focus().cloned();
+            let open = this
+                .busy(cx)
+                .and_then(|over| over.read(cx).focus().cloned());
             let map = this.fleet.as_ref().filter(|_| !this.is_busy(cx));
             let map = map.map(|fleet| fleet.focus_handle(cx));
             let next = open.or(map).unwrap_or_else(|| this.focus.clone());
@@ -137,8 +155,10 @@ impl Shell {
             let state = state.read(cx);
             (state.overlays.clone(), state.remote.clone())
         };
+        sync_notice::ask(&state, window, cx);
         Self {
             _keys: keys,
+            _tour: Self::wait_for_tour(&state, window, cx),
             _prompts: cx.new(|cx| Prompts::new(remote, overlays.clone(), window, cx)),
             title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
@@ -148,6 +168,9 @@ impl Shell {
             fleet: None,
             panel: None,
             settings: None,
+            library: None,
+            plugins: None,
+            routines: None,
             glow: Glow::default(),
             focus,
             edge_at: px(0.0),
@@ -155,10 +178,55 @@ impl Shell {
         }
     }
 
-    /// Whether a menu, a dialog or the settings are open. The shortcuts wait
-    /// then.
+    /// Opens the tour of the first launch once the sessions show and nothing
+    /// lies over them, unless the user saw it.
+    fn wait_for_tour(
+        state: &Entity<AppState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        if !tour::is_due(state.read(cx)) {
+            return Task::ready(());
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut was_clear = false;
+            loop {
+                cx.background_executor().timer(tour::RESTS).await;
+                let is_open = this.update_in(cx, |this, window, cx| {
+                    let state = this.state.read(cx);
+                    let is_there = state.way_in.as_ref().is_none_or(WayIn::is_over);
+                    let is_clear = is_there && state.list().loaded && !this.is_busy(cx);
+                    // The sessions get a moment to show first.
+                    let is_due = std::mem::replace(&mut was_clear, is_clear) && is_clear;
+                    is_due && tour::open(&this.state, window, cx)
+                });
+                // Or the window is gone.
+                if is_open.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Whether a menu, a dialog, the settings or the library are open. The
+    /// shortcuts wait then.
     fn is_busy(&self, cx: &App) -> bool {
-        self.overlays.read(cx).is_busy() || self.state.read(cx).settings.is_some()
+        self.busy(cx).is_some() || self.state.read(cx).is_covered()
+    }
+
+    /// Where a menu or a dialog is open: over the window, or else over the page,
+    /// if that shows.
+    fn busy(&self, cx: &App) -> Option<Entity<Overlays>> {
+        let on_page = || {
+            let plugins = self.plugins.as_ref().map(|page| page.read(cx).over());
+            let routines = || self.routines.as_ref().map(|page| page.read(cx).over());
+            let over = plugins.or_else(routines)?;
+            (!self.state.read(cx).is_covered()).then(|| over.clone())
+        };
+        if self.overlays.read(cx).is_busy() {
+            return Some(self.overlays.clone());
+        }
+        on_page().filter(|over| over.read(cx).is_busy())
     }
 
     fn open_nth(&mut self, nth: u8, cx: &mut Context<Self>) {
@@ -178,12 +246,21 @@ impl Shell {
     }
 
     /// The sidebar, and the strip on its edge to make it wider by.
-    fn sidebar(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(
+        &self,
+        width: f32,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let line = sidebar::line(palette);
         let whole = StyleRefinement::default().size_full();
         let is_working = self.state.read(cx).is_fleet_working();
+        let way = self.state.read(cx).way_in.clone();
         sidebar::panel(width, palette)
+            .opacity(shows(way.as_ref(), Part::Sidebar, window))
             .child(self.sidebar.clone().cached(whole))
+            .child(self.state.read(cx).spots.mark(Spot::Sidebar))
             .children(is_working.then(|| self.fleet_underway.clone()))
             .child(
                 div()
@@ -363,7 +440,62 @@ impl Shell {
         self.settings.clone()
     }
 
-    /// What the page area says until its screens are written.
+    /// The library, if it is open.
+    fn library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<LibraryPage>> {
+        if !self.state.read(cx).library_open {
+            self.library = None;
+        } else if self.library.is_none() {
+            let state = self.state.clone();
+            self.library = Some(cx.new(|cx| LibraryPage::new(state, window, cx)));
+        }
+        self.library.clone()
+    }
+
+    /// The plugins, if they are what is open.
+    fn plugins(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PluginsPage>> {
+        let is_shown = {
+            let state = self.state.read(cx);
+            !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending)
+                && state.page() == Some(Page::Plugins)
+        };
+        if !is_shown {
+            self.plugins = None;
+        } else if self.plugins.is_none() {
+            let state = self.state.clone();
+            self.plugins = Some(cx.new(|cx| PluginsPage::new(state, window, cx)));
+        }
+        self.plugins.clone()
+    }
+
+    /// The routines, if they are what is open.
+    fn routines(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<RoutinesPage>> {
+        let is_shown = {
+            let state = self.state.read(cx);
+            !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending)
+                && state.page() == Some(Page::Routines)
+        };
+        if !is_shown {
+            self.routines = None;
+        } else if self.routines.is_none() {
+            let state = self.state.clone();
+            self.routines = Some(cx.new(|cx| RoutinesPage::new(state, window, cx)));
+        }
+        self.routines.clone()
+    }
+
+    /// What the page area says while the core starts, or once it couldn't.
     fn page(
         &self,
         palette: Palette,
@@ -390,19 +522,12 @@ impl Shell {
         if is_up && is_fleet {
             return div().flex_1();
         }
-        let (title, message) = match (&state.start, state.open(), state.page()) {
-            (BackendStart::Failed(why), _, _) => (
+        let (title, message) = match &state.start {
+            BackendStart::Failed(why) => (
                 "Fleetify's core didn't start".to_owned(),
                 format!("{why:?}"),
             ),
-            (BackendStart::Pending, _, _) => ("Starting…".to_owned(), String::new()),
-            (_, _, page) => {
-                let name = match page {
-                    Some(Page::Routines) => "Routines",
-                    _ => "Plugins",
-                };
-                (name.to_owned(), "This page isn't here yet.".to_owned())
-            }
+            _ => ("Starting…".to_owned(), String::new()),
         };
         div()
             .flex_1()
@@ -437,9 +562,18 @@ impl Render for Shell {
             (state.sidebar_width, state.sidebar_open)
         };
         let settings = self.settings(window, cx);
-        let glow = settings.is_none().then(|| {
+        let library = self.library(window, cx);
+        let over: Option<AnyView> = match settings {
+            Some(settings) => Some(settings.into()),
+            None => library.map(Into::into),
+        };
+        let glow = over.is_none().then(|| {
             let size = window.viewport_size();
             self.glow.layer(size, window.scale_factor(), palette)
+        });
+        let warning = over.is_none().then(|| {
+            let launch = self.state.read(cx).launch.clone();
+            launch::warning(&launch, palette, window, cx)
         });
         let title_bar = div().flex_none().w_full().h(px(title_bar::HEIGHT)).child(
             self.title_bar
@@ -454,21 +588,42 @@ impl Render for Shell {
             .w_full()
             .pr(px(PAGE_GAP))
             .map(|below| {
-                if let Some(settings) = settings {
-                    return below.child(settings);
+                if let Some(over) = over {
+                    return below.child(over);
                 }
-                let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
+                let below =
+                    below.children(is_open.then(|| self.sidebar(width, palette, window, cx)));
+                let plugins = self.plugins(window, cx);
+                let routines = self.routines(window, cx);
                 if let Some(chat) = self.chat(window, cx) {
                     self.fleet = None;
                     self.panel = None;
                     return below.child(chat);
+                }
+                if let Some(plugins) = plugins {
+                    self.fleet = None;
+                    self.panel = None;
+                    return below.child(plugins);
+                }
+                if let Some(routines) = routines {
+                    self.fleet = None;
+                    self.panel = None;
+                    return below.child(routines);
                 }
                 match self.fleet(window, cx) {
                     Some(fleet) => {
                         let panel = self.panel(&fleet, palette, window, cx);
                         below.child(fleet).children(panel)
                     }
-                    None => below.child(self.page(palette, window, cx)),
+                    None => {
+                        let state = self.state.read(cx);
+                        let is_there =
+                            state.list().loaded || matches!(state.start, BackendStart::Failed(_));
+                        if let Some(way) = state.way_in.as_ref().filter(|_| is_there) {
+                            way.lands_nowhere();
+                        }
+                        below.child(self.page(palette, window, cx))
+                    }
                 }
             });
         let mut context = KeyContext::default();
@@ -500,13 +655,12 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
-                if this.overlays.read(cx).is_busy() {
-                    this.overlays
-                        .update(cx, |overlays, cx| overlays.close_top(cx));
+                if let Some(over) = this.busy(cx) {
+                    over.update(cx, |over, cx| over.close_top(cx));
                     return;
                 }
-                if this.settings.is_some() {
-                    this.state.update(cx, |state, cx| state.close_settings(cx));
+                if this.state.read(cx).is_covered() {
+                    this.state.update(cx, |state, cx| state.uncover(cx));
                     return;
                 }
                 if this
@@ -557,13 +711,21 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
-                if this.is_busy(cx) {
+                if this.busy(cx).is_some() {
                     return;
+                }
+                if this.state.read(cx).is_covered() {
+                    return command_palette::open(&this.state, window, cx);
+                }
+                if let Some(plugins) = &this.plugins {
+                    if plugins.update(cx, |plugins, cx| plugins.search(window, cx)) {
+                        return;
+                    }
                 }
                 // On the map everything is found from the island.
                 match this.fleet.as_ref().filter(|fleet| fleet.read(cx).has_map()) {
                     Some(fleet) => fleet.update(cx, |fleet, cx| fleet.search(window, cx)),
-                    None => not_here_yet(&this.state, "The command palette", window, cx),
+                    None => command_palette::open(&this.state, window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
@@ -599,7 +761,14 @@ impl Render for Shell {
                 }),
             )
             .children(glow)
-            .child(nudged().flex().flex_col().child(title_bar).child(below))
+            .child(
+                nudged()
+                    .flex()
+                    .flex_col()
+                    .child(title_bar)
+                    .children(warning.flatten())
+                    .child(below),
+            )
             .child(self.overlays.clone())
             .children(edges(window))
     }
@@ -610,7 +779,7 @@ const GRIP: f32 = 5.0;
 const CORNER: f32 = 10.0;
 
 /// The window's edges, to resize it by, where the system draws no frame.
-fn edges(window: &Window) -> Vec<impl IntoElement> {
+pub fn edges(window: &Window) -> Vec<impl IntoElement> {
     let Decorations::Client { tiling } = window.window_decorations() else {
         return Vec::new();
     };

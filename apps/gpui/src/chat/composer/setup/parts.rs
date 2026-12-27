@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use gpui::{
-    canvas, deferred, div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, App,
-    Bounds, Div, ElementId, Entity, FontWeight, Hsla, MouseButton, Pixels, SharedString, Stateful,
-    Window,
+    canvas, div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, App, Bounds,
+    Div, ElementId, Entity, FontWeight, Hsla, MouseButton, Pixels, SharedString, Stateful, Window,
 };
 use gpui_base::input::InputState;
 
@@ -131,8 +130,8 @@ pub fn mark(which: Icon, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// A menu over a chip, which goes into the element that the chip is in. `at`
-/// keeps where it is.
+/// A menu over a chip, to go into the element that the chip is in through
+/// [`Setup::over_page`](super::Setup::over_page). `at` keeps where it is.
 pub fn menu(
     id: &'static str,
     width: f32,
@@ -167,18 +166,14 @@ pub fn menu(
                 .child(content),
         );
     let coming = Animation::new(COMES).with_easing(curve(easing::EASE_OUT));
-    deferred(
-        lettered(div(), palette)
-            .absolute()
-            .left_0()
-            .bottom(relative(1.0))
-            .pb(px(6.0))
-            .child(surface.with_animation(id, coming, |surface, time| {
-                surface.opacity(time).top(px(4.0 * (1.0 - time)))
-            })),
-    )
-    // Over the card with the last folder.
-    .with_priority(1)
+    lettered(div(), palette)
+        .absolute()
+        .left_0()
+        .bottom(relative(1.0))
+        .pb(px(6.0))
+        .child(surface.with_animation(id, coming, |surface, time| {
+            surface.opacity(time).top(px(4.0 * (1.0 - time)))
+        }))
 }
 
 /// A row of a menu, which the pointer fills with this colour.

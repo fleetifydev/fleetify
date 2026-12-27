@@ -1,9 +1,10 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session, Fleet's map, chat, panel and planner, and the settings are written for
-> Windows and Linux. Next: Routines, Plugins and Library, then the rest. The macOS app
-> still has M5's placeholder window.
+> new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
+> GitHub, Routines, the command palette, feedback, the splash, signing in, the first
+> set-up, the first launch's tour and the settings are written for Windows and Linux.
+> The macOS app still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -31,8 +32,14 @@ on its own.
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
 | Fleet's planner | [written](#fleets-planner) | to do |
-| Routines, Plugins, Library | to do | to do |
-| Command palette, feedback, first-run tour | to do | to do |
+| Library | [written](#library) | to do |
+| Plugins | [written](#plugins) | to do |
+| Connecting GitHub | [written](#connecting-github) | to do |
+| Routines | [written](#routines) | to do |
+| Command palette, feedback | [written](#command-palette-and-feedback) | to do |
+| The first launch's tour | [written](#the-first-launchs-tour) | to do |
+| Splash and signing in | [written](#splash-and-signing-in) | to do |
+| The first set-up | [written](#the-first-set-up) | to do |
 
 ## Window layout and sidebar
 
@@ -54,13 +61,10 @@ and to pin, change its width, and pick the theme.
 
 ### What it leaves out
 
-- **Pages.** The page area names what belongs there. Search (Ctrl+K), Library and
-  feedback say that they aren't here yet.
 - **In the sidebar:** the usage line and bars with their cost, the read-only
   sections (sessions of other backends, "On other devices"), Export, and the
   models' display names: the card shows the model's ID.
-- **At the window's bottom right:** the first-run tour, and the notice that an
-  agent waits.
+- **At the window's bottom right:** the notice that an agent waits.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
@@ -241,11 +245,8 @@ Claude Code, and dictation with a real microphone or a real service.
 
 ### What it leaves out
 
-These say that they aren't here yet.
-
-- **The Remote and Container tabs** of the source's menu.
-- **Connecting GitHub.** With the GitHub CLI signed in, or an account that is
-  connected already, the user's repositories are listed.
+- **The Remote and Container tabs** of the source's menu. They say that they aren't here
+  yet.
 
 Also missing is the row over the composer of a session that was started but holds no
 message. Today it shows there too, and changes the folder of a session.
@@ -283,7 +284,7 @@ As for the chat, with repositories and conversations made for the purpose.
   there, a clone that fails, also after going on to another session, searching a
   repository's branches, and switching a folder's branch, also where git refuses.
 
-**Not checked:** the list of repositories, and picking a folder in the system's own
+**Not checked:** a long list of repositories, and picking a folder in the system's own
 dialog.
 
 ## Fleet's map
@@ -348,7 +349,6 @@ and four ways to start.
 - **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
 - **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
   says so.
-- **How the empty map builds itself up** after the first tour, which comes with the tour.
 - **In a project's head:** what its sessions cost.
 - **Blur** behind what lies over the map.
 
@@ -393,7 +393,6 @@ and four ways to start.
 - **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
   like an empty file, which saving would then put in its place.
 - **The providers' keys** stand in the order of their names.
-- **A long folder** breaks at the edge, not after a hyphen.
 - **The sheet of keys** fades in without growing.
 - **The light around the selected hub** follows the letters' line, not each letter.
 - **A message to agents** goes at once. Today it waits while Fleet's own turn runs, and
@@ -591,15 +590,16 @@ As for the map.
 - **Side by side in both themes:** the whole list, with sessions that wait, failed or were
   left alone, the router, asking Fleet, the form for what it knows, and a session's page
   with its tasks and memory. In the light one alone: an answer of Fleet's, changing and
-  forgetting what it knows, a session that works, and an output opened on a page.
+  forgetting what it knows, a session that works, an output opened on a page, and the
+  panel without a session.
 - **Without today's beside it:** a session's menu, "Stop" on a running session, the
   questions before stopping all, archiving the idle ones and deleting, "Open chat", the
   widest and the narrowest panel, going into an agent and out again, and leaving Fleet's
   page and coming back. Fleet's answer came from a stand-in.
 
 **Not checked:** stopping all, archiving and deleting carried out from the panel, a
-question that fails, the panel without a session, a session in a terminal or in the
-background, reduced motion, and a trackpad.
+question that fails, a session in a terminal or in the background, reduced motion, and a
+trackpad.
 
 ## Fleet's planner
 
@@ -653,6 +653,514 @@ Side by side with today's app, with a stand-in for the planner.
 for it, also with an error), a goal with something attached, the box in Fleet's chat and on
 the empty map, reduced motion, and a trackpad.
 
+## Library
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/library/mod.rs`, `row.rs` | The page with its own sidebar, its lists, and a row with its menu |
+| `apps/gpui/src/library/store.rs` | The items and the plugins as the whole app knows them |
+| `apps/gpui/src/library/item_dialog.rs`, `rule_dialog.rs`, `hook_dialog.rs` | The forms: for a prompt, skill, subagent or template, for a rule, and for a hook |
+| `apps/gpui/src/library/agents.rs`, `names.rs`, `scope.rs`, `body.rs`, `kit.rs`, `files.rs` | What the forms are made of: the agents to write for, the name with its slug, everywhere or one folder, the text with its corner, and picking a file or folder |
+| `crates/fleetify-viewmodel/src/library/` | What each list holds, what the forms make of what was typed, and the triggers of each agent's hooks |
+| `crates/fleetify-client/src/protocol/library.rs` | The library's part of the protocol |
+
+The library opens from the sidebar and takes the whole window, like the settings. The back
+button and Escape leave it. It holds what the user wrote for the agents and what the
+installed plugins bring; what a plugin brings can only be read. "Manage in Settings" opens
+Tools & MCPs over it.
+
+### What it leaves out
+
+Nothing that today's page has.
+
+### What differs on purpose
+
+- **Escape** closes the topmost thing alone: a list, a menu, a form, then the library.
+  Today it closes the whole library with whatever is open in it.
+- **Deleting** asks first, and says when it fails. Today it does neither.
+- **When the list can't be read,** the page says why. Today it looks empty.
+- **The numbers** beside Prompts and Hooks count what is listed. Today they also count
+  what plugins bring, which these two lists don't show.
+- **Changing a prompt, skill, subagent or template** ends with "Save". Today with "Create".
+- **A press beside a form** closes it only while nothing was changed. Today what was typed
+  is lost.
+- **A hook with a file** asks for that file again when it is changed, and says so. The
+  backend drops the file otherwise, which today happens unseen.
+- **A hook that runs `${file}`** needs a file, and one with a file but no command runs it as
+  its kind usually is. Today the first is saved with a command that can't work, and the
+  second never runs.
+- **A slug that doesn't do** is explained in the form of a hook too.
+- **When a file can't be opened, shown or read,** a dialog says why. A picked file can have
+  1 MB, as the backend takes little more.
+- **The list of agents** lies over the form, and opens upwards when there is no room below.
+  Today the form cuts it off. It has the keyboard's ring.
+- **The triggers of a hook** are in a list of the app's own, not in the system's.
+- **A press on the name of a field** that has no text to type in does nothing. Today
+  "Body" opens the window that picks a file, and "Providers" the list.
+- **The icon of a plugin** that only names a file is the package mark, as in the settings.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960.
+
+- **Dark:** every list, with rows of plugins, the menu of a row, the forms for a prompt,
+  a skill, a rule and a hook, a form filled in, and the list of agents.
+- **Light:** the skills with a menu, workflows, a search that finds something and one that
+  doesn't, the forms for a skill, a template, a rule (everywhere and in a folder, also for
+  Copilot), a hook for OpenCode and one for Hermes, a name that is taken, and the
+  keyboard's ring.
+- **Without today's beside it:** making, changing and deleting an item of each form, with
+  its files looked at, deleting that fails, also after the library is closed, a list that
+  is slow or can't be read, a text and a hook's file from a file (a stand-in answered for
+  the system's window), a file that is too large, a folder, the text made higher by its
+  corner, choosing agents and triggers by keyboard, opening and showing a file (a stand-in
+  took the command), Escape, a press beside a form, and a window of 1000 by 560, where a
+  form follows the keyboard.
+
+**Not checked:** the system's window to pick a file or folder, a real editor or file
+manager, a trackpad, Windows, Wayland, and a real GPU.
+
+## Plugins
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/plugins/mod.rs`, `store.rs` | The page, and the plugins as the whole app knows them: at launch it reads what the sources have, and puts in the updates that need no asking |
+| `apps/gpui/src/plugins/browse.rs`, `card.rs` | Discover: the search, the kinds, the sections and their cards |
+| `apps/gpui/src/plugins/installed.rs`, `sources.rs` | What is installed, and where plugins come from |
+| `apps/gpui/src/plugins/detail.rs`, `info.rs`, `connections.rs`, `secrets.rs` | The page of one plugin with its tabs, the card beside them, the sign-ins of its servers, and its secrets |
+| `apps/gpui/src/plugins/prose.rs`, `changelog.rs` | A README and a changelog, which whoever makes the plugin writes |
+| `apps/gpui/src/plugins/install_dialog.rs`, `review.rs`, `uninstall_dialog.rs`, `source_dialog.rs`, `kit.rs` | The dialogs: installing, what a plugin brings beyond its listing, uninstalling, and adding a source |
+| `crates/fleetify-viewmodel/src/plugins/` | What is found and in which section, which updates there are and which need asking, a changelog's versions, how a server's sign-in stands, and what a plugin has in it |
+| `crates/fleetify-desktop/src/pictures.rs` | Fetches a picture of a README: over https only, without saying where from, and never from the user's own network |
+| `crates/fleetify-client/src/protocol/plugins.rs` | The plugins' part of the protocol |
+
+A dialog of this page lies over the page alone, as today: the sidebar stays in use beside
+it. What is typed as a secret is in its field until it is sent, and nowhere else. A
+picture of a README loads by itself only from the hosts that today's app trusts; any other
+waits for a press.
+
+### What it leaves out
+
+- **Selecting text** in a README or a changelog.
+
+### What differs on purpose
+
+- **Switching a source on or off** works. Today's request has no body, which the backend
+  refuses, and nothing is said.
+- **A source without a display name** is called after its repository, and its field says so.
+  Today the field promises the catalog's own name, and the backend refuses the source.
+- **When something fails,** the app says why: switching a plugin or a source, reading a
+  source again, removing one, and changing how a plugin updates. Today it says nothing. It
+  also says so when the dialog or the page that began it is gone by then.
+- **Why an install or an update failed** is what the backend says. Today it is often only
+  "Internal Server Error".
+- **When the sources can't be read,** the page says why. Today it says that there are none.
+- **The page of a plugin** isn't read anew when what is installed changes, so secrets that
+  are typed stay. Today they are gone.
+- **A press beside a dialog** closes it only while nothing is typed and nothing is under
+  way. The keyboard stays in the dialog. Today Tab goes on behind it.
+- **Removing a source** is asked in the app's own dialog, not in the system's.
+- **"Save" under the secrets** can be read in the light theme. Today it is black on black.
+- **With nothing installed,** the hint names Discover. Today it names a "Browse tab", which
+  isn't there.
+- **Back and forward** lead to Discover, not to the tab or the plugin that was open.
+- **In a README,** a long line of code scrolls inside the card, while today it runs out
+  under the card beside it. A button that loads a picture has a line of its own, a picture
+  in a table shows its description, math shows as it is written, and a link leads only to
+  the web. *Emphasis* is upright, as the app's font has no slanted face.
+- **A GIF or a WebP** that would take more than 128 MB of memory stands still, or isn't
+  shown if its first frame alone would. So it is in the chat too.
+- **An update, a switch and an uninstall** of the same plugin wait for each other. Today an
+  update that is under way puts back a plugin that was uninstalled meanwhile.
+- **"Repository"** is left out for a plugin that no source tells of. Today the word stands
+  there alone.
+- **The mark after a long homepage** keeps its size, so the address breaks a letter earlier.
+- **The texts of the editor's picks** end after two lines. Today the top of a third shows.
+- **The arrow in "View details →"** is Geist's own.
+
+A README and a changelog look as today: all of one size, without marks before the items
+of a list, and with no space between the parts. That is a slip of today's page, which
+has no styles for them. It is to be settled in both apps at once.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960, with the real catalog and with plugins made
+for this.
+
+- **Dark:** Discover from top to end, a search that finds something and one that doesn't, a
+  kind that is picked, no catalog at all, what is installed, with updates and without, the
+  sources, also one that was added, the page of a plugin with each tab, a README with every
+  kind of markdown, a changelog, the secrets before and after saving, the four dialogs, an
+  install that fails, and the keyboard's ring.
+- **Light:** the top and the end of Discover, what is installed, the sources, the page of a
+  plugin with its overview, secrets and changelog, the four dialogs, an update that fails, a
+  sign-in that is refused, and a window of 900 by 640.
+- **Without today's beside it:** installing, updating, updating all, switching and
+  uninstalling plugins from a repository on this computer, also with more in them than their
+  listing says; adding, switching, reading again and removing a source; adding one twice; a
+  dialog with the sidebar, the library and Escape; a link and a picture that doesn't load;
+  uninstalling a plugin, and turning automatic updates off, while an update is under way;
+  leaving the page before its secrets turn out not to be saved.
+
+**Not checked:** a sign-in at a plugin's server that goes through (the backend takes only
+https, so nothing on this computer could stand in for one), a picture that loads from
+another host, a trackpad, Windows, Wayland, and a real GPU.
+
+## Connecting GitHub
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/github/` | The dialog, with who is signed in, the two ways to sign in and the organizations |
+| `crates/fleetify-host/src/github.rs` | The sign-in as the whole app knows it: it goes on when the dialog closes, and the backend hears of every change |
+| `crates/fleetify-viewmodel/src/github.rs` | What the user chose, who that is, and how a sign-in stands |
+| `crates/fleetify-desktop/src/gh_login.rs`, `github_link.rs` | Signing in to GitHub's CLI, and Fleetify's own link. Its tokens stay there |
+| `apps/gpui/src/plugins/store.rs` | Installs the plugin for GitHub, at launch and after each change |
+
+"Connect" and "Manage" at GitHub's plugin open it, and so does "Connect GitHub" in the
+source's menu of a new session. Fleetify brings the plugin for GitHub itself: its page says
+"Setting up…" meanwhile, and why it didn't work.
+
+### What it leaves out
+
+- **What was chosen in today's app.** It is kept in that app's web view, so the user
+  chooses once more.
+
+### What differs on purpose
+
+- **A sign-in that waits goes on** when the dialog closes, and shows again when it opens.
+  Today it goes on unseen, and the dialog offers to begin another.
+- **When no browser can be opened,** the dialog says so and has the link to copy. Today it
+  is put on the clipboard and nothing is said.
+- **GitHub's CLI** is looked at each time the dialog opens, so a sign-in in a terminal is
+  noticed. Today it shows what was found at first.
+- **The keyboard** goes to what is out of sight, and stays in the dialog.
+
+The CLI's sign-in used to hang with a current `gh`, which asks out of sight how git should
+sign in before it shows a code. The shared core now tells it to ask nothing, in both apps.
+It also reads the code where `gh` could copy it to the clipboard and words the line
+differently.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960, with stand-ins for GitHub's CLI and for
+Fleetify's server.
+
+- **Dark:** nobody signed in, with the keyboard's ring, an account with three
+  organizations, GitHub's plugin once connected, and a set-up that fails.
+- **Light:** nobody signed in, a CLI that is signed in already, one that is missing, both
+  sign-ins while they wait, the one-time code, an account of the CLI, one with three
+  organizations and one with none, one more organization being added, and an error.
+- **Without today's beside it:** signing in both ways from start to end, stopping, one that
+  is refused, one that goes through after the dialog was closed, cancelling before the CLI
+  was looked at, disconnecting, pausing, no browser, the link after a new start, a launch
+  without GitHub's plugin, trying its set-up again, the repositories of a new session once
+  connected, and a window of 1000 by 480.
+- **`gh` 2.108.0 itself,** cut off from the network, with a stand-in for GitHub.
+
+**Not checked:** a sign-in at the real GitHub, GitHub's server answering the plugin,
+Windows, macOS, Wayland, and a real GPU.
+
+## Routines
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/routines/mod.rs`, `list.rs`, `card.rs`, `menus.rs` | The page: what it shows, its lists, and a routine's card with its menu |
+| `apps/gpui/src/routines/templates.rs` | What a routine can start from |
+| `apps/gpui/src/routines/detail.rs`, `runs.rs`, `run.rs` | The page of a routine, the rows of runs, and the page of one run, which follows its agent |
+| `apps/gpui/src/routines/form/` | The form: what to do (`instructions.rs`), where (`place.rs`), and when (`time.rs`) |
+| `crates/fleetify-host/src/routines.rs` | Runs the routines: it looks every 30 seconds which are due, makes the session, sends the instructions and notes what came of it |
+| `crates/fleetify-viewmodel/src/routines/` | What is kept of the routines and their runs, when each runs next, what is said of it, the templates, and what the form makes of what was typed |
+
+Routines run in the app itself, as today, and only while it is open. The page may be closed
+meanwhile. They are kept in `ui-state.json`, 200 runs at the most. The question before one
+is deleted lies over the page alone, as today: the sidebar stays in use beside it.
+
+### What it leaves out
+
+- **The routines of today's app.** They are kept in that app's web view.
+- **"Filter"** says that it isn't there yet. Today nothing happens.
+
+### What differs on purpose
+
+- **Pausing a routine** lasts. Today the page writes its own copy of the list back over
+  what the scheduler saved, so a pause, a new time or the session that a routine goes on in
+  can be lost. Changing a paused routine also starts it again.
+- **A run ends when its agent is done,** however long that takes. Today it counts as
+  completed after ten minutes, while the agent goes on.
+- **A run whose agent asks for something** says "Needs you", on the card, in the log and on
+  its page, and its session is in the sidebar and on Fleet's map until the user has
+  answered. Today nothing shows it, and the run counts as completed after ten minutes.
+- **Changing a routine** changes its next run. A new model, effort or permission mode is set
+  in the session it goes on in; a new agent, folder, worktree or ready-made agent gets a new
+  session. Today the old session goes on as it was.
+- **When a routine runs next** follows from when it ran last, also if that run was taken out
+  of the log. Today it then runs again at once.
+- **A run in a session that is busy** waits for that turn to end before it says anything, and
+  stopping such a run leaves the turn alone. Today the stop ends it.
+- **A run that loses its session's connection** goes on once it is back, and fails after two
+  minutes without it.
+- **A turn that fails,** or an agent that has to be signed in to, makes a failed run that
+  says why. Today it reads "Completed".
+- **A run that was under way when the app closed** is "Interrupted" at the next start.
+  Today it runs for good.
+- **Stopping a run** while its session is still being made keeps the instructions from
+  being sent. Today they are sent all the same.
+- **The page of a run** shows that run's messages, and each run keeps the last thing its
+  agent said. Today both show the whole session's.
+- **Deleting a routine** deletes its runs, as its question says, and shows the sessions it
+  made in the sidebar. Today the runs stay in the log as "(deleted routine)".
+- **What is typed while the instructions are improved** stays: "Text changed, try again".
+  Today the improved text replaces it.
+- **A routine that goes on in a session** shows that session's model, mode and agent. Today
+  it shows those of the form, which it doesn't use.
+- **A template that runs weekly** says "every week", as it runs on the weekday it is made
+  on. Today it says "every Monday". Its time has no "GMT+3" after it: it is the time here.
+- **"tomorrow 9:00"** stands only for tomorrow. Today it can be the day after.
+- **The empty list** says "Routines run on a schedule, or when you start them." Today it
+  says "on a schedule, by API, or webhook", which there isn't. The form leaves out that
+  "Scheduled tasks use a randomized delay of several minutes", as they don't.
+- **The menus** open at their buttons. Today a card's is about 32 px lower, and the one of
+  the permission modes ends outside the window.
+- **In the menu of permission modes,** Bypass permissions is locked until the settings allow
+  it, as in the chat. The numbers beside the modes pick them. Another agent gets a mode that
+  it has.
+- **The time** has a field of the app's own: digits, the arrow keys, and "a" or "p". It
+  has no menu of times, and can't be left empty.
+- **The model's button** shows an effort only for a model that has one.
+- **The folders suggested under the field** also close with Escape, and when the keyboard
+  leaves the field.
+- **A long reason** in the mark of a run is cut at the edge. Today it breaks into lines.
+- **Cards, runs and templates** can be reached with the keyboard.
+- **Some emoji** are black and white on Linux, in a chat too: ☀️, 🩺 and 📦 of the templates.
+  GPUI takes them from a font of symbols where the system has one, and there is no way to
+  name another font for them.
+
+### Checked
+
+Side by side with today's app, at 1500 by 960, with the same routines and runs in both, and
+a stand-in for the agent.
+
+- **Dark:** the list, the log, all runs, the templates, a routine's page, a run with its
+  tools folded and open, the form, its choice of a model and of a session, a card's menu,
+  and the search.
+- **Light:** the same but for the choice of a model, and a routine and a run that are under
+  way, one that goes on in a session, the ready-made agents, the suggested folders, the menu
+  of permission modes, the question before one is deleted, a search that finds nothing, the
+  page without routines, without runs and without a log, and a window of 1000 by 700.
+- **Without today's beside it:** making a routine, which runs at once; one that comes due;
+  running one by hand, twice in the same session; a run that fails; stopping one; closing the
+  app during one; following one from before it has a session; going on in a session that was
+  there; changing a routine, its permission mode and effort; an agent that asks for a permission,
+  answered from the sidebar; a run that waits for the user's own turn, stopped and carried
+  out; a daily routine without a run in the log; a routine whose session is gone; deleting a
+  routine and a run; a run in the chat; improving the instructions, also while typing; the
+  keyboard.
+- **When routines run next** was compared with today's code for three time zones.
+
+What is left is at most a pixel.
+
+**Not checked:** "Browse", which opens the system's window for a folder; a real agent; a lost
+connection during a run; older messages that can't be read; a computer that sleeps past a
+routine's time; a trackpad; Windows, Wayland, and a real GPU.
+
+## Command palette and feedback
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/palette.rs` | What the palette lists, and what is found in it |
+| `apps/gpui/src/command_palette.rs` | The palette, with the field for a task |
+| `crates/fleetify-viewmodel/src/feedback.rs` | What feedback can be about, and what is said when it doesn't go |
+| `apps/gpui/src/feedback.rs` | The feedback dialog. `fleetify-desktop` sends it |
+
+Ctrl+K and "Search" in the sidebar open the palette. On Fleet's map, Ctrl+K goes to
+the search of Fleet's own panel, as today. "Send feedback" is in the account's menu
+and in a session's.
+
+### What it leaves out
+
+- **"Clear chat"** in the palette. Today it is listed and does nothing: nobody listens
+  to what it says.
+- **The blur** behind the palette and the dialog. GPUI can't blur what is behind an
+  element.
+
+### What differs on purpose
+
+- **The palette's keys** are those that work: none for Fleet and Routines, and
+  Ctrl+Shift+S for the sidebar. Today it shows Ctrl+1, Ctrl+2 and Ctrl+B, which open
+  sessions or do nothing of the kind.
+- **Over the settings or the Library** a command that leads somewhere leaves them
+  first. Today the page changes unseen underneath.
+- **"Turn on Auto mode"** sets the mode that Fleet's composer shows, and turning it off
+  goes back to Manual. Today it changes a setting that the composer doesn't follow.
+- **The picked row** stays on its command while the agents go on and the list changes.
+  Once its command is gone, none is picked until the user picks again. Today the place
+  stays, and with it another command can come under Enter.
+- **The feedback dialog** is in the middle of the window. Today it is squeezed into the
+  sidebar, whose blur holds what is fixed inside it.
+- **A press beside it** closes it only while nothing is written or attached. Today what
+  was written is lost.
+- **A file that can't go with it** (not a picture, or over 5 MB) is said. Today it is
+  left out without a word.
+- **Closed while it is sent**, a failure is told over the window, and so is a file
+  window that the system can't open. Today nothing is said.
+
+### Checked
+
+Side by side with today's app, light and dark: the palette at first, with something
+typed, without a match, and with the field for a task; the dialog at first, written in,
+with two pictures, while it is sent, refused, and with its thanks. Today's dialog was
+taken out of the sidebar's hold for this.
+
+Tried with stand-ins for the agents: going to a page from the settings, the Library, a
+session, the theme, the sidebar, Fleet's chat, Auto mode on and off, a task for an agent,
+stopping one, the arrows to the end of the list, the mouse, Ctrl+K and a press beside it
+to close; an agent that ends while its "Stop" is picked; a dialog that comes up over the
+palette. Refused feedback, also after the dialog was closed, came from the app itself,
+which was signed out; the thanks came from a stand-in for the answer.
+
+**Not checked:** feedback that reaches the server; the system's window to pick a picture;
+"Stop all agents"; reduced motion; Windows, Wayland, a real GPU.
+
+## Splash and signing in
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/account.rs` | Who is signed in, and what the sign-in screen says |
+| `crates/fleetify-host/src/account.rs` | Finds out who is signed in, signs in and out, and reads the sign-in's events |
+| `crates/fleetify-host/src/host.rs` | `Link`: what the screens reach the core by |
+| `apps/gpui/src/launch/mod.rs` | Which screen the app is at, and the window for it |
+| `apps/gpui/src/launch/stage.rs`, `backdrop.rs` | What a window holds, and the drifting light behind the screens before the app |
+| `apps/gpui/src/launch/welcome.rs`, `spring.rs` | The sign-in screen with the launch's motion |
+| `apps/gpui/src/launch/not_kept.rs` | The bar that says that the keychain didn't take the sign-in |
+
+The splash is the light alone. It stays until it is known who is signed in, for ten
+seconds at most, and on the way into the app also until the agents' models are here,
+for eight at most. When the sign-in server can't be reached, the app opens for whoever
+was signed in last; their name is kept in `ui-state.json`, and is gone after a
+sign-out.
+
+What the app shows is one user's: the view models, the routines' schedule and the
+window's state are made at the sign-in and dropped at the sign-out.
+
+### What it leaves out
+
+- **Growing and blurring:** GPUI can do neither to an element. The mark of the launch's
+  motion does both, since it is a picture; the parts of the page after it only fade in,
+  each in its turn. The pressed button gets smaller, but not its words.
+- **The bar about an update** over the sign-in screen, which comes with the updates.
+
+### What differs on purpose
+
+- **Another size takes another window.** GPUI can't put an open one in the middle, so
+  the app opens the new one there and closes the old one behind it.
+
+### Checked
+
+With a stand-in for the sign-in server. Side by side with today's app, light and dark:
+the sign-in screen as it is, hovered, waiting for the browser and with an error; the
+bar about the keychain; the moments of the launch's motion, in the dark theme. Without
+today's beside it: the button pressed and reached by the keyboard; the way into the app
+after a sign-in, on a later launch and without a sign-in at all; signing out and in
+again; a sign-in that the server no longer takes, at the start and while the app is open;
+a server that is down or takes 12 seconds to answer, also with a sign-in begun meanwhile;
+a keychain that refuses; reduced motion.
+
+**Not checked:** a sign-in at the real server; a sign-out from another device; Windows,
+Wayland, a real GPU, two displays.
+
+## The first set-up
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/first_setup/` | What is said and asked (`words.rs`), what can be picked (`providers.rs`), and how each row stands (`mod.rs`) |
+| `crates/fleetify-host/src/first_setup.rs` | Runs it: writes, waits for the answers and does what they ask for |
+| `apps/gpui/src/launch/setup/` | The chat: the frame (`mod.rs`), the texts (`said.rs`), what to work with (`picker.rs`), how that stands (`check.rs`), what Fleet drives first (`first.rs`), GitHub (`github.rs`), the look and the two questions about data (`consent.rs`) |
+| `apps/gpui/src/launch/way_in.rs` | The way from there into the app |
+| `apps/gpui/src/launch/sync_notice.rs` | The question about dashboard sync for those who were never asked |
+
+It comes once on a computer, after the first sign-in. That it was finished is kept in
+`fleet.config.json::onboardingComplete`, as today. A right click has the message that is
+being written there at once. Keys, account IDs and codes are only in their fields until
+they are sent, and are never logged.
+
+At the end the lockup goes to the middle, the window of the app opens, and the empty map
+builds itself up around it: the lines, the agents and the ways to start, the words, the
+composer, the sidebar. Over any other page the lockup fades where it is.
+
+Whoever finished the set-up without ever being asked about dashboard sync is asked over
+the app. That question can only be answered, not closed.
+
+### What it leaves out
+
+- **Growing and blurring,** as on the sign-in screen: a card comes in without growing,
+  and the words of the empty map without a blur.
+
+### What differs on purpose
+
+- **The way into the app** goes through two windows, as after a sign-in. The lockup
+  stands in the middle of both.
+- **On a map with agents** the lockup settles at the size that the map's own has. Today
+  it grows larger and then jumps.
+- **Fleet's chat and other pages** have the lockup fade. Today its mark moves to the
+  page's own.
+- **The tour** waits until the page has built itself up.
+- **The question about GitHub,** when an account is there already, offers "or connect
+  another one". Today it offers to paste a different token, which nothing takes.
+- **Ollama's download** shows how far it is, and what came of it.
+
+### Checked
+
+With stand-ins for the sign-in server, GitHub, its CLI and the agents. Side by side with
+today's app, in both themes: what to work with, the rows once they were checked, what
+Fleet drives first, GitHub's question with the CLI's code, the look, and the way onto the
+empty map. In the dark theme only: a sign-in to an agent that works, the fields for keys,
+waiting for GitHub in the browser, the questions about data, the notice about dashboard
+sync. In the light theme only: Ollama's address with one that doesn't answer, a sign-in
+that fails, stopping to wait for the CLI, and going on without GitHub. Without today's
+beside it: a later launch, which goes straight to the app; the way onto a map with agents
+and into Fleet's chat; reduced motion, which leaves the way in out.
+
+**Not checked:** installing an agent or Ollama; a key that is saved, since that asks its
+provider; an agent that signs in by a command or with another provider's key; signing out
+meanwhile; Windows, Wayland, a real GPU.
+
+## The first launch's tour
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/tour.rs` | Its steps: which part of the window each shows, and what it says |
+| `apps/gpui/src/tour.rs` | The tour: the dimmed window, the ring around the part, and the card. The parts say where they are (`Spots::mark`) |
+| `apps/gpui/src/shell.rs` | Opens it once the sessions show |
+
+It comes once on a computer. That it was seen or skipped is kept in
+`fleet.config.json::tourComplete`, as today, so who saw it in the Tauri app doesn't see
+it again.
+
+### What differs on purpose
+
+- **The step on the settings** points at the account's row, whose menu leads there.
+  Today it looks for a button that no longer shows anywhere, so the tour ends after three
+  of its four steps.
+- **The card on the composer** is above it. Today it lies over it, since its place is
+  reckoned for a card of three lines.
+- **A part that isn't there** has no step, and the others are counted without it. One
+  that goes away meanwhile takes its step along. Today the step before stays for a
+  moment, and then the tour goes on by itself.
+- **While the settings, a menu or a dialog are open** the tour waits.
+
+The words are today's, also where they are off: the model and its effort are picked at
+the composer's bottom left, not at its right.
+
+### Checked
+
+Side by side with today's app, light and dark: the first three steps. Without today's
+beside it: the fourth, Enter, the arrows, Tab to the buttons, the mouse, Escape, another
+size of the window meanwhile, the next launch; the settings, a menu of the composer or
+nothing of the window showing as it is due; the sidebar closed before and meanwhile.
+
+**Not checked:** a build without Fleet, whose page has no composer; reduced motion;
+Windows, Wayland, a real GPU.
+
 ## Settings
 
 | Where | What |
@@ -666,7 +1174,7 @@ the empty map, reduced motion, and a trackpad.
 | `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models with their downloads, which go on while the page is closed (`models.rs`) |
 | `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
 | `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
-| `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`, `menu.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
+| `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
 | `apps/gpui/src/mcp.rs` | The MCP servers as the whole app knows them |
 | `crates/fleetify-viewmodel/src/mcp/` | How each MCP server stands, what the form makes of what was typed, and the settings of a bundle |
 | `crates/fleetify-client/src/servers.rs` | The socket that says how each server stands and carries the answers to ssh |

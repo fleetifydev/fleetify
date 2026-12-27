@@ -92,10 +92,19 @@ pub struct FoundOllama {
     pub models: Vec<String>,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct ProviderScan {
-    #[serde(default)]
+/// What there is on this computer for the providers that aren't agents.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct FoundProviders {
     pub ollama: FoundOllama,
+    /// Whether the environment has a key, by the provider's name in it.
+    pub env_keys: HashMap<String, bool>,
+}
+
+impl FoundProviders {
+    pub fn has_key(&self, name: &str) -> bool {
+        self.env_keys.get(name) == Some(&true)
+    }
 }
 
 /// How an account signs in: with the agent's own login, or a key.

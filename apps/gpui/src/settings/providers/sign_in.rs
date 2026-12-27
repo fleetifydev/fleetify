@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use fleetify_client::protocol::KeyProvider;
+use fleetify_client::Client;
 use fleetify_desktop::providers;
-use fleetify_host::agent_setup::SignIns;
+use fleetify_host::agent_setup::{AgentSetup, SignIns};
 use fleetify_viewmodel::settings::providers::typed_to_sign_in;
 use fleetify_viewmodel::settings::sign_in::{Phase, SignIn, SignInKey};
 use gpui::{
@@ -12,13 +13,16 @@ use gpui::{
     Role, SharedString, Stateful, Task, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
+use tokio::runtime::Handle;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use super::kit::{
     clear, plain, primary, prose, redrawn_by, secret, slim, typed, why, words, wrong, Boxed, Copied,
 };
 use super::select::{Select, Shape};
 use crate::assets::{mono, Icon};
+use crate::overlays::Overlays;
 use crate::settings::parts::{filled, line};
 use crate::state::AppState;
 use crate::theme::{palette, Palette};
@@ -34,24 +38,26 @@ const COPIED: Duration = Duration::from_millis(1500);
 /// A sign-in as it goes (`cli-login-panel.tsx`). Draws nothing while there is
 /// none.
 pub struct SignInPanel {
-    state: Entity<AppState>,
+    setup: AgentSetup,
     of: SignInKey,
     name: SharedString,
     sign_ins: watch::Receiver<SignIns>,
     code: Entity<InputState>,
     copied: Copied,
+    /// What it is in shows how far it is.
+    is_quiet: bool,
     _redrawn: Task<()>,
 }
 
 impl SignInPanel {
     pub fn new(
-        state: Entity<AppState>,
+        setup: AgentSetup,
         of: SignInKey,
         name: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sign_ins = state.read(cx).setup.sign_ins();
+        let sign_ins = setup.sign_ins();
         let code = field::field("", window, cx);
         cx.subscribe_in(&code, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -62,20 +68,26 @@ impl SignInPanel {
         .detach();
         Self {
             _redrawn: redrawn_by(sign_ins.clone(), cx),
-            state,
+            setup,
             of,
             name,
             sign_ins,
             code,
             copied: Copied::default(),
+            is_quiet: false,
         }
+    }
+
+    /// Leaves it to what it is in to show how far it is.
+    pub fn quiet(mut self) -> Self {
+        self.is_quiet = true;
+        self
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let code = typed(&self.code, cx);
         if !code.is_empty() {
-            let setup = &self.state.read(cx).setup;
-            setup.submit(self.of.clone(), code);
+            self.setup.submit(self.of.clone(), code);
             clear(&self.code, window, cx);
         }
     }
@@ -171,16 +183,17 @@ impl SignInPanel {
         let cancel = (sign_in.phase != Phase::Checking).then(|| {
             plain("Cancel", palette, window, cx)
                 .child(label("Cancel"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.read(cx).setup.cancel(&this.of);
+                .on_click(cx.listener(|this, _, _, _| {
+                    this.setup.cancel(&this.of);
                 }))
         });
+        let how_far = (!self.is_quiet).then(|| {
+            row(palette)
+                .child(loader(12.0, palette.med()))
+                .child(label(says))
+        });
         panel()
-            .child(
-                row(palette)
-                    .child(loader(12.0, palette.med()))
-                    .child(label(says)),
-            )
+            .children(how_far)
             .children(url)
             .children(code)
             .children(paste)
@@ -214,8 +227,8 @@ impl Render for SignInPanel {
                 let again = slim("Try again", palette, true, window, cx)
                     .child(icon(Icon::RotateCw, 11.0))
                     .child(label("Try again"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.read(cx).setup.sign_in(this.of.clone());
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.setup.sign_in(this.of.clone());
                     }));
                 let mark = icon(Icon::CircleAlert, 12.0);
                 let says = prose(says, 12.0, palette.med()).min_w_0();
@@ -296,34 +309,64 @@ fn copy_words(
 /// How to sign an agent in that does it in its own terminal app
 /// (`command-sign-in.tsx`).
 pub struct CommandSignIn {
-    state: Entity<AppState>,
+    setup: AgentSetup,
     agent: String,
     name: SharedString,
     command: String,
     copied: Copied,
+    /// Looks whether the user is signed in, where all agents aren't looked for.
+    check: Option<Check>,
+    checking: Option<Task<()>>,
+    is_still_out: bool,
 }
 
+type Check = Box<dyn Fn() -> JoinHandle<bool>>;
+
 impl CommandSignIn {
-    pub fn new(
-        state: Entity<AppState>,
-        agent: String,
-        name: SharedString,
-        command: String,
-    ) -> Self {
+    pub fn new(setup: AgentSetup, agent: String, name: SharedString, command: String) -> Self {
         Self {
-            state,
+            setup,
             agent,
             name,
             command,
             copied: Copied::default(),
+            check: None,
+            checking: None,
+            is_still_out: false,
         }
+    }
+
+    /// Has it look with `check`, and say so if the user isn't signed in.
+    pub fn checked_by(mut self, check: impl Fn() -> JoinHandle<bool> + 'static) -> Self {
+        self.check = Some(Box::new(check));
+        self
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(check) = &self.check else {
+            self.setup.look(true);
+            return;
+        };
+        let checked = check();
+        self.checking = Some(cx.spawn(async move |this, cx| {
+            let is_signed_in = checked.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.checking = None;
+                this.is_still_out = !is_signed_in;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 }
 
 impl Render for CommandSignIn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
-        let is_checking = self.state.read(cx).setup.scan().borrow().is_running;
+        let is_checking = match &self.check {
+            Some(_) => self.checking.is_some(),
+            None => self.setup.scan().borrow().is_running,
+        };
         let plain_look = Look::default;
         let says = format!(
             "{} signs in inside its own terminal app. Run this in a terminal",
@@ -340,6 +383,13 @@ impl Render for CommandSignIn {
             says.push((typed.into(), look));
         }
         says.push((":".into(), plain_look()));
+        let still_out = (self.is_still_out && !is_checking).then(|| {
+            let says = format!(
+                "{} still isn’t signed in. Finish in the terminal, then check again.",
+                self.name
+            );
+            prose(says, 11.5, palette.dim()).line_height(relative(1.5))
+        });
         let command = self.command.clone();
         let shown = chip("command", palette, cx)
             .py(px(3.0))
@@ -362,7 +412,7 @@ impl Render for CommandSignIn {
             .child(mark)
             .child(label(again))
             .when(!is_checking, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.state.read(cx).setup.look(true)))
+                button.on_click(cx.listener(|this, _, _, cx| this.look(cx)))
             });
         div()
             .flex()
@@ -384,16 +434,37 @@ impl Render for CommandSignIn {
                     .child(copy),
             )
             .child(div().flex().child(check))
+            .children(still_out)
     }
 }
 
 /// An agent was signed in with a key.
 pub struct KeyTaken;
 
+/// What a [`KeyForm`] works with.
+pub struct KeyFormNeeds {
+    pub client: Client,
+    pub setup: AgentSetup,
+    pub runtime: Handle,
+    pub overlays: Entity<Overlays>,
+}
+
+impl KeyFormNeeds {
+    pub fn of(state: &Entity<AppState>, cx: &App) -> Self {
+        let state = state.read(cx);
+        Self {
+            client: state.client.clone(),
+            setup: state.setup.clone(),
+            runtime: state.runtime.clone(),
+            overlays: state.overlays.clone(),
+        }
+    }
+}
+
 /// Takes the key of a provider that an agent is to use
 /// (`provider-key-form.tsx`).
 pub struct KeyForm {
-    state: Entity<AppState>,
+    needs: KeyFormNeeds,
     of: SignInKey,
     name: SharedString,
     provider: Entity<Select>,
@@ -406,7 +477,7 @@ impl EventEmitter<KeyTaken> for KeyForm {}
 
 impl KeyForm {
     pub fn new(
-        state: Entity<AppState>,
+        needs: KeyFormNeeds,
         of: SignInKey,
         name: SharedString,
         providers: &[KeyProvider],
@@ -426,8 +497,8 @@ impl KeyForm {
             is_wide: false,
         };
         let options = offered(providers);
-        let picker = state.clone();
-        let provider = cx.new(|_| Select::new(picker, "Model provider", shape, options));
+        let overlays = needs.overlays.clone();
+        let provider = cx.new(|_| Select::new(overlays, "Model provider", shape, options));
         let key = secret("API key", window, cx);
         cx.subscribe_in(&key, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.save(window, cx),
@@ -439,7 +510,7 @@ impl KeyForm {
         })
         .detach();
         Self {
-            state,
+            needs,
             of,
             name,
             provider,
@@ -467,9 +538,8 @@ impl KeyForm {
         self.is_busy = true;
         self.error = None;
         cx.notify();
-        let state = self.state.read(cx);
-        let (client, of) = (state.client.clone(), self.of.clone());
-        let saved = state.runtime.spawn(async move {
+        let (client, of) = (self.needs.client.clone(), self.of.clone());
+        let saved = self.needs.runtime.spawn(async move {
             let (agent, account) = (of.agent, of.account);
             let saved =
                 providers::agent_add_provider_key(agent.clone(), provider, key, account.clone())
@@ -490,7 +560,7 @@ impl KeyForm {
                 match saved {
                     Ok(()) => {
                         clear(&this.key, window, cx);
-                        this.state.read(cx).setup.signed_in(this.of.clone());
+                        this.needs.setup.signed_in(this.of.clone());
                         cx.emit(KeyTaken);
                     }
                     Err(Some(answer)) => {

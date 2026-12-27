@@ -7,14 +7,14 @@ mod agents;
 mod checklist;
 mod cloudflare;
 mod default_model;
-pub(super) mod kit;
+pub mod kit;
 mod models;
 mod ollama;
 mod ollama_models;
-mod picker;
+pub mod picker;
 mod provider_card;
 pub mod select;
-mod sign_in;
+pub mod sign_in;
 
 use std::time::Duration;
 

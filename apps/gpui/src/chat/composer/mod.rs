@@ -28,6 +28,7 @@ use fleetify_viewmodel::chat::composer::{voice, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::steps::Names;
+use fleetify_viewmodel::tour::Spot;
 use gpui::{
     canvas, div, prelude::*, px, relative, App, Bounds, Context, Entity, ExternalPaths,
     FocusHandle, Focusable, KeyBinding, Pixels, Subscription, Task, Window,
@@ -51,7 +52,9 @@ use presence::{Mark, Place};
 use run_panel::RunPanel;
 use setup::Setup;
 
+pub(crate) use self::files::media_type;
 pub use hub::Leaves;
+pub use sending::enhanced_text;
 
 /// The column the chat and the composer are in.
 const COLUMN: f32 = 780.0;
@@ -199,7 +202,7 @@ impl Composer {
         .detach();
         cx.observe(&state, |this, state, cx| {
             // The settings take the window's place, and what is open here goes.
-            if state.read(cx).settings.is_some() {
+            if state.read(cx).is_covered() {
                 this.open = None;
             }
             this.look_at_choices(cx);
@@ -604,6 +607,7 @@ impl Render for Composer {
                 div()
                     .relative()
                     .w(px(self.width))
+                    .child(self.state.read(cx).spots.mark(Spot::Composer))
                     .children(self.hub.as_ref().map(|hub| hub.placed(cx)))
                     .children(self.setup.clone())
                     .child(unit)

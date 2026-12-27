@@ -9,9 +9,11 @@ mod chat;
 mod command;
 mod frames;
 mod ledger;
+mod library;
 mod mcp;
 mod metrics;
 mod planning;
+mod plugins;
 mod providers;
 mod remote;
 mod session;
@@ -19,7 +21,8 @@ mod settings;
 mod usage;
 
 pub use agents::{
-    CatalogCheck, Effort, Features, FoundFile, ListedModel, ListedModels, PluginCommand,
+    AgentTemplate, CatalogCheck, Effort, Features, FoundFile, ListedModel, ListedModels, Persona,
+    PluginCommand,
 };
 pub(crate) use chat::readable;
 pub use chat::{
@@ -40,19 +43,30 @@ pub use ledger::{
     Activity, FleetSnapshot, FleetSnapshotSession, LastDeed, MemoryItem, NamedRouter,
     RoutingDecision, RoutingSummary, RoutingTotals, SessionDetail, Todo, UserMemory,
 };
-pub(crate) use mcp::McpAnswer;
+pub use library::{
+    HandlerFile, HookDraft, HookMode, HookSpec, LibraryDraft, LibraryItem, LibraryKind,
+    LibraryScope, RuleDraft, RuleFormat, RuleSpec,
+};
+pub(crate) use mcp::Attempted;
 pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};
 pub use metrics::{
     LiveTurn, Metrics, Outcomes, Pace, PaceBasis, Rate, RecentTurn, SessionMetrics, Spread,
     TokenCount, TurnGroup, TurnSummary,
 };
 pub use planning::{BatchDispatch, Dispatch, FleetBatch, FleetPlan};
+pub use plugins::{
+    CatalogPlugin, Declares, PluginAuthor, PluginBackup, PluginChange, PluginDetail, PluginDone,
+    PluginExcess, PluginInstall, PluginInventory, PluginManifest, PluginOrder, PluginReview,
+    PluginScope, PluginScopeKind, PluginSecret, PluginServer, PluginShown, PluginSource,
+    ProviderDeclares,
+};
+pub(crate) use plugins::{PluginConflict, PluginSecrets};
 pub use providers::{
-    Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
-    OllamaModel, ScannedAgent, TokenCheck,
+    Account, AccountKind, AgentSignIn, Deleted, FoundOllama, FoundProviders, KeyCheck, KeyProvider,
+    Modalities, OllamaModel, ScannedAgent, TokenCheck,
 };
 pub(crate) use providers::{
-    AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, ProviderScan, RoutingModels,
+    AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, RoutingModels,
 };
 pub use remote::{
     ConfigHost, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server, ServerEvent, ServerFailure,

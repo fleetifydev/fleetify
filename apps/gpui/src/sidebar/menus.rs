@@ -11,6 +11,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Sidebar;
+use crate::feedback;
 use crate::session_actions;
 use crate::shell::Cancel;
 use crate::state::{not_here_yet, AppState};
@@ -397,7 +398,7 @@ impl SessionMenu {
                     clear(cx);
                 }
             }
-            Action::Feedback => not_here_yet(&state, "Feedback", window, cx),
+            Action::Feedback => feedback::open(&state, window, cx),
             Action::Fork => state.update(cx, |state, cx| state.fork(id, cx)),
             Action::Nest => state.read(cx).vm.fold_nest(id, !self.of.nest_folded),
             Action::Stop => state.read(cx).stop(id),

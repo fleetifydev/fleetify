@@ -81,9 +81,10 @@ pub struct McpBundle {
     pub tools: Value,
 }
 
-/// What the routes answer that may not work out: they say so with a 200.
+/// What the routes answer that may not work out: they say so with a 200. Those
+/// of the plugins do it too.
 #[derive(Deserialize)]
-pub(crate) struct McpAnswer {
+pub(crate) struct Attempted {
     /// Left out by the routes that only ever work.
     #[serde(default)]
     pub ok: Option<bool>,

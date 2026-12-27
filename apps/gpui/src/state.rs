@@ -12,7 +12,10 @@ use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::routers::list_routers;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
+use fleetify_host::github::GitHubSetup;
+use fleetify_host::routines::Routines;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
+use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
@@ -29,11 +32,16 @@ use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
 use crate::fleet::{Access, Own, Planner};
+use crate::launch::way_in::WayIn;
+use crate::launch::Launch;
+use crate::library::LibraryStore;
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
+use crate::plugins::PluginStore;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
+use crate::tour::Spots;
 use crate::ui::held::Held;
 
 /// The sidebar's width, and how far a drag can take it.
@@ -50,14 +58,22 @@ pub const PAGE_GAP: f32 = 8.0;
 const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// What the window is made from: the core's side of it.
+#[derive(Clone)]
 pub struct Core {
+    pub account: Account,
     pub sessions: SessionListVm,
     pub chats: ChatsVm,
     pub agents: AgentsVm,
+    /// The agents' models are asked for while somebody has this.
+    pub prepared: watch::Receiver<bool>,
     pub client: Client,
     /// What the desktop services ask of the app, and where its settings are.
     pub services: Arc<dyn DesktopHost>,
     pub setup: AgentSetup,
+    /// The user's GitHub sign-in.
+    pub github: GitHubSetup,
+    /// The routines, and what runs them.
+    pub routines: Routines,
     /// What the pulls of models say.
     pub pulls: broadcast::Sender<Value>,
     pub started: watch::Receiver<BackendStart>,
@@ -66,61 +82,26 @@ pub struct Core {
     pub remembered: UiStateStore,
 }
 
-/// Who is signed in, as the account row says it.
-#[derive(Debug, Clone, Default)]
-pub struct Account {
-    pub id: Option<String>,
-    /// What the account itself has.
-    pub own_name: Option<String>,
-    pub email: Option<String>,
-}
-
-impl Account {
-    fn from_user(user: &Value) -> Self {
-        let text = |key: &str| user[key].as_str().map(str::to_owned);
-        Self {
-            id: text("sub").or_else(|| text("id")),
-            own_name: text("name"),
-            email: text("email"),
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        match (&self.own_name, &self.email) {
-            (Some(name), _) => name,
-            (None, Some(email)) => email.split('@').next().unwrap_or(email),
-            (None, None) => "User",
-        }
-    }
-
-    /// The first letters of the name's first two words.
-    pub fn initials(&self) -> String {
-        let words = self.name().split_whitespace();
-        let letters: String = words
-            .filter_map(|word| word.chars().next())
-            .take(2)
-            .flat_map(char::to_uppercase)
-            .collect();
-        if letters.is_empty() {
-            "U".to_owned()
-        } else {
-            letters
-        }
-    }
-}
-
-/// The state behind the window. The views watch it.
+/// The state behind the window. The views watch it. It is one user's: another
+/// sign-in makes another.
 pub struct AppState {
+    /// The screens around the app.
+    pub launch: Entity<Launch>,
     pub vm: SessionListVm,
     pub client: Client,
     pub services: Arc<dyn DesktopHost>,
     chats: ChatsVm,
     pub agents: AgentsVm,
     pub setup: AgentSetup,
+    /// The user's GitHub sign-in.
+    pub github: GitHubSetup,
+    pub routines: Routines,
     pub pulls: broadcast::Sender<Value>,
     pub runtime: Handle,
     pub remembered: UiStateStore,
     pub overlays: Entity<Overlays>,
+    /// The way in from the first set-up, if the user came by that.
+    pub way_in: Option<WayIn>,
     pub start: BackendStart,
     pub history: History,
     pub sidebar_open: bool,
@@ -133,6 +114,11 @@ pub struct AppState {
     pub search_open: bool,
     /// The settings are over the window, at this page of theirs.
     pub settings: Option<Tab>,
+    /// The library is over the window, and the settings over that while they
+    /// are open too.
+    pub library_open: bool,
+    /// What the user wrote for the agents.
+    pub library: Entity<LibraryStore>,
     /// They are to point the user at the switch for the modes that never ask.
     pub points_at_bypass: bool,
     pub account: Account,
@@ -149,12 +135,16 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// The plugins, and where they come from.
+    pub plugins: Entity<PluginStore>,
     /// The goal that Fleet plans.
     pub planner: Entity<Planner>,
     /// What is written in the editor of Fleet's rules and isn't saved.
     pub rules_draft: Option<String>,
     /// Whether the last key was held down.
     pub held: Held,
+    /// Where the parts are that the first launch's tour shows.
+    pub spots: Spots,
     /// The session that isn't started yet, while its chat shows.
     pub(crate) composing: Option<Composing>,
     /// How many there were.
@@ -175,22 +165,30 @@ pub struct AppState {
     accounts_read: Option<Instant>,
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
-    _tasks: [Task<()>; 5],
-    /// Asks who is signed in.
-    signing: Task<()>,
+    _tasks: [Task<()>; 6],
+    _prepared: watch::Receiver<bool>,
     /// The sessions that are being deleted, which can take git a while.
     pub deleting: HashSet<String>,
 }
 
 impl AppState {
-    pub fn new(core: Core, overlays: Entity<Overlays>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        core: Core,
+        launch: Entity<Launch>,
+        overlays: Entity<Overlays>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let Core {
+            account,
             sessions: vm,
             chats,
             agents,
+            prepared,
             client,
             services,
             setup,
+            github,
+            routines,
             pulls,
             mut started,
             runtime,
@@ -202,6 +200,12 @@ impl AppState {
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
         let tasks = [
+            // Fleetify brings the plugin for GitHub as soon as the user signs in.
+            // Its server may be there already, and shows how it stood before.
+            crate::github::when_changed(&github, cx, |this, cx| {
+                this.plugins.update(cx, PluginStore::set_up_github);
+                this.mcp.update(cx, McpStore::probe_github);
+            }),
             follow(vm.list().clone(), |this| &mut this.list, cx),
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
             follow(agents.lineup().clone(), |this| &mut this.lineup, cx),
@@ -211,6 +215,7 @@ impl AppState {
                     let start = started.borrow_and_update().clone();
                     let told = this.update(cx, |this, cx| {
                         this.start = start;
+                        this.has_started(cx);
                         cx.notify();
                     });
                     if told.is_err() {
@@ -219,25 +224,37 @@ impl AppState {
                 }
             }),
         ];
-        let signing = who_is_signed_in(&runtime, cx);
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
-        let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
+        let remote = cx.new(|cx| {
+            let mut remote = RemoteServers::new(runtime.clone(), client.clone());
+            remote.follow(account.id.clone(), cx);
+            remote
+        });
         let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
+        let library = cx.new(|_| LibraryStore::new(runtime.clone(), client.clone()));
+        let plugins = {
+            let (runtime, client, mcp) = (runtime.clone(), client.clone(), mcp.clone());
+            cx.new(|_| PluginStore::new(runtime, client, mcp))
+        };
         let planner = cx.new(|_| {
             let (runtime, client) = (runtime.clone(), client.clone());
             Planner::new(runtime, client, vm.clone(), overlays.clone())
         });
-        Self {
+        let mut state = Self {
+            launch,
             vm,
             client,
             services,
             chats,
             agents,
             setup,
+            github,
+            routines,
             pulls,
             runtime,
             remembered,
             overlays,
+            way_in: None,
             start,
             history: History::new(Location::default()),
             sidebar_open: true,
@@ -247,17 +264,21 @@ impl AppState {
             panel_takes: 0.0,
             search_open: false,
             settings: None,
+            library_open: false,
+            library,
             points_at_bypass: false,
-            account: Account::default(),
+            account,
             routers: None,
             routers_asked: 0,
             unproven_routers: HashSet::new(),
             voice,
             remote,
             mcp,
+            plugins,
             planner,
             rules_draft: None,
             held: Held::default(),
+            spots: Spots::default(),
             composing: None,
             drafts: 0,
             handed_over: None,
@@ -271,8 +292,21 @@ impl AppState {
             accounts_read: None,
             servers: HashMap::new(),
             _tasks: tasks,
-            signing,
+            _prepared: prepared,
             deleting: HashSet::new(),
+        };
+        state.has_started(cx);
+        state
+    }
+
+    /// Once the backend answers, looks what the plugins' sources have now, and
+    /// puts in the updates that need no asking. The backend also has to know
+    /// which GitHub sign-in the user chose.
+    fn has_started(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.start, BackendStart::Bound) {
+            self.plugins.update(cx, PluginStore::start);
+            let github = self.github.clone();
+            self.runtime.spawn(async move { github.tell().await });
         }
     }
 
@@ -568,27 +602,51 @@ impl AppState {
         self.open_settings(Tab::General, cx);
     }
 
-    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
         self.points_at_bypass = false;
         cx.notify();
     }
 
-    pub fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.remembered.update(|state| state.theme = mode);
-        cx.set_global(Picked(mode));
-        window.refresh();
+    pub fn open_library(&mut self, cx: &mut Context<Self>) {
+        self.library_open = true;
+        cx.notify();
     }
 
-    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let done = self
-            .runtime
-            .spawn(fleetify_desktop::auth::sign_out_and_forget());
-        cx.spawn(async move |this, cx| {
-            let _ = done.await;
-            let _ = this.update(cx, Self::ask_who_is_signed_in);
-        })
-        .detach();
+    /// Whether something takes the whole window: the settings or the library.
+    pub fn is_covered(&self) -> bool {
+        self.settings.is_some() || self.library_open
+    }
+
+    /// Leaves it for a page of the window.
+    pub fn lead_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.uncover_all(cx);
+        self.show(page, cx);
+    }
+
+    /// Leaves the settings and the library.
+    pub fn uncover_all(&mut self, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        self.library_open = false;
+    }
+
+    /// Leaves it. The settings lead back to the library where they were opened
+    /// from it.
+    pub fn uncover(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.close_settings(cx);
+        } else {
+            self.library_open = false;
+            cx.notify();
+        }
+    }
+
+    pub fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+        pick_theme(&self.remembered, mode, window, cx);
+    }
+
+    pub fn sign_out(&self, cx: &App) {
+        self.launch.read(cx).sign_out();
     }
 
     /// Reads the services that route again. Done once they are here.
@@ -613,11 +671,6 @@ impl AppState {
                 }
             });
         })
-    }
-
-    /// Asks again who is signed in, after something may have changed it.
-    pub fn ask_who_is_signed_in(&mut self, cx: &mut Context<Self>) {
-        self.signing = who_is_signed_in(&self.runtime.clone(), cx);
     }
 
     fn remember_list(&self) {
@@ -664,6 +717,13 @@ pub fn not_here_yet(state: &Entity<AppState>, what: &str, window: &mut Window, c
     });
 }
 
+/// Has the app look as `mode` says from now on.
+pub fn pick_theme(remembered: &UiStateStore, mode: ThemeMode, window: &mut Window, cx: &mut App) {
+    remembered.update(|state| state.theme = mode);
+    cx.set_global(Picked(mode));
+    window.refresh();
+}
+
 /// Goes where a link in a text leads.
 pub fn follow_link(state: &Entity<AppState>, link: &LinkTarget, window: &mut Window, cx: &mut App) {
     match link {
@@ -681,19 +741,6 @@ pub fn open_page(url: &str, cx: &App) -> bool {
         cx.open_url(url);
     }
     matches!(target, LinkTarget::External(_))
-}
-
-fn who_is_signed_in(runtime: &Handle, cx: &mut Context<AppState>) -> Task<()> {
-    let asked = runtime.spawn(fleetify_desktop::auth::get_state());
-    cx.spawn(async move |this, cx| {
-        let Ok(check) = asked.await else { return };
-        let _ = this.update(cx, |this, cx| {
-            this.account = Account::from_user(&check.state["user"]);
-            let id = this.account.id.clone();
-            this.remote.update(cx, |remote, cx| remote.follow(id, cx));
-            cx.notify();
-        });
-    })
 }
 
 /// Keeps `shown` as `observed` is, until the state is gone.

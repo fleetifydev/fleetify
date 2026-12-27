@@ -1,18 +1,19 @@
 //! Text in several styles over as many lines as it needs, which can be
 //! selected and copied, and may hold links.
 
+use std::cell::Cell;
 use std::panic::Location;
 use std::rc::Rc;
 
 use gpui::{
     fill, point, px, size, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FontStyle,
     FontWeight, GlobalElementId, GlyphId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    StrikethroughStyle, Style, UnderlineStyle, Window,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, StrikethroughStyle, Style, UnderlineStyle, Window,
 };
 
 use crate::ui::selection::{Place, PlacedLine, TextKey, Texts};
-use crate::ui::text::{high, Set, Setting, ELLIPSIS, SLACK};
+use crate::ui::text::{ends_of, high, Set, Setting, ELLIPSIS, SLACK};
 
 /// How a part of a text differs from the style around it.
 #[derive(Clone, Default)]
@@ -72,6 +73,13 @@ pub struct Rich {
     most: usize,
     selected: Option<(Texts, TextKey, Hsla)>,
     follow: Option<Follow>,
+    is_underlined: bool,
+}
+
+thread_local! {
+    /// Where the mouse went down on a text with links, for the texts that can't
+    /// be selected: a press that began beside a link doesn't follow it.
+    static PRESSED: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
 }
 
 /// Text made of `parts`. A line end in one starts a new line.
@@ -84,6 +92,7 @@ pub fn rich(parts: Vec<(SharedString, Look)>) -> Rich {
         most: usize::MAX,
         selected: None,
         follow: None,
+        is_underlined: true,
     }
 }
 
@@ -121,6 +130,12 @@ impl Rich {
     /// What a click on one of its links does.
     pub fn on_link(mut self, follow: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.follow = Some(Rc::new(follow));
+        self
+    }
+
+    /// Doesn't underline the link that the pointer is on.
+    pub fn without_underlines(mut self) -> Self {
+        self.is_underlined = false;
         self
     }
 
@@ -248,48 +263,6 @@ struct Letter {
     drop: Pixels,
 }
 
-/// Whether a line of ASCII may end between `one` and `next`, as Chromium has
-/// it: not at a slash, so an address stays whole.
-fn ends_between(before: Option<char>, one: char, next: char) -> bool {
-    match one {
-        ' ' | '\t' => next != ' ' && next != '\t',
-        '-' if next.is_ascii_digit() => before.is_some_and(|c| c.is_ascii_alphanumeric()),
-        '-' => next.is_ascii_alphabetic(),
-        '?' => next.is_ascii_alphanumeric(),
-        _ => false,
-    }
-}
-
-/// Where a line of `text` may end: the bytes a next one may start with.
-fn ends(text: &str) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut others = if text.is_ascii() {
-        None
-    } else {
-        Some(unicode_linebreak::linebreaks(text).peekable())
-    };
-    let mut before = None;
-    let mut chars = text.char_indices().peekable();
-    while let Some((_, one)) = chars.next() {
-        let Some(&(at, next)) = chars.peek() else {
-            break;
-        };
-        let may = if one.is_ascii() && next.is_ascii() {
-            ends_between(before, one, next)
-        } else {
-            others.as_mut().is_some_and(|others| {
-                while others.next_if(|(end, _)| *end < at).is_some() {}
-                others.peek().is_some_and(|(end, _)| *end == at)
-            })
-        };
-        if may {
-            found.push(at);
-        }
-        before = Some(one);
-    }
-    found
-}
-
 impl Letters {
     fn end_of(&self, nth: usize) -> Pixels {
         self.all
@@ -305,7 +278,7 @@ impl Letters {
     /// holds a word.
     fn lines(&self, wrap: Wrap, width: Pixels) -> Vec<std::ops::Range<usize>> {
         let ends = match wrap {
-            Wrap::Words => ends(&self.text),
+            Wrap::Words => ends_of(&self.text),
             _ => Vec::new(),
         };
         let mut ends = ends.into_iter().peekable();
@@ -642,7 +615,7 @@ impl Rich {
             let spot = Bounds::from_corners(point(from, place.top()), point(to, place.bottom()));
             let hovered = spot.contains(&window.mouse_position());
             links.push((link, spot));
-            if hovered {
+            if hovered && self.is_underlined {
                 let font = &letters.fonts[letters.all[nths.start].part];
                 window.paint_underline(
                     point(from, baseline + font.size * 0.12),
@@ -692,6 +665,19 @@ impl Rich {
             }
         });
         let texts = self.selected.as_ref().map(|(texts, ..)| texts.clone());
+        if texts.is_none() {
+            let hitbox = whole.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                if !phase.capture() {
+                    return;
+                }
+                let here = hitbox.is_hovered(window).then_some(event.position);
+                // Another text may have noted this very press.
+                if here.is_some() || PRESSED.get() != Some(event.position) {
+                    PRESSED.set(here);
+                }
+            });
+        }
         let hitbox = whole.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             let is_click = phase.bubble() && event.button == MouseButton::Left;
@@ -700,10 +686,12 @@ impl Rich {
             }
             let link = on(&links, &event.position);
             // Pressed on the same link, and nothing was selected since.
-            let is_pressed = texts.as_ref().is_none_or(|texts| {
-                let pressed = texts.pressed().and_then(|at| on(&links, &at));
-                pressed == link && !texts.is_any_selected()
-            });
+            let (pressed, is_any_selected) = match &texts {
+                Some(texts) => (texts.pressed(), texts.is_any_selected()),
+                None => (PRESSED.get(), false),
+            };
+            let pressed = pressed.and_then(|at| on(&links, &at));
+            let is_pressed = pressed == link && !is_any_selected;
             if let Some(link) = link.filter(|_| is_pressed) {
                 follow(link, window, cx);
             }

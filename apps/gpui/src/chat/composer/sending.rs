@@ -512,19 +512,13 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let enhanced = match written {
-            Ok(text) => {
-                let text = unquoted(text.trim());
-                let is_same = text.is_empty()
-                    || text == "__NOOP__"
-                    || text.eq_ignore_ascii_case("NO-OP")
-                    || text == draft;
-                if is_same {
-                    Enhanced::Says("Looks good as is")
-                } else {
+            Ok(text) => match enhanced_text(&text, &draft) {
+                Some(text) => {
                     self.set_text(text, window, cx);
                     Enhanced::Instead(draft)
                 }
-            }
+                None => Enhanced::Says("Looks good as is"),
+            },
             Err(EnhanceError::TimedOut) => Enhanced::Says("Enhance timed out"),
             Err(_) => Enhanced::Says("Enhance unavailable, try again"),
         };
@@ -595,6 +589,16 @@ impl Composer {
                 .as_ref()
                 .is_some_and(|own| own.has_keyboard(window, cx))
     }
+}
+
+/// What an agent made of `draft`, if it changed anything.
+pub fn enhanced_text<'a>(written: &'a str, draft: &str) -> Option<&'a str> {
+    let text = unquoted(written.trim());
+    let is_same = text.is_empty()
+        || text == "__NOOP__"
+        || text.eq_ignore_ascii_case("NO-OP")
+        || text == draft;
+    (!is_same).then_some(text)
 }
 
 /// `text` without a quote at its start and one at its end.

@@ -32,6 +32,7 @@ pub mod keychain;
 pub mod logging;
 pub mod migration;
 pub mod ollama;
+pub mod pictures;
 pub mod plugin_scaffold;
 pub mod providers;
 pub mod providers_link;

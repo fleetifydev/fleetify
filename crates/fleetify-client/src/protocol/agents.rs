@@ -108,6 +108,32 @@ pub struct PluginCommand {
     pub args: Vec<String>,
 }
 
+/// An agent to start from, of the backend, a plugin or the Library.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AgentTemplate {
+    /// What a new session names it by.
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// `builtin`, `library`, or the plugin it is of.
+    #[serde(default)]
+    pub plugin: String,
+}
+
+/// A ready-made agent of the backend's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Persona {
+    pub id: String,
+    pub name: String,
+    /// An emoji.
+    #[serde(default)]
+    pub icon: String,
+    /// What it does, in a few words.
+    #[serde(default)]
+    pub brief: String,
+}
+
 /// The optional features of a backend. One it says nothing about counts as
 /// present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -119,6 +145,8 @@ pub struct Features {
     pub auto_routing: bool,
     /// Whether it can write a draft better.
     pub prompt_enhancer: bool,
+    /// Whether it has ready-made agents of its own.
+    pub personas: bool,
     /// Whether Fleet is free for now, and will need a paid plan later.
     #[serde(rename = "fleet_plan", deserialize_with = "is_early_access")]
     pub early_access: bool,
@@ -134,6 +162,7 @@ impl Default for Features {
             fleet: true,
             auto_routing: true,
             prompt_enhancer: true,
+            personas: true,
             early_access: false,
         }
     }

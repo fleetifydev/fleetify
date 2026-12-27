@@ -9,16 +9,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
 use fleetify_content::links::ImagePolicy;
 use fleetify_content::markdown::Content;
 use fleetify_tokens::motion::easing;
+use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::CubicBezier;
 use gpui::{
     canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Bounds, ClipboardItem,
-    ContentMask, Div, Element, ElementId, Entity, GlobalElementId, Hsla, Image, ImageFormat,
-    InspectorElementId, LayoutId, MouseButton, Pixels, SharedString, Stateful, Style, Window,
+    ContentMask, Div, Element, ElementId, Entity, GlobalElementId, Hsla, Image, InspectorElementId,
+    LayoutId, MouseButton, Pixels, SharedString, Stateful, Style, Window,
 };
 use gpui_base::motion::transition;
 
@@ -29,6 +28,7 @@ use crate::theme::{curve, hsla, Palette};
 use crate::ui::button::{fading, Fades};
 use crate::ui::icon::icon;
 use crate::ui::motion::over;
+use crate::ui::picture::picture;
 use crate::ui::rich::{rich, Look, Rich};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::selection::{TextKey, Texts};
@@ -151,7 +151,7 @@ impl Kept {
         let picture = pictures
             .entry(hasher.finish())
             .or_insert_with(|| match url() {
-                Some(url) => decoded(&url).map_or(Pictured::Unreadable, Pictured::As),
+                Some(url) => picture(&url).map_or(Pictured::Unreadable, Pictured::As),
                 None => Pictured::Not,
             });
         picture.clone()
@@ -191,21 +191,38 @@ pub enum Pictured {
     As(Arc<Image>),
 }
 
-/// The image in a `data:` URL. Not an SVG: GPUI would read the files that one
-/// names, and what an agent writes must not make the app open any.
-fn decoded(url: &str) -> Option<Arc<Image>> {
-    let (kind, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-    let format = match kind {
-        "image/png" => ImageFormat::Png,
-        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
-        "image/webp" => ImageFormat::Webp,
-        "image/gif" => ImageFormat::Gif,
-        "image/bmp" => ImageFormat::Bmp,
-        "image/tiff" => ImageFormat::Tiff,
-        _ => return None,
+/// How large markdown is set (the React UI's `--md-*`).
+#[derive(Clone, Copy)]
+pub struct Measure {
+    pub size: f32,
+    pub leading: f32,
+    /// What is under a paragraph.
+    pub gap: f32,
+    pub headings: [f32; 3],
+    /// How far under the top of its line Chromium draws a bullet.
+    pub mark_top: f32,
+    /// Whether the bullets are paler than the text.
+    pub has_pale_marks: bool,
+}
+
+impl Measure {
+    const CHAT: Self = Self {
+        size: clean::SIZE,
+        leading: clean::LEADING,
+        gap: clean::GAP,
+        headings: [clean::H1, clean::H2, clean::H3],
+        mark_top: 11.0,
+        has_pale_marks: true,
     };
-    let bytes = BASE64.decode(data).ok()?;
-    Some(Arc::new(Image::from_bytes(format, bytes)))
+    /// Outside a chat.
+    pub const PLAIN: Self = Self {
+        size: 14.0,
+        leading: 1.65,
+        gap: 14.0,
+        headings: [18.0, 15.5, 14.0],
+        mark_top: 9.0,
+        has_pale_marks: false,
+    };
 }
 
 /// What the parts of one item of a transcript are drawn with.
@@ -225,6 +242,7 @@ pub struct Ink {
     next: Rc<Cell<u64>>,
     /// How many places a part has that isn't always there.
     room: u64,
+    pub measure: Measure,
     /// How large markdown is, of its usual size.
     zoom: f32,
 }
@@ -251,8 +269,14 @@ impl Ink {
             width,
             next: Rc::default(),
             room: 1 << 40,
+            measure: Measure::CHAT,
             zoom: 1.0,
         }
+    }
+
+    /// The same for markdown of another measure than a chat's.
+    pub fn measured(self, measure: Measure) -> Self {
+        Self { measure, ..self }
     }
 
     /// The same for markdown that is `zoom` as large as usual.

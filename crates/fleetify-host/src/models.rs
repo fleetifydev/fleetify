@@ -11,24 +11,35 @@ use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::sessions::list::ListOptions;
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde::Deserialize;
+use tokio::sync::watch;
 
 use crate::backend_ready::wait_until_bound;
-use crate::Host;
+use crate::{Host, Link};
 
-/// What every window of the app shares. Dropping it, and the handles made from
-/// it, ends the work behind it.
+/// What every window of the app shares, for as long as the same user is signed
+/// in. Dropping it, and the handles made from it, ends the work behind it.
 #[derive(Clone)]
 pub struct ViewModels {
     pub sessions: SessionListVm,
     pub chats: ChatsVm,
     pub agents: AgentsVm,
+    /// Whether the agents' models have been asked for once. They are no longer
+    /// once nobody has this.
+    pub prepared: watch::Receiver<bool>,
 }
 
 impl Host {
+    /// As [`Link::view_models`].
+    pub fn view_models(&self, locale: &str, options: ListOptions) -> ViewModels {
+        self.link().view_models(locale, options)
+    }
+}
+
+impl Link {
     /// Starts the view models on the host's threads: the session list as
     /// `options` say, its names sorted for `locale` (`tr-TR`), and the chats.
-    /// An app calls it once, and passes clones on. It needn't wait for the
-    /// backend: they ask it for something once it is up.
+    /// An app calls it once for each sign-in, and passes clones on. It needn't
+    /// wait for the backend: they ask it for something once it is up.
     pub fn view_models(&self, locale: &str, options: ListOptions) -> ViewModels {
         let client = self.client();
         let (sessions, listing) = SessionListVm::new(client.clone(), locale, options);
@@ -39,14 +50,23 @@ impl Host {
         self.run_once_bound(chatting);
         let agents = AgentsVm::new(client.clone());
         let (services, lineup) = (self.services(), agents.clone());
+        let (is_prepared, prepared) = watch::channel(false);
         self.run_once_bound(async move {
-            load_agents(&*services, &lineup).await;
-            lineup.preload().await;
+            let prepare = async {
+                load_agents(&*services, &lineup).await;
+                lineup.preload().await;
+            };
+            tokio::select! {
+                () = prepare => is_prepared.send_replace(true),
+                // It would go on asking while nobody is signed in.
+                () = is_prepared.closed() => false,
+            };
         });
         ViewModels {
             sessions,
             chats,
             agents,
+            prepared,
         }
     }
 

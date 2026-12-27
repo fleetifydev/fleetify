@@ -6,21 +6,25 @@
 //! `setup()`, on its own runtime (`fleetify_desktop::runtime`). No UI
 //! framework here (docs/native/adr/0002-crate-boundaries.md).
 
+pub mod account;
 pub mod account_services;
 pub mod agent_setup;
 pub mod backend;
 pub mod backend_ready;
 pub mod environment;
+pub mod first_setup;
+pub mod github;
 mod host;
 mod models;
 pub mod paths;
 pub mod provider_health;
 pub mod providers_setup;
+pub mod routines;
 pub mod routing_setup;
 pub mod servers;
 pub mod session_removal;
 pub mod telemetry;
 pub mod ui_state;
 
-pub use host::{BootError, Host, HostOptions};
+pub use host::{BootError, Host, HostOptions, Link};
 pub use models::{load_agents, ViewModels};

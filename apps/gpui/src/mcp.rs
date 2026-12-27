@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use fleetify_client::protocol::McpBundle;
 use fleetify_client::{Client, ClientError};
 use fleetify_viewmodel::mcp::{refusal, McpServers};
+use fleetify_viewmodel::plugins::uses_github;
 use fleetify_viewmodel::Collation;
 use gpui::{Context, SharedString, Task};
 use serde_json::{Map, Value};
@@ -128,6 +129,16 @@ impl McpStore {
         .detach();
         async move {
             let _ = is_done.await;
+        }
+    }
+
+    /// Has the backend look at those that use the GitHub sign-in.
+    pub fn probe_github(&mut self, cx: &mut Context<Self>) {
+        let all = self.known.all().iter().filter(|server| uses_github(server));
+        let names: Vec<_> = all.map(|server| server.name.clone()).collect();
+        for name in names {
+            // It goes on by itself.
+            drop(self.probe(&name, cx));
         }
     }
 

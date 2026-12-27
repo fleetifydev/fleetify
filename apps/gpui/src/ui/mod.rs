@@ -2,10 +2,17 @@
 
 use gpui::{div, prelude::*, px, relative, Div};
 
+use crate::theme::Palette;
+
+pub mod actions;
+pub mod body;
 pub mod button;
 pub mod collapse;
+pub mod dashes;
 pub mod dialog;
 pub mod field;
+pub mod follow;
+mod frames;
 pub mod glow;
 pub mod held;
 pub mod icon;
@@ -13,12 +20,15 @@ pub mod logo;
 pub mod mark;
 pub mod menu;
 pub mod motion;
+pub mod page;
+pub mod picture;
 pub mod rich;
 pub mod scroll;
 pub mod segments;
 pub mod selection;
 pub mod text;
 pub mod tooltip;
+pub mod trace;
 
 /// Of a view's size, how far everything in it is moved right and down: nothing
 /// to see, but what falls on half a pixel then goes to the next one, as in a
@@ -52,4 +62,15 @@ pub fn strut(height: f32, scale: f32) -> Div {
         .w(px(1.0 / scale))
         .mr(px(-1.0 / scale))
         .aspect_ratio(1.0 / (height * scale))
+}
+
+/// A line that is as high as a browser makes it, to parts of a pixel. GPUI
+/// rounds the height of a text up, which would add up from row to row.
+pub fn high(height: f32, line: impl IntoElement, palette: Palette) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .child(strut(height, palette.scale))
+        .child(div().flex_1().min_w_0().my(px(-2.0)).child(line))
 }

@@ -29,10 +29,7 @@ impl Render for Plugins {
                 .child(label(name))
                 .child(icon(Icon::ArrowUpRight, 11.0))
                 .on_click(move |_, _, cx| {
-                    state.update(cx, |state, cx| {
-                        state.show(Page::Plugins, cx);
-                        state.close_settings(cx);
-                    });
+                    state.update(cx, |state, cx| state.lead_to(Page::Plugins, cx));
                 })
         };
         let open = lead("Open");

@@ -11,9 +11,9 @@ use gpui::{
 };
 
 use crate::assets::{mono, Icon};
+use crate::overlays::Overlays;
 use crate::settings::parts::{line, strong_line};
 use crate::shell::Cancel;
-use crate::state::AppState;
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::{is_ringed, own_focus, own_ring, pressable, ringed};
 use crate::ui::icon::icon;
@@ -39,7 +39,8 @@ pub struct Shape {
 }
 
 pub struct Select {
-    state: Entity<AppState>,
+    /// Where its list opens.
+    overlays: Entity<Overlays>,
     name: &'static str,
     shape: Shape,
     /// Each as it is kept, and as it is shown.
@@ -51,19 +52,21 @@ pub struct Select {
     is_lit: bool,
     /// Only its value and a small arrow show, in a tile that is drawn around it.
     is_bare: bool,
+    /// With the arrow that a browser draws, on the sidebar's colour.
+    is_plain: bool,
     at: Rc<Cell<Bounds<Pixels>>>,
     list: Option<Entity<List>>,
 }
 
 impl Select {
     pub fn new(
-        state: Entity<AppState>,
+        overlays: Entity<Overlays>,
         name: &'static str,
         shape: Shape,
         options: Vec<(String, SharedString)>,
     ) -> Self {
         Self {
-            state,
+            overlays,
             name,
             shape,
             options,
@@ -71,6 +74,7 @@ impl Select {
             has_hint: false,
             is_lit: false,
             is_bare: false,
+            is_plain: false,
             at: Rc::default(),
             list: None,
         }
@@ -91,6 +95,13 @@ impl Select {
     /// Leaves its surface to what it is in.
     pub fn bare(mut self) -> Self {
         self.is_bare = true;
+        self
+    }
+
+    /// Leaves its arrow as a browser draws it, and puts it on the sidebar's
+    /// colour.
+    pub fn plain(mut self) -> Self {
+        self.is_plain = true;
         self
     }
 
@@ -144,8 +155,9 @@ impl Select {
         })
         .detach();
         self.list = Some(list.clone());
-        let overlays = self.state.read(cx).overlays.clone();
-        overlays.update(cx, |overlays, cx| overlays.open_menu(&list, window, cx));
+        self.overlays
+            .clone()
+            .update(cx, |overlays, cx| overlays.open_menu(&list, window, cx));
         cx.notify();
     }
 
@@ -176,8 +188,11 @@ impl Render for Select {
                 .overflow_hidden()
                 .child(label(shown.clone()))
         });
-        let fill = if shape.is_flat {
-            hsla(palette.theme.color.surface.card)
+        let surface = &palette.theme.color.surface;
+        let fill = if self.is_plain {
+            hsla(surface.sidebar)
+        } else if shape.is_flat {
+            hsla(surface.card)
         } else {
             palette.srf()
         };
@@ -241,8 +256,18 @@ impl Render for Select {
                     .bottom_0()
                     .flex()
                     .items_center()
-                    .text_color(palette.dim())
-                    .child(icon(Icon::ChevronDown, shape.mark)),
+                    .text_color(if self.is_plain {
+                        palette.high()
+                    } else {
+                        palette.dim()
+                    })
+                    .child(
+                        icon(Icon::ChevronDown, shape.mark).stroke(if self.is_plain {
+                            4.0
+                        } else {
+                            2.0
+                        }),
+                    ),
             )
             .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)))
     }

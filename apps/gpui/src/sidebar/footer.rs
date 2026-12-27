@@ -3,6 +3,7 @@
 use fleetify_desktop::system;
 use fleetify_host::ui_state::ThemeMode;
 use fleetify_tokens::Color;
+use fleetify_viewmodel::tour::Spot;
 use gpui::{
     div, point, prelude::*, px, relative, AnyElement, App, Bounds, BoxShadow, Context,
     DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels, Window,
@@ -10,9 +11,10 @@ use gpui::{
 
 use super::{line, shortcut, QUICK};
 use crate::assets::Icon;
+use crate::feedback;
 use crate::settings::Tab;
 use crate::shell::Cancel;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::theme::{cast, mixed, palette, Palette};
 use crate::ui::button::{faded, pressable, ringed};
 use crate::ui::icon::icon;
@@ -91,7 +93,9 @@ impl Render for AccountRow {
             .text_size(px(9.0))
             .text_color(palette.fg(0.82))
             .child(label(account.initials()).spacing(0.03));
-        row.child(avatar)
+        let spot = (!self.in_settings).then(|| self.state.read(cx).spots.mark(Spot::Settings));
+        row.children(spot)
+            .child(avatar)
             .child(
                 div()
                     .flex()
@@ -152,7 +156,7 @@ pub fn open_docs(state: &Entity<AppState>, _: &mut Window, cx: &mut App) {
 }
 
 pub fn ask_for_feedback(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
-    not_here_yet(state, "Feedback", window, cx);
+    feedback::open(state, window, cx);
 }
 
 fn open_settings(state: &Entity<AppState>, tab: Tab, cx: &mut App) {
@@ -241,7 +245,7 @@ impl AccountMenu {
             .child(separator(Kind::Icons, palette))
             .child(self.run(
                 of(Icon::LogOut, "Log out"),
-                |state, _, cx| state.update(cx, |state, cx| state.sign_out(cx)),
+                |state, _, cx| state.read(cx).sign_out(cx),
                 cx,
             ))
     }

@@ -17,6 +17,7 @@ use gpui::{
 use super::length;
 use super::scene::{Scene, Spot, HUB};
 use crate::assets::system_ui;
+use crate::launch::way_in::{Page, WayIn};
 use crate::theme::{curve, hsla, mixed, palette, Palette};
 use crate::ui::text::{label, width_of};
 
@@ -444,7 +445,22 @@ impl Wires {
             .text_color(palette.high().opacity(come * shown))
             .flex()
             .child(label(WORD).spacing(WORD_SPACING));
-        Some(div().absolute().inset_0().child(mark).child(name))
+        let way = scene.way_in(cx);
+        let place = way.as_ref().map(|way| {
+            div()
+                .absolute()
+                .left(length(left))
+                .top(length(line - MARK / 2.0 * k))
+                .w(length((MARK + GAP) * k + word))
+                .h(length(MARK * k))
+                .child(way.lands_on(Page::Map))
+        });
+        let has_landed = way.as_ref().is_none_or(WayIn::has_landed);
+        let hub = div()
+            .absolute()
+            .inset_0()
+            .opacity(if has_landed { 1.0 } else { 0.0 });
+        Some(hub.child(mark).child(name).children(place))
     }
 }
 

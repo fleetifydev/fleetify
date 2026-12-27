@@ -198,9 +198,6 @@ impl Devices {
                     Ok(()) => row.mode = Mode::View,
                     Err(code) => row.error = Some(devices::failure(code).into()),
                 }
-                if which == Which::All && done.is_ok() {
-                    this.state.update(cx, AppState::ask_who_is_signed_in);
-                }
                 cx.notify();
             });
             if told.is_err() {
@@ -294,7 +291,7 @@ impl Devices {
                     match action {
                         Action::Rename => this.start_rename(&desktop, window, cx),
                         Action::SignOut if desktop.is_this => {
-                            this.state.update(cx, |state, cx| state.sign_out(cx));
+                            this.state.read(cx).sign_out(cx);
                         }
                         Action::SignOut => this.turn(&which, Mode::Confirm(Deed::SignOut), cx),
                         Action::Remove => this.turn(&which, Mode::Confirm(Deed::Remove), cx),

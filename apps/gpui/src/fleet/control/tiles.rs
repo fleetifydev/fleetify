@@ -83,12 +83,13 @@ impl Tiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let overlays = state.read(cx).overlays.clone();
         let mode = (!controls.modes.is_empty()).then(|| {
             let modes = controls.modes.iter();
             let modes = modes.map(|mode| (mode.id.clone(), mode.label.clone().into()));
             let modes = modes.collect();
             let select =
-                cx.new(|_| Select::new(state.clone(), "Permissions", SELECT, modes).bare());
+                cx.new(|_| Select::new(overlays.clone(), "Permissions", SELECT, modes).bare());
             cx.observe(&select, |this, select, cx| {
                 let picked = select.read(cx).value().map(str::to_owned);
                 this.set_mode(picked, cx);
@@ -99,7 +100,7 @@ impl Tiles {
         let levels = EFFORTS.iter();
         let levels = levels.map(|id| ((*id).to_owned(), effort_label(id).into()));
         let levels = levels.collect();
-        let effort = cx.new(|_| Select::new(state.clone(), "Effort", SELECT, levels).bare());
+        let effort = cx.new(|_| Select::new(overlays, "Effort", SELECT, levels).bare());
         cx.observe(&effort, |this, select, cx| {
             let picked = select.read(cx).value().map(str::to_owned);
             this.set_effort(picked, cx);
