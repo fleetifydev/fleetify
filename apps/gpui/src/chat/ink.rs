@@ -211,6 +211,8 @@ pub struct Measure {
     pub own_size: f32,
     pub tone: Tone,
     pub is_serif: bool,
+    /// It is a file's own page, whose headings are set in another way.
+    pub is_page: bool,
 }
 
 /// The colour of what is written.
@@ -232,6 +234,19 @@ impl Measure {
         own_size: clean::OWN_SIZE,
         tone: Tone::High(1.0),
         is_serif: false,
+        is_page: false,
+    };
+    /// A file's own page.
+    pub const PAGE: Self = Self {
+        size: 13.5,
+        leading: 1.65,
+        gap: 10.0,
+        headings: [19.0, 15.0, 13.5],
+        mark_top: 9.0,
+        has_pale_marks: false,
+        tone: Tone::Med,
+        is_page: true,
+        ..Self::CHAT
     };
     /// Text that was made elsewhere, without a chat around it.
     pub const PLAIN: Self = Self {

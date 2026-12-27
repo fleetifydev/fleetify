@@ -13,7 +13,7 @@ use crate::chat::code::{coloured, language_of, lines_of};
 use crate::chat::ink::{Ink, Pictured};
 use crate::chat::markdown::wide;
 use crate::chat::steps::Call;
-use crate::state::not_here_yet;
+use crate::state::open_file;
 use crate::ui::rich::{Look, Wrap};
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
@@ -173,7 +173,8 @@ fn answer(output: &str, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElem
 /// A file's folder and name, to open it by.
 fn file_name(path: &str, ink: &Ink) -> impl IntoElement {
     let (folder, name) = short_path(path);
-    let state = ink.state.clone();
+    let (state, session) = (ink.state.clone(), ink.session.clone());
+    let opens = path.to_owned();
     let row = Ink::held(div().id(ink.id("file")))
         .flex()
         .min_w_0()
@@ -197,7 +198,7 @@ fn file_name(path: &str, ink: &Ink) -> impl IntoElement {
         )
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            not_here_yet(&state, "The editor", window, cx);
+            open_file(&state, &session, &opens, None, window, cx);
         });
     titled(row, format!("Open {path} in the editor"))
 }
@@ -366,7 +367,8 @@ fn change(
         let text = label(format!("{sign}{lines}"));
         (lines > 0).then(|| div().text_color(rgb(color)).child(text))
     };
-    let state = ink.state.clone();
+    let (state, session) = (ink.state.clone(), ink.session.clone());
+    let opens = path.to_owned();
     let file = Ink::held(div().id(ink.id("changed")))
         .flex()
         .flex_1()
@@ -389,7 +391,7 @@ fn change(
         )
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            not_here_yet(&state, "The editor", window, cx);
+            open_file(&state, &session, &opens, None, window, cx);
         });
     let head = div()
         .flex()
