@@ -276,10 +276,10 @@ private struct Chips: View {
         if state.question == nil, !state.files.isEmpty || state.queued != nil {
             Wrapped(gap: 6) {
                 ForEach(state.files, id: \.number) { file in
-                    if file.isImage, let picture = composer.picture(file) {
+                    if case .image = file.kind, let picture = composer.picture(file) {
                         ImageChip(name: file.name, picture: picture) { remove(file) }
                     } else {
-                        FileChip(name: file.name) { remove(file) }
+                        FileChip(file: file) { remove(file) }
                     }
                 }
                 if let queued = state.queued {
@@ -297,21 +297,23 @@ private struct Chips: View {
     }
 }
 
+/// A file, or an element of a web page that the message is about.
 private struct FileChip: View {
-    let name: String
+    let file: ComposerFile
     let remove: @MainActor () -> Void
 
     @Environment(\.look) private var look
 
     var body: some View {
+        let (isElement, isCode) = if case .element(let isCode) = file.kind { (true, isCode) } else { (false, false) }
         HStack(spacing: 6) {
-            Icon(.fileText, 13, stroke: 1.8).foregroundStyle(look.dim)
-            Line(name, Typography.Size.s12).foregroundStyle(look.med)
-            Cross(name: "Remove \(name)", action: remove)
+            Icon(isElement ? .squareMousePointer : .fileText, 13, stroke: 1.8).foregroundStyle(look.dim)
+            Line(file.name, isCode ? 11.5 : Typography.Size.s12, isCode: isCode).foregroundStyle(look.med)
+            Cross(name: isElement ? "Remove this element" : "Remove \(file.name)", action: remove)
         }
         .chip(look.ink(0.06))
         .modifier(AsWideAs(most: 240))
-        .help(name)
+        .help(file.about)
     }
 }
 

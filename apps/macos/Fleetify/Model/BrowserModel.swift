@@ -6,8 +6,8 @@ import WebKit
 /// The browser beside the chats: one page for all sessions, for as long as its
 /// view is open (`workspace/views/browser-view.tsx`).
 ///
-/// A page gets nothing of the app's: no script is put into it that it could
-/// call back with, and where it goes is asked of the core
+/// A page gets nothing of the app's. Where it goes is asked of the core, and so
+/// is what its picker says, which only counts while the user picks
 /// (docs/native/adr/0008-webview-strategy.md).
 @MainActor
 @Observable
@@ -28,6 +28,15 @@ final class BrowserModel: NSObject {
     private(set) var trouble: String?
     /// What is said for a moment.
     private(set) var notice: Notice?
+    /// The user picks an element of the page.
+    private(set) var isPicking = false
+    /// The page as it is marked up, in place of the page.
+    private(set) var marked: MarkedPage?
+    private(set) var tool = PageMarkTool.pen
+    /// The page has a picker that began.
+    @ObservationIgnored private var picks = false
+    /// Takes what was picked, and what the user wrote about it.
+    @ObservationIgnored var picked: @MainActor (PageElement, String) -> Void = { _, _ in }
     /// The dev servers of the session beside.
     private(set) var servers: [DevServer] = []
 
@@ -77,6 +86,7 @@ final class BrowserModel: NSObject {
         agents.path.close()
         core.close()
         awaited = nil
+        (isPicking, marked) = (false, nil)
         watches = []
         page?.stopLoading()
         page?.removeFromSuperview()
@@ -88,7 +98,9 @@ final class BrowserModel: NSObject {
     /// Opens what was typed: an address, or what is searched for.
     func go(_ typed: String) {
         let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty { load(pageTarget(typed: typed)) }
+        guard !typed.isEmpty else { return }
+        if marked != nil { endMarking() }
+        load(pageTarget(typed: typed))
     }
 
     private func load(_ target: String) {
@@ -114,6 +126,9 @@ final class BrowserModel: NSObject {
     private func start() -> WKWebView {
         let how = WKWebViewConfiguration()
         how.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.store)
+        // In the page's own world: only there can it be seen what draws an element.
+        let picker = WKUserScript(source: pagePicker(), injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        how.userContentController.addUserScript(picker)
         let page = WKWebView(frame: .zero, configuration: how)
         page.customUserAgent = Self.agent
         page.isInspectable = true
@@ -190,8 +205,12 @@ final class BrowserModel: NSObject {
     func show(as viewport: PageViewport) { keep(hasBar: settings.hasBar, viewport) }
 
     private func keep(hasBar: Bool, _ viewport: PageViewport) {
-        settings = BrowserSettings(bookmarks: settings.bookmarks, hasBar: hasBar, viewport: viewport)
-        core.setSettings(settings: settings)
+        keep(BrowserSettings(bookmarks: settings.bookmarks, hasBar: hasBar, viewport: viewport, picks: settings.picks))
+    }
+
+    private func keep(_ changed: BrowserSettings) {
+        settings = changed
+        core.setSettings(settings: changed)
     }
 
     func findServers(of session: String) {
@@ -228,19 +247,115 @@ final class BrowserModel: NSObject {
 
     func savePicture() {
         page?.takeSnapshot(with: nil) { [weak self] picture, _ in
-            guard let self else { return }
-            let bits = picture?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }
-            guard let png = bits?.representation(using: .png, properties: [:]) else {
-                return say(Notice(text: "Couldn't save the screenshot"))
-            }
-            Task { [weak self, core] in
-                switch await core.savePicture(png: png) {
-                case .at(let path): self?.say(Notice(text: "Screenshot saved to Downloads", path: path))
-                case .failed(let why): self?.say(Notice(text: "Couldn't save the screenshot: \(why)"))
-                }
+            self?.save(picture.flatMap { MarkedPage(picture: $0).png() })
+        }
+    }
+
+    private func save(_ png: Data?) {
+        guard let png else { return say(Notice(text: "Couldn't save the screenshot")) }
+        Task { [weak self, core] in
+            switch await core.savePicture(png: png) {
+            case .at(let path): self?.say(Notice(text: "Screenshot saved to Downloads", path: path))
+            case .failed(let why): self?.say(Notice(text: "Couldn't save the screenshot: \(why)"))
             }
         }
     }
+
+    // MARK: Picking an element
+
+    /// Begins or ends it. Of a page that is marked up, that throws the marks away.
+    func turnPicking() {
+        if marked != nil { endMarking() } else if page != nil { pick(!isPicking) }
+    }
+
+    /// Has the page pick, as it does already or did before it was marked up.
+    func pickAgain() {
+        endMarking()
+        pick(true)
+    }
+
+    func pick(by mode: PickMode) {
+        keep(BrowserSettings(
+            bookmarks: settings.bookmarks, hasBar: settings.hasBar, viewport: settings.viewport, picks: mode))
+        if isPicking, marked == nil { pick(true) }
+    }
+
+    private func pick(_ isOn: Bool) {
+        isPicking = isOn
+        run(isOn ? settings.picks : nil)
+    }
+
+    /// Has the picker in the page begin, or end without a mode.
+    private func run(_ mode: PickMode?, then: @escaping @MainActor () -> Void = {}) {
+        page?.evaluateJavaScript(pagePicks(mode: mode)) { [weak self] began, _ in
+            self?.picks = mode != nil && began as? Bool == true
+            then()
+        }
+    }
+
+    private func hear(_ said: PagePick) {
+        switch said {
+        case .copy(let text):
+            // A page can say that too, and has no say over the clipboard else.
+            if settings.picks != .ask { copyToPasteboard(text) }
+        case .dismissed: isPicking = false
+        case .element(let element, let words):
+            isPicking = false
+            picked(element, words)
+        }
+    }
+
+    // MARK: Marking it up
+
+    /// Takes a picture of the page to draw on, or goes on with another tool.
+    func mark(with tool: PageMarkTool) {
+        self.tool = tool
+        guard marked == nil, let page else { return }
+        // What the picker shows isn't the page's. The keys aren't for a page that
+        // can't be seen.
+        run(nil) { [weak self, weak page] in
+            page?.takeSnapshot(with: nil) { [weak self, weak page] picture, error in
+                // The user may have stopped meanwhile.
+                guard let self, let page, self.page === page, isPicking, marked == nil else { return }
+                guard let picture else {
+                    let why = error.map { ": \($0.localizedDescription)" } ?? ""
+                    say(Notice(text: "Couldn't capture the page\(why)"))
+                    return pick(true)
+                }
+                if page.holdsKeyboard { page.window?.makeFirstResponder(nil) }
+                marked = MarkedPage(picture: picture)
+            }
+        }
+    }
+
+    func add(_ mark: PageMark) { marked?.marks.append(mark) }
+
+    /// The words that are being written on it.
+    var words: String {
+        get { marked?.writing?.words ?? "" }
+        set { marked?.writing?.words = newValue }
+    }
+
+    func write(at place: CGPoint) {
+        marked?.keepWords()
+        marked?.writing = MarkedPage.Writing(at: place)
+    }
+
+    func keepWords() { marked?.keepWords() }
+
+    /// Escape in a field of the view.
+    func leaveField(in window: NSWindow?) {
+        if marked?.writing != nil, !isWriting { marked?.writing = nil } else { window?.makeFirstResponder(nil) }
+    }
+
+    func undoMark() { _ = marked?.marks.popLast() }
+
+    func saveMarked() {
+        keepWords()
+        save(marked?.png())
+    }
+
+    func endMarking() { (marked, isPicking) = (nil, false) }
 
     private func say(_ said: Notice) {
         notice = said
@@ -319,18 +434,30 @@ final class BrowserModel: NSObject {
 extension BrowserModel: WKNavigationDelegate, WKUIDelegate {
     func webView(_: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let address = action.request.url?.absoluteString else { return .cancel }
-        return pageMayLoad(address: address) ? .allow : .cancel
+        switch pageStep(address: address, isPicking: isPicking) {
+        case .load: return .allow
+        case .stay: return .cancel
+        case .says(let pick):
+            // What a frame in it says isn't its picker's.
+            if action.sourceFrame.isMainFrame { hear(pick) }
+            return .cancel
+        }
     }
 
     func webView(_: WKWebView, didCommit _: WKNavigation!) {
         (trouble, failedAt) = (nil, nil)
         arrived()
+        // The picker of another page doesn't pick yet. It may not be there either.
+        picks = false
+        if isPicking, marked == nil { pick(true) }
     }
 
     func webView(_: WKWebView, didFinish _: WKNavigation!) {
         named()
         findIcon()
         ended()
+        // Once more would close what the user writes to the picker.
+        if isPicking, marked == nil, !picks { pick(true) }
     }
 
     func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) { failed(error) }
@@ -380,6 +507,31 @@ extension BrowserModel: WKNavigationDelegate, WKUIDelegate {
         return await withCheckedContinuation { picked in
             panel.begin { picked.resume(returning: $0 == .OK ? panel.urls : nil) }
         }
+    }
+}
+
+extension AppModel {
+    /// The marked page goes with the message that is being written.
+    func addMarkedToChat(from browser: BrowserModel) {
+        browser.keepWords()
+        guard let png = browser.marked?.png() else { return }
+        let host = pageHost(address: browser.address)
+        let name = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let file = "\(name.isEmpty ? "page" : name).png"
+        composer?.act { $0.attachPicture(name: file, mediaType: "image/png", bytes: png) }
+        browser.endMarking()
+        composer?.focus()
+    }
+
+    /// What is picked from the page goes to the composer of the chat beside it.
+    func takePicks(of browser: BrowserModel) {
+        browser.picked = { [weak self] in self?.addToChat($0, $1) }
+    }
+
+    /// The element that was picked goes with it too.
+    private func addToChat(_ element: PageElement, _ words: String) {
+        composer?.act { $0.attachElement(element: element, words: words) }
+        composer?.focus()
     }
 }
 
