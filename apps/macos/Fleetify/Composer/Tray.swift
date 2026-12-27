@@ -6,6 +6,8 @@ import SwiftUI
 struct Tray: View {
     let app: AppModel
     let composer: ComposerModel
+    /// How wide the composer is.
+    let width: CGFloat
 
     @Environment(\.look) private var look
 
@@ -14,7 +16,7 @@ struct Tray: View {
             // What the agents on the map run with is on their cards.
             if composer.state.onMap?.hasTarget != true { RunsWith(composer: composer) }
             if let place = composer.state.place {
-                BranchStrip(app: app, composer: composer, place: place)
+                BranchStrip(app: app, composer: composer, place: place, width: width)
             } else {
                 Spacer(minLength: 0)
             }

@@ -7,18 +7,34 @@ struct BranchStrip: View {
     let app: AppModel
     let composer: ComposerModel
     let place: WorkPlace
+    let width: CGFloat
+
+    /// The buttons show only their icons, for the names of the branches to have
+    /// room, and then only the session's own branch and what matters most.
+    private var isTight: Bool { width < 760 }
+    private var isTighter: Bool { width < 480 }
 
     @Environment(\.look) private var look
 
     var body: some View {
         HStack(spacing: 6) {
-            Icon(.gitBranch, 12, stroke: 1.85).opacity(0.55)
+            if let chip = place.pulls.chip {
+                PullChipButton(composer: composer, chip: chip, isTight: isTight)
+            } else {
+                Icon(.gitBranch, 12, stroke: 1.85).opacity(0.55)
+            }
             HStack(spacing: 4) {
                 if let own = place.own {
                     BranchName(composer: composer, side: .own, branch: own, color: look.low, opens: place.hasMenus)
-                    Icon(.arrowRight, 10, stroke: 1.75).foregroundStyle(look.ghost).opacity(0.35)
+                    if !isTighter {
+                        Icon(.arrowRight, 10, stroke: 1.75).foregroundStyle(look.ghost).opacity(0.35)
+                    }
                 }
-                BranchName(composer: composer, side: .base, branch: place.base, color: look.dim, opens: place.hasMenus)
+                if place.own == nil || !isTighter {
+                    BranchName(
+                        composer: composer, side: .base, branch: place.base, color: look.dim, opens: place.hasMenus
+                    )
+                }
             }
             .padding(.vertical, 1)
             .padding(.horizontal, 2)
@@ -26,7 +42,7 @@ struct BranchStrip: View {
                 composer.branchesFrame = $0
             }
             .opens(.workBranches, in: composer)
-            if let counts = place.counts { counted(counts) }
+            if let counts = place.counts, !isTighter { counted(counts) }
             if place.isWorktree {
                 Icon(.folderGit, 12, stroke: 1.9)
                     .opacity(0.7)
@@ -38,7 +54,10 @@ struct BranchStrip: View {
                     )
             }
             Spacer(minLength: 0)
-            if let sync = place.sync { button(sync) }
+            if let sync = place.sync, !isTighter { button(sync).padding(.trailing, 2) }
+            PullActions(
+                composer: composer, pulls: place.pulls, isTight: isTight, hasOpen: !isTighter || place.isWorktree
+            )
         }
         .foregroundStyle(look.dim)
         .frame(minHeight: 24)
@@ -76,7 +95,7 @@ struct BranchStrip: View {
                 } else {
                     Icon(.refresh, 11, stroke: 1.85)
                 }
-                Line(sync.says, Typography.Size.s12)
+                if !isTight { Line(sync.says, Typography.Size.s12) }
             }
             .foregroundStyle(isHovered ? look.high : look.low)
         }
@@ -88,7 +107,7 @@ struct BranchStrip: View {
 }
 
 /// How something new in the row comes in.
-private struct ComesFromRight: ViewModifier {
+struct ComesFromRight: ViewModifier {
     func body(content: Content) -> some View {
         content.comesIn(
             Motion.Easing.glide.animation(0.34), from: CGSize(width: 6, height: 0), scale: 0.86, anchor: .trailing
@@ -210,7 +229,7 @@ struct BranchMenuView: View {
     private func line(_ row: WorkBranchRow) -> some View {
         // The one that is on only closes the menu.
         let waits = menu.side == .own && !row.isCurrent ? menu.waits : nil
-        return BranchLine(name: row.name, isCurrent: row.isCurrent) {
+        return BranchLine(name: row.name, isCurrent: row.isCurrent, pull: row.pull) {
             // The others come from the base: nobody goes to it from here.
             if menu.side == .base || row.isCurrent {
                 composer.close()
@@ -261,6 +280,8 @@ struct BranchMenuView: View {
 private struct BranchLine<Mark: View>: View {
     let name: String
     var isCurrent = false
+    /// The open pull request from it.
+    var pull: UInt64?
     let action: @MainActor () -> Void
     @ViewBuilder let icon: Mark
 
@@ -275,12 +296,26 @@ private struct BranchLine<Mark: View>: View {
                     .foregroundStyle(isHovered || isCurrent ? look.high : look.med)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isCurrent { Icon(.check, 11).foregroundStyle(look.dim) }
+                if let pull { badge(pull) }
             }
             .padding(.horizontal, 9)
             .frame(height: 30)
             .background(box(7).fill(look.ink(isHovered ? 0.06 : 0)))
         }
         .opacity(isEnabled ? 1 : 0.5)
+    }
+
+    private func badge(_ number: UInt64) -> some View {
+        HStack(spacing: 3) {
+            Icon(.gitPullRequest, 9)
+            Line("#\(number)", 10, .semibold)
+        }
+        .foregroundStyle(look.isDark ? rgb(0x4ade80) : rgb(0x1a7f37))
+        .padding(.vertical, 2)
+        .padding(.horizontal, 6)
+        .background(box(4).fill(rgb(0x4ade80, 0.14)))
+        .help("PR #\(number) · OPEN")
+        .fixedSize()
     }
 }
 
