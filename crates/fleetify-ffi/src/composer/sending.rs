@@ -3,11 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use fleetify_client::protocol::SessionChange;
+use fleetify_client::protocol::{SavedPrompt, SessionChange};
+use fleetify_client::ClientError;
 use fleetify_viewmodel::chat::composer::{
     apart, context_used, enhanced_text, joined, name_after, put, too_short_to_compact, File,
 };
 use fleetify_viewmodel::chat::orders::{self, Order};
+use fleetify_viewmodel::chat::saved_prompts;
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::help::Help;
@@ -70,8 +72,8 @@ pub(super) enum Enhanced {
     #[default]
     No,
     Underway,
-    /// What to say about it, and until when.
-    Says(&'static str, Instant),
+    /// What to say about it, or about a prompt that wasn't sent, and until when.
+    Says(String, Instant),
     /// It took the place of this one, which can come back until then.
     Instead(String, Instant),
 }
@@ -81,9 +83,7 @@ impl Enhanced {
         match self {
             Self::No => ComposerEnhanced::No,
             Self::Underway => ComposerEnhanced::Underway,
-            Self::Says(says, _) => ComposerEnhanced::Says {
-                says: (*says).to_owned(),
-            },
+            Self::Says(says, _) => ComposerEnhanced::Says { says: says.clone() },
             Self::Instead(..) => ComposerEnhanced::Done,
         }
     }
@@ -182,7 +182,10 @@ impl Now {
                 queued.text = joined(&queued.text, &text);
                 queued.files.extend(files);
             }
-            None => self.queued = Some(Unsent { text, files }),
+            None => {
+                self.queued = Some(Unsent { text, files });
+                self.queues_prompt = false;
+            }
         }
         self.set_text("");
     }
@@ -192,7 +195,12 @@ impl Now {
         let Some(Unsent { text, files }) = self.queued.take() else {
             return;
         };
-        if !self.send(&text, &files, true) {
+        let is_sent = if self.queues_prompt {
+            self.send_out(&text, &files, true)
+        } else {
+            self.send(&text, &files, true)
+        };
+        if !is_sent {
             let text = joined(&text, &self.text);
             self.files.splice(0..0, files);
             self.set_text(&text);
@@ -235,7 +243,11 @@ impl Now {
         };
         if let Some(order) = orders::order(text).filter(is_known) {
             self.carry_out(text, &order);
+            // It takes no files: they are still there for the next message.
+            let files = files.to_vec();
             self.sent_it(keeps);
+            self.files.splice(0..0, files);
+            keep_most(&mut self.files);
             return true;
         }
         if self.order_fleet(text) {
@@ -243,6 +255,12 @@ impl Now {
             self.sent_it(keeps);
             return true;
         }
+        self.send_out(text, files, keeps)
+    }
+
+    /// Sends what is no command of the app's.
+    fn send_out(&mut self, text: &str, files: &[Added], keeps: bool) -> bool {
+        let is_draft = self.is_draft();
         if self.plan(text) {
             self.sent.add(text);
             // A plan is made of words alone: what was added is still there for
@@ -393,15 +411,25 @@ impl Now {
 
     /// Does what one of the app's own commands says.
     fn carry_out(&mut self, text: &str, order: &Order) {
-        let what = match order {
-            Order::Models => return self.effects.push(ComposerEffect::OpenRunPanel),
+        match order {
+            Order::Models => self.effects.push(ComposerEffect::OpenRunPanel),
             Order::Help => {
                 let tool = self.session().map_or("", |session| &session.tool);
                 // The bridge is for the macOS app alone.
                 let help = Help::of(true, tool, &self.seen.commands);
-                return self.effects.push(ComposerEffect::OpenHelp { help });
+                self.effects.push(ComposerEffect::OpenHelp { help });
             }
-            Order::Prompts(_) => "The saved prompts",
+            Order::Prompts(name) if name.is_empty() => {
+                self.effects.push(ComposerEffect::OpenPrompts);
+            }
+            Order::Prompts(name) => {
+                let (door, client, name) =
+                    (self.door.clone(), self.links.client.clone(), name.clone());
+                self.links.runtime.spawn(async move {
+                    let read = client.saved_prompts().await;
+                    door.leave(Came::Prompts { name, read });
+                });
+            }
             _ => {
                 if let Some(session) = self.session() {
                     let (lineup, context) = (self.choices.lineup(), self.context());
@@ -414,11 +442,51 @@ impl Now {
                     // The next answer says how they are by then.
                     self.links.mcp.refresh();
                 }
-                return;
             }
+        }
+    }
+
+    /// Sends the saved prompt that is called `name`.
+    pub(super) fn send_named(&mut self, name: &str, read: Result<Vec<SavedPrompt>, ClientError>) {
+        let why = match read {
+            Ok(all) => match saved_prompts::named(&all, name) {
+                Some(prompt) => return self.send_prompt(prompt),
+                None => saved_prompts::not_named(name),
+            },
+            Err(why) => format!("Couldn't load prompts: {why}"),
         };
-        let what = what.to_owned();
-        self.effects.push(ComposerEffect::NotHere { what });
+        self.say(why);
+    }
+
+    /// Says what became of something, under the field, for a while.
+    fn say(&mut self, says: String) {
+        self.enhanced = Enhanced::Says(says, Instant::now() + SAYS_ENHANCED);
+        self.door.knock_after(SAYS_ENHANCED, &self.links.runtime);
+    }
+
+    /// Sends a saved prompt as a message, and leaves what is being written. No
+    /// command of the app's is read from it.
+    pub(super) fn send_prompt(&mut self, prompt: &SavedPrompt) {
+        if let Some(why) = saved_prompts::is_empty(prompt) {
+            return self.say(why);
+        }
+        let text = prompt.body.trim();
+        let unsent = || Unsent::new(text.to_owned(), Vec::new());
+        if self.answering.is_some() || self.is_locked() {
+            // The agent waits for something else.
+            self.put_back(unsent());
+        } else if self.tell_target(text, &[]) {
+        } else if self.seen.turn.running {
+            match &mut self.queued {
+                Some(queued) => queued.text = joined(&queued.text, text),
+                None => {
+                    self.queued = Some(unsent());
+                    self.queues_prompt = true;
+                }
+            }
+        } else if !self.send_out(text, &[], true) {
+            self.put_back(unsent());
+        }
     }
 
     /// How full the chat's context is.
@@ -469,7 +537,7 @@ impl Now {
         }
         if self.is_draft() {
             let until = Instant::now() + SAYS_ENHANCED;
-            self.enhanced = Enhanced::Says("No active session", until);
+            self.enhanced = Enhanced::Says("No active session".to_owned(), until);
             self.door.knock_after(SAYS_ENHANCED, &self.links.runtime);
             return;
         }
@@ -491,10 +559,10 @@ impl Now {
                     self.set_text(text);
                     Enhanced::Instead(draft, until)
                 }
-                None => Enhanced::Says("Looks good as is", until),
+                None => Enhanced::Says("Looks good as is".to_owned(), until),
             },
-            Err(EnhanceError::TimedOut) => Enhanced::Says("Enhance timed out", until),
-            Err(_) => Enhanced::Says("Enhance unavailable, try again", until),
+            Err(EnhanceError::TimedOut) => Enhanced::Says("Enhance timed out".to_owned(), until),
+            Err(_) => Enhanced::Says("Enhance unavailable, try again".to_owned(), until),
         };
         self.door.knock_after(SAYS_ENHANCED, &self.links.runtime);
     }

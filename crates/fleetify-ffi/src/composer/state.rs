@@ -79,10 +79,8 @@ pub enum ComposerEffect {
     OpenHelp {
         help: Help,
     },
-    /// The user asked for what the app doesn't have yet.
-    NotHere {
-        what: String,
-    },
+    /// The user picks one of the saved prompts (`Composer::prompts`).
+    OpenPrompts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
