@@ -38,6 +38,9 @@ if [ "$theme" = light ]; then
   picture light-chat-up
   hand click 300 673
   picture light-run-panel
+  hand key escape
+  hand key , cmd
+  picture light-settings 2
   rm "$out/hand"
   exit
 fi
@@ -108,9 +111,10 @@ hand click 345 365
 picture source-menu
 hand click 375 266
 picture git-tab 2
+hand click 341 117
 hand key escape
 # The folder of the sessions above.
-hand click 370 323
+hand click 447 320
 picture folder 3
 hand click 490 365
 picture branches
@@ -121,4 +125,27 @@ hand click 600 405
 hand type "Hello"
 hand key 36
 picture no-folder 3
+
+# The settings open on General. Their pages' names are 32 points apart.
+hand key , cmd
+picture settings-general 2
+hand scroll 640 400 700
+picture settings-general-middle
+hand scroll 640 400 2000
+picture settings-general-end
+hand click 120 134
+picture settings-account 3
+hand click 120 198
+picture settings-theme
+hand click 120 262
+picture settings-plugins
+hand click 120 390
+picture settings-rules 2
+# "Add rules", at the end of the card's first row.
+hand click 918 246
+picture settings-rules-edit
+hand click 120 454
+picture settings-diagnostics
+hand key escape
+picture settings-left
 rm "$out/hand"

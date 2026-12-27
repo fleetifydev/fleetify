@@ -48,7 +48,17 @@ struct OpenMenu: View {
                 .padding(.leading, row.minX)
                 .padding(.bottom, window.height - row.minY + 6)
                 .frame(width: window.width, height: window.height, alignment: .bottomLeading)
+        case .device(let which, let button): device(which, by: button)
         }
+    }
+
+    private func device(_ which: AccountModel.Which, by button: CGRect) -> some View {
+        let menu = DeviceMenu(app: model, which: which)
+        return menu
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .offset(x: button.maxX - DeviceMenu.width, y: min(button.maxY + 4, window.height - menu.height - 8))
     }
 
     private func context(at point: CGPoint, @ViewBuilder _ content: () -> some View) -> some View {

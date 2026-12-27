@@ -87,9 +87,7 @@ final class DraftModel {
         panel.canChooseDirectories = true
         panel.begin { [weak self] answer in
             guard answer == .OK, let folder = panel.urls.first else { return }
-            // A folder's address ends in a slash, which is no part of its name.
-            let path = folder.path(percentEncoded: false)
-            self?.work(in: path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path)
+            self?.work(in: folder.folderPath)
         }
     }
 

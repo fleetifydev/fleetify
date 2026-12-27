@@ -52,7 +52,15 @@ pub use sessions::{
     SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,
     SessionListUpdates, SessionRemoval,
 };
-pub use settings::{Account, FleetView, ThemeMode};
+pub use settings::{
+    account::{
+        AccountDetails, AccountDevices, DeviceAction, DeviceBrowser, DeviceDeed, DeviceDesktop,
+        DeviceSession,
+    },
+    diagnostics::{LogsPlace, Outcome},
+    general::{AppSettings, AppSwitch, Elsewhere, ElsewhereAgent, ElsewhereSwitch, Sending},
+    Account, FleetView, ThemeMode,
+};
 
 uniffi::setup_scaffolding!();
 // Counts and places in a list, as the view models have them.

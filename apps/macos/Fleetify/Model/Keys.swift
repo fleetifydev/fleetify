@@ -17,7 +17,8 @@ extension AppModel {
             // Return, or Enter on a number pad.
             if held.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
                 if event.isARepeat { return true }
-                if dialog.focus == .cancel { cancelDialog() } else { agree() }
+                let part = dialog.focus ?? dialog.firstFocus
+                if part == .cancel { cancelDialog() } else { agree() }
                 return true
             }
             if isEscape {
@@ -37,6 +38,15 @@ extension AppModel {
             return held.contains(.command) && !isEditing && key != "q"
         }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if settings != nil {
+            // What is under them doesn't hear of the keyboard.
+            if isEscape, held.isEmpty { closeSettings() } else if key == ",", held == .command {
+                openSettings()
+            } else {
+                return false
+            }
+            return true
+        }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
@@ -96,7 +106,7 @@ extension AppModel {
         switch key {
         case "n": newSession()
         case "k": notHereYet("Search")
-        case ",": notHereYet("Settings")
+        case ",": openSettings()
         case "w":
             // Held, it must not go on to close the window.
             if isRepeat || chat?.draft != nil { return true }
@@ -110,25 +120,30 @@ extension AppModel {
 
     /// A press somewhere in the window, before it reaches what is there.
     func pressed(at point: CGPoint) {
-        // What is pressed doesn't take the keyboard from the name's field.
-        if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
-        if dialog == nil { chat?.composer.pressed(at: point) }
+        if settings == nil {
+            // What is pressed doesn't take the keyboard from the name's field.
+            if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
+            if dialog == nil { chat?.composer.pressed(at: point) }
+        }
         guard let menu, !menuFrame.contains(point) else { return }
-        // The account's row closes its menu itself.
+        // The account's row closes its menu itself, and so does a device's button.
         if menu == .account, accountRow.contains(point) { return }
+        if case .device(_, let button) = menu, button.contains(point) { return }
         closeMenu()
     }
 
     /// The wheel turned somewhere in the window. True where it did something
     /// other than scroll.
     func scrolled(_ event: NSEvent, at point: CGPoint) -> Bool {
-        guard dialog == nil, menu == nil, let chat else { return false }
+        // It would stay behind while its button moves.
+        if case .device = menu, !menuFrame.contains(point) { closeMenu() }
+        guard !isCovered, let chat else { return false }
         return chat.composer.scrolled(event, at: point)
     }
 
     /// Opens the menu of what is under the pointer. False where there is none.
     func openMenu(at point: CGPoint) -> Bool {
-        guard dialog == nil, menu == nil else { return false }
+        guard !isCovered else { return false }
         if let id = rows.session(at: point), let row = list.row(id) {
             open(.session(SessionMenuOf(row), at: point))
             return true

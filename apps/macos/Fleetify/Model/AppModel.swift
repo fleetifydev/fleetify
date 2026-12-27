@@ -39,6 +39,8 @@ final class AppModel {
     /// The dialogs that are open, each over the one before it. The last shows.
     private var dialogs: [Dialog] = []
     var dialog: Dialog? { dialogs.last }
+    /// The settings, while they take the whole window.
+    private(set) var settings: SettingsModel?
 
     /// The rows of the sidebar, and what is done with them by the pointer.
     let rows = RowsModel()
@@ -147,7 +149,8 @@ final class AppModel {
             case .notHere(let what): self?.notHereYet(what)
             }
         }
-        chat?.composer.isUnderDialog = { [weak self] in self?.dialog != nil }
+        chat?.composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
+        chat?.composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.settings != nil }
         composing?.cancel()
         composing = (chat?.composer).map { composer in Task { await composer.follow() } }
     }
@@ -212,7 +215,7 @@ final class AppModel {
     }
 
     /// Something is open over the page and the sidebar.
-    var isCovered: Bool { menu != nil || dialog != nil }
+    var isCovered: Bool { menu != nil || dialog != nil || settings != nil }
 
     func open(_ menu: Menu) {
         rows.closeCard()
@@ -263,6 +266,34 @@ final class AppModel {
         tell("\(what) isn't here yet", "This part of Fleetify hasn't moved to the native app so far.")
     }
 
+    // MARK: The settings
+
+    /// Opens the settings over the window, or another page of theirs. What is
+    /// under them stays as it is.
+    func openSettings(_ tab: SettingsTab = .general, pointsAtBypass: Bool = false) {
+        // Until then nobody answers most of what they ask. Of a start that failed
+        // they have the logs.
+        guard start != .pending else { return }
+        closeMenu()
+        if let settings { return settings.show(tab) }
+        rows.closeCard()
+        keepName()
+        chat?.composer.close()
+        chat?.composer.givesKeyboardAway()
+        settings = SettingsModel(core: core, tab: tab, pointsAtBypass: pointsAtBypass)
+    }
+
+    func closeSettings() {
+        closeMenu()
+        settings = nil
+    }
+
+    /// Leaves the settings for a page.
+    func leaveSettings(for page: Page) {
+        closeSettings()
+        show(page)
+    }
+
     // MARK: What is done with sessions
 
     /// Opens a session that starts with its first message.
@@ -299,7 +330,9 @@ final class AppModel {
                 ask(
                     Dialog(title: "Couldn't start the session", message: why, agree: "Open it again") {
                         [weak self] _ in
-                        if let self { open(core.reopen(draft: draft.core)) }
+                        guard let self else { return }
+                        closeSettings()
+                        open(core.reopen(draft: draft.core))
                     }
                 )
             }
@@ -500,6 +533,9 @@ enum Menu: Equatable {
     case selection(String, at: CGPoint)
     /// Who is signed in, and the way to the settings.
     case account
+    /// What can be done with something the account is signed in on, by the
+    /// button that is here.
+    case device(AccountModel.Which, by: CGRect)
 }
 
 /// A page of a menu, which turns to it in place.
@@ -553,7 +589,11 @@ final class Dialog {
     let message: String?
     /// The button that agrees.
     let agree: String
+    let cancel: String
     let isDestructive: Bool
+    /// What the user is warned of before they agree. It is red then, and the
+    /// keyboard is on the button that cancels.
+    let warnings: [String]
     /// Nothing is asked: it can only be closed.
     let isNotice: Bool
     let hasField: Bool
@@ -567,7 +607,9 @@ final class Dialog {
         title: String,
         message: String? = nil,
         agree: String,
+        cancel: String = "Cancel",
         isDestructive: Bool = false,
+        warnings: [String] = [],
         isNotice: Bool = false,
         field: String? = nil,
         answer: @escaping (String) -> Void = { _ in }
@@ -575,7 +617,9 @@ final class Dialog {
         self.title = title
         self.message = message
         self.agree = agree
+        self.cancel = cancel
         self.isDestructive = isDestructive
+        self.warnings = warnings
         self.isNotice = isNotice
         hasField = field != nil
         typed = field ?? ""
@@ -588,7 +632,7 @@ final class Dialog {
     }
 
     /// What the keyboard is on as it opens.
-    var firstFocus: Part { hasField ? .field : .agree }
+    var firstFocus: Part { hasField ? .field : warnings.isEmpty ? .agree : .cancel }
 
     /// Moves the keyboard to the next of its parts, or `back` to the one before.
     func turnFocus(back: Bool) {

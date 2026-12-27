@@ -311,6 +311,10 @@ private struct PageTextsKey: EnvironmentKey {
     static let defaultValue: PageTexts? = nil
 }
 
+private struct UnderneathKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private struct FollowLinkKey: EnvironmentKey {
     static let defaultValue: (@MainActor @Sendable (LinkTarget) -> Void)? = nil
 }
@@ -325,6 +329,13 @@ extension EnvironmentValues {
     var pageTexts: PageTexts? {
         get { self[PageTextsKey.self] }
         set { self[PageTextsKey.self] = newValue }
+    }
+
+    /// Something takes the whole window, and this waits unseen under it. AppKit's
+    /// views have to be hidden then: they would still set the pointer's shape.
+    var isUnderneath: Bool {
+        get { self[UnderneathKey.self] }
+        set { self[UnderneathKey.self] = newValue }
     }
 
     /// What a click on a link does.

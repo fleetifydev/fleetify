@@ -66,7 +66,7 @@ struct RunPanel: View {
         } content: {
             Segments(options: choices.modes.map(segment)) { option in
                 if option.isLocked {
-                    composer.pick { composer.tells(.notHere(what: "Settings")) }
+                    composer.pick { composer.leadsToBypass() }
                 } else {
                     composer.act { $0.setMode(mode: option.id) }
                 }

@@ -21,6 +21,21 @@ struct Press<Content: View>: View {
         case own
         /// The composer's, which is fainter.
         case soft
+        /// The settings', in the accent's colour and right around it.
+        case accent
+
+        fileprivate var width: CGFloat { self == .accent ? 3 : 2 }
+
+        /// How far its outer edge is from what it is around.
+        fileprivate var away: CGFloat { self == .soft ? 2 : 3 }
+
+        fileprivate func color(_ look: Look) -> Color {
+            switch self {
+            case .accent: look.theme.color.tint.opacity(0.45)
+            case .soft: look.ink(0.16)
+            case .system, .own: look.ink(0.35)
+            }
+        }
     }
 
     @State private var isHovered = false
@@ -55,10 +70,9 @@ struct Press<Content: View>: View {
         .focusEffectDisabled(ring != .system)
         .overlay {
             if isFocused && ring != .system {
-                let away: CGFloat = ring == .own ? 3 : 2
-                box(radius + away)
-                    .strokeBorder(look.ink(ring == .own ? 0.35 : 0.16), lineWidth: 2)
-                    .padding(-away)
+                box(radius + ring.away)
+                    .strokeBorder(ring.color(look), lineWidth: ring.width)
+                    .padding(-ring.away)
                     .allowsHitTesting(false)
             }
         }

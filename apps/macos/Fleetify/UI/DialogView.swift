@@ -29,7 +29,11 @@ struct DialogView: View {
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Paragraph(dialog.title, 14, .semibold, spacing: -0.005, leading: 1.3).foregroundStyle(look.high)
+            if dialog.warnings.isEmpty {
+                Paragraph(dialog.title, 14, .semibold, spacing: -0.005, leading: 1.3).foregroundStyle(look.high)
+            } else {
+                warning
+            }
             if let message = dialog.message {
                 Paragraph(message, 12).foregroundStyle(look.dim).padding(.top, 6)
             }
@@ -37,7 +41,8 @@ struct DialogView: View {
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
                 if !dialog.isNotice {
-                    button("Cancel", look.med, Color.clear, Color.clear, look.theme.color.border.sidebar) {
+                    let color = isWarning ? look.high : look.med
+                    button(dialog.cancel, color, Color.clear, Color.clear, look.theme.color.border.sidebar) {
                         model.cancelDialog()
                     }
                     .focused($focus, equals: .cancel)
@@ -47,18 +52,44 @@ struct DialogView: View {
             .padding(.top, 18)
         }
         .padding(18)
-        .frame(maxWidth: 380 - 2, alignment: .leading)
+        .frame(maxWidth: (isWarning ? 440 : 380) - 2, alignment: .leading)
         .padding(1)
         .background(box(12).fill(look.theme.color.surface.sidebar))
-        .overlay(box(12).strokeBorder(look.theme.color.border.sidebar, lineWidth: 1).allowsHitTesting(false))
-        .shadows(look.theme.shadow.confirm, radius: 12)
+        .overlay(box(12).strokeBorder(edge, lineWidth: 1).allowsHitTesting(false))
+        .shadows(isWarning ? Self.warningShadow : look.theme.shadow.confirm, radius: 12)
         // A press on the panel isn't one on what is around it.
         .contentShape(box(12))
         .onTapGesture {}
     }
 
+    private var isWarning: Bool { !dialog.warnings.isEmpty }
+
+    private var edge: Color { isWarning ? rgb(Self.red, 0.45) : look.theme.color.border.sidebar }
+
+    /// A warning's own red (`settings/general/permissions-card.tsx`).
+    private static let red: UInt32 = 0xe5534b
+    private static let warningShadow = [TokenShadow(.black.opacity(0.45), y: 20, blur: 50)]
+
+    /// What the user is warned of, under its title.
+    @ViewBuilder private var warning: some View {
+        HStack(spacing: 8) {
+            Icon(.triangleAlert, 15)
+            Line(dialog.title, 14, .semibold)
+        }
+        .foregroundStyle(rgb(0xf07168))
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(dialog.warnings, id: \.self) { Paragraph($0, 12.5, leading: 1.55) }
+        }
+        .foregroundStyle(look.med)
+        .padding(.top, 10)
+    }
+
     @ViewBuilder private var agree: some View {
-        if dialog.isDestructive {
+        if isWarning {
+            button(dialog.agree, rgb(0xf08c84), rgb(Self.red, 0.16), rgb(Self.red, 0.16), rgb(Self.red, 0.4)) {
+                model.agree()
+            }
+        } else if dialog.isDestructive {
             let red: UInt32 = 0xf87171
             button(dialog.agree, rgb(0xfca5a5), rgb(red, 0x29 / 255), rgb(red, 0x38 / 255), rgb(red, 0x59 / 255)) {
                 model.agree()
@@ -98,7 +129,7 @@ struct DialogView: View {
             Words(name, 11.5, .medium)
                 .foregroundStyle(color)
                 .padding(.horizontal, 11)
-                .frame(height: 26)
+                .frame(height: isWarning ? 27 : 26)
                 .background(box(7).fill(isHovered ? hovered : fill))
                 .overlay(box(7).strokeBorder(border, lineWidth: 1))
         }

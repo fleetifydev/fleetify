@@ -1,6 +1,15 @@
-//! What the app remembers of how the user left it, and who they are.
+//! What the app remembers of how the user left it, who they are, and what the
+//! settings' pages show.
 
-use fleetify_desktop::config;
+pub mod account;
+pub mod diagnostics;
+pub mod general;
+
+use std::future::Future;
+
+use fleetify_desktop::config::{self, Switch};
+use tokio::task::JoinError;
+
 use fleetify_host::account::Standing;
 use fleetify_host::ui_state;
 use fleetify_viewmodel::account as vm;
@@ -80,16 +89,13 @@ impl From<&vm::Account> for Account {
     }
 }
 
-/// The setting's key in `fleet.config.json`.
-const KEEP_RUNNING: &str = "keepRunningOnClose";
-
 #[uniffi::export]
 impl Core {
     /// Whether the app stays when its window is closed: it does until the
     /// settings say otherwise. Ask at each close.
     pub fn keeps_running(&self) -> bool {
         let settings = config::load_config_from(&self.data_dir);
-        settings[KEEP_RUNNING].as_bool().unwrap_or(true)
+        config::switch_from(&settings, Switch::KeepRunning)
     }
 
     pub fn theme(&self) -> ThemeMode {
@@ -118,11 +124,7 @@ impl Core {
     /// who was last.
     pub async fn current_account(&self) -> Account {
         let link = self.link.clone();
-        let asked = self
-            .link
-            .handle()
-            .spawn(async move { link.standing().await });
-        match asked.await {
+        match self.done(async move { link.standing().await }).await {
             Ok(Standing::SignedIn(account)) => {
                 self.remembered.update(|state| state.account = account);
             }
@@ -133,5 +135,16 @@ impl Core {
             Ok(Standing::Unreachable) | Err(_) => {}
         }
         self.account()
+    }
+}
+
+impl Core {
+    /// Does some of the core's own work, where it runs. Swift may stop waiting
+    /// for it: it is done all the same.
+    async fn done<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T, JoinError> {
+        self.link.handle().spawn(work).await
     }
 }
