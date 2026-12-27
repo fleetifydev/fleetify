@@ -32,9 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (try? launch.get())?.start()
     }
 
-    /// The settings or a model for dictation may have changed meanwhile.
+    /// The settings or a model for dictation may have changed meanwhile, and so
+    /// may the branches.
     func applicationDidBecomeActive(_: Notification) {
-        (try? launch.get())?.app?.composer?.act { $0.lookAtVoice() }
+        (try? launch.get())?.app?.composer?.act {
+            $0.lookAtVoice()
+            $0.lookAtBranches()
+        }
     }
 
     /// The app stays in the Dock, which opens the window again, unless the

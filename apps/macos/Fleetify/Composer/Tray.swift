@@ -4,6 +4,7 @@ import SwiftUI
 /// The line under the field: what the next message runs with, and the branches
 /// the session works on (`git/branch-strip.tsx`).
 struct Tray: View {
+    let app: AppModel
     let composer: ComposerModel
 
     @Environment(\.look) private var look
@@ -12,7 +13,11 @@ struct Tray: View {
         HStack(spacing: 10) {
             // What the agents on the map run with is on their cards.
             if composer.state.onMap?.hasTarget != true { RunsWith(composer: composer) }
-            if let place = composer.state.place { Branches(place: place) } else { Spacer(minLength: 0) }
+            if let place = composer.state.place {
+                BranchStrip(app: app, composer: composer, place: place)
+            } else {
+                Spacer(minLength: 0)
+            }
         }
         .padding(.leading, 12)
         .padding(.trailing, 10)
@@ -111,78 +116,5 @@ func usageColor(_ percent: UInt64) -> Color? {
     case 90...: rgb(0xec6868)
     case 70...: rgb(0xe2ac48)
     default: nil
-    }
-}
-
-private struct Branches: View {
-    let place: WorkPlace
-
-    @Environment(\.look) private var look
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if place.isWorktree {
-                Icon(.folderGit, 12, stroke: 1.9)
-                    .opacity(0.7)
-                    .help(
-                        """
-                        This session works in an isolated git worktree — its file edits are separate from \
-                        the source repo's working tree
-                        """
-                    )
-            }
-            Icon(.gitBranch, 12, stroke: 1.85).opacity(0.55)
-            HStack(spacing: 4) {
-                if let own = place.own {
-                    BranchName(branch: own, color: look.low)
-                    Icon(.arrowRight, 10, stroke: 1.75).foregroundStyle(look.ghost).opacity(0.35)
-                }
-                BranchName(branch: place.base, color: look.dim)
-            }
-            .padding(.horizontal, 2)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(look.dim)
-        .frame(minHeight: 24)
-        .padding(.leading, 11)
-        .overlay(alignment: .leading) { Rectangle().fill(look.ink(0.08)).frame(width: 1, height: 24) }
-    }
-}
-
-/// A branch's name, which can be copied.
-private struct BranchName: View {
-    let branch: WorkBranch
-    let color: Color
-
-    @State private var isHovered = false
-    @State private var copied = 0
-    @State private var isCopied = false
-    @Environment(\.look) private var look
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Line(branch.short, Typography.Size.s11_5, .medium).foregroundStyle(color)
-            if isHovered || isCopied {
-                let title = isCopied ? "Copied" : "Copy \(branch.name)"
-                Press(title, radius: 3, hint: title) {
-                    copyToPasteboard(branch.name)
-                    isCopied = true
-                    copied += 1
-                } content: { _ in
-                    Icon(isCopied ? .check : .copy, 10, stroke: isCopied ? 2.2 : 1.85)
-                        .foregroundStyle(isCopied ? look.high : look.low)
-                        .padding(1)
-                }
-            }
-        }
-        .padding(.horizontal, 2)
-        .modifier(AsWideAs(most: 320))
-        .opacity(branch.isFaint ? 0.55 : 1)
-        .hovers($isHovered)
-        .help(branch.name)
-        .task(id: copied) {
-            guard isCopied, await rest(1.4) else { return }
-            isCopied = false
-        }
     }
 }

@@ -31,6 +31,9 @@ final class ComposerModel {
     /// open.
     var group: String?
     var row: RunRow?
+    /// The field for the name of another base shows, and what is in it.
+    private(set) var namesBase = false
+    var newBase = ""
 
     /// Files are held over the unit, or over the field in it.
     var isOverUnit = false
@@ -67,6 +70,7 @@ final class ComposerModel {
     @ObservationIgnored var runsWithFrame = CGRect.zero
     /// The other button that says what runs the next message, under Fleet's map.
     @ObservationIgnored var chipFrame = CGRect.zero
+    @ObservationIgnored var branchesFrame = CGRect.zero
     @ObservationIgnored var place = CGRect.zero
     /// How far the wheel turned since it last changed the effort.
     @ObservationIgnored private var turned: CGFloat = 0
@@ -84,6 +88,8 @@ final class ComposerModel {
         case mode
         /// The menus of the row over a composer whose session isn't started yet.
         case source, branches, history
+        /// Those of the branches that a session works on.
+        case workBranches
     }
 
     enum Stands {
@@ -133,6 +139,8 @@ final class ComposerModel {
         }
         if next.choicesNumber != state.choicesNumber { choices = core.choices() }
         if next != state { state = next }
+        // What was picked is done.
+        if open == .workBranches, next.place?.menu == nil { close() }
         // The agents that are written to have their own models, and Fleet's mode
         // isn't theirs.
         if next.onMap?.hasTarget == true, open == .run || open == .mode { open = nil }
@@ -231,8 +239,37 @@ final class ComposerModel {
     /// Closes what is open. False when nothing is.
     @discardableResult
     func close() -> Bool {
-        guard open != nil else { return false }
+        guard let was = open else { return false }
         open = nil
+        if was == .workBranches {
+            act { $0.closeBranches() }
+            leaveBase()
+        }
+        return true
+    }
+
+    /// Opens the menu of a branch, or closes it.
+    func turnBranches(_ side: BranchSide) {
+        if open == .workBranches, state.place?.menu?.side == side {
+            close()
+            return
+        }
+        namesBase = false
+        act { $0.openBranches(side: side) }
+        open = .workBranches
+    }
+
+    func nameBase() { (namesBase, newBase) = (true, "") }
+
+    func pinBase() { act { $0.pinBase(name: newBase) } }
+
+    /// Takes the field for another base away, and the keyboard from it. False
+    /// when there is none.
+    @discardableResult
+    func leaveBase() -> Bool {
+        guard namesBase else { return false }
+        namesBase = false
+        focus()
         return true
     }
 
