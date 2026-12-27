@@ -254,9 +254,21 @@ impl UiStateStore {
     /// that is missing or can't be read gives the defaults. Writes run on
     /// `runtime`.
     pub fn open(dir: &Path, runtime: Handle) -> Self {
-        old_settings::take_over(dir);
+        let taken_over = old_settings::take_over(dir);
         let file = dir.join(FILE);
-        let state = match std::fs::read(&file) {
+        let state = taken_over.unwrap_or_else(|| Self::read(&file));
+        Self {
+            kept: Arc::new(Kept {
+                state: Mutex::new(state),
+                file: Mutex::new(file),
+                is_due: AtomicBool::new(false),
+            }),
+            runtime,
+        }
+    }
+
+    fn read(file: &Path) -> UiState {
+        match std::fs::read(file) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 tracing::warn!(%error, "couldn't understand {FILE}; using defaults");
                 UiState::default()
@@ -267,14 +279,6 @@ impl UiStateStore {
                 }
                 UiState::default()
             }
-        };
-        Self {
-            kept: Arc::new(Kept {
-                state: Mutex::new(state),
-                file: Mutex::new(file),
-                is_due: AtomicBool::new(false),
-            }),
-            runtime,
         }
     }
 

@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use fleetify_client::protocol::{ModelTokens, PlanWindow, RoutedTurn, SetupServer, TurnReport};
 use fleetify_core::private_fs::{self, Links};
@@ -102,6 +102,9 @@ pub fn hand_over(dir: &Path, mut values: BTreeMap<String, String>) -> io::Result
         values.extend(without_accounts(&usage).map(|usage| (USAGE.to_owned(), usage)));
     }
     let text = serde_json::to_vec(&Written { values })?;
+    // One at a time: they fill the same file.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let file = dir.join(FILE);
     if std::fs::read(&file).is_ok_and(|before| before == text) {
         return Ok(());
@@ -131,10 +134,19 @@ fn without_accounts(usage: &str) -> Option<String> {
 
 /// Takes what was handed over in `dir` into its `ui-state.json`, where that
 /// doesn't say something itself. What was handed over is gone afterwards.
-pub(crate) fn take_over(dir: &Path) {
+///
+/// `Some` if that made a difference: the state as it is now, even where it
+/// couldn't be saved.
+pub(crate) fn take_over(dir: &Path) -> Option<UiState> {
     let file = dir.join(FILE);
-    let Ok(text) = std::fs::read(&file) else {
-        return;
+    let text = match std::fs::read(&file) {
+        Ok(text) => text,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(%error, "couldn't read {FILE}");
+            }
+            return None;
+        }
     };
     let values = match serde_json::from_slice::<Written>(&text) {
         Ok(written) => written.values,
@@ -145,40 +157,49 @@ pub(crate) fn take_over(dir: &Path) {
             BTreeMap::new()
         }
     };
-    if let Err(error) = take_in(dir, &values) {
-        tracing::warn!(%error, "couldn't take over the settings of before; trying again next time");
-        return;
+    let old = Old(&values);
+    let is_set_up = keep_set_up(dir, &old);
+    let state = merged(dir, &old);
+    let is_saved = state.as_ref().is_none_or(|state| {
+        let saved = ui_state::write(&dir.join(ui_state::FILE), state);
+        if let Err(error) = &saved {
+            tracing::warn!(%error, "couldn't save the settings of before");
+        }
+        saved.is_ok()
+    });
+    if is_set_up && is_saved {
+        if let Err(error) = std::fs::remove_file(&file) {
+            tracing::warn!(%error, "couldn't remove {FILE}");
+        }
     }
-    if let Err(error) = std::fs::remove_file(&file) {
-        tracing::warn!(%error, "couldn't remove {FILE}");
-    }
+    state
 }
 
-fn take_in(dir: &Path, values: &BTreeMap<String, String>) -> io::Result<()> {
-    let old = Old(values);
+/// Keeps the first set-up and the tour from coming again. Says whether that is
+/// done; why it isn't is in the log.
+fn keep_set_up(dir: &Path, old: &Old) -> bool {
     let settings = config::load_config_from(dir);
-    if old.is("fleet:setup-done", "1") && !config::is_intro_done(&settings) {
-        config::save_intro_done(dir).map_err(io::Error::other)?;
-    }
-    if old.is("fleet:tour-done-v2", "1") && !config::is_tour_seen(&settings) {
-        config::save_tour_seen(dir).map_err(io::Error::other)?;
-    }
+    let intro = !old.is("fleet:setup-done", "1")
+        || config::is_intro_done(&settings)
+        || config::save_intro_done(dir).is_ok();
+    let tour = !old.is("fleet:tour-done-v2", "1")
+        || config::is_tour_seen(&settings)
+        || config::save_tour_seen(dir).is_ok();
+    intro && tour
+}
 
-    let mut kept = match std::fs::read(dir.join(ui_state::FILE)) {
-        Ok(text) => match serde_json::from_slice::<Map<String, Value>>(&text) {
-            Ok(kept) => kept,
-            // Whatever it says, it was there first.
-            Err(_) => return Ok(()),
-        },
+/// The state in `dir` with what `old` adds to it. `None` if that is nothing.
+fn merged(dir: &Path, old: &Old) -> Option<UiState> {
+    let mut kept: Map<String, Value> = match std::fs::read(dir.join(ui_state::FILE)) {
+        // Whatever it says, it was there first.
+        Ok(text) => serde_json::from_slice(&text).ok()?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
-        Err(error) => return Err(error),
+        Err(_) => return None,
     };
-    let (Value::Object(picked), usual) = (
-        serde_json::to_value(old.state(now()))?,
-        serde_json::to_value(UiState::default())?,
-    ) else {
-        return Ok(());
+    let Value::Object(picked) = serde_json::to_value(old.state(now())).ok()? else {
+        return None;
     };
+    let usual = serde_json::to_value(UiState::default()).ok()?;
     let mut taken = Vec::new();
     for (name, value) in picked {
         if usual.get(&name) != Some(&value) && !kept.contains_key(&name) {
@@ -187,12 +208,11 @@ fn take_in(dir: &Path, values: &BTreeMap<String, String>) -> io::Result<()> {
         }
     }
     if taken.is_empty() {
-        return Ok(());
+        return None;
     }
-    let state = serde_json::from_value(Value::Object(kept))?;
-    ui_state::write(&dir.join(ui_state::FILE), &state)?;
+    let state = serde_json::from_value(Value::Object(kept)).ok()?;
     tracing::info!(?taken, "took over the settings of before");
-    Ok(())
+    Some(state)
 }
 
 fn now() -> i64 {
