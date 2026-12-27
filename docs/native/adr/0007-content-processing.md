@@ -99,6 +99,9 @@ family of its own: they don't say which of them are bold or slanted, and GPUI le
 font without an "m" on Linux. The OFL wants another name for such a copy, so they are
 called FleetifyMath.
 
+With all of it the GPUI app's release build on Linux is 2.1 MB larger: 70.7 MB instead of
+68.6.
+
 **Where it differs from today's**, seen side by side in both themes: a bracket that
 `\left` and `\right` stretch is a size larger for a few heights; `\ce` shows its chemistry
 where today shows a red command; the rows of `align` are numbered 1, 2, 3 where
