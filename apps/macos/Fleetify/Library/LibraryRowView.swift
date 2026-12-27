@@ -242,29 +242,47 @@ struct PluginTile: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-        .onChange(of: address, initial: true) { picture = address.flatMap(readPluginPicture) }
+        .onChange(of: address, initial: true) { picture = address.flatMap { readPicture(in: $0, most: mostPixels) } }
     }
 }
 
-/// The picture in an address that a plugin names. One that isn't in it is not
-/// loaded, and neither is an SVG that names another file.
-func readPluginPicture(_ address: String) -> NSImage? {
+/// The most pixels of a picture that a plugin or a text of the web brings. A small
+/// file can hold one that takes gigabytes once it is drawn: this one takes 128 MB.
+let mostPixels = 32 * 1024 * 1024
+
+/// The picture in a `data:` address. A drawing (SVG) that names another file isn't
+/// read: what an agent writes must not make the app look at any.
+func readPicture(in address: String, most: Int = .max) -> NSImage? {
     let kinds = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "tiff", "svg+xml"]
-    guard address.hasPrefix("data:image/"), let comma = address.firstIndex(of: ",") else { return nil }
-    let head = address[..<comma].dropFirst("data:image/".count)
-    guard head.hasSuffix(";base64"), let kind = head.split(separator: ";").first, kinds.contains(String(kind)),
-        let data = Data(base64Encoded: String(address[address.index(after: comma)...]))
-    else { return nil }
-    if kind == "svg+xml" {
-        guard let svg = String(data: data, encoding: .utf8), svgNamesNoFile(svg: svg) else { return nil }
-        return readDrawing(data)
+    let head = address.prefix(20).lowercased()
+    guard let kind = kinds.first(where: { head.hasPrefix("data:image/\($0);") }), let data = dataIn(address) else {
+        return nil
     }
-    return readPluginPicture(data)
+    guard kind == "svg+xml" else { return readPicture(data, most: most) }
+    guard let svg = String(data: data, encoding: .utf8), svgNamesNoFile(svg: svg) else { return nil }
+    return readDrawing(data)
 }
 
-/// The same from its bytes. A small file can hold a picture that takes gigabytes
-/// once it is drawn: 128 MB is the most here.
-func readPluginPicture(_ data: Data) -> NSImage? { readPicture(data, most: 32 * 1024 * 1024) }
+/// A picture of the web that a text names, as far as it was loaded.
+enum FetchedPicture {
+    case underway
+    case here(NSImage)
+    /// There is none, or none that can be shown.
+    case missing
+}
+
+extension Core {
+    /// Loads the picture at `address`, on the web.
+    @MainActor
+    func fetchPicture(_ address: String) async -> FetchedPicture {
+        guard let data = await picture(address: address) else { return .missing }
+        // Only a drawing (SVG) isn't one of the first.
+        return (readPluginPicture(data) ?? readDrawing(data)).map { .here($0) } ?? .missing
+    }
+}
+
+/// The picture of a plugin, or of the web, that these bytes are.
+func readPluginPicture(_ data: Data) -> NSImage? { readPicture(data, most: mostPixels) }
 
 /// A drawing (SVG) that was looked through before.
 func readDrawing(_ data: Data) -> NSImage? {

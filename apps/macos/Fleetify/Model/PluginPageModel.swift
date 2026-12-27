@@ -20,7 +20,7 @@ final class PluginPageModel {
     /// Its secrets, from when they are first shown.
     private(set) var secrets: PluginSecretsModel?
     /// What became of the pictures of its texts, by their addresses.
-    private(set) var pictures: [String: PluginPicture] = [:]
+    private(set) var pictures: [String: FetchedPicture] = [:]
 
     @ObservationIgnored let core: PluginPage
     @ObservationIgnored private let app: Core
@@ -73,23 +73,14 @@ final class PluginPageModel {
     func load(_ address: String) {
         guard pictures[address] == nil else { return }
         guard address.hasPrefix("https:") else {
-            return pictures[address] = readPluginPicture(address).map { .here($0) } ?? .missing
+            return pictures[address] = readPicture(in: address, most: mostPixels).map { .here($0) } ?? .missing
         }
         pictures[address] = .underway
         Task { [weak self, app] in
-            let data = await app.picture(address: address)
-            // Only a drawing (SVG) isn't one of the first.
-            let picture = data.flatMap { readPluginPicture($0) ?? readDrawing($0) }
-            self?.pictures[address] = picture.map { .here($0) } ?? .missing
+            let picture = await app.fetchPicture(address)
+            self?.pictures[address] = picture
         }
     }
-}
-
-enum PluginPicture {
-    case underway
-    case here(NSImage)
-    /// There is none, or none that can be shown.
-    case missing
 }
 
 /// The secrets of an installed plugin (`detail/SecretsEditor.tsx`). What was

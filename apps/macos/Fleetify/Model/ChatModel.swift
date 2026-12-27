@@ -48,6 +48,8 @@ final class ChatModel {
     /// Counts what the core told, for what can't see by itself that it changed.
     private(set) var changes = 0
     @ObservationIgnored private var pictures: [String: NSImage?] = [:]
+    /// The pictures of the web that the user had loaded, by their addresses.
+    private(set) var fetched: [String: FetchedPicture] = [:]
     @ObservationIgnored private lazy var frames = Frames { [weak self] in self?.type($0) ?? false }
 
     /// Something that is open or closed, by itself: only what shows it is drawn
@@ -236,9 +238,19 @@ final class ChatModel {
     /// That is asked once: such an address is as long as its picture.
     func picture(_ key: String, _ address: () -> String?) -> NSImage? {
         if let known = pictures[key] { return known }
-        let picture = address().flatMap(readPicture)
+        let picture = address().flatMap { readPicture(in: $0) }
         pictures[key] = .some(picture)
         return picture
+    }
+
+    /// Loads the picture at `address` on the web, once.
+    func fetch(_ address: String, from core: Core) {
+        guard fetched[address] == nil else { return }
+        fetched[address] = .underway
+        Task { [weak self] in
+            let picture = await core.fetchPicture(address)
+            self?.fetched[address] = picture
+        }
     }
 
     // MARK: What the core tells
@@ -371,19 +383,7 @@ func dataIn(_ address: String) -> Data? {
     return said.removingPercentEncoding.map { Data($0.utf8) }
 }
 
-/// The picture in a `data:` address. Drawings (SVG) aren't read: what an agent
-/// writes must not make the app look at other files.
-func readPicture(_ address: String) -> NSImage? {
-    let kinds = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "tiff"]
-    let head = address.prefix(20).lowercased()
-    guard
-        kinds.contains(where: { head.hasPrefix("data:image/\($0);") }),
-        let data = dataIn(address)
-    else { return nil }
-    return readPicture(data)
-}
-
-/// The same from its bytes. None if it has more than so many pixels.
+/// The picture that these bytes are. None if it has more than so many pixels.
 func readPicture(_ data: Data, most: Int = .max) -> NSImage? {
     guard let image = NSBitmapImageRep(data: data) else { return nil }
     guard image.pixelsWide * image.pixelsHigh <= most else { return nil }

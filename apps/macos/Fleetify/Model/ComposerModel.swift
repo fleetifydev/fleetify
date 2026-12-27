@@ -421,7 +421,7 @@ final class ComposerModel {
     /// What an attached image looks like.
     func picture(_ file: ComposerFile) -> NSImage? {
         if let known = pictures[file.number] { return known }
-        let picture = core.picture(file: file.number).flatMap(readPicture)
+        let picture = core.picture(file: file.number).flatMap { readPicture(in: $0) }
         pictures[file.number] = .some(picture)
         return picture
     }
