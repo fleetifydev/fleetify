@@ -1,7 +1,11 @@
 # Native apps: Phase 1 (architecture)
 
-> **Status (2026-12-23): M1 and M2 are done,** on `refactor/desktop-crate` and, on
-> top of it, `refactor/host-client`. Neither is merged.
+> **Status (2026-12-24): all eight milestones are written,** each on top of the one
+> before: `refactor/desktop-crate`, `refactor/host-client`,
+> `refactor/viewmodel-content`, `build/design-tokens`, `build/gpui-skeleton`,
+> `build/macos-skeleton`, `ci/native`. None is merged. The macOS app has never been
+> on a Mac ([what to do there first](#running-the-macos-app)), nor the GPUI app on
+> Windows; M7's jobs do both once the branches are pushed.
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -27,6 +31,11 @@ tests.
 - [Milestones](#milestones)
 - [M1 progress](#m1-progress)
 - [M2 progress](#m2-progress)
+- [M3 progress](#m3-progress)
+- [M4 progress](#m4-progress)
+- [M6 progress](#m6-progress)
+- [M5 progress](#m5-progress)
+- [M7 progress](#m7-progress)
 - [Risks](#risks)
 - [Open questions](#open-questions)
 - [Out of scope](#out-of-scope)
@@ -46,8 +55,8 @@ file, never silently.
 | [0002](adr/0002-crate-boundaries.md) | Four layers, seven new crates, enforced dependency rules |
 | [0003](adr/0003-process-model.md) | One process; the core on its own tokio runtime; the backend stays on loopback; UIs talk to it through `fleetify-client` |
 | [0004](adr/0004-state-and-threads.md) | View models own state; snapshots plus fine-grained changes, coalesced per frame (≤ 16 ms) |
-| [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, callback interfaces, async); a script builds a universal XCFramework and a Swift package |
-| [0006](adr/0006-gpui-source.md) | Zed's own `gpui` 0.3 from crates.io with gpui-component 1.x, pinned exactly |
+| [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, async, updates asked for one at a time); a script builds a universal XCFramework and a Swift package |
+| [0006](adr/0006-gpui-source.md) | Zed's own `gpui` 0.3 from crates.io with gpui-base 1.x, pinned exactly |
 | [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (syntect), diffs (similar) and terminal grids (alacritty_terminal) in the core |
 | [0008](adr/0008-webview-strategy.md) | WKWebView on macOS, wry in GPUI elsewhere; web content never gets app capabilities or tokens |
 | [0009](adr/0009-design-and-motion-tokens.md) | Tokens in JSON, generated to Rust and Swift, checked in CI |
@@ -110,9 +119,10 @@ crates/
   fleetify-viewmodel/        (new) UI state and logic: sessions, chat, the Fleet map, metrics
   fleetify-tokens/           (new) design and motion tokens: one source, Rust and Swift output
   fleetify-ffi/              (new) the Swift bridge (UniFFI)
+  fleetify-bindgen/          (new) writes the bridge's Swift side; only runs while the app is built
 apps/
   gpui/                      (new) crate fleetify-gpui: the Windows and Linux app
-  macos/                     (new) the SwiftUI app: XcodeGen project.yml + the generated Swift package
+  macos/                     (new) the SwiftUI app: XcodeGen project.yml; core/ is the crate it links
 src-tauri/  ui/  vendor/     (legacy) untouched
 ```
 
@@ -138,7 +148,7 @@ the plan and the inventory were taken from (`9790702`).
 - **Order:** the GPUI skeleton (M6) comes before the macOS one (M5). The numbers
   stay, so references from other documents still hold.
 - **GPUI's source:** Zed published its own `gpui` 0.3.0 on crates.io on
-  2026-12-09, and gpui-component 1.x builds on it
+  2026-12-09, and gpui-component 1.x and its unstyled base build on it
   ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-23)).
 - **Entry points take `AppParts`,** not only an intelligence: `main` gained
   session backends (`crates/fleetify-backend/src/session_backends.rs`), and
@@ -233,7 +243,7 @@ change that touches the legacy app; its branch also carries these documents (M0)
 | M4 | `build/design-tokens` · `build:` | Token sources, Rust and Swift generators, a CI check that the outputs are current | `crates/fleetify-tokens/**`, the generated Swift file under `apps/macos/`, CI | The check fails on a stale output and passes on a fresh one |
 | M6 | `build/gpui-skeleton` · `build:` | `apps/gpui` shows the same placeholder on Windows and Linux; builds on macOS for development only | `apps/gpui/**`, root `Cargo.toml`, `deny.toml` (advisory triage entries) | The app boots the core and lists live sessions on Windows and Linux; the CPU measurements of [ADR-0006](adr/0006-gpui-source.md) are recorded; how GPUI draws each effect [ADR-0009](adr/0009-design-and-motion-tokens.md#the-same-design) lists is settled |
 | M5 | `build/macos-skeleton` · `build:` | UniFFI bindings, the Swift package, `apps/macos` with XcodeGen; a placeholder window with live session titles from `SessionListVm`; sidecars inside the `.app` | `crates/fleetify-ffi/**`, the entry crate, `scripts/native/**`, `apps/macos/**` | The app boots the core and lists live sessions; the sidecars are in the bundle |
-| M7 | `ci/native` · `ci:` | fmt, clippy and check for the new crates on three OSes; `xcodebuild` on a macOS runner; the GPUI build on Windows and Linux; `cargo deny` for the new dependencies | `.github/workflows/**` | New jobs run; the existing Tauri jobs are unchanged and green |
+| M7 | `ci/native` · `ci:` | fmt, clippy and check for the new crates on three OSes; the GPUI build on Windows and Linux (the macOS app's job came with M5); `cargo deny` for the new dependencies | `.github/workflows/**` | New jobs run; the existing Tauri jobs are unchanged and green |
 
 Each milestone ends with a report: what changed, the PR link, open questions and
 the next step.
@@ -327,8 +337,8 @@ calls (list, create, messages, stop) over a `Transport`, and two features:
   the app's own backend has bound.
 
 Frames beyond a session's life (prompts, dispatch, usage, compaction and the
-rest) arrive whole as `Event::Other`; M3 types them as its view models need them.
-What the renderer decides about a view stays for M3 too: ending a streaming view
+rest) arrive whole as `Event::Other`; M3 typed those its view models need.
+What the renderer decides about a view was left for M3 too: ending a streaming view
 after 30 s without a socket, following afresh after a refused interrupt, and
 unfollowing idle sessions.
 
@@ -353,7 +363,7 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - `main` calls `services::remote::askpass::run_if_requested` first, then
   `environment::prepare`, then `Host::boot`, as the example does.
 - The host has no Browser panel hooks and no window colour for the sign-in page
-  yet; both need a window.
+  yet; both come with the first real screens.
 - The sign-in screen calls `Host::identity_changed` after a sign-in or sign-out,
   and unfollows the last user's sessions: that closes their socket, and the next
   one opens with the new user's token.
@@ -361,25 +371,336 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
   arguments to the first, and the Tauri app doesn't take it
   ([ADR-0010](adr/0010-packaging-signing-updates.md)).
 
+## M3 progress
+
+**`crates/fleetify-viewmodel`** holds what the native apps show, with no UI
+framework and no I/O of its own:
+
+- `observe`: the pattern of [ADR-0004](adr/0004-state-and-threads.md). A view
+  model publishes snapshots, and a subscriber gets the changes between them, or a
+  fresh snapshot when it falls behind.
+- `sessions`: `SessionListVm`, the sidebar's list (groups, order, search, nests,
+  each row's line) and what the user does with it. It polls and listens to the
+  status stream as `components/layout/app-shell.tsx` does.
+- `chat`: `ChatsVm`, every chat of the app over the one socket, and
+  `ChatTranscriptVm`, one of them in a window. The rules are in `chat/board.rs`
+  and the files beside it, which do no I/O and are given the time.
+- `fleet`: the layout, the camera's policy and its flights, `fleet-text.ts`, and
+  `FleetMapVm`, which puts them together.
+
+**`crates/fleetify-content`** turns markdown into a tree of its own, with links
+checked against the allowed schemes, and holds the chat's directives, image
+references, tables and diagram rules.
+
+`Host::view_models` starts them, and `examples/headless.rs` now shows a chat
+through them.
+
+**`FleetMapVm` is not a task.** The camera moves with every frame, so the map
+belongs to its window's thread, and the screen passes the time in. It publishes
+no snapshots.
+
+### Parity
+
+`scripts/native/parity-fixtures.mjs` runs the React UI's own modules under Vite
+and records what they answer; `--check` says whether the files are still current.
+The Rust tests read them:
+
+| Fixtures | What was run |
+|---|---|
+| `fleetify-content`: `markdown`, `directives`, `images` | The renderer's markdown pipeline and the chat's text rules |
+| `fleetify-viewmodel`: `fleet-text`, `fleet-layout`, `fleet-camera`, `fleet-flight` | The four Fleet modules; numbers may differ by 1e-9 |
+| `session-list`, `session-line`, `session-drop`, `collation` | The sidebar's rules, and how names sort |
+| `chat` | Scripts of frames, sends, stops and lost connections, played through `services/ws/` and `chat-store.ts` with a clock and IDs of their own |
+
+Names sort with ICU (`icu_collator`), as `localeCompare` does.
+
+`FleetMapVm` has no recorded test: `fleet-roots.tsx`, which it follows, is a
+component and not a module that runs alone. It was compared by reading.
+
+**Where the markdown differs** from today's, all in odd input: display math that
+KaTeX can't read or whose closing fence has text after it; math that is blank at
+an end; `# # x` headings; an empty list item at the very end; where a link or a
+bare address ends beside `](`, `[`, `$$`, `~~`, `*` or an accented letter; a list
+item whose text starts far in; a bare `mailto:`. A text with more than 50 lists or
+quotes in one another shows as it is: the parser calls itself once for each, and a
+page full of `>` would end the app.
+
+**Where the chat differs on purpose.** Each is a slip in today's UI, or timing
+nobody sees:
+
+- Answering a prompt closes the card only if it is still that prompt's.
+- A stop takes the messages that wait off the screen at once, and a send never
+  fails for want of a connection: it goes out with the next one.
+- `clear` empties the chat once the backend did.
+- The line in the session list shows the current turn's text only.
+- A message that waits in the backend for its turn keeps its bubble when the
+  messages are fetched again. One that still waits in the window loses it until it
+  is sent, as today.
+
+**Not in a view model yet:** Fleet's demo; product analytics (`message_sent`,
+`permission_answered`, `turn_stopped`, `message_error`); waiting for a changed
+model to be saved before a send; opening the Tasks and Agent panes; drafts; usage,
+cost and context frames; and on the map its keyboard, the pointers at its edges
+and all that is drawn. `agent_stopped` and `agent_restarted` stay untyped.
+
+**Checked** on Linux against the real backend with a stand-in for the model: a
+message, one that waits for the turn before it, a stop and a message right after
+it, a window closed and opened again during a turn, two chats at once, a chat
+emptied, and the map over the same sessions. Not run: Windows, macOS, a prompt
+from a real agent.
+
+## M4 progress
+
+**`crates/fleetify-tokens`** holds the design's values for both native apps:
+`tokens/*.json` are the sources, and `cargo run -p fleetify-tokens` writes
+`src/generated.rs` and `apps/macos/Fleetify/Generated/DesignTokens.swift` from
+them. What went in, and what didn't, is in
+[ADR-0009](adr/0009-design-and-motion-tokens.md#amendment-2026-12-24-what-m4-settled).
+
+- **CI** runs the generator with `--check`, which fails when a committed output
+  isn't what the sources give.
+- **`scripts/native/token-parity.mjs`** compares the tokens with
+  `ui/src/globals.css` in both themes, and names a variable the React UI uses
+  that no token has. CI runs it since [M7](#m7-progress).
+
+**Checked:** the colours, shadows and chat sizes are the ones Chromium computes
+from today's stylesheet. The scales, the curves and the durations were read from
+the source.
+
+**Not checked:** the Swift file against Apple's SwiftUI, which needs a Mac. M5
+compiled it against stand-ins ([M5 progress](#m5-progress)).
+
+## M6 progress
+
+**`apps/gpui`** (crate `fleetify-gpui`) is the Windows and Linux app: one window
+that boots the core and lists the live sessions, with the design's colours and
+sizes. `fleetify_gpui::run(AppParts)` is its entry point; its binary passes
+`BasicIntelligence` and no session backends.
+
+- **The core runs beside GPUI,** on its own runtime. A foreground task awaits
+  the view model's updates and redraws; the core shuts down after GPUI's `run`
+  has returned, because GPUI gives its own quit handlers 200 ms.
+- **CI's scope is unchanged.** The crate is a workspace member but no default
+  one, and CI's clippy and test steps leave it out by name. It has a job of its
+  own since [M7](#m7-progress).
+- **Dependencies.** `gpui-base` instead of gpui-component, which is the same
+  library with a look of its own on top; one triaged advisory, `ttf-parser`
+  ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
+- **The effects** GPUI has none of are each drawn once in
+  `apps/gpui/examples/effects.rs`, and compared with Chromium's drawing of the
+  same page ([ADR-0009](adr/0009-design-and-motion-tokens.md#amendment-2026-12-24-how-gpui-draws-the-effects)).
+
+### Running the GPUI app
+
+```bash
+FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 \
+    cargo run -p fleetify-gpui
+```
+
+`FLEETIFY_HOME` has to be set: the app must not open the installed one's
+database. Its settings and its log are in that folder too. Linking on Linux needs
+`libxkbcommon-x11`'s development package (`libxkbcommon-x11-dev` on Debian and
+Ubuntu) besides the ones in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). The gates' clippy leaves the crate
+out, so run it by hand, as the crate's own CI job does:
+
+```bash
+cargo clippy -p fleetify-gpui --all-targets --no-deps -- -D warnings
+```
+
+**Checked** on Linux (x86_64, GNOME on Wayland, and X servers without a screen):
+the window opens and lists the sessions, a session made while it is open appears
+by itself, and closing the window ends the core within 0.1 s. The CPU figures
+are in [ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24).
+
+**Not checked:** Windows, where the app has never run. Its Rust passes clippy for
+Windows ([M7 progress](#m7-progress)). The milestone's "on Windows and Linux" is
+half met until M7's Windows job has built and started it.
+
+## M5 progress
+
+**`apps/macos`** is the SwiftUI app: one window that boots the core and lists the
+live sessions, with the design's colours and sizes, as the GPUI skeleton does.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi` | What Swift sees of the core: start and end it, wait for the backend, follow the session list |
+| `apps/macos/core` (`fleetify-macos`) | The library Swift links: `fleetify-ffi` with `BasicIntelligence` and no session backends |
+| `crates/fleetify-bindgen` | UniFFI's generator, which writes the Swift side from that library |
+| `scripts/native/macos-core.mjs` | Builds both and the MCP servers into `apps/macos/build`, as a Swift package |
+| `scripts/native/macos-app.mjs` | That, then XcodeGen, `xcodebuild`, and the app in a development slot |
+| `apps/macos/project.yml` | The Xcode project's source |
+| `apps/macos/Fleetify` | The app |
+| `apps/macos/Effects` | The design's effects in SwiftUI, to compare ([below](#the-effects-in-swiftui)) |
+
+What was decided on the way is in
+[ADR-0005](adr/0005-swift-bridge.md#amendment-2026-12-24-what-m5-settled).
+
+### Running the macOS app
+
+It needs a Mac with **Xcode 26 or newer**, **XcodeGen** (`brew install xcodegen`),
+**Node** 22 to 24, and **Rust** through [rustup](https://rustup.rs), which
+installs the release that `rust-toolchain.toml` names by itself. In the
+repository's root:
+
+```bash
+npm run dev:macos
+```
+
+The first run compiles the core and the four MCP servers, which takes minutes;
+later ones only what changed. No `npm install` is needed for it. The app runs
+without a sign-in, in a folder (`~/.fleetify-native-<slot>`) and on a port
+(`8865 + slot`) of its own, so an installed Fleetify isn't touched. Quit it with
+⌘Q: ended with Ctrl-C, it counts as crashed.
+
+**In Xcode:** open `apps/macos/Fleetify.xcodeproj`, which that command has
+written, and run the `Fleetify` scheme. Started like that, the app uses slot 0.
+
+- **After a change to Swift,** build in Xcode as usual.
+- **After a change to Rust,** run `node scripts/native/macos-core.mjs`, then build
+  in Xcode. Xcode doesn't build Rust.
+- **After adding or removing a Swift file,** or a change to `project.yml`, run
+  `npm run dev:macos`, or `xcodegen` in `apps/macos`. The project file isn't
+  committed: settings changed in Xcode are lost, and belong in `project.yml`.
+
+`npm run build:macos` only builds. With `-- --release` it builds for Apple silicon
+and Intel, which needs both Rust targets
+(`rustup target add aarch64-apple-darwin x86_64-apple-darwin`). That app is signed
+for this Mac only, and it refuses to start without `FLEETIFY_HOME`, so that it
+can't open the installed app's database.
+
+### What to look at first on a Mac
+
+Nothing below has run on one. In this order, since each needs the one before:
+
+1. `npm run dev:macos` builds. If Xcode refuses something in `apps/macos/Fleetify`,
+   it was only checked against stand-ins for SwiftUI.
+2. The window opens and says "No sessions yet". A session made in this home
+   appears by itself. Another terminal makes one, here in slot 0:
+
+   ```bash
+   curl -s http://127.0.0.1:8865/api/sessions -H 'Content-Type: application/json' \
+       -d '{"title":"Hello","project_path":"/tmp","tool":"claude-code","use_worktree":false}'
+   ```
+
+3. `ls apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS`
+   lists the four `fleet-*-mcp` programs next to `Fleetify`.
+4. ⌘Q and the red button both end the app within a moment, and the next start
+   doesn't log "previous session ended without a clean shutdown".
+5. Light and dark follow the system's setting.
+6. The effects, next.
+
+### The effects in SwiftUI
+
+The `Effects` scheme draws the page that `apps/gpui/examples/effects.html` draws in
+a browser. It takes a folder with Geist's fonts as its argument (the scheme's
+*Arguments*), under the names `EffectsApp.swift` gives; fontTools' instancer makes
+them from the variable font in `node_modules/@fontsource-variable/geist`. Without
+one, text is in the system's font. Compare the two on the same screen, and write
+what differs into
+[ADR-0009](adr/0009-design-and-motion-tokens.md#amendment-2026-12-24-how-swiftui-draws-the-effects),
+as M6 did for GPUI. SwiftUI has all of them but two, which `EffectsApp.swift` draws
+itself:
+
+- **A shadow under a see-through fill** shows through it, where CSS leaves it out.
+- **Backdrop blur** with a radius of its own: SwiftUI's materials have a fixed
+  look. The panel draws what is behind it a second time, blurred.
+
+To find out there: whether SwiftUI's blur radius is CSS's, whether `tracking` gives
+text the same width as `letter-spacing`, and whether macOS reads Geist's variable
+font, so that one file serves every weight.
+
+### Adding to the bridge
+
+A new screen needs its view model in Swift. For each one:
+
+1. Give its values UniFFI's derives behind the `uniffi` feature, as
+   `crates/fleetify-viewmodel/src/sessions/list.rs` has them. Name a type for
+   Swift (`uniffi(name = "…")`) when its Rust name says too little there.
+2. Export the view model from `fleetify-ffi`, as `sessions.rs` does:
+   `updates.rs` is what every subscription is made of. A crate that exports
+   something for the first time is added to `export_to_swift!`.
+3. Write its `@Observable` model in Swift, as `SessionListModel.swift` is.
+
+**Checked,** on Linux:
+
+- The Rust side for `aarch64-apple-darwin`, with an empty C compiler: it compiles,
+  and says which of Apple's frameworks the app links.
+- The generated Swift under Swift 6.4, in Swift 6 mode: it compiles, and it is the
+  same from the Mac library as from the Linux one.
+- `SessionListModel.swift` over the real core, in a program without a window: the
+  list is there within half a second of the start, a new session and a new title
+  show up by themselves, a cancelled task ends its subscription, the core ends at
+  once, and a second app on the same home is refused.
+- The rest of the app's Swift, and `Effects`, against stand-ins for SwiftUI written
+  for this: that finds a wrong type, not a wrong idea of what Apple's does.
+- `project.yml` with XcodeGen 2.49.1, and the scripts with stand-ins for Apple's
+  tools.
+
+**Not checked,** for lack of a Mac: `xcodebuild`, the signature, every window, the
+effects, and the Intel build.
+
+**Fixed on the way:** the view models asked for the session list before the backend
+was up, were refused, and waited five seconds to ask again. Both apps showed an
+empty window for that long. They ask once it is up now
+(`crates/fleetify-host/src/models.rs`).
+
+## M7 progress
+
+What the existing jobs already do for the native apps is unchanged: `ci.yml` checks
+the format of every crate, the GPUI app's too, and runs clippy on all the others on
+Windows, Linux and macOS; `deny.yml` covers every dependency in `Cargo.lock`. New,
+none of them a required check:
+
+| Workflow | What | When it is red |
+|---|---|---|
+| `gpui-app.yml` | Clippy and a build of the GPUI app on Linux and Windows. It starts the app on both, waits for its backend and its window, and on Windows closes that and expects a clean end | The change broke the app |
+| `native-parity.yml` | The tokens against `ui/src/globals.css`, and the recorded answers against the React UI's modules (`parity-fixtures.mjs --check`) | The React UI moved on: record again, and port what the Rust tests then show |
+| `macos-app.yml` | The macOS app, since [M5](#m5-progress) | The change broke the app |
+
+- **The Linux job runs in an Ubuntu 22.04 container,** which settles the oldest
+  glibc the app needs
+  ([ADR-0013](adr/0013-minimum-os.md#amendment-2026-12-24-the-linux-floor)).
+- **Clippy takes the GPUI app alone** (`--no-deps`), since GPUI changes how
+  serde_json is compiled for the crates below it
+  ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
+- **Parity doesn't block a merge.** Whoever changes the React UI needn't know the
+  native apps; the red check is for whoever ports the change.
+
+**Checked,** on Linux:
+
+- The Linux job's own steps in that container, one after another: clippy, the build,
+  and the start, where the app opened its window on Mesa's software drawing. The
+  program asks for glibc 2.35 at most.
+- Clippy for `x86_64-pc-windows-msvc` on the GPUI app and on the crates below it, and
+  for `aarch64-apple-darwin` on the latter, with empty C compilers: what CI will
+  lint there is clean, but nothing was linked.
+- Both parity scripts, and every workflow with actionlint.
+
+**Not checked:** the jobs on GitHub, where none has run yet, and so the app's start
+on Windows and everything on a Mac.
+
 ## Risks
 
-1. **CI scope.** New crates are workspace members, and today's CI runs
-   `cargo clippy --workspace` and `cargo test --workspace`. GPUI adds a long
-   compile (a cold debug build took about 7 minutes on a laptop) and
-   platform-specific crates. M6 decides how `apps/gpui` joins (for example
-   outside `default-members`, or with its own job) so the existing jobs keep
-   their scope and stay green.
-2. **Advisories.** The GPUI tree passes `deny.toml`'s licence, source and ban
-   checks, but two crates in it are marked unmaintained (`paste`,
-   `ttf-parser`); M6 adds triaged ignores or waits for
-   upstream fixes ([ADR-0006](adr/0006-gpui-source.md)).
+1. **CI scope.** Settled in M6 and M7: `apps/gpui` is a workspace member outside
+   `default-members`, the existing jobs leave it out, and it has a job of its own
+   ([M7 progress](#m7-progress)). That one isn't required, so a pull request can
+   still be merged with the app broken.
+2. **Advisories.** Settled in M6: one crate of the GPUI tree, `ttf-parser`, is
+   marked unmaintained and has a triaged ignore
+   ([ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24)).
 3. **GPUI churn.** `gpui` is pre-1.0, its releases may break APIs, and it
    promises no minimum Rust version, while our toolchain is pinned; exact pins,
    reviewed bumps and a documented fallback ([ADR-0006](adr/0006-gpui-source.md)).
+   Dependabot can still propose one of the three pins alone: they aren't on its
+   ignore list, which `scripts/ci/check-github-config.test.mjs` fixes. Close such
+   a pull request until the list may change.
 4. **Linux Browser panel.** wry can't embed a web view in a GPUI window on
    Wayland; the panel may arrive later on Linux ([ADR-0008](adr/0008-webview-strategy.md)).
-5. **macOS needs a Mac.** M5 can't be built or checked on Linux; it needs a
-   macOS machine or runner with Xcode, and M7's macOS job.
+5. **macOS needs a Mac.** M5 was written on Linux. Its Rust, its generated Swift
+   and its logic were checked there, its windows and its Xcode build weren't
+   ([M5 progress](#m5-progress)). `.github/workflows/macos-app.yml` builds and
+   starts it on GitHub's macOS machine once the branch is pushed.
 6. **Two copies of the steps around the backend's start.** The start itself is
    shared since M2; the warm-up's order, `identity_changed` and the shutdown are
    not ([M2 progress](#m2-progress)).
@@ -405,17 +726,11 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 10. **One runtime.** Settled in M2: `fleetify-host`'s modules spawn on the runtime
     the app names (`fleetify_desktop::runtime`), Tauri's in the legacy app and
     the host's own in a native one.
-11. **Parity tests need the TypeScript to run, and the core of the chat has no
-    tests today.** M3 needs a way to produce fixtures from the TypeScript
-    modules (a script that runs them under Node) that the Rust tests read. The
-    WebSocket client's sequence tracking, attach decisions, reconnect, command
-    expiry and the chat store's accumulation core have no direct tests, so
-    their parity comes from recorded frame scripts run through both
-    implementations, which needs an injectable clock and id source on both
-    sides. Parity also has to pin details that differ between JavaScript and
-    Rust: ICU collation behind `localeCompare`, JavaScript regex semantics,
-    `Map` insertion order, and floating-point tolerances
-    ([INVENTORY.md](INVENTORY.md#3-renderer-logic-uisrc)).
+11. **The React UI moves on after its logic was ported.** M3's fixtures hold what
+    its modules answered when they were recorded ([Parity](#parity)). A change
+    to one of them on `main` reaches the native apps only when somebody records
+    again and ports it. Since M7, `native-parity.yml` turns red on such a change,
+    and on a changed design value.
 12. **Protocol rough edges.** The client will meet them first: `send.images` is
     dropped by the backend, two WebSocket commands have no caller and one does
     nothing, markers travel inside `send.message`, most non-session routes return untyped JSON, and
@@ -456,8 +771,7 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - Whether the backend's pure helpers that the renderer mirrors in TypeScript
   (URL policy, directive neutralising, terminal-session rules, branch names)
   move into a shared crate the view models can link, instead of being ported.
-- The parity standard for sorting (ICU or byte order) and for highlighting
-  (tokens and colours rather than HTML).
+- The parity standard for highlighting (tokens and colours rather than HTML).
 - Whether the native apps need the Fleet "looks", the demo fleet and Studio
   (flagged off today).
 - From when the Tauri app gets fixes only, and what a native app must cover on a

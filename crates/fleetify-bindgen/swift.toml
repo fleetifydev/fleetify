@@ -1,0 +1,21 @@
+# How fleetify-bindgen writes the Swift side (scripts/native/macos-core.mjs
+# passes it as --config). The Swift of every crate is one module, FleetifyCore,
+# over one C module.
+
+[defaults.bindings.swift]
+ffi_module_name = "FleetifyCoreFFI"
+generate_immutable_records = true
+
+# A C header for each crate. The library's own keeps the module's name, so that
+# another build's library needs nothing here.
+[crates.fleetify_ffi.bindings.swift]
+ffi_module_filename = "fleetify_ffiFFI"
+
+[crates.fleetify_viewmodel.bindings.swift]
+ffi_module_filename = "fleetify_viewmodelFFI"
+
+# `usize`, in Swift's own integer of that size.
+[crates.fleetify_viewmodel.bindings.swift.custom_types.usize]
+type_name = "Int"
+lift = "Int({})"
+lower = "UInt64({})"

@@ -1,0 +1,99 @@
+# Builds the SwiftUI app (docs/native/README.md) as `npm run build:macos` does,
+# and starts it once. The Rust side's own checks are in ci.yml.
+#
+# Not a required check. It runs on pull requests that can change the app: the
+# Rust crates, apps/macos, and what builds them.
+name: macOS app
+
+on:
+  pull_request:
+    paths:
+      - "apps/macos/**"
+      - "crates/**"
+      - "scripts/build-sidecars.mjs"
+      - "scripts/dev-tauri-env.mjs"
+      - "scripts/native/macos-*.mjs"
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/macos-app.yml
+  push:
+    branches: [main]
+    paths:
+      - "apps/macos/**"
+      - "crates/**"
+      - "scripts/build-sidecars.mjs"
+      - "scripts/dev-tauri-env.mjs"
+      - "scripts/native/macos-*.mjs"
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/macos-app.yml
+  workflow_dispatch:
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS app (build and start)
+    runs-on: macos-26
+    # A cold cache compiles the core and the four sidecars.
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # As in ci.yml: the release that rust-toolchain.toml pins.
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      # As in ci.yml: one Rust cache per runner image, saved on main only.
+      - name: Runner image version (cache key)
+        run: |
+          if [ -z "${ImageVersion:-}" ]; then
+            echo "::error::The runner sets no ImageVersion, which the Rust cache key needs."
+            exit 1
+          fi
+          echo "IMAGE_VERSION=${ImageOS:-}-${ImageVersion}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ env.IMAGE_VERSION }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # Its release, checked against the checksum GitHub gives for it: Homebrew
+      # would install whatever is newest that day.
+      - name: XcodeGen 2.49.1
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: npm run build:macos
+      - name: The MCP servers are in the app, and signed with it
+        run: |
+          app=apps/macos/build/xcode/Build/Products/Debug/Fleetify.app
+          for server in memory dispatch reveng browser; do
+            test -x "$app/Contents/MacOS/fleet-$server-mcp"
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+      # In a home of its own, without a sign-in, until its backend answers.
+      - name: The app starts and boots the core
+        env:
+          FLEETIFY_BACKEND_PORT: "8865"
+          FLEETIFY_NOAUTH: "1"
+        run: |
+          export FLEETIFY_HOME="$RUNNER_TEMP/fleetify-home"
+          apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS/Fleetify &
+          app=$!
+          curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
+          kill "$app"

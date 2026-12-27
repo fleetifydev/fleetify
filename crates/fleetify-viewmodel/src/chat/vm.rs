@@ -1,0 +1,454 @@
+//! The chats as they live: the board of them, joined to the backend, to the
+//! session list and to the windows that show them.
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use fleetify_client::live::{Events, Live, LiveEvent};
+use fleetify_client::protocol::{now_ms, Answer, Command};
+use fleetify_client::{Client, ClientError};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{sleep, sleep_until, Instant};
+
+use super::board::Board;
+use super::context::{Effect, EnhanceError, Known, Rows, PAGE};
+use super::history::Messages;
+use super::message::{Attachment, Message};
+use super::send::Outgoing;
+use super::state::Chat;
+use super::transcript::Transcript;
+use crate::observe::{Observable, Pace, Publisher, Subscription};
+use crate::sessions::{SessionListVm, Sessions};
+use crate::work::{Asks, Calls, Closed, Step};
+
+/// Every chat of the app. Cheap to clone; it ends once every clone and every
+/// [`ChatTranscriptVm`] is dropped.
+///
+/// It goes on without a window: a chat that runs is followed until nothing
+/// happens in it any more, and the session list shows what it does.
+#[derive(Clone)]
+pub struct ChatsVm {
+    asks: Asks<Core>,
+    latest: Latest,
+}
+
+/// One session's chat, for as long as a window shows it. Cheap to clone; the
+/// chat counts as shown until every clone is dropped.
+///
+/// A command is given when it is called. What comes of it shows in the
+/// transcript: none fails for want of a connection, it goes out with the next
+/// one, or the chat says that it came too late.
+#[derive(Clone)]
+pub struct ChatTranscriptVm {
+    window: Arc<Window>,
+    transcript: Observable<Transcript>,
+}
+
+struct Window {
+    asks: Asks<Core>,
+    number: u64,
+    session_id: String,
+}
+
+/// What each chat showed last, so a window starts with it.
+type Latest = Arc<Mutex<HashMap<String, Transcript>>>;
+
+/// Why a chat wasn't emptied.
+#[derive(Debug, thiserror::Error)]
+pub enum ClearError {
+    #[error(transparent)]
+    Backend(#[from] ClientError),
+    #[error(transparent)]
+    Closed(#[from] Closed),
+}
+
+impl ChatsVm {
+    /// The chats over `client` and the connection `live` with its `events`,
+    /// both of the same backend. They tell `list` what each does. The caller
+    /// spawns the task on a tokio runtime.
+    pub fn new(
+        client: Client,
+        live: Live,
+        events: Events,
+        list: SessionListVm,
+    ) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let (asks, asked) = Asks::new();
+        let latest = Latest::default();
+        let sessions = list.sessions().subscribe();
+        let core = Core {
+            board: Board::new(Box::new(|| uuid::Uuid::new_v4().to_string())),
+            client,
+            live,
+            known: list.sessions().clone(),
+            list,
+            windows: HashMap::new(),
+            enhancing: HashMap::new(),
+            calls: Calls::new(),
+            latest: latest.clone(),
+        };
+        let vm = Self { asks, latest };
+        (vm, core.run(asked, events, sessions))
+    }
+
+    /// A window on `session_id`'s chat. It starts with what the chat showed
+    /// last, and the messages are fetched.
+    pub fn open(&self, session_id: &str) -> ChatTranscriptVm {
+        let id = session_id.to_owned();
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let first = latest.get(session_id).cloned().unwrap_or_default();
+        drop(latest);
+        let shown = Publisher::new(first);
+        let transcript = shown.observable();
+        // Any number no other window has.
+        let number = NEXT_WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.asks.tell(move |core| {
+            core.board.open(&id, now());
+            core.windows.entry(id).or_default().insert(number, shown);
+        });
+        let window = Arc::new(Window {
+            asks: self.asks.clone(),
+            number,
+            session_id: session_id.to_owned(),
+        });
+        ChatTranscriptVm { window, transcript }
+    }
+
+    /// The servers attached to a session, whose tools its prompts name.
+    pub fn set_servers(&self, session_id: &str, servers: Vec<Attachment>) {
+        let id = session_id.to_owned();
+        self.asks.tell(move |core| core.board.attach(&id, servers));
+    }
+
+    /// The user signed in to `provider`'s agent, with the account
+    /// `account_id` or the machine's own. The messages that waited for it go
+    /// out again.
+    pub fn signed_in(&self, provider: &str, account_id: Option<&str>) {
+        let provider = provider.to_owned();
+        let account_id = account_id.map(str::to_owned);
+        self.asks.tell(move |core| {
+            core.board
+                .signed_in(&provider, account_id.as_deref(), now());
+        });
+    }
+}
+
+static NEXT_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl ChatTranscriptVm {
+    pub fn session_id(&self) -> &str {
+        &self.window.session_id
+    }
+
+    /// The chat, to watch.
+    pub fn transcript(&self) -> &Observable<Transcript> {
+        &self.transcript
+    }
+
+    fn act(&self, act: impl FnOnce(&mut Chat, &mut super::context::Cx) + Send + 'static) {
+        let id = self.window.session_id.clone();
+        self.window
+            .asks
+            .tell(move |core| core.board.on(&id, now(), act));
+    }
+
+    fn command(&self, command: Command) {
+        self.act(|chat, cx| {
+            chat.command(cx, command);
+        });
+    }
+
+    /// Sends a message. It shows at once, and goes out when the turn that
+    /// runs is done.
+    pub fn send(&self, message: Outgoing) {
+        self.act(|chat, cx| chat.send(cx, message));
+    }
+
+    /// Stops the turn. What it wrote stays, its agent too.
+    pub fn stop(&self) {
+        self.act(Chat::stop);
+    }
+
+    /// Answers the permission prompt `id`. `always` allows the same without
+    /// asking from now on. `message` tells another backend's agent why not.
+    pub fn answer_permission(
+        &self,
+        id: &str,
+        approved: bool,
+        always: bool,
+        message: Option<String>,
+    ) {
+        let id = id.to_owned();
+        self.act(move |chat, cx| chat.answer_permission(cx, id, approved, always, message));
+    }
+
+    /// Answers an agent's questions, or skips them with `None`.
+    pub fn answer_questions(&self, id: &str, answers: Option<Vec<Answer>>) {
+        let id = id.to_owned();
+        self.act(|chat, cx| chat.answer_questions(cx, id, answers));
+    }
+
+    /// Has the agent that runs use another model.
+    pub fn switch_model(&self, model: &str) {
+        self.command(Command::ModelSwitch {
+            model: model.to_owned(),
+        });
+    }
+
+    /// Sets an option of the agent that runs.
+    pub fn switch_config(&self, config_id: &str, value: &str) {
+        self.command(Command::ConfigSwitch {
+            config_id: config_id.to_owned(),
+            value: value.to_owned(),
+        });
+    }
+
+    /// Gives the agent the code its sign-in page showed.
+    pub fn send_auth_code(&self, code: &str) {
+        self.command(Command::AuthCode {
+            code: code.to_owned(),
+        });
+    }
+
+    /// Fetches the messages before the oldest one shown.
+    pub fn load_older(&self) {
+        self.act(Chat::load_older);
+    }
+
+    /// Looks at one of the agents, or at none.
+    pub fn select_subagent(&self, id: Option<&str>) {
+        let id = id.map(str::to_owned);
+        self.act(|chat, _| chat.shown.subagent = id);
+    }
+
+    /// Takes the agents that are done off the list.
+    pub fn clear_finished_subagents(&self) {
+        self.act(|chat, _| chat.clear_finished_subagents());
+    }
+
+    /// The composer has taken [`Transcript::draft`].
+    pub fn draft_taken(&self) {
+        self.act(|chat, _| chat.shown.draft = None);
+    }
+
+    /// The server a turn was refused for was found ready since: the card in
+    /// the message `message_id` says so.
+    pub fn refusal_fixed(&self, message_id: &str) {
+        let id = message_id.to_owned();
+        self.act(move |chat, _| chat.refusal_fixed(&id));
+    }
+
+    /// Has the session's agent write a draft better. The chat doesn't show
+    /// it.
+    pub fn enhance(
+        &self,
+        draft: &str,
+    ) -> impl Future<Output = Result<String, EnhanceError>> + Send + 'static {
+        let (id, draft) = (self.window.session_id.clone(), draft.to_owned());
+        let answer = self.window.asks.ask(move |core, answer| {
+            match core.board.enhance(&id, &draft, now()) {
+                Ok(()) => {
+                    core.enhancing.insert(id, answer);
+                }
+                Err(why) => {
+                    let _ = answer.send(Err(why));
+                }
+            }
+        });
+        async { answer.await.unwrap_or(Err(EnhanceError::Closed)) }
+    }
+
+    /// Empties the conversation, here and in the backend. Its agent starts a
+    /// new one with the next message.
+    pub fn clear(&self) -> impl Future<Output = Result<(), ClearError>> + Send + 'static {
+        let id = self.window.session_id.clone();
+        let answer = self.window.asks.ask(move |core, answer| {
+            let client = core.client.clone();
+            let call = async move { (client.clear_messages(&id).await, id) };
+            core.calls.start(call, |core, (done, id)| {
+                if done.is_ok() {
+                    core.board.on(&id, now(), |chat, _| chat.clear());
+                }
+                let _ = answer.send(done);
+            });
+        });
+        async { Ok(answer.await??) }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let (id, number) = (std::mem::take(&mut self.session_id), self.number);
+        self.asks.tell(move |core| {
+            if let Some(windows) = core.windows.get_mut(&id) {
+                windows.remove(&number);
+                if windows.is_empty() {
+                    core.windows.remove(&id);
+                }
+            }
+            core.board.close(&id, now());
+        });
+    }
+}
+
+/// The time as the chats count it: Unix milliseconds.
+fn now() -> i64 {
+    i64::try_from(now_ms()).unwrap_or(i64::MAX)
+}
+
+/// The view model's state, and what joins it to the rest.
+struct Core {
+    board: Board,
+    client: Client,
+    live: Live,
+    list: SessionListVm,
+    known: Observable<Sessions>,
+    /// The windows on each session.
+    windows: HashMap<String, BTreeMap<u64, Publisher<Transcript>>>,
+    /// Who waits for a better draft, by session.
+    enhancing: HashMap<String, oneshot::Sender<Result<String, EnhanceError>>>,
+    calls: Calls<Core>,
+    latest: Latest,
+}
+
+impl Core {
+    async fn run(
+        mut self,
+        mut asked: mpsc::UnboundedReceiver<Step<Self>>,
+        mut events: Events,
+        mut sessions: Subscription<Sessions>,
+    ) {
+        let mut pace = Pace::default();
+        let mut listed = true;
+        loop {
+            self.carry_out();
+            if self.board.has_changed() {
+                pace.changed(Instant::now());
+            }
+            let publish = pace.due();
+            let tick = self.board.next_due().map(|due| {
+                // A time that has passed is due at once.
+                Duration::from_millis(u64::try_from(due - now()).unwrap_or(0))
+            });
+            tokio::select! {
+                step = asked.recv() => match step {
+                    Some(step) => step(&mut self),
+                    None => return,
+                },
+                step = self.calls.next() => step(&mut self),
+                event = events.recv() => match event {
+                    Some(event) => self.live_event(event),
+                    // The connection's task has ended, so the app is closing.
+                    None => return,
+                },
+                update = sessions.next(), if listed => match update {
+                    Some(_) => self.know(),
+                    None => listed = false,
+                },
+                () = sleep(tick.unwrap_or_default()), if tick.is_some() => {
+                    self.board.tick(now());
+                }
+                () = sleep_until(publish.unwrap_or_else(Instant::now)), if publish.is_some() => {
+                    self.publish();
+                    pace.published(Instant::now());
+                }
+            }
+        }
+    }
+
+    fn live_event(&mut self, event: LiveEvent) {
+        match event {
+            LiveEvent::Connected => self.board.connected(),
+            LiveEvent::Disconnected { .. } => self.board.disconnected(now()),
+            LiveEvent::Frame(frame) => {
+                if let Some(id) = &frame.session_id {
+                    self.board.event(id, frame.event, now());
+                }
+            }
+        }
+    }
+
+    /// Takes over what the chats need to know of the sessions.
+    fn know(&mut self) {
+        let sessions = self.known.snapshot();
+        let known = sessions.0.iter().map(|session| {
+            let known = Known {
+                title: session.title.clone(),
+                project_path: session.project_path.clone(),
+                has_agent_history: session
+                    .claude_session_id
+                    .as_ref()
+                    .is_some_and(|id| !id.is_empty()),
+            };
+            (session.id.clone(), known)
+        });
+        self.board.know(known.collect(), now());
+    }
+
+    fn publish(&mut self) {
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        for id in self.board.changed() {
+            let Some(chat) = self.board.chat(&id) else {
+                latest.remove(&id);
+                self.list.set_chat(&id, None);
+                continue;
+            };
+            for window in self.windows.get(&id).into_iter().flat_map(BTreeMap::values) {
+                window.publish(chat.shown.clone());
+            }
+            self.list.set_chat(&id, Some(chat.shown.glance()));
+            latest.insert(id, chat.shown.clone());
+        }
+    }
+
+    /// Does what the chats asked for.
+    fn carry_out(&mut self) {
+        for effect in self.board.effects() {
+            match effect {
+                Effect::Follow(id) => self.live.follow(&id),
+                Effect::FollowAfresh(id) => self.live.follow_afresh(&id),
+                Effect::Unfollow(id) => self.live.unfollow(&id),
+                Effect::Write(command) => self.live.write(command),
+                Effect::Forget(command_id) => self.live.forget(&command_id),
+                Effect::Status(id, status) => self.list.set_status(&id, status),
+                Effect::Enhanced(id, draft) => {
+                    if let Some(answer) = self.enhancing.remove(&id) {
+                        let _ = answer.send(draft);
+                    }
+                }
+                Effect::Fetch {
+                    session_id,
+                    ask,
+                    what,
+                } => {
+                    let client = self.client.clone();
+                    let call = async move {
+                        let rows = fetch(&client, &session_id, what).await;
+                        (session_id, rows)
+                    };
+                    self.calls.start(call, move |core, (id, rows)| {
+                        let rows = rows.map_err(|error| error.to_string().into());
+                        core.board.fetched(&id, ask, rows, now());
+                    });
+                }
+            }
+        }
+    }
+}
+
+async fn fetch(client: &Client, session_id: &str, what: Rows) -> Result<Messages, ClientError> {
+    let stored = match what {
+        Rows::Newest => client.messages(session_id, PAGE, None).await?,
+        Rows::Before(at) => client.messages(session_id, PAGE, Some(&at)).await?,
+        Rows::AgentHistory => {
+            let kept = client.agent_history(session_id).await?;
+            let kept = kept.into_iter().map(Message::kept_by_agent);
+            return Ok(kept.map(Arc::new).collect());
+        }
+    };
+    Ok(stored
+        .into_iter()
+        .map(|row| Arc::new(Message::stored(row)))
+        .collect())
+}

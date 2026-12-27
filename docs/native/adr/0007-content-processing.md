@@ -39,8 +39,8 @@ Process in the core (`fleetify-content`); the UIs only draw.
 | Terminal | `alacritty_terminal` 0.26 (Apache-2.0, MSRV 1.85): VT parsing and the grid | Grid snapshots (cells with colours and flags, cursor, a scrollback window), published per frame like other view model changes ([ADR-0004](0004-state-and-threads.md)). The PTY itself stays where it is today (backend and desktop services). |
 | Math | **open question** (below) | — |
 
-- **Code editor:** chosen per UI. GPUI: gpui-component's code editor (it
-  brings tree-sitter for editing). macOS: an AppKit text view based editor,
+- **Code editor:** chosen per UI. GPUI: gpui-base's code editor, which
+  takes its highlighter from the app (`InputHighlighter`). macOS: an AppKit text view based editor,
   chosen in a later phase with the same licence rule. Read-only code (chat,
   tool cards, diffs) uses the core's spans in both UIs, so highlighting looks
   the same on every platform.

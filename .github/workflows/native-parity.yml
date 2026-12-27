@@ -1,0 +1,57 @@
+# Says when the React UI has moved on from what the native apps took over from
+# it (docs/native/README.md, "Parity"): the design's values, and the logic whose
+# answers are recorded for the Rust tests.
+#
+# Not a required check, so it never holds up a change to the React UI. When it
+# is red, `node scripts/native/parity-fixtures.mjs` records the new answers, and
+# the Rust tests then show what has to be ported. A changed design value goes
+# into crates/fleetify-tokens/tokens.
+name: Native parity
+
+on:
+  pull_request:
+    paths:
+      - "ui/src/**"
+      - "crates/fleetify-tokens/**"
+      - "crates/fleetify-content/tests/fixtures/**"
+      - "crates/fleetify-viewmodel/tests/fixtures/**"
+      - "scripts/native/**"
+      - package-lock.json
+      - .github/workflows/native-parity.yml
+  push:
+    branches: [main]
+    paths:
+      - "ui/src/**"
+      - "crates/fleetify-tokens/**"
+      - "crates/fleetify-content/tests/fixtures/**"
+      - "crates/fleetify-viewmodel/tests/fixtures/**"
+      - "scripts/native/**"
+      - package-lock.json
+      - .github/workflows/native-parity.yml
+  workflow_dispatch:
+
+concurrency:
+  group: native-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: Native parity (design + logic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Design values
+        run: node scripts/native/token-parity.mjs
+      # Whatever the design's values say: each finding is its own.
+      - name: Recorded answers
+        if: ${{ !cancelled() }}
+        run: node scripts/native/parity-fixtures.mjs --check

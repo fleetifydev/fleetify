@@ -1,0 +1,22 @@
+[package]
+name = "fleetify-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The library the SwiftUI app links: fleetify-ffi, booted with the parts of this
+# repository's build. Another build has a crate like this one with parts of its
+# own, and gives its name to scripts/native/macos-core.mjs
+# (docs/native/adr/0005-swift-bridge.md).
+[lib]
+crate-type = ["staticlib"]
+# It holds nothing to test, and an archive of the whole core takes a while.
+test = false
+doctest = false
+
+[dependencies]
+fleetify-backend.workspace = true
+fleetify-ffi.workspace = true
+fleetify-host.workspace = true
+uniffi.workspace = true

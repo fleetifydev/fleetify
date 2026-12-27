@@ -1,6 +1,13 @@
 //! The rows and bodies of the session routes.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Whether another backend runs the session, and this one only passes on what
+/// it says.
+pub fn is_display_only(session_id: &str) -> bool {
+    session_id.contains('~')
+}
 
 /// A session, as the list and the create route answer it. Times are RFC 3339.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,6 +105,21 @@ pub struct Message {
     pub timestamp: String,
 }
 
+/// One message as the session's agent kept it, for `Client::agent_history`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    pub id: String,
+    /// `user` or `assistant`.
+    pub role: String,
+    /// Its content blocks.
+    #[serde(default)]
+    pub content: Vec<Value>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub timestamp: String,
+}
+
 /// What a session is created with. The backend fills in the rest.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NewSession {
@@ -110,6 +132,25 @@ pub struct NewSession {
     pub model_name: Option<String>,
     /// Whether the agent works in a git worktree of its own.
     pub use_worktree: bool,
+}
+
+/// What to change of a session. What is `None` stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SessionChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    /// Its place in the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_idx: Option<i64>,
+}
+
+/// A session's new status, as the status stream says it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StatusChange {
+    pub session_id: String,
+    pub status: String,
 }
 
 /// What the stop route answers.

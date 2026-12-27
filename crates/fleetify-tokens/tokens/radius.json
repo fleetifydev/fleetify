@@ -1,0 +1,17 @@
+{
+  "$description": "Corners, in the steps at least five files of the React UI use. A circle is half its own size, so it needs no step.",
+  "$type": "dimension",
+  "r1": { "$value": { "value": 1, "unit": "px" } },
+  "r2": { "$value": { "value": 2, "unit": "px" } },
+  "r3": { "$value": { "value": 3, "unit": "px" } },
+  "r4": { "$value": { "value": 4, "unit": "px" } },
+  "r5": { "$value": { "value": 5, "unit": "px" } },
+  "r6": { "$value": { "value": 6, "unit": "px" } },
+  "r7": { "$value": { "value": 7, "unit": "px" } },
+  "r8": { "$value": { "value": 8, "unit": "px" } },
+  "r9": { "$value": { "value": 9, "unit": "px" } },
+  "r10": { "$value": { "value": 10, "unit": "px" } },
+  "r12": { "$value": { "value": 12, "unit": "px" } },
+  "r14": { "$value": { "value": 14, "unit": "px" } },
+  "pill": { "$value": { "value": 999, "unit": "px" }, "$description": "Ends that are always round." }
+}

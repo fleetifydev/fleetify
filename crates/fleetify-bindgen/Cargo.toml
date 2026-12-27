@@ -1,0 +1,13 @@
+[package]
+name = "fleetify-bindgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Writes the Swift side of fleetify-ffi from the built library
+# (scripts/native/macos-core.mjs runs it). A crate of its own, so that its
+# UniFFI is the one of Cargo.lock and the app's library is built without the
+# generator.
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }

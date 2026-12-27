@@ -1,0 +1,18 @@
+[package]
+name = "fleetify-content"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Agent output made ready to draw: markdown as a tree, links checked. No I/O and
+# no UI framework (docs/native/adr/0007-content-processing.md).
+[dependencies]
+markdown = "1"
+percent-encoding = "2"
+regex = "1"
+url = "2"
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -12,7 +12,9 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::transport::{BoxFuture, Method, Request, Response, Socket, Transport, TransportError};
+use crate::transport::{
+    BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
+};
 
 /// The header that carries the app's own token.
 const API_TOKEN_HEADER: &str = "X-Fleetify-Token";
@@ -21,6 +23,9 @@ const API_TOKEN_HEADER: &str = "X-Fleetify-Token";
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// How long a request may take. A stop waits for the agent to exit.
 const REQUEST_WAIT: Duration = Duration::from_secs(120);
+/// How long an event stream may be silent. The backend writes a comment every
+/// 30 seconds.
+const STREAM_SILENCE: Duration = Duration::from_secs(90);
 
 /// Gives the signed-in user's access token, or why there is none:
 /// [`TransportError::SignedOut`] or [`TransportError::SignInUnreachable`].
@@ -34,6 +39,8 @@ pub struct LoopbackTransport {
     api_token: String,
     tokens: AccessTokens,
     http: reqwest::Client,
+    /// For answers that go on.
+    streams: reqwest::Client,
 }
 
 impl LoopbackTransport {
@@ -46,11 +53,15 @@ impl LoopbackTransport {
         api_token: String,
         tokens: AccessTokens,
     ) -> Result<Self, TransportError> {
-        let http = fleetify_core::loopback::http_client_builder()
-            .connect_timeout(CONNECT_WAIT)
-            .timeout(REQUEST_WAIT)
-            // The backend's API doesn't redirect, and the tokens stay here.
-            .redirect(reqwest::redirect::Policy::none())
+        let client = || {
+            fleetify_core::loopback::http_client_builder()
+                .connect_timeout(CONNECT_WAIT)
+                // The backend's API doesn't redirect, and the tokens stay here.
+                .redirect(reqwest::redirect::Policy::none())
+        };
+        let http = client().timeout(REQUEST_WAIT).build().map_err(connection)?;
+        let streams = client()
+            .read_timeout(STREAM_SILENCE)
             .build()
             .map_err(connection)?;
         Ok(Self {
@@ -58,6 +69,7 @@ impl LoopbackTransport {
             api_token,
             tokens,
             http,
+            streams,
         })
     }
 
@@ -74,6 +86,8 @@ impl LoopbackTransport {
         let method = match request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Patch => reqwest::Method::PATCH,
+            Method::Delete => reqwest::Method::DELETE,
         };
         let mut call = self
             .http
@@ -92,6 +106,23 @@ impl LoopbackTransport {
         let status = answer.status().as_u16();
         let body = answer.bytes().await.map_err(connection)?.to_vec();
         Ok(Response { status, body })
+    }
+
+    async fn stream(&self, path: String) -> Result<Box<dyn ByteStream>, TransportError> {
+        let (port, token) = self.access().await?;
+        let answer = self
+            .streams
+            .get(format!("http://127.0.0.1:{port}{path}"))
+            .header(API_TOKEN_HEADER, &self.api_token)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(connection)?;
+        match answer.status().as_u16() {
+            200..=299 => Ok(Box::new(LoopbackStream(answer))),
+            status => Err(TransportError::Refused { status }),
+        }
     }
 
     async fn upgrade(&self) -> Result<Box<dyn Socket>, TransportError> {
@@ -132,8 +163,26 @@ impl Transport for LoopbackTransport {
         Box::pin(self.upgrade())
     }
 
+    fn open_events(
+        &self,
+        path: &str,
+    ) -> BoxFuture<'_, Result<Box<dyn ByteStream>, TransportError>> {
+        Box::pin(self.stream(path.to_owned()))
+    }
+
     fn renew_access(&self) -> BoxFuture<'_, bool> {
         Box::pin(async { (self.tokens)(true).await.is_ok() })
+    }
+}
+
+struct LoopbackStream(reqwest::Response);
+
+impl ByteStream for LoopbackStream {
+    fn next(&mut self) -> BoxFuture<'_, Option<Result<Vec<u8>, TransportError>>> {
+        Box::pin(async {
+            let read = self.0.chunk().await.map_err(connection).transpose()?;
+            Some(read.map(|bytes| bytes.to_vec()))
+        })
     }
 }
 

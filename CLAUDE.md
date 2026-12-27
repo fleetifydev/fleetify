@@ -107,6 +107,14 @@ crates/
 │                          # src-tauri's setup() and, as Host, by the native apps
 ├── fleetify-client/       # typed client of the backend's REST + WebSocket protocol
 │                          # for the native apps (features: live, loopback)
+├── fleetify-content/      # markdown and the chat's text rules as a tree, for the native apps
+├── fleetify-viewmodel/    # what the native apps show, with no UI framework: session
+│                          # list, chats, Fleet map; held to the React UI's answers by
+│                          # scripts/native/parity-fixtures.mjs
+├── fleetify-tokens/       # the design's colours, type, sizes and motion for the native
+│                          # apps: change tokens/*.json, then `cargo run -p fleetify-tokens`
+├── fleetify-ffi/          # the core as Swift sees it (UniFFI), for apps/macos
+├── fleetify-bindgen/      # writes fleetify-ffi's Swift side while apps/macos is built
 ├── memory-mcp/            # stdio MCP: remember + recall
 ├── dispatch-mcp/          # stdio MCP: dispatch_to_agent
 ├── reveng-mcp/            # stdio MCP: fetch_url + save_asset + …
@@ -114,6 +122,10 @@ crates/
 ├── mcp-stdio/             # the stdio JSON-RPC loop the MCP sidecars share
 └── fleet-wipe/            # uninstall / reset helper
 
+apps/gpui/                 # fleetify-gpui: the native Windows and Linux app in the making (GPUI);
+                           # CI's Rust steps leave it out, see docs/native/README.md
+apps/macos/                # the native macOS app in the making (SwiftUI, XcodeGen): `npm run dev:macos`
+                           # on a Mac; core/ is the crate it links, see docs/native/README.md
 src-tauri/                 # Tauri v2 shell, embeds fleetify-backend in setup()
 ui/                        # React + Vite renderer (src/, public/, index.html, the Vite/Vitest/ESLint/tsconfig configs); builds to dist/
 scripts/                   # build-sidecars.mjs, dev-tauri-wt.mjs, wipe.mjs, ci/ + release/ checks

@@ -1,0 +1,95 @@
+# The Xcode project, which XcodeGen writes from this file and which isn't
+# committed (docs/native/adr/0005-swift-bridge.md). `npm run dev:macos` does it
+# all; by hand, scripts/native/macos-core.mjs comes first: it writes build/.
+name: Fleetify
+
+options:
+  minimumXcodeGenVersion: 2.49.0
+  defaultConfig: Debug
+  xcodeVersion: "27.0"
+
+# The version and the oldest macOS.
+configFiles:
+  Debug: build/App.xcconfig
+  Release: build/App.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    # Signed for this Mac only. A release signs with a certificate of its own
+    # (docs/native/adr/0010-packaging-signing-updates.md).
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEAD_CODE_STRIPPING: YES
+
+packages:
+  FleetifyCore:
+    path: build/FleetifyCore
+
+targets:
+  Fleetify:
+    type: application
+    platform: macOS
+    sources:
+      - path: Fleetify
+      - path: ../../src-tauri/icons/icon.icns
+        group: Bundle
+        buildPhase: resources
+      # The MCP servers, which the backend looks for next to the app's program.
+      - path: build/sidecars
+        group: Bundle
+        buildPhase:
+          copyFiles:
+            destination: executables
+        attributes: [CodeSignOnCopy]
+      - path: ../../LICENSE
+        group: Bundle
+        buildPhase: &legal
+          copyFiles:
+            destination: resources
+            subpath: legal
+      - path: ../../NOTICE
+        group: Bundle
+        buildPhase: *legal
+      - path: ../../LICENSES
+        group: Bundle
+        buildPhase:
+          copyFiles:
+            destination: resources
+            subpath: legal/LICENSES
+    dependencies:
+      - package: FleetifyCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fleetify.app
+        INFOPLIST_FILE: Fleetify/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Fleetify/Fleetify.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        # Another app to macOS than an installed Fleetify.
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.fleetify.app.dev
+
+  # The design's effects, to look at and to compare. Development only.
+  Effects:
+    type: application
+    platform: macOS
+    sources: [Effects]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fleetify.effects
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  Fleetify:
+    build:
+      targets:
+        Fleetify: all
+    run:
+      config: Debug
+  Effects:
+    build:
+      targets:
+        Effects: [run]
+    run:
+      config: Debug

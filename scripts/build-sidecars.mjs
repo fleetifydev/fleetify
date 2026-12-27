@@ -47,7 +47,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // One source of truth for the sidecar list. `pkg` is the cargo PACKAGE name
 // (the `-p` arg); `bin` is the produced binary. Add new `fleet-*-mcp` crates
 // here AND to `bundle.externalBin` in src-tauri/tauri.conf.json.
-const SIDECARS = [
+export const SIDECARS = [
   { pkg: 'memory-mcp', bin: 'fleet-memory-mcp' },
   { pkg: 'dispatch-mcp', bin: 'fleet-dispatch-mcp' },
   { pkg: 'reveng-mcp', bin: 'fleet-reveng-mcp' },

@@ -95,8 +95,14 @@ jobs:
       # both the "everything compiles" gate and the lint gate — running a
       # separate `cargo check` first just paid the (heavy, whisper.cpp) compile
       # twice. -D warnings makes any lint a failure; the workspace is clean.
+      # All but the GPUI app (apps/gpui): it adds minutes of compiling, and has a
+      # workflow of its own (gpui-app.yml).
       - name: Clippy (compile + lint)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings
+      # HARD GATE: the Rust and Swift written from the design tokens are the
+      # ones their sources give (docs/native/adr/0009-design-and-motion-tokens.md).
+      - name: Design tokens are current
+        run: cargo run -p fleetify-tokens -- --check
       # Test stays ADVISORY (continue-on-error) and runs on the Windows runner.
       # Bounded so a test that hangs (binds a port / spawns a process and waits)
       # can't wedge the job — continue-on-error keeps a timeout non-blocking.
@@ -104,7 +110,7 @@ jobs:
       - name: Test (advisory)
         continue-on-error: true
         timeout-minutes: 12
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --exclude fleetify-gpui --no-fail-fast
       # Prebuilt cargo-audit binary — `cargo install --locked` compiles it from
       # source (several minutes) and pushed the job past its timeout. This pulls
       # a release binary in seconds. Bounded + continue-on-error so a slow or
@@ -184,7 +190,7 @@ jobs:
       - name: Stage MCP sidecars (Tauri externalBin)
         run: node scripts/build-sidecars.mjs
       - name: Clippy (compile + lint)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings
 
   web:
     name: Renderer (lint + test + types)

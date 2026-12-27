@@ -42,6 +42,9 @@ pub struct HostOptions {
     /// The folder that holds `fleet.config.json`, or `None` to run on
     /// defaults and save nothing.
     pub data_dir: Option<PathBuf>,
+    /// The log's folder, or `None` for the system's own, where the installed
+    /// app's log and crash flag are.
+    pub log_dir: Option<PathBuf>,
 }
 
 impl HostOptions {
@@ -51,6 +54,7 @@ impl HostOptions {
             parts,
             events,
             data_dir: paths::data_dir(),
+            log_dir: None,
         }
     }
 }
@@ -91,6 +95,7 @@ impl Host {
             parts,
             events,
             data_dir,
+            log_dir,
         } = options;
         let app_started = Instant::now();
         // Before anything is written: the log's crash flag and the database
@@ -109,7 +114,10 @@ impl Host {
         )?;
         // After what can fail: from here on, an end without a shutdown is a
         // crash.
-        let log = logging::init(paths::fallback_log_dir);
+        let log = match log_dir {
+            Some(dir) => logging::init_in(dir),
+            None => logging::init(paths::fallback_log_dir),
+        };
         let services = Arc::new(Services {
             events,
             data_dir: data_dir.clone(),

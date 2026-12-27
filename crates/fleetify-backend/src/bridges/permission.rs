@@ -685,8 +685,13 @@ fn shell_join(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// `v` as JSON with no whitespace and its keys sorted, so that the same input
+/// has the same always-allow key in every build: a dependency can turn on
+/// serde_json's `preserve_order` for the whole binary, as GPUI does.
 fn compact(v: &Value) -> String {
-    serde_json::to_string(v).unwrap_or_default()
+    let mut v = v.clone();
+    v.sort_all_objects();
+    serde_json::to_string(&v).unwrap_or_default()
 }
 
 fn pretty(v: &Value) -> String {

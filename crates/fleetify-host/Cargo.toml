@@ -14,6 +14,7 @@ fleetify-core = { workspace = true, features = ["tokio"] }
 fleetify-backend.workspace = true
 fleetify-client = { workspace = true, features = ["loopback"] }
 fleetify-desktop.workspace = true
+fleetify-viewmodel.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 # The guard that keeps the log's writer alive as long as the host.

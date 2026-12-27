@@ -1,0 +1,119 @@
+{
+  "$description": "Type. A step of a scale is a value that at least five files of the React UI use, named by that value; one that belongs to a single screen comes with the screen.",
+  "family": {
+    "$type": "fontFamily",
+    "sans": { "$value": ["Geist Variable", "-apple-system", "BlinkMacSystemFont", "sans-serif"], "$description": "Geist ships with the app; the rest is what stands in for it.", "$extensions": { "dev.fleetify": { "css": ["--font-sans"] } } },
+    "mono": { "$value": ["SF Mono", "Geist Mono", "ui-monospace", "Menlo", "monospace"], "$description": "The system's own monospace where it has one: the app ships none.", "$extensions": { "dev.fleetify": { "css": ["--font-mono"] } } }
+  },
+  "body": {
+    "size": { "$type": "dimension", "$value": { "value": 13, "unit": "px" }, "$description": "Text that is given no size of its own." },
+    "leading": { "$type": "number", "$value": 1.5 }
+  },
+  "size": {
+    "$type": "dimension",
+    "s9": { "$value": { "value": 9, "unit": "px" } },
+    "s9-5": { "$value": { "value": 9.5, "unit": "px" } },
+    "s10": { "$value": { "value": 10, "unit": "px" } },
+    "s10-5": { "$value": { "value": 10.5, "unit": "px" } },
+    "s11": { "$value": { "value": 11, "unit": "px" } },
+    "s11-5": { "$value": { "value": 11.5, "unit": "px" } },
+    "s12": { "$value": { "value": 12, "unit": "px" } },
+    "s12-5": { "$value": { "value": 12.5, "unit": "px" } },
+    "s13": { "$value": { "value": 13, "unit": "px" } },
+    "s13-5": { "$value": { "value": 13.5, "unit": "px" } },
+    "s14": { "$value": { "value": 14, "unit": "px" } },
+    "s15": { "$value": { "value": 15, "unit": "px" } },
+    "s16": { "$value": { "value": 16, "unit": "px" } },
+    "s18": { "$value": { "value": 18, "unit": "px" } }
+  },
+  "weight": {
+    "$type": "fontWeight",
+    "regular": { "$value": 400 },
+    "medium": { "$value": 500 },
+    "semibold": { "$value": 600 },
+    "bold": { "$value": 700 }
+  },
+  "leading": {
+    "$type": "number",
+    "$description": "Line height, as a multiple of the size. Named in hundredths.",
+    "l100": { "$value": 1 },
+    "l120": { "$value": 1.2 },
+    "l130": { "$value": 1.3 },
+    "l135": { "$value": 1.35 },
+    "l140": { "$value": 1.4 },
+    "l145": { "$value": 1.45 },
+    "l150": { "$value": 1.5 },
+    "l155": { "$value": 1.55 },
+    "l160": { "$value": 1.6 },
+    "l165": { "$value": 1.65 },
+    "l170": { "$value": 1.7 }
+  },
+  "tracking": {
+    "$type": "number",
+    "$description": "Letter-spacing as a part of the size (CSS `em`). Named in thousandths.",
+    "minus-25": { "$value": -0.025 },
+    "minus-10": { "$value": -0.01 },
+    "minus-5": { "$value": -0.005 },
+    "plus-20": { "$value": 0.02 },
+    "plus-40": { "$value": 0.04 },
+    "plus-60": { "$value": 0.06 },
+    "plus-80": { "$value": 0.08 },
+    "plus-100": { "$value": 0.1 },
+    "plus-120": { "$value": 0.12 }
+  },
+  "tracking-px": {
+    "$type": "dimension",
+    "$description": "Letter-spacing that doesn't grow with the size.",
+    "t0-3": { "$value": { "value": 0.3, "unit": "px" } },
+    "t0-4": { "$value": { "value": 0.4, "unit": "px" } },
+    "t0-5": { "$value": { "value": 0.5, "unit": "px" } },
+    "t0-6": { "$value": { "value": 0.6, "unit": "px" } }
+  },
+  "chat": {
+    "$description": "The chat's three styles. Every size here is multiplied by the user's text size for the chat.",
+    "clean": {
+      "$type": "dimension",
+      "column": { "$value": { "value": 780, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--chat-col"], "in": "[data-chat-surface]" } } },
+      "size": { "$value": { "value": 15, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-size"], "in": "[data-chat-surface]" } } },
+      "leading": { "$type": "number", "$value": 1.7, "$extensions": { "dev.fleetify": { "css": ["--md-lh"], "in": "[data-chat-surface]" } } },
+      "gap": { "$value": { "value": 16, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-gap"], "in": "[data-chat-surface]" } } },
+      "h1": { "$value": { "value": 20, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h1"], "in": "[data-chat-surface]" } } },
+      "h2": { "$value": { "value": 17, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h2"], "in": "[data-chat-surface]" } } },
+      "h3": { "$value": { "value": 15, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h3"], "in": "[data-chat-surface]" } } },
+      "own-size": { "$value": { "value": 14.5, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--um-size"], "in": "[data-chat-surface]" } } }
+    },
+    "reading": {
+      "$type": "dimension",
+      "column": { "$value": { "value": 700, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--chat-col"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "size": { "$value": { "value": 16.5, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-size"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "leading": { "$type": "number", "$value": 1.72, "$extensions": { "dev.fleetify": { "css": ["--md-lh"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "gap": { "$value": { "value": 18, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-gap"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "h1": { "$value": { "value": 23, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h1"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "h2": { "$value": { "value": 19.5, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h2"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "h3": { "$value": { "value": 17, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h3"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "own-size": { "$value": { "value": 15, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--um-size"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } },
+      "family": { "$type": "fontFamily", "$value": ["Tiempos Text", "Iowan Old Style", "Charter", "Source Serif 4", "Georgia", "serif"], "$extensions": { "dev.fleetify": { "css": ["--md-font"], "in": "[data-chat-surface][data-chat-style=\"reading\"]" } } }
+    },
+    "focused": {
+      "$type": "dimension",
+      "column": { "$value": { "value": 760, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--chat-col"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } },
+      "size": { "$value": { "value": 15, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-size"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } },
+      "leading": { "$type": "number", "$value": 1.7, "$extensions": { "dev.fleetify": { "css": ["--md-lh"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } },
+      "gap": { "$value": { "value": 16, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-gap"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } },
+      "h1": { "$value": { "value": 20, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h1"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } },
+      "h2": { "$value": { "value": 17, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h2"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } },
+      "h3": { "$value": { "value": 15, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--md-h3"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } },
+      "own-size": { "$value": { "value": 14.5, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--um-size"], "in": "[data-chat-surface][data-chat-style=\"focused\"]" } } }
+    }
+  },
+  "message": {
+    "$description": "The user's own message in the chat.",
+    "$type": "dimension",
+    "padding-y": { "$value": { "value": 10, "unit": "px" } },
+    "padding-x": { "$value": { "value": 15, "unit": "px" } },
+    "radius": { "$value": { "value": 18, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--um-radius"], "in": "[data-chat-surface]" } } },
+    "gap": { "$value": { "value": 28, "unit": "px" }, "$extensions": { "dev.fleetify": { "css": ["--um-gap"], "in": "[data-chat-surface]" } } },
+    "leading": { "$type": "number", "$value": 1.6, "$extensions": { "dev.fleetify": { "css": ["--um-lh"], "in": "[data-chat-surface]" } } },
+    "max-width": { "$type": "number", "$value": 0.82, "$description": "A part of the column's width.", "$extensions": { "dev.fleetify": { "css": ["--um-max"], "in": "[data-chat-surface]" } } }
+  }
+}

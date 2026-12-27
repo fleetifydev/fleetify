@@ -1,0 +1,27 @@
+//! What the native apps show and how it changes, with no UI framework.
+
+pub mod chat;
+mod clock;
+mod collation;
+pub mod fleet;
+mod js;
+pub mod observe;
+pub mod sessions;
+pub mod tool_names;
+mod work;
+
+pub use collation::Collation;
+pub use work::Closed;
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
+
+// UniFFI leaves out the integers whose size depends on the machine. Swift has
+// its own of the same size, `Int`, which its lists count with
+// (crates/fleetify-bindgen/swift.toml).
+#[cfg(feature = "uniffi")]
+uniffi::custom_type!(usize, u64, {
+    remote,
+    lower: |number| number as u64,
+    try_lift: |number| Ok(usize::try_from(number)?),
+});

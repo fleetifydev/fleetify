@@ -1,0 +1,168 @@
+# Lints and builds the GPUI app (docs/native/README.md) on the systems it is
+# for, Linux and Windows, and starts it once on each.
+#
+# ci.yml leaves the crate out of its Rust steps: it adds minutes of compiling,
+# and it turns on a feature of serde_json that changes the crates it is compiled
+# with (docs/native/adr/0006-gpui-source.md). Hence clippy's --no-deps here:
+# ci.yml lints those crates as every other build has them.
+#
+# Not a required check. It runs on pull requests that can change the app.
+name: GPUI app
+
+on:
+  pull_request:
+    paths:
+      - "apps/gpui/**"
+      - "crates/**"
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/gpui-app.yml
+  push:
+    branches: [main]
+    paths:
+      - "apps/gpui/**"
+      - "crates/**"
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/gpui-app.yml
+  workflow_dispatch:
+
+concurrency:
+  group: gpui-app-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Without debug info, the build is smaller and faster to link.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  FLEETIFY_BACKEND_PORT: "8866"
+  FLEETIFY_NOAUTH: "1"
+
+jobs:
+  linux:
+    name: GPUI app (linux)
+    runs-on: ubuntu-24.04
+    # The oldest Linux the app is for, whose glibc a program built there needs
+    # at most (docs/native/adr/0013-minimum-os.md). A container, since GitHub
+    # retires its Ubuntu 22.04 machines in April 2027.
+    container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+    # A cold cache compiles GPUI and the core twice: for clippy and to run.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The first line is what the build needs, the second what the container
+      # lacks to get there, and the last a screen to open the window on: an X
+      # server, and Mesa, which draws without a graphics card.
+      - name: System packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config libasound2-dev libdbus-1-dev libfontconfig-dev libxkbcommon-x11-dev \
+            ca-certificates curl git zstd \
+            xvfb x11-utils libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The machines have rustup, the container doesn't. Its release, checked
+      # against the checksum published beside it.
+      - name: rustup 1.29.4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+          echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup-init" | sha256sum -c
+          chmod +x rustup-init
+          ./rustup-init -y --no-modify-path --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # As in ci.yml: the release that rust-toolchain.toml pins.
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      # As in ci.yml, saved on main only. The container is the same on every
+      # machine, so the key needs no image version, only the container's.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ubuntu-22.04
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        run: cargo clippy --locked -p fleetify-gpui --all-targets --no-deps -- -D warnings
+      - name: Build
+        run: cargo build --locked -p fleetify-gpui
+      # In a home of its own, without a sign-in: its backend answers, and it has
+      # a window.
+      - name: The app starts and opens its window
+        run: |
+          export FLEETIFY_HOME="$RUNNER_TEMP/fleetify-home" DISPLAY=:99
+          Xvfb :99 -screen 0 1600x1000x24 &
+          for _ in $(seq 30); do
+            if xwininfo -root >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          target/debug/fleetify-gpui &
+          app=$!
+          curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
+          for _ in $(seq 30); do
+            if xwininfo -root -tree | grep '"Fleetify"'; then break; fi
+            sleep 1
+          done
+          xwininfo -name Fleetify
+          kill "$app"
+
+  windows:
+    name: GPUI app (windows)
+    runs-on: windows-latest
+    # As on Linux.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # As in ci.yml: the release that rust-toolchain.toml pins, in Bash so that
+      # a failed install fails the step.
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      # As in ci.yml: one Rust cache per runner image, saved on main only.
+      - name: Runner image version (cache key)
+        shell: bash
+        run: |
+          if [ -z "${ImageVersion:-}" ]; then
+            echo "::error::The runner sets no ImageVersion, which the Rust cache key needs."
+            exit 1
+          fi
+          echo "IMAGE_VERSION=${ImageOS:-}-${ImageVersion}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ env.IMAGE_VERSION }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        run: cargo clippy --locked -p fleetify-gpui --all-targets --no-deps -- -D warnings
+      - name: Build
+        run: cargo build --locked -p fleetify-gpui
+      # In a home of its own, without a sign-in: its backend answers, it has a
+      # window, and closing that ends it.
+      - name: The app starts, opens its window and ends with it
+        shell: pwsh
+        run: |
+          $env:FLEETIFY_HOME = Join-Path $env:RUNNER_TEMP 'fleetify-home'
+          # In this console: with one of its own, that would be its main window.
+          $app = Start-Process target/debug/fleetify-gpui.exe -NoNewWindow -PassThru
+          # .NET only knows the exit code of a process whose handle it holds.
+          $null = $app.Handle
+          curl.exe -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$env:FLEETIFY_BACKEND_PORT/healthz"
+          if ($LASTEXITCODE -ne 0) { throw "The app's backend doesn't answer." }
+          foreach ($second in 1..30) {
+            $app.Refresh()
+            if ($app.HasExited) { throw "The app ended with exit code $($app.ExitCode)." }
+            if ($app.MainWindowTitle -eq 'Fleetify') { break }
+            Start-Sleep -Seconds 1
+          }
+          if ($app.MainWindowTitle -ne 'Fleetify') { throw 'The app has no window.' }
+          $null = $app.CloseMainWindow()
+          if (-not $app.WaitForExit(30000)) { throw 'The app still runs 30 s after its window closed.' }
+          if ($app.ExitCode -ne 0) { throw "The app ended with exit code $($app.ExitCode)." }

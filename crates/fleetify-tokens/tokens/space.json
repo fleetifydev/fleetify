@@ -1,0 +1,23 @@
+{
+  "$description": "Gaps, padding and margins, in the steps at least twenty files of the React UI use.",
+  "$type": "dimension",
+  "s1": { "$value": { "value": 1, "unit": "px" } },
+  "s2": { "$value": { "value": 2, "unit": "px" } },
+  "s3": { "$value": { "value": 3, "unit": "px" } },
+  "s4": { "$value": { "value": 4, "unit": "px" } },
+  "s5": { "$value": { "value": 5, "unit": "px" } },
+  "s6": { "$value": { "value": 6, "unit": "px" } },
+  "s7": { "$value": { "value": 7, "unit": "px" } },
+  "s8": { "$value": { "value": 8, "unit": "px" } },
+  "s9": { "$value": { "value": 9, "unit": "px" } },
+  "s10": { "$value": { "value": 10, "unit": "px" } },
+  "s11": { "$value": { "value": 11, "unit": "px" } },
+  "s12": { "$value": { "value": 12, "unit": "px" } },
+  "s13": { "$value": { "value": 13, "unit": "px" } },
+  "s14": { "$value": { "value": 14, "unit": "px" } },
+  "s16": { "$value": { "value": 16, "unit": "px" } },
+  "s18": { "$value": { "value": 18, "unit": "px" } },
+  "s20": { "$value": { "value": 20, "unit": "px" } },
+  "s22": { "$value": { "value": 22, "unit": "px" } },
+  "s24": { "$value": { "value": 24, "unit": "px" } }
+}

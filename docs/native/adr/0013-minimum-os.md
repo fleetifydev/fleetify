@@ -1,7 +1,7 @@
 # ADR-0013: Minimum operating systems
 
 - **Status:** Proposed
-- **Date:** 2026-12-07
+- **Date:** 2026-12-07, amended 2026-12-24 ([the Linux floor](#amendment-2026-12-24-the-linux-floor))
 - **Related:** [0001](0001-ui-per-platform.md), [0006](0006-gpui-source.md), [0008](0008-webview-strategy.md), [0010](0010-packaging-signing-updates.md)
 
 ## Context
@@ -58,7 +58,8 @@ What GPUI needs, from the `gpui-pre` 0.3.16 build, and to be confirmed with `gpu
 - **Embedded browser:** WebKitGTK 4.1 and GTK 3 through wry, as the Tauri app
   needs today ([ADR-0008](0008-webview-strategy.md)).
 - **glibc floor:** set by the oldest distribution the release is built on; M7
-  picks the build image and records the floor here.
+  picks the build image and records the floor here
+  ([amendment](#amendment-2026-12-24-the-linux-floor)).
 
 ## Consequences
 
@@ -66,5 +67,24 @@ What GPUI needs, from the `gpui-pre` 0.3.16 build, and to be confirmed with `gpu
 - The Tauri app remains the answer for older macOS until it is retired.
 - Linux packaging lists GPUI's run-time dependencies; building needs one
   package, `libxkbcommon-x11-dev`.
-- Three measurements are owed to this ADR: Windows build floor (M6), Windows on
-  Arm (M6), glibc floor (M7).
+- Two measurements are still owed to this ADR, and need a Windows machine: the
+  Windows 10 build floor, and Windows on Arm.
+
+## Amendment 2026-12-24: the Linux floor
+
+**Decision:** the GPUI app is built on **Ubuntu 22.04**, so it needs **glibc 2.35 or
+newer**. That is what the Tauri app promises today: Ubuntu 22.04, Debian 12 (glibc
+2.36) and newer ([README](../../../README.md#requirements)). Nobody loses the app by the move.
+
+- **In a container** (`ubuntu:22.04`, pinned by digest, in
+  `.github/workflows/gpui-app.yml`): GitHub retires its Ubuntu 22.04 machines on
+  [2027-04-17](https://github.com/actions/runner-images/issues/14254). The release
+  build of the app has to use the same container.
+- **Raising the floor** is a change to that image and to this ADR. Ubuntu 22.04's
+  standard support ends in 2027 too, so look at it again before the app ships.
+- **What a build needs there** is in the workflow's first step: a C compiler,
+  pkg-config, and the headers of ALSA, D-Bus, fontconfig and `libxkbcommon-x11`.
+- **Measured** in that container: the program asks for glibc 2.35 at most. It links
+  libc, libm and libgcc_s as the probe did, and also libxkbcommon,
+  libxkbcommon-x11, libxcb and libdbus-1, which a package has to name as
+  dependencies. The Wayland and graphics libraries are loaded when it starts.

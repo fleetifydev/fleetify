@@ -1,0 +1,15 @@
+[package]
+name = "fleetify-tokens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The design's colours, type, sizes and motion for the native apps: the sources
+# in tokens/, and the Rust and Swift written from them
+# (docs/native/adr/0009-design-and-motion-tokens.md). The library is constants
+# only; the dependencies are the generator's (src/main.rs).
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

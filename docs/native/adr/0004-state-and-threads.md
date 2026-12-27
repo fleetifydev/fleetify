@@ -64,6 +64,11 @@ Option 3. Every view model follows one pattern:
   Commands are UniFFI async functions (`async throws` in Swift)
   ([ADR-0005](0005-swift-bridge.md)).
 
+  Amended 2026-12-24: Swift asks for each update with `await next()`, without a
+  callback or an `AsyncStream`
+  ([ADR-0005](0005-swift-bridge.md#amendment-2026-12-24-what-m5-settled)). The
+  rules below hold as they are, with `close()` for `onTermination`.
+
 ### Rules
 
 - The UI thread never blocks on the core, and never mutates view model state:
@@ -76,6 +81,14 @@ Option 3. Every view model follows one pattern:
   dropping a handle.
 - Errors are values: commands return typed errors, and lasting failures appear
   in the snapshot (for example a session's `runtime_state`).
+
+### What moves with every frame
+
+The Fleet map's camera moves with the frames of its window, so a task of the core
+is the wrong owner. `FleetMapVm` is a plain value that the window's thread owns:
+the screen gives it the time, the sizes and the user's input, and reads where
+everything is. The rest of the pattern doesn't apply to it. What it is built from
+comes from the other view models' snapshots.
 
 ## Consequences
 
