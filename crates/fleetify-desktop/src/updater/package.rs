@@ -18,18 +18,38 @@ const MARK: &str = "package-format";
 pub struct Next {
     program: PathBuf,
     args: Vec<OsString>,
+    /// Started when that doesn't: the app as it still is.
+    otherwise: Option<PathBuf>,
 }
 
 impl Next {
     pub fn new(program: PathBuf, args: Vec<OsString>) -> Self {
-        Self { program, args }
+        Self {
+            program,
+            args,
+            otherwise: None,
+        }
+    }
+
+    /// Has `app` start when this can't be started, so that the user isn't left
+    /// without one.
+    pub fn or_else(mut self, app: PathBuf) -> Self {
+        self.otherwise = Some(app);
+        self
     }
 
     /// Starts it. A new Fleetify waits for this process to end
     /// ([`crate::single_instance`]).
     pub fn start(self) {
-        if let Err(error) = command(&self.program).args(&self.args).spawn() {
-            tracing::error!(%error, "couldn't start the new version");
+        let Err(error) = command(&self.program).args(&self.args).spawn() else {
+            return;
+        };
+        tracing::error!(%error, "couldn't start the new version");
+        let Some(app) = self.otherwise else {
+            return;
+        };
+        if let Err(error) = command(app).args(own_args()).spawn() {
+            tracing::error!(%error, "couldn't start the app again");
         }
     }
 }
@@ -48,7 +68,6 @@ pub struct Package {
     kind: Kind,
     /// What starts the app: the program, or the AppImage around it. As it was
     /// at the start, since a program that was replaced has no path any more.
-    #[cfg_attr(windows, allow(dead_code))]
     program: PathBuf,
 }
 
@@ -105,7 +124,10 @@ impl Package {
             Kind::Deb => with_manager(&["dpkg", "-i"], "update.deb", file)?,
             Kind::Rpm => with_manager(&["rpm", "-U"], "update.rpm", file)?,
             Kind::AppImage => replace(&self.program, file)?,
-            Kind::Nsis => return installer(version, file),
+            Kind::Nsis => {
+                let next = installer(version, file)?;
+                return Ok(next.or_else(self.program.clone()));
+            }
         }
         Ok(Next::new(self.program.clone(), own_args()))
     }
