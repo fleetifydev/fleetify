@@ -6,7 +6,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 
 /// `text`, a time of the backend's, as Unix milliseconds. One without an
 /// offset is in UTC.
-pub(crate) fn parse(text: &str) -> Option<i64> {
+pub fn parse(text: &str) -> Option<i64> {
     let at = OffsetDateTime::parse(text, &Rfc3339).or_else(|_| {
         let format = format_description!(
             version = 2,

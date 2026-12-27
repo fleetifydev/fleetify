@@ -23,7 +23,9 @@ use fleetify_viewmodel::workspace::shells::{SIZES, USUAL_SIZE};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
-const FILE: &str = "ui-state.json";
+use crate::old_settings;
+
+pub(crate) const FILE: &str = "ui-state.json";
 
 /// Which theme the user picked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,9 +250,11 @@ struct Kept {
 }
 
 impl UiStateStore {
-    /// Reads the state kept in `dir`. A file that is missing or can't be read
-    /// gives the defaults. Writes run on `runtime`.
+    /// Reads the state kept in `dir`, with what the Tauri app left for it. A file
+    /// that is missing or can't be read gives the defaults. Writes run on
+    /// `runtime`.
     pub fn open(dir: &Path, runtime: Handle) -> Self {
+        old_settings::take_over(dir);
         let file = dir.join(FILE);
         let state = match std::fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -329,7 +333,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Fills a file next to `file`, then puts it in its place, so a crash leaves
 /// one of the two whole.
-fn write(file: &Path, state: &UiState) -> std::io::Result<()> {
+pub(crate) fn write(file: &Path, state: &UiState) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
