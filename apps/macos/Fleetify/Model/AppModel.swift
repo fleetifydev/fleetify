@@ -576,14 +576,31 @@ enum Menu: Equatable {
     /// What can be done with the server that has this ID, by the button that is
     /// here.
     case server(String, by: CGRect)
+    /// What can be done with the MCP server that has this name, by the button
+    /// that is here.
+    case tool(String, by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
-        case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button): button
+        case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
+            .tool(_, let button):
+            button
         case .session, .draft, .list, .selection, .account: nil
         }
     }
+}
+
+/// A form that is open over the settings.
+@MainActor
+protocol PageForm: AnyObject {
+    /// Closes it, unless what it does goes on.
+    func close()
+}
+
+extension AppModel {
+    /// The form that is over the others, if one is open.
+    var pageForm: (any PageForm)? { remote?.form ?? tools?.bundle ?? tools?.form }
 }
 
 /// A page of a menu, which turns to it in place.

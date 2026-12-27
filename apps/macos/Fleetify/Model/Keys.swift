@@ -45,7 +45,7 @@ extension AppModel {
             return held.contains(.command) && !isEditing && key != "q"
         }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
-        if let form = remote?.form {
+        if let form = pageForm {
             if isEscape, held.isEmpty {
                 form.close()
                 return true
@@ -80,6 +80,7 @@ extension AppModel {
         }
         if case .choices(let open, _) = menu { return takes(key, held, in: open.choices) }
         if case .server(let id, _) = menu { return takes(key, held, onServer: id) }
+        if case .tool(let name, _) = menu { return takes(key, held, onTool: name) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
@@ -106,6 +107,21 @@ extension AppModel {
         case 13, 3, 32:
             guard let action = remote.lit else { return false }
             act(action, onServer: id)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in an MCP server's menu.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onTool name: String) -> Bool {
+        guard held.isEmpty, let tools, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: tools.moveInMenu(of: name, back: true)
+        case NSDownArrowFunctionKey: tools.moveInMenu(of: name, back: false)
+        case 13, 3, 32:
+            // The server may stand otherwise since the keyboard came there.
+            guard let action = tools.lit, tools.actions(on: name).contains(action) else { return false }
+            act(action, onTool: name)
         default: return false
         }
         return true

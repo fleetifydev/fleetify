@@ -136,7 +136,7 @@ struct StandingPill: View {
 }
 
 /// The dot while something goes on: `thinking-wave 1.4s ease-in-out infinite`.
-private struct WavingDot: View {
+struct WavingDot: View {
     let color: Color
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

@@ -50,9 +50,7 @@ struct SettingsPage: View {
             case .remote(let remote): RemotePage(app: app, remote: remote)
             case .rules(let rules): RulesTab(rules: rules)
             case .diagnostics(let diagnostics): DiagnosticsTab(diagnostics: diagnostics)
-            case .notHere:
-                Paragraph("This page hasn't moved to the native app so far.", Typography.Body.size)
-                    .foregroundStyle(look.dim)
+            case .tools(let tools): ToolsPage(app: app, tools: tools)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

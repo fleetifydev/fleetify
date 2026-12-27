@@ -11,6 +11,7 @@ use tokio::sync::{watch, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use super::providers::ProviderStanding;
+use super::said;
 use crate::core::Core;
 
 /// What a session on a server does unless the user says otherwise.
@@ -615,14 +616,6 @@ impl Core {
     /// Answers it. Nothing cancels what asks it.
     pub fn answer_server_question(&self, id: &str, answer: Option<String>) {
         self.servers.answer(id, answer);
-    }
-}
-
-/// Why something wasn't done.
-fn said(done: Result<Result<(), String>, tokio::task::JoinError>) -> Option<String> {
-    match done {
-        Ok(done) => done.err(),
-        Err(error) => Some(error.to_string()),
     }
 }
 

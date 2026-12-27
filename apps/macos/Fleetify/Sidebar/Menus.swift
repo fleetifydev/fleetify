@@ -52,6 +52,7 @@ struct OpenMenu: View {
         case .choices(let open, let field): choices(open, by: field)
         case .models(_, let card): models(under: card)
         case .server(let id, let button): server(id, by: button)
+        case .tool(let name, let button): tool(name, by: button)
         }
     }
 
@@ -71,6 +72,21 @@ struct OpenMenu: View {
                 model.menuFrame = $0
             }
             .offset(x: button.maxX - size.width, y: min(button.maxY + 4, window.height - size.height - 8))
+    }
+
+    /// Under its button, or over it where there is room only there.
+    @ViewBuilder
+    private func tool(_ name: String, by button: CGRect) -> some View {
+        if let tools = model.tools {
+            let menu = ToolMenu(app: model, tools: tools, name: name)
+            let needs = menu.height + 4
+            let opensUp = window.height - button.maxY < needs && button.minY >= needs
+            menu
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(x: button.maxX - ToolMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
     }
 
     /// Under its field, or over it where there is no room under it.

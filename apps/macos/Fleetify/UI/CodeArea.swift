@@ -41,8 +41,9 @@ struct CodeArea: NSViewRepresentable {
         return CGSize(width: width, height: height)
     }
 
-    func updateNSView(_ scroll: NSScrollView, context _: Context) {
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? CodeAreaView else { return }
+        view.turn(on: context.environment.isEnabled)
         view.typed = { if text != nil { text = $0 } }
         view.look(color: NSColor(color), wash: NSColor(wash))
     }
@@ -98,6 +99,16 @@ final class CodeAreaView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if startsFocused { window?.makeFirstResponder(self) }
+    }
+
+    /// SwiftUI turns off only what is its own. Turned off, it takes no keyboard,
+    /// and gives away the one it has.
+    fileprivate func turn(on: Bool) {
+        guard on != isEditable else { return }
+        isEditable = on
+        isSelectable = on
+        // Not while SwiftUI still updates.
+        if !on { Task { if !isEditable, window?.firstResponder === self { window?.makeFirstResponder(nil) } } }
     }
 
     fileprivate func look(color: NSColor, wash: NSColor) {
