@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::{size as sizes, weight};
+use fleetify_viewmodel::chat::notices::{Notice, Tone, UsageSection};
 use gpui::{div, prelude::*, px, relative, rgb, App, Div, FontWeight, Hsla, SharedString, Window};
 use gpui_base::motion::transition;
 use serde_json::Value;
@@ -27,17 +28,20 @@ pub fn notice(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Flow> {
-    match kind {
-        "info" => Some(info(data, ink)),
-        "mode_notice" => Some(mode(data, ink)),
-        "context" => Some(context(data, ink, window, cx)),
-        "usage" => Some(usage(data, ink)),
-        _ => None,
-    }
-}
-
-fn text(data: &Value, key: &str) -> String {
-    data[key].as_str().unwrap_or_default().to_owned()
+    Some(match Notice::read(kind, data)? {
+        Notice::Info {
+            tone,
+            title,
+            message,
+        } => info(tone, title, message, ink),
+        Notice::Mode { mode, note } => switched(mode, note, ink),
+        Notice::Context {
+            used,
+            percent,
+            free,
+        } => context(used, percent, free, ink, window, cx),
+        Notice::Usage(sections) => usage(sections, ink),
+    })
 }
 
 fn framed(ink: &Ink) -> Div {
@@ -55,14 +59,13 @@ fn muted(ink: &Ink) -> Hsla {
     hsla(ink.palette.theme.color.text.muted)
 }
 
-fn info(data: &Value, ink: &Ink) -> Flow {
-    let (title, message) = (text(data, "title"), text(data, "message"));
-    let color = match data["tone"].as_str() {
-        Some("error") => {
+fn info(tone: Tone, title: String, message: String, ink: &Ink) -> Flow {
+    let color = match tone {
+        Tone::Error => {
             return Flow::new(0.0, 0.0, error(&message, title.to_uppercase(), ink));
         }
-        Some("warn") => 0xea_b3_08,
-        _ => 0x3b_82_f6,
+        Tone::Warning => 0xea_b3_08,
+        Tone::Info => 0x3b_82_f6,
     };
     let head = div()
         .flex()
@@ -92,7 +95,7 @@ fn info(data: &Value, ink: &Ink) -> Flow {
     Flow::new(0.0, 12.0, card)
 }
 
-fn mode(data: &Value, ink: &Ink) -> Flow {
+fn switched(mode: String, note: Option<String>, ink: &Ink) -> Flow {
     const MARK: f32 = 15.0;
     const BESIDE: f32 = 8.0;
     let palette = ink.palette;
@@ -104,18 +107,11 @@ fn mode(data: &Value, ink: &Ink) -> Flow {
     let med = palette.med();
     let mut parts: Vec<(SharedString, Look)> = vec![
         ("Session mode switched to ".into(), look(med, None)),
-        (
-            text(data, "mode").into(),
-            look(palette.high(), Some(SEMIBOLD)),
-        ),
+        (mode.into(), look(palette.high(), Some(SEMIBOLD))),
         (" mode.".into(), look(med, None)),
     ];
-    let note = text(data, "note");
-    if !note.trim().is_empty() {
-        parts.push((
-            format!(" {}", note.trim_start()).into(),
-            look(palette.low(), None),
-        ));
+    if let Some(note) = note {
+        parts.push((format!(" {note}").into(), look(palette.low(), None)));
     }
     let says = ink.text(parts, false).within(px(ink.width - MARK - BESIDE));
     let line = div()
@@ -135,21 +131,14 @@ fn mode(data: &Value, ink: &Ink) -> Flow {
     Flow::new(0.0, 18.0, line)
 }
 
-/// A count of tokens as the card writes it.
-fn thousands(count: f64) -> String {
-    if count >= 10_000.0 {
-        format!("{:.0}k", count / 1000.0)
-    } else if count >= 1000.0 {
-        format!("{:.1}k", count / 1000.0)
-    } else {
-        count.to_string()
-    }
-}
-
-fn context(data: &Value, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
-    let count = |key: &str| data[key].as_f64().unwrap_or_default();
-    let (used, most) = (count("used_tokens"), count("max_tokens"));
-    let percent = count("percent").round().clamp(0.0, 100.0);
+fn context(
+    used: String,
+    percent: f64,
+    free: Option<String>,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> Flow {
     let fill = if percent > 90.0 {
         0xef_44_44
     } else if percent > 70.0 {
@@ -158,11 +147,6 @@ fn context(data: &Value, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
         0x22_c5_5e
     };
     let muted = muted(ink);
-    let of = if most > 0.0 {
-        format!("{} / {}", thousands(used), thousands(most))
-    } else {
-        thousands(used)
-    };
     let head = div()
         .flex()
         .items_center()
@@ -189,7 +173,7 @@ fn context(data: &Value, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
                 .text_size(px(sizes::S12))
                 .text_color(muted)
                 .font_family(ink.mono.clone())
-                .child(label(of))
+                .child(label(used))
                 .child(label(format!("{percent}%"))),
         );
     let slides = over(Duration::from_millis(300), easing::EASE);
@@ -207,8 +191,7 @@ fn context(data: &Value, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
                 .rounded(px(3.0))
                 .bg(rgb(fill)),
         );
-    let free = (most > 0.0).then(|| {
-        let free = thousands((most - used).max(0.0));
+    let free = free.map(|free| {
         div()
             .mt(px(8.0))
             .text_size(px(sizes::S11))
@@ -224,44 +207,9 @@ fn context(data: &Value, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
     Flow::new(0.0, 12.0, card)
 }
 
-/// A number with its thousands apart, or a dash for one that isn't known.
-fn grouped(value: &Value) -> String {
-    let Some(count) = value.as_i64() else {
-        return "—".to_owned();
-    };
-    let digits = count.unsigned_abs().to_string();
-    let mut all = String::new();
-    for (nth, digit) in digits.chars().enumerate() {
-        if nth > 0 && (digits.len() - nth).is_multiple_of(3) {
-            all.push(',');
-        }
-        all.push(digit);
-    }
-    all
-}
-
-fn usage(data: &Value, ink: &Ink) -> Flow {
-    let cost = |key: &str| {
-        data[key]
-            .as_f64()
-            .map_or_else(|| "—".to_owned(), |cost| format!("${cost:.4}"))
-    };
-    let mut session = vec![
-        ("Cost", cost("session_cost_usd")),
-        ("Input tokens", grouped(&data["session_input_tokens"])),
-        ("Output tokens", grouped(&data["session_output_tokens"])),
-    ];
-    if let Some(model) = data["model"].as_str().filter(|model| !model.is_empty()) {
-        session.push(("Model", model.to_owned()));
-    }
-    let account = vec![
-        ("Cost", cost("account_cost_usd")),
-        ("Messages", grouped(&data["account_messages"])),
-        ("Sessions", grouped(&data["account_sessions"])),
-    ];
-    let sections = [("THIS SESSION", session), ("ACCOUNT TOTAL", account)];
+fn usage(sections: Vec<UsageSection>, ink: &Ink) -> Flow {
     let muted = muted(ink);
-    let count: usize = sections.iter().map(|(_, rows)| rows.len()).sum();
+    let count: usize = sections.iter().map(|section| section.rows.len()).sum();
     let head = div()
         .flex()
         .items_center()
@@ -291,7 +239,7 @@ fn usage(data: &Value, ink: &Ink) -> Flow {
     let sections = sections
         .into_iter()
         .enumerate()
-        .map(|(nth, (title, rows))| {
+        .map(|(nth, UsageSection { title, rows })| {
             let last = rows.len() - 1;
             let rows = rows.into_iter().enumerate().map(|(nth, (name, value))| {
                 div()

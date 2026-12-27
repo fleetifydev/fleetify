@@ -37,6 +37,10 @@ extension AppModel {
             return held.contains(.command) && !isEditing && key != "q"
         }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if isEscape, held.isEmpty, let chat, chat.isRenaming {
+            chat.newName = nil
+            return true
+        }
         if isEscape, held.isEmpty { return leaveChat() }
         return shortcut(key, held, isRepeat: event.isARepeat)
     }
@@ -101,6 +105,8 @@ extension AppModel {
 
     /// A press somewhere in the window, before it reaches what is there.
     func pressed(at point: CGPoint) {
+        // What is pressed doesn't take the keyboard from the name's field.
+        if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
         guard let menu, !menuFrame.contains(point) else { return }
         // The account's row closes its menu itself.
         if menu == .account, accountRow.contains(point) { return }
@@ -116,6 +122,10 @@ extension AppModel {
         }
         if rows.isHeading(at: point) {
             open(.list(at: point))
+            return true
+        }
+        if let texts = chat?.texts, texts.isOnPage(point), let selected = texts.selected {
+            open(.selection(selected, at: point))
             return true
         }
         return false

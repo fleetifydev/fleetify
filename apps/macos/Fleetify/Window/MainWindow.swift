@@ -38,6 +38,7 @@ final class MainWindowView: NSView {
         events = nil
         // Nothing stays open in a window that opens again.
         model.closeMenu()
+        model.keepName()
         model.rows.endDrag()
         model.rows.closeCard()
     }

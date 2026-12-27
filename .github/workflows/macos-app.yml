@@ -13,6 +13,7 @@ on:
       - "crates/**"
       - "scripts/build-sidecars.mjs"
       - "scripts/dev-tauri-env.mjs"
+      - "scripts/native/macos-*/**"
       - "scripts/native/macos-*.mjs"
       - Cargo.toml
       - Cargo.lock
@@ -26,6 +27,7 @@ on:
       - "crates/**"
       - "scripts/build-sidecars.mjs"
       - "scripts/dev-tauri-env.mjs"
+      - "scripts/native/macos-*/**"
       - "scripts/native/macos-*.mjs"
       - Cargo.toml
       - Cargo.lock
@@ -95,24 +97,29 @@ jobs:
           FLEETIFY_NOAUTH: "1"
         run: |
           export FLEETIFY_HOME="$RUNNER_TEMP/fleetify-home"
-          apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS/Fleetify &
-          app=$!
-          curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
-          # A few sessions, so that the picture below has something in its list.
-          for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
-            curl -fsS "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions" -H "Content-Type: application/json" \
-              -d "{\"title\":\"$title\",\"project_path\":\"/tmp\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
-          done
-          sleep 8
+          start() {
+            apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS/Fleetify &
+            app=$!
+            curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
+          }
+          start
+          scripts/native/macos-pictures/pictures.sh dark "$RUNNER_TEMP/pictures"
           # It must not end by itself.
           kill -0 "$app"
-          screencapture -x "$RUNNER_TEMP/window.png" || echo "::warning::No picture of the window."
+          kill "$app"
+          wait "$app" || true
+          # Once more with what the first run left there, in the light theme.
+          echo '{"theme":"light"}' > "$FLEETIFY_HOME/app-data/ui-state.json"
+          start
+          scripts/native/macos-pictures/pictures.sh light "$RUNNER_TEMP/pictures"
+          kill -0 "$app"
           kill "$app"
       # To look at: most who change the app have no Mac.
-      - name: A picture of the window
+      - name: Pictures of the window
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-window
-          path: ${{ runner.temp }}/window.png
+          name: macos-pictures
+          path: ${{ runner.temp }}/pictures
           if-no-files-found: ignore
           retention-days: 7

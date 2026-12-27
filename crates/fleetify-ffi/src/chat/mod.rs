@@ -1,0 +1,468 @@
+//! The chat of a session, its messages made ready to draw.
+
+use std::collections::HashMap;
+use std::future::{poll_fn, Future};
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
+
+use fleetify_client::protocol::{Attachment, Session};
+use fleetify_client::Client;
+use fleetify_host::session_removal::is_terminal_linked;
+use fleetify_host::ViewModels;
+use fleetify_viewmodel::chat::reading::{shown, title_of};
+use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
+use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
+use tokio::runtime::Handle;
+use tokio::sync::watch;
+
+use crate::updates::Updates;
+use details::StepDetail;
+use known::Known;
+use messages::{Call, ChatMessage, LiveAnswer};
+
+pub(crate) mod cards;
+pub(crate) mod details;
+mod known;
+pub(crate) mod markdown;
+pub(crate) mod messages;
+
+/// A window on the chat of a session, and what the user does in it. A command
+/// returns at once, and what it did comes with the updates.
+#[derive(uniffi::Object)]
+pub struct Chat {
+    vm: ChatTranscriptVm,
+    sessions: SessionListVm,
+    /// The servers attached to the session, once they were asked for.
+    servers: watch::Receiver<Vec<Attachment>>,
+    client: Client,
+    runtime: Handle,
+}
+
+impl Chat {
+    pub(crate) fn open(
+        models: &ViewModels,
+        session_id: &str,
+        client: Client,
+        runtime: Handle,
+    ) -> Self {
+        let (tell, servers) = watch::channel(Vec::new());
+        let (asked, chats, id) = (client.clone(), models.chats.clone(), session_id.to_owned());
+        runtime.spawn(async move {
+            // Without an answer their tools are named by the servers' slugs.
+            if let Ok(attached) = asked.attached_servers(&id).await {
+                chats.set_servers(&id, attached.clone());
+                tell.send_replace(attached);
+            }
+        });
+        Self {
+            vm: models.chats.open(session_id),
+            sessions: models.sessions.clone(),
+            servers,
+            client,
+            runtime,
+        }
+    }
+
+    /// Looks for the call `id` in a message, or in the answer that is being
+    /// written.
+    fn with_call<T>(
+        &self,
+        message_id: Option<&str>,
+        id: &str,
+        read: impl FnOnce(Call<'_>) -> T,
+    ) -> Option<T> {
+        let transcript = self.vm.transcript().snapshot();
+        let is_it =
+            |block: &&Block| matches!(block, Block::ToolUse { tool_id, .. } if tool_id == id);
+        let Some(message_id) = message_id else {
+            let blocks = || transcript.answer.iter().map(|block| &**block);
+            if let Some(call) = blocks().find(is_it) {
+                return Call::of(call, blocks()).map(read);
+            }
+            let running = transcript.calls.get(id)?;
+            return Some(read(Call {
+                id,
+                tool: &running.name,
+                kind: None,
+                input: &running.input,
+                result: None,
+            }));
+        };
+        let messages = shown(&transcript.messages);
+        let message = messages.iter().find(|message| message.id == message_id)?;
+        let call = message.content.iter().find(is_it)?;
+        Call::of(call, message.content.iter()).map(read)
+    }
+}
+
+#[uniffi::export]
+impl Chat {
+    /// Gets every update from now on, the first of them the whole chat.
+    pub fn subscribe(&self) -> Arc<ChatUpdates> {
+        Arc::new(ChatUpdates {
+            chat: Updates::of(self.vm.transcript()),
+            sessions: Updates::of(self.sessions.sessions()),
+            servers: Mutex::new(self.servers.clone()),
+            session_id: self.vm.session_id().to_owned(),
+            vms: (self.vm.clone(), self.sessions.clone()),
+            told: Mutex::default(),
+        })
+    }
+
+    /// What a tool was given and what it answered so far: of the call `step_id`
+    /// in a message, or in the answer that is being written. Nothing when it
+    /// isn't there any more.
+    pub fn step_detail(&self, message_id: Option<String>, step_id: String) -> Option<StepDetail> {
+        self.with_call(message_id.as_deref(), &step_id, |call| {
+            StepDetail::of(call.tool, call.input, call.result)
+        })
+    }
+
+    /// The image in this place of a message, as a `data:` URL.
+    pub fn picture(&self, message_id: String, place: usize) -> Option<String> {
+        let transcript = self.vm.transcript().snapshot();
+        let mut messages = transcript.messages.iter();
+        let message = messages.find(|message| message.id == message_id)?;
+        match message.content.get(place)? {
+            Block::Image(image) => Some(match &image.preview {
+                Some(preview) => preview.clone(),
+                None => format!("data:{};base64,{}", image.media_type, image.data),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Fetches the messages before the oldest one shown.
+    pub fn load_older(&self) {
+        self.vm.load_older();
+    }
+
+    /// Gives the agent the code its sign-in page showed.
+    pub fn send_auth_code(&self, code: String) {
+        self.vm.send_auth_code(&code);
+    }
+
+    /// Empties the chat.
+    pub fn clear(&self) {
+        let vm = self.vm.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = vm.clear().await {
+                tracing::warn!(%error, "couldn't clear a chat");
+            }
+        });
+    }
+
+    /// Keeps a message's text in the memory of the session's project. Returns
+    /// whether that worked.
+    pub async fn remember(&self, text: String) -> bool {
+        let (client, id) = (self.client.clone(), self.vm.session_id().to_owned());
+        let kept = self
+            .runtime
+            .spawn(async move { client.remember(&id, &title_of(&text), &text).await });
+        match kept.await {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "couldn't save a message to memory");
+                false
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// One subscriber's updates of a chat.
+#[derive(uniffi::Object)]
+pub struct ChatUpdates {
+    chat: Updates<Transcript>,
+    sessions: Updates<Sessions>,
+    /// It has seen the servers that the subscriber was told of.
+    servers: Mutex<watch::Receiver<Vec<Attachment>>>,
+    session_id: String,
+    vms: (ChatTranscriptVm, SessionListVm),
+    told: Mutex<Told>,
+}
+
+/// A message, and what the chat shows of it.
+type Read = (Arc<Message>, ChatMessage);
+
+/// What the subscriber has.
+#[derive(Default)]
+struct Told {
+    known: Known,
+    /// The messages, each with what it was made of.
+    messages: Vec<Read>,
+    live: Option<LiveAnswer>,
+    /// `None` before the first update.
+    status: Option<ChatStatus>,
+}
+
+#[uniffi::export]
+impl ChatUpdates {
+    /// The next update, or nothing once the core has ended or this is closed.
+    /// What happens while Swift is busy comes as one. One caller at a time.
+    pub async fn next(&self) -> Option<ChatUpdate> {
+        loop {
+            let mut servers = self.servers().clone();
+            {
+                let mut attached = pin!(servers.changed());
+                // Once they are told, nobody is left to tell more.
+                let mut is_told = false;
+                let goes_on = poll_fn(|cx| {
+                    let mut has_changed = false;
+                    if !is_told {
+                        if let Poll::Ready(told) = attached.as_mut().poll(cx) {
+                            is_told = true;
+                            has_changed = told.is_ok();
+                        }
+                    }
+                    loop {
+                        match self.chat.poll_next(cx) {
+                            Poll::Ready(None) => return Poll::Ready(false),
+                            Poll::Ready(Some(_)) => has_changed = true,
+                            Poll::Pending => break,
+                        }
+                    }
+                    loop {
+                        match self.sessions.poll_next(cx) {
+                            Poll::Ready(None) => return Poll::Ready(false),
+                            Poll::Ready(Some(_)) => has_changed = true,
+                            Poll::Pending => break,
+                        }
+                    }
+                    if has_changed {
+                        Poll::Ready(true)
+                    } else {
+                        Poll::Pending
+                    }
+                });
+                if !goes_on.await {
+                    return None;
+                }
+            }
+            if let Some(update) = self.look() {
+                return Some(update);
+            }
+        }
+    }
+
+    /// Unsubscribes. Whoever waits for the next update gets nothing.
+    pub fn close(&self) {
+        self.chat.close();
+        self.sessions.close();
+    }
+}
+
+impl ChatUpdates {
+    fn servers(&self) -> MutexGuard<'_, watch::Receiver<Vec<Attachment>>> {
+        self.servers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the subscriber hasn't been told.
+    fn look(&self) -> Option<ChatUpdate> {
+        let transcript = self.vms.0.transcript().snapshot();
+        let sessions = self.vms.1.sessions().snapshot();
+        let known = Known::of(&transcript, &sessions, &self.servers().borrow_and_update());
+        let session = sessions.0.iter().find(|one| one.id == self.session_id);
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let had = std::mem::take(&mut told.messages);
+        let is_same_known = known == told.known;
+        let messages = read_all(&transcript.messages, &had, &known, is_same_known);
+        let live = messages::live(&transcript, &known);
+        let status = ChatStatus::of(&transcript, session.map(|session| &**session), &messages);
+        let is_first = told.status.is_none();
+        let mut changes = Vec::new();
+        if !is_first {
+            message_changes(&had, &messages, &mut changes);
+            if live != told.live {
+                changes.push(ChatChange::Live { live: live.clone() });
+            }
+            if Some(&status) != told.status.as_ref() {
+                changes.push(ChatChange::Status {
+                    status: status.clone(),
+                });
+            }
+        }
+        let first = is_first.then(|| ChatState {
+            messages: owned(&messages),
+            live: live.clone(),
+            status: status.clone(),
+        });
+        *told = Told {
+            known,
+            messages,
+            live,
+            status: Some(status),
+        };
+        match first {
+            Some(chat) => Some(ChatUpdate::Reset { chat }),
+            None if changes.is_empty() => None,
+            None => Some(ChatUpdate::Changes { changes }),
+        }
+    }
+}
+
+/// The messages to show. One that is as it was isn't read again.
+fn read_all(
+    messages: &[Arc<Message>],
+    had: &[Read],
+    known: &Known,
+    is_same_known: bool,
+) -> Vec<Read> {
+    let had: HashMap<_, _> = if is_same_known {
+        had.iter().map(|one| (&*one.0.id, one)).collect()
+    } else {
+        HashMap::new()
+    };
+    let read = |message: Arc<Message>| {
+        let same = had
+            .get(&*message.id)
+            .filter(|(of, _)| Arc::ptr_eq(of, &message) || *of == message);
+        let made = match same {
+            Some((_, made)) => made.clone(),
+            None => messages::read(&message, known)?,
+        };
+        Some((message, made))
+    };
+    shown(messages).into_iter().filter_map(read).collect()
+}
+
+fn owned(messages: &[Read]) -> Vec<ChatMessage> {
+    messages
+        .iter()
+        .map(|(_, message)| message.clone())
+        .collect()
+}
+
+/// What turns `had` into `now`: what is between the first and the last message
+/// that came or went is replaced, and of the rest what changed.
+fn message_changes(had: &[Read], now: &[Read], changes: &mut Vec<ChatChange>) {
+    let named = |(one, other): &(&Read, &Read)| one.1.id == other.1.id;
+    let start = had.iter().zip(now).take_while(named).count();
+    let end = had[start..]
+        .iter()
+        .rev()
+        .zip(now[start..].iter().rev())
+        .take_while(named)
+        .count();
+    let (had_end, now_end) = (had.len() - end, now.len() - end);
+    if had_end > start || now_end > start {
+        changes.push(ChatChange::Spliced {
+            at: start,
+            removed: had_end - start,
+            messages: owned(&now[start..now_end]),
+        });
+    }
+    let head = (0..start).zip(had.iter().zip(now));
+    let tail = (now_end..).zip(had[had_end..].iter().zip(&now[now_end..]));
+    changes.extend(
+        head.chain(tail)
+            .filter(|(_, (had, now))| had.1 != now.1)
+            .map(|(at, (_, now))| ChatChange::Updated {
+                at,
+                message: now.1.clone(),
+            }),
+    );
+}
+
+/// What a subscriber gets.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ChatUpdate {
+    /// All there is to show: the first update.
+    Reset { chat: ChatState },
+    /// What changed since the update before, in the order to apply it.
+    Changes { changes: Vec<ChatChange> },
+}
+
+/// A chat at one moment.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatState {
+    pub messages: Vec<ChatMessage>,
+    pub live: Option<LiveAnswer>,
+    pub status: ChatStatus,
+}
+
+/// One change of a chat, its places as they are when it is applied.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ChatChange {
+    /// `messages` take the place of the `removed` messages from `at` on.
+    Spliced {
+        at: usize,
+        removed: usize,
+        messages: Vec<ChatMessage>,
+    },
+    /// The message at `at` is the same one, with something new to it.
+    Updated {
+        at: usize,
+        message: ChatMessage,
+    },
+    /// The answer that is being written is this now.
+    Live {
+        live: Option<LiveAnswer>,
+    },
+    Status {
+        status: ChatStatus,
+    },
+}
+
+/// What else there is to know of a chat.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatStatus {
+    /// A turn runs.
+    pub running: bool,
+    /// The newest messages were asked for and came, or couldn't. Until then a
+    /// chat without messages is not empty but unknown.
+    pub loaded: bool,
+    /// There may be older messages than those here (`Chat::load_older`).
+    pub has_older: bool,
+    pub loading_older: bool,
+    /// The user can empty it.
+    pub can_clear: bool,
+    /// What goes on below the messages.
+    pub progress: Vec<ChatProgress>,
+}
+
+/// Something that takes a while: a container that starts, or a compaction.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatProgress {
+    pub says: String,
+    /// How much is done, from 0 to 1, when it is known.
+    pub part: Option<f64>,
+    /// When it started, in Unix milliseconds, where the chat says how long ago
+    /// that was.
+    pub since: Option<i64>,
+}
+
+impl ChatStatus {
+    fn of(transcript: &Transcript, session: Option<&Session>, messages: &[Read]) -> Self {
+        let history = &transcript.history;
+        let container = transcript.container.as_ref().map(|container| ChatProgress {
+            says: if container.detail.is_empty() {
+                container.step.clone()
+            } else {
+                container.detail.clone()
+            },
+            part: container.pct,
+            since: None,
+        });
+        let compaction = transcript
+            .compaction
+            .as_ref()
+            .filter(|compaction| compaction.state == CompactionState::Running)
+            .map(|compaction| ChatProgress {
+                says: "Compacting conversation…".to_owned(),
+                part: None,
+                since: Some(compaction.started_at),
+            });
+        Self {
+            running: transcript.turn.running,
+            loaded: history.loaded,
+            has_older: history.older,
+            loading_older: history.loading_older,
+            // The backend keeps the messages of a terminal's session.
+            can_clear: !messages.is_empty() && !session.is_some_and(is_terminal_linked),
+            progress: container.into_iter().chain(compaction).collect(),
+        }
+    }
+}

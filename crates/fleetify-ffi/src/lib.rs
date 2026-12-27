@@ -6,6 +6,7 @@
 //! is the only one: a window that falls behind gets a fresh whole instead of
 //! everything it missed.
 
+mod chat;
 mod core;
 mod facts;
 mod machine;
@@ -14,6 +15,15 @@ mod sessions;
 mod settings;
 mod updates;
 
+pub use chat::{
+    cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
+    details::{FileName, StepDetail},
+    markdown::{diagram_parts, read_markdown, DiagramPart, DiagramPartKind, MarkdownNode},
+    messages::{
+        AgentRun, ChatMessage, ChatMessageBody, ChatPiece, ChatStep, LiveAnswer, MaybeMention,
+    },
+    Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
+};
 pub use core::{boot, prepare_process, Core, CoreError};
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
 pub use machine::{Editor, FolderChanges};
@@ -34,9 +44,12 @@ uniffi::use_remote_type!(fleetify_viewmodel::usize);
 macro_rules! export_to_swift {
     () => {
         $crate::uniffi_reexport_scaffolding!();
+        $crate::content::uniffi_reexport_scaffolding!();
         $crate::viewmodel::uniffi_reexport_scaffolding!();
     };
 }
 
+#[doc(hidden)]
+pub use fleetify_content as content;
 #[doc(hidden)]
 pub use fleetify_viewmodel as viewmodel;

@@ -8,6 +8,7 @@ use std::time::Duration;
 use fleetify_client::protocol::Artifact;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::{size as sizes, weight};
+use fleetify_viewmodel::chat::reading::{host_of, size_of};
 use fleetify_viewmodel::chat::{Block, CliLogin, Page, PageKind};
 use gpui::{
     div, img, prelude::*, px, relative, rgb, AnyElement, App, ClipboardItem, Div, Entity,
@@ -191,13 +192,6 @@ fn page_row(page: &Page, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyEle
     })
 }
 
-fn host_of(url: &str) -> String {
-    let after = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = after.split(['/', '?', '#']).next().unwrap_or(after);
-    let host = host.rsplit('@').next().unwrap_or(host);
-    host.strip_prefix("www.").unwrap_or(host).to_owned()
-}
-
 /// Something an agent made (`ArtifactCard`).
 fn artifact(made: &Artifact, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
     let palette = ink.palette;
@@ -328,17 +322,6 @@ fn framed(ink: &Ink) -> Div {
         .border_color(ink.line())
         .bg(ink.palette.srf())
         .overflow_hidden()
-}
-
-fn size_of(bytes: u64) -> String {
-    let count = bytes as f64;
-    if bytes >= 1 << 20 {
-        format!("{:.1} MB", count / 1_048_576.0)
-    } else if bytes >= 1 << 10 {
-        format!("{:.1} KB", count / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 /// A button in the head of what an agent made.

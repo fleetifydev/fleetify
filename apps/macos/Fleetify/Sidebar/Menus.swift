@@ -25,6 +25,16 @@ struct OpenMenu: View {
             let left = max(8, min(point.x, window.width - 250))
             let top = max(8, min(point.y, window.height - 290))
             context(at: CGPoint(x: left, y: top)) { ListMenu(model: model) }
+        case .selection(let text, let point):
+            let size = SelectionMenu.size
+            SelectionMenu(model: model, text: text)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(
+                    x: min(point.x, window.width - size.width - 8),
+                    y: min(point.y, window.height - size.height - 8)
+                )
         case .account:
             let row = model.accountRow
             AccountMenu(model: model)
@@ -97,7 +107,11 @@ private struct SessionMenu: View {
             row(name, .foldNest, ends: [.note(String(session.nest))])
         }
         MenuRow("Export", ends: [.more]) { model.menuPage = .export }
+        if session.isInChat { row("Send feedback", .sendFeedback) }
         MenuLine()
+        if session.isInChat, let chat = model.chat, chat.session == session.id, chat.status.canClear {
+            row("Clear chat", .clear)
+        }
         if facts?.isActive == true { row("Stop agent", .stop, ends: [.key("S")]) }
         row("Restart agent", .restart)
         row("Reset session", .reset)

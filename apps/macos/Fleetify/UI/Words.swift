@@ -4,19 +4,21 @@ extension Font {
     /// Geist, which the app brings along (`ATSApplicationFontsPath`), at a size
     /// that stays what it is.
     static func geist(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        let name =
-            switch weight {
-            case .bold: "GeistStaticBold"
-            case .semibold: "GeistStaticSemiBold"
-            case .medium: "GeistStaticMedium"
-            default: "GeistStaticRegular"
-            }
-        return .custom(name, fixedSize: size)
+        .custom(geistName(weight), fixedSize: size)
+    }
+
+    static func geistName(_ weight: Font.Weight) -> String {
+        switch weight {
+        case .bold: "GeistStaticBold"
+        case .semibold: "GeistStaticSemiBold"
+        case .medium: "GeistStaticMedium"
+        default: "GeistStaticRegular"
+        }
     }
 
     /// The system's monospace, for paths and numbers.
-    static func code(_ size: CGFloat) -> Font {
-        .system(size: size, design: .monospaced)
+    static func code(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
     }
 }
 

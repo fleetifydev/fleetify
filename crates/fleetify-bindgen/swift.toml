@@ -11,6 +11,9 @@ generate_immutable_records = true
 [crates.fleetify_ffi.bindings.swift]
 ffi_module_filename = "fleetify_ffiFFI"
 
+[crates.fleetify_content.bindings.swift]
+ffi_module_filename = "fleetify_contentFFI"
+
 [crates.fleetify_viewmodel.bindings.swift]
 ffi_module_filename = "fleetify_viewmodelFFI"
 

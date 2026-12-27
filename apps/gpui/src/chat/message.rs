@@ -8,7 +8,7 @@ use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::typography::{message as own, size as sizes, weight};
 use fleetify_viewmodel::chat::notes::{self, Input};
-use fleetify_viewmodel::chat::reading::{agent_task, starts_agent};
+use fleetify_viewmodel::chat::reading::{agent_task, is_command, starts_agent};
 use fleetify_viewmodel::chat::{Block, Message, Role, SubagentStatus, Transcript};
 use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::sessions::list::folder_name;
@@ -246,14 +246,6 @@ fn users(
             .child(bubble)
             .into_any_element(),
     )
-}
-
-/// Whether a message is one of the agent's commands: `/name`, on one line.
-fn is_command(text: &str) -> bool {
-    let mut rest = text.chars();
-    rest.next() == Some('/')
-        && rest.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && !text.contains('\n')
 }
 
 fn with_mentions(

@@ -28,6 +28,7 @@ pub struct ContentNode {
 
 /// How a table's cell is aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "CellAlign"))]
 pub enum Align {
     #[default]
     Start,
@@ -42,6 +43,11 @@ pub enum Align {
 /// nodes beside them, as a list with no blank lines does: those are drawn as a
 /// paragraph with no space around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "MarkdownKind")
+)]
 pub enum Kind {
     Paragraph,
     Heading {
