@@ -71,6 +71,17 @@ impl SessionList {
         self.find(&session_id).map(|session| (&*session).into())
     }
 
+    /// Stops all agents that work on this computer, but for Fleet's own.
+    pub fn stop_everything(&self) {
+        let fleet = self.vm.list().snapshot().fleet.clone();
+        for session in self.vm.sessions().snapshot().0.iter() {
+            let is_live = matches!(&*session.status, "running" | "waiting" | "starting");
+            if is_live && fleet.as_deref() != Some(&*session.id) {
+                self.note("stop", self.vm.stop(&session.id));
+            }
+        }
+    }
+
     /// The session that the shortcut with this digit opens, from 1.
     pub fn by_shortcut(&self, digit: u8) -> Option<String> {
         let list = self.vm.list().snapshot();
