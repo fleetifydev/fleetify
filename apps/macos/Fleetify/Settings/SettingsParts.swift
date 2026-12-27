@@ -327,10 +327,13 @@ struct SettingButton<Content: View>: View {
     let above: CGFloat
     let gap: CGFloat
     let hint: String?
+    /// It takes all the width there is.
+    let isWide: Bool
     let action: @MainActor () -> Void
     @ViewBuilder let content: Content
 
     @Environment(\.look) private var look
+    @Environment(\.isInLevelRow) private var isInLevelRow
 
     init(
         _ name: String,
@@ -340,6 +343,7 @@ struct SettingButton<Content: View>: View {
         above: CGFloat = 6,
         gap: CGFloat = 5,
         hint: String? = nil,
+        isWide: Bool = false,
         action: @escaping @MainActor () -> Void,
         @ViewBuilder content: () -> Content
     ) {
@@ -350,6 +354,7 @@ struct SettingButton<Content: View>: View {
         self.above = above
         self.gap = gap
         self.hint = hint
+        self.isWide = isWide
         self.action = action
         self.content = content()
     }
@@ -361,10 +366,30 @@ struct SettingButton<Content: View>: View {
                 .foregroundStyle(tone.text)
                 .padding(.vertical, above)
                 .padding(.horizontal, beside)
+                .frame(maxWidth: isWide ? .infinity : nil, maxHeight: isInLevelRow ? .infinity : nil)
                 .onCard(radius: radius, tone.fill, line: tone.edge)
                 .moves(Motion.Easing.ease.animation(0.12), with: tone)
         }
-        .fixedSize()
+        .fixedSize(horizontal: !isWide, vertical: !isInLevelRow)
+    }
+}
+
+private struct LevelRow: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// This is in a row whose buttons are as high as the row.
+    fileprivate var isInLevelRow: Bool {
+        get { self[LevelRow.self] }
+        set { self[LevelRow.self] = newValue }
+    }
+}
+
+extension View {
+    /// Has the buttons of this row be as high as what is highest in it.
+    func levelRow() -> some View {
+        environment(\.isInLevelRow, true).fixedSize(horizontal: false, vertical: true)
     }
 }
 

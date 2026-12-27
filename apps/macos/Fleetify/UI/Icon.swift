@@ -28,6 +28,8 @@ enum Glyph: String {
     case download
     case ellipsis
     case externalLink = "external-link"
+    case eye
+    case eyeOff = "eye-off"
     case fileCode = "file-code"
     case fileText = "file-text"
     case folder
@@ -38,10 +40,12 @@ enum Glyph: String {
     case github
     case globe
     case history = "rotate-ccw-clock"
+    case keyRound = "key-round"
     case library
     case link
     case listChecks = "list-checks"
     case lock
+    case logIn = "log-in"
     case logOut = "log-out"
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
@@ -60,6 +64,7 @@ enum Glyph: String {
     case plug
     case plus
     case `repeat`
+    case rotate = "rotate-cw"
     case route
     case scissors
     case search
@@ -70,6 +75,8 @@ enum Glyph: String {
     case sparkles
     case store
     case sun
+    case terminal
+    case trash
     case triangleAlert = "triangle-exclamation-point"
     case undo = "undo-2"
     case user

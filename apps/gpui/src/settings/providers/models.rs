@@ -1,6 +1,7 @@
 //! The providers that are reached with a key, and local models
 //! (`models-section.tsx`).
 
+use fleetify_host::provider_changes::CLOUDFLARE;
 use fleetify_host::provider_health::ProviderHealth;
 use fleetify_viewmodel::agents::{Agent, Kind};
 use gpui::{div, prelude::*, px, AnyView, Context, Div, Entity, EventEmitter, Window};
@@ -13,8 +14,6 @@ use super::provider_card::ProviderCard;
 use crate::state::AppState;
 use crate::theme::palette;
 use crate::ui::text::label;
-
-pub const CLOUDFLARE: &str = "cloudflare-workers-ai";
 
 /// The key of a card's provider is another now, or gone.
 pub struct KeyChanged;

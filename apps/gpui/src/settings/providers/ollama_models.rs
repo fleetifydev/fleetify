@@ -193,7 +193,10 @@ impl OllamaModels {
         .detach();
     }
 
-    fn delete(&self, target: String, cx: &mut Context<Self>) {
+    fn delete(&mut self, target: String, cx: &mut Context<Self>) {
+        // Why it didn't work the last time.
+        self.pulls.errors.remove(&target);
+        cx.notify();
         let state = self.state.read(cx);
         let (services, base) = (state.services.clone(), self.base_url.clone());
         let of = target.clone();

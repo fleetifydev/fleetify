@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use fleetify_desktop::voice;
+use fleetify_host::provider_changes::NOT_SAVED;
 use fleetify_viewmodel::settings::voice::Provider;
 use gpui::{
     div, prelude::*, px, Context, Div, Entity, Focusable, FontWeight, SharedString, Task, Window,
@@ -13,7 +14,7 @@ use tokio::runtime::Handle;
 use super::kit::{delete, ghost, key_row, said};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{button, line, Tone, Tones, RED};
-use crate::settings::providers::kit::{clear, secret, typed, why, NOT_SAVED};
+use crate::settings::providers::kit::{clear, secret, typed, why};
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::field;
 use crate::ui::icon::icon;

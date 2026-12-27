@@ -536,6 +536,19 @@ enum Menu: Equatable {
     /// What can be done with something the account is signed in on, by the
     /// button that is here.
     case device(AccountModel.Which, by: CGRect)
+    /// One of several values, by the field that is here.
+    case choices(OpenChoices, by: CGRect)
+    /// The models that new sessions can start with, by the button that is here,
+    /// in this card.
+    case models(by: CGRect, of: CGRect)
+
+    /// Where the button is that opened it, which closes it itself.
+    var button: CGRect? {
+        switch self {
+        case .device(_, let button), .choices(_, let button), .models(let button, _): button
+        case .session, .draft, .list, .selection, .account: nil
+        }
+    }
 }
 
 /// A page of a menu, which turns to it in place.

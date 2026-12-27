@@ -59,6 +59,23 @@ pub use settings::{
     },
     diagnostics::{LogsPlace, Outcome},
     general::{AppSettings, AppSwitch, Elsewhere, ElsewhereAgent, ElsewhereSwitch, Sending},
+    providers::{
+        accounts::{AccountAddition, AccountDeletion, ProviderAccount},
+        agents::{
+            AgentKeyProvider, AgentLogin, AgentSignIn, AgentTile, AgentTiles, AgentTilesUpdates,
+            FoundPython, SignInPhase,
+        },
+        default_model::{DefaultModel, DefaultModelState, PickerGroup, PickerModel, PickerSource},
+        models::{
+            group_models, turn_model_over, OllamaStage, ProviderModel, ProviderModelGroup,
+            ProviderTile, ProviderTiles, ProviderTilesUpdates,
+        },
+        ollama::{
+            has_ollama_model, standing_of_ollama, FoundOllama, OllamaKey, OllamaModel, OllamaPull,
+            OllamaPullError, OllamaPuller, OllamaPulls, PullableModel,
+        },
+        ProviderStanding, ProviderTone, ProvidersTab,
+    },
     Account, FleetView, ThemeMode,
 };
 

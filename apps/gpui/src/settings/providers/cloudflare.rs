@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use fleetify_desktop::providers;
+use fleetify_host::provider_changes::{self, CLOUDFLARE};
 use fleetify_viewmodel::agents::Agent;
 use fleetify_viewmodel::settings::providers::cloudflare_standing;
 use gpui::{
@@ -17,7 +18,7 @@ use super::kit::{
     card, change, clear, disconnect, eye, outlined, primary, prose, secret, typed, words, wrong,
     Boxed, Header, HeaderSwitch, GREEN,
 };
-use super::models::{KeyChanged, CLOUDFLARE};
+use super::models::KeyChanged;
 use crate::assets::Icon;
 use crate::settings::parts::{line, RED};
 use crate::state::AppState;
@@ -90,34 +91,21 @@ impl CloudflareCard {
         cx.notify();
         let client = self.state.read(cx).client.clone();
         let done = change(&self.state, cx, |host| async move {
-            let refusal = match client.check_cloudflare(&token, &account).await {
-                Ok(check) if check.valid => None,
-                Ok(check) => Some(check.error),
-                Err(error) => {
-                    tracing::warn!(%error, "the token couldn't be checked");
-                    Some(None)
-                }
-            };
-            if let Some(error) = refusal {
-                return serde_json::json!({ "ok": false, "error": error });
-            }
-            let saved = providers::set_key(&*host, CLOUDFLARE.to_owned(), token).await;
-            if saved["ok"] != true {
-                return saved;
-            }
-            providers::set_cloudflare_account_id(&*host, account).await
+            provider_changes::connect_cloudflare(&client, &*host, token, account).await
         });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = done.await.unwrap_or_default();
+            let done = done.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
-                if answer["ok"] == true {
-                    this.edit(false, window, cx);
-                    cx.emit(KeyChanged);
-                } else {
-                    let otherwise = "Couldn't verify the token for this account.";
-                    this.error = Some(super::kit::why(&answer, otherwise));
-                    cx.notify();
+                match done {
+                    Ok(()) => {
+                        this.edit(false, window, cx);
+                        cx.emit(KeyChanged);
+                    }
+                    Err(why) => {
+                        this.error = Some(why.into());
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -126,8 +114,7 @@ impl CloudflareCard {
 
     fn disconnect(&self, window: &mut Window, cx: &mut Context<Self>) {
         let gone = change(&self.state, cx, |host| async move {
-            providers::delete_key(&*host, CLOUDFLARE.to_owned()).await;
-            providers::set_cloudflare_account_id(&*host, String::new()).await
+            provider_changes::disconnect_cloudflare(&*host).await;
         });
         cx.spawn_in(window, async move |this, cx| {
             let _ = gone.await;

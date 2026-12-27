@@ -63,6 +63,7 @@ extension AppModel {
             if menu == .account || menuPage == .main { closeMenu() } else { menuPage = .main }
             return true
         }
+        if case .choices(let open, _) = menu { return takes(key, held, in: open.choices) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
@@ -77,6 +78,22 @@ extension AppModel {
         default: return false
         }
         act(action, on: session)
+        return true
+    }
+
+    /// The keys that lead through a list of values, and pick one.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, in choices: Choices) -> Bool {
+        guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: choices.move(.up)
+        case NSDownArrowFunctionKey: choices.move(.down)
+        case NSHomeFunctionKey: choices.move(.first)
+        case NSEndFunctionKey: choices.move(.last)
+        case 13, 3, 32:
+            if let on = choices.on { choices.pick(on) }
+            closeMenu()
+        default: return false
+        }
         return true
     }
 
@@ -126,9 +143,9 @@ extension AppModel {
             if dialog == nil { chat?.composer.pressed(at: point) }
         }
         guard let menu, !menuFrame.contains(point) else { return }
-        // The account's row closes its menu itself, and so does a device's button.
+        // The account's row closes its menu itself, and so does a button.
         if menu == .account, accountRow.contains(point) { return }
-        if case .device(_, let button) = menu, button.contains(point) { return }
+        if let button = menu.button, button.contains(point) { return }
         closeMenu()
     }
 
@@ -136,7 +153,7 @@ extension AppModel {
     /// other than scroll.
     func scrolled(_ event: NSEvent, at point: CGPoint) -> Bool {
         // It would stay behind while its button moves.
-        if case .device = menu, !menuFrame.contains(point) { closeMenu() }
+        if menu?.button != nil, !menuFrame.contains(point) { closeMenu() }
         guard !isCovered, let chat else { return false }
         return chat.composer.scrolled(event, at: point)
     }

@@ -4,6 +4,7 @@
 pub mod account;
 pub mod diagnostics;
 pub mod general;
+pub mod providers;
 
 use std::future::Future;
 

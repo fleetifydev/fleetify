@@ -20,6 +20,7 @@ mod host;
 mod models;
 pub mod new_session;
 pub mod paths;
+pub mod provider_changes;
 pub mod provider_health;
 pub mod providers_setup;
 pub mod routines;
