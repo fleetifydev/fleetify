@@ -79,6 +79,8 @@ it away, which is kept.
   no such backends, so today's app doesn't show any either.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
+- **The bars under what scrolls sideways** only show where that is. Those beside a page or a
+  list can be taken with the pointer, as today.
 
 ### What differs on purpose
 
@@ -168,8 +170,6 @@ What isn't here yet says so.
 - **In the sidebar:** what [the GPUI app's](#what-it-leaves-out) leaves out.
 - **The desktop picture's colour** in the light at the window's corner. It is
   Fleetify's blue, as on Windows and Linux.
-- **Scrolling the list by its bar.** The bar shows where the list is; the wheel and
-  the trackpad move it.
 
 ### What differs on purpose
 
@@ -484,7 +484,6 @@ with Core Text, and one object knows them all, in their order.
 - **The head** covers the text behind it without a blur, as in the GPUI app.
 - **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
 - **"Show earlier messages"** counts a folded turn as one.
-- **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
 - **A tool row's background shows whole,** and the answers to the app's own commands differ,
   as in the GPUI app.
 
