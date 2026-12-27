@@ -434,8 +434,13 @@ final class AppModel {
 
     /// Closes the dialog and does what it asked about.
     func agree() {
+        if let dialog, dialog.namesFile, let problem = fileNameProblem(name: dialog.typed) {
+            dialog.problem = problem
+            return
+        }
         guard let dialog = takeDialog() else { return }
-        dialog.answer(dialog.typed)
+        let typed = dialog.typed
+        dialog.answer(dialog.namesFile ? typed.trimmingCharacters(in: .whitespacesAndNewlines) : typed)
         dialogClosed()
     }
 
@@ -964,6 +969,11 @@ enum Menu: Equatable {
     /// What can be done with the changes beside the chat, by the button that is
     /// here.
     case changes(ChangesMenu.Which, by: CGRect)
+    /// What can be done with the files beside the chat, by the button that is
+    /// here.
+    case files(by: CGRect)
+    /// What can be done with a row of their tree, or with the folder itself.
+    case treeRow(TreeRow?, at: CGPoint)
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
@@ -989,12 +999,12 @@ enum Menu: Equatable {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
             .serverOf(_, let button), .views(let button, _), .terminal(let button),
-            .changes(_, let button),
+            .changes(_, let button), .files(let button),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button
         case .card(_, .over(let button)): button
-        case .session, .draft, .list, .selection, .account, .card: nil
+        case .session, .draft, .list, .selection, .account, .card, .treeRow: nil
         }
     }
 }
@@ -1027,6 +1037,8 @@ enum MenuPage {
     case main, openIn, export, groupBy, sortBy, appearance
     /// How large a terminal's letters are.
     case letters
+    /// Those of the files.
+    case treePlace, tabs, moreFiles
 }
 
 /// What a session's menu does.
@@ -1107,12 +1119,18 @@ final class Dialog {
     /// Nothing is asked: it can only be closed.
     let isNotice: Bool
     let hasField: Bool
+    /// How much of what is in the field is selected, or all of it.
+    let selected: String?
+    /// The field has the name of a file or a folder.
+    let namesFile: Bool
+    /// Why the name that the user tried won't do.
+    var problem: String?
     /// ssh asks it. A press beside it doesn't cancel then.
     let ssh: Ssh?
     /// What the keyboard is on. The button that cancels then takes Return.
     var focus: Part?
     /// What its field holds.
-    var typed: String
+    var typed: String { didSet { problem = nil } }
     @ObservationIgnored let answer: (String) -> Void
 
     init(
@@ -1124,6 +1142,8 @@ final class Dialog {
         warnings: [String] = [],
         isNotice: Bool = false,
         field: String? = nil,
+        selected: String? = nil,
+        namesFile: Bool = false,
         ssh: Ssh? = nil,
         answer: @escaping (String) -> Void = { _ in }
     ) {
@@ -1136,6 +1156,8 @@ final class Dialog {
         self.isNotice = isNotice
         hasField = field != nil
         typed = field ?? ""
+        self.selected = selected
+        self.namesFile = namesFile
         self.ssh = ssh
         self.answer = answer
         focus = firstFocus

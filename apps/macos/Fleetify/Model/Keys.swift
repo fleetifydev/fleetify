@@ -135,11 +135,20 @@ extension AppModel {
             panel.stopCorrecting()
             return true
         }
+        if held == .command, key == "p", showsWorkspace, workspace.now.front == .files,
+            composer?.holds(field) != true
+        {
+            workspace.files?.goToFilter()
+            return true
+        }
         if workspaceHolds(field) {
             let editor = workspace.now.front == .memories ? workspace.memories?.writing : nil
             if isEscape, held.isEmpty {
                 // It is for nothing in the chat beside.
                 if let editor { workspace.memories?.cancel(editor) }
+                if workspace.now.front == .files, let files = workspace.files {
+                    if files.query.isEmpty { event.window?.makeFirstResponder(nil) } else { files.query = "" }
+                }
                 if workspace.now.front == .changes, let changes = workspace.changes, changes.isSearching {
                     changes.turnSearch()
                 }
@@ -516,6 +525,13 @@ extension AppModel {
         if isOnMap, let id = fleetMap?.card(at: point) {
             open(.card(id, at: .at(point)))
             return true
+        }
+        if showsWorkspace, workspace.now.front == .files, let files = workspace.files {
+            let (isThere, row) = files.isOnTree(point)
+            if isThere {
+                open(.treeRow(row, at: point))
+                return true
+            }
         }
         if let texts = shownChat?.texts, texts.isOnPage(point), let selected = texts.selected {
             open(.selection(selected, at: point))

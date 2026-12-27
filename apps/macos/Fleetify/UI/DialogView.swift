@@ -24,9 +24,22 @@ struct DialogView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
-        .onAppear { focus = dialog.firstFocus }
+        .onAppear {
+            focus = dialog.firstFocus
+            if let selected = dialog.selected { select(selected) }
+        }
         .onChange(of: focus) { if dialog.focus != focus { dialog.focus = focus } }
         .onChange(of: dialog.focus) { if focus != dialog.focus { focus = dialog.focus } }
+    }
+
+    /// Selects the start of what is in the field, once the keyboard is there.
+    private func select(_ start: String) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            let field = NSApplication.shared.keyWindow?.firstResponder as? NSTextView
+            guard let field, field.string.hasPrefix(start) else { return }
+            field.setSelectedRange(NSRange(location: 0, length: (start as NSString).length))
+        }
     }
 
     private var panel: some View {
@@ -41,6 +54,9 @@ struct DialogView: View {
             }
             if let key = dialog.ssh?.key { self.key(key) }
             if dialog.hasField { field }
+            if let problem = dialog.problem {
+                Paragraph(problem, 11.5).foregroundStyle(rgb(0xfca5a5)).padding(.top, 6)
+            }
             if let note = dialog.ssh?.note {
                 Paragraph(note, 11.5).foregroundStyle(look.dim).padding(.top, 10)
             }

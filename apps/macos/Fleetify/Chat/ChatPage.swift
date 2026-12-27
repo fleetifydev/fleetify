@@ -56,7 +56,7 @@ extension View {
             case .external(let address):
                 // The core lets through what leads to a page or to a mail.
                 if let url = URL(string: address) { NSWorkspace.shared.open(url) }
-            case .file: app?.notHereYet("The editor")
+            case .file(let file): app?.openFile(file.path, line: file.line)
             case .anchor, .blocked: break
             }
         }

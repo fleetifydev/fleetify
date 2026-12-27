@@ -35,6 +35,16 @@ struct WorkspacePanel: View {
                             app.sessions.facts(sessionId: $0) == nil
                         }
                     }
+                case .files:
+                    Group {
+                        if let files = workspace.files, files.session == chat.session {
+                            FilesPane(app: app, files: files).id(ObjectIdentifier(files))
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .modifier(ViewComes())
+                    .onChange(of: chat.session, initial: true) { workspace.needFiles(of: chat.session) }
                 case .changes:
                     Group {
                         if let changes = workspace.changes, changes.session == chat.session {
@@ -207,12 +217,14 @@ private struct WorkspaceTab: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        // The files' has the name of the one that shows.
+        let file = view == .files ? workspace.files?.file?.name : nil
         Press(view.name, radius: 9, pointer: .arrow) {
             workspace.change { $0.show(view: view) }
         } content: { _ in
             HStack(spacing: 8) {
-                Icon(view.icon, 14, stroke: 1.75)
-                Line(view.name, 13.5).modifier(AsWideAs(most: 180))
+                Icon(file == nil ? view.icon : .file, 14, stroke: 1.75)
+                Line(file ?? view.name, 13.5).modifier(AsWideAs(most: 180))
             }
             .foregroundStyle(isFront || isHovered ? look.high : look.dim)
             .padding(.leading, 10)
