@@ -5,6 +5,7 @@ import SwiftUI
 enum Glyph: String {
     case activity
     case archive
+    case arrowLeft = "arrow-left"
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"

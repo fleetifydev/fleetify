@@ -1,9 +1,10 @@
 import FleetifyCore
 import SwiftUI
 
-/// Fleet's map (`fleet/fleet-roots.tsx`): the agents' cards around the hub, by
-/// project. Before there is one, it is what the user can start with. The
-/// composer is under both.
+/// Fleet's page (`fleet/fleet-roots.tsx`): the agents' cards around the hub, by
+/// project, and in front of them what the user dived into. Before there is an
+/// agent, it is what they can start with, or Fleet's own chat, which is also
+/// there when they want that. The composer is the same on all of them.
 struct FleetMapPage: View {
     let app: AppModel
     /// How wide the window is.
@@ -17,24 +18,33 @@ struct FleetMapPage: View {
     var body: some View {
         GeometryReader { page in
             if let map {
-                ZStack(alignment: .bottom) {
+                let kind = app.fleetKind
+                ZStack(alignment: .top) {
                     ZStack {
-                        if app.activity.isOnMap {
-                            FleetMapView(app: app, map: map)
-                        } else if map.talk.composer.state.onMap?.hasSpoken == true {
-                            Notice(notHere: "Fleet's chat")
-                        } else {
-                            FleetEmptyMap(app: app, map: map)
+                        switch kind {
+                        case .map: FleetMapView(app: app, map: map).transition(.fleetSwap(isReduced: reduceMotion))
+                        case .empty: FleetEmptyMap(app: app, map: map).transition(.fleetSwap(isReduced: reduceMotion))
+                        case .talk: Color.clear.allowsHitTesting(false)
                         }
                     }
+                    .moves(.default, with: app.fleetView)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.top, FleetHeader.height)
-                    under(map, page.size)
-                    if map.talk.welcome.now.tellsPlan {
+                    FleetInsideView(app: app, map: map)
+                        .padding(.top, FleetHeader.height)
+                    FleetColumn(app: app, map: map, page: page.size, window: window)
+                    if kind == .talk, !map.talk.isSilent { HeaderCover() }
+                    if map.talk.welcome.now.tellsPlan, map.front.inside == nil {
                         FleetPlanNotice(welcome: map.talk.welcome)
-                            .frame(maxHeight: .infinity, alignment: .top)
                             .padding(.top, FleetPlanNotice.top)
                     }
+                }
+                .onChange(of: kind, initial: true) { _, kind in
+                    map.setTalking(kind == .talk)
+                    if kind == .talk { map.talk.composer.focus() }
+                }
+                .onChange(of: app.fleetView) { _, view in
+                    if view == .map { map.takeKeyboard() }
                 }
                 // Its views hand this very map its frames and its size.
                 .id(ObjectIdentifier(map))
@@ -43,38 +53,19 @@ struct FleetMapPage: View {
         .task {
             let map = FleetMapModel(core: app.core, isReduced: reduceMotion)
             map.setUnderneath(isUnderneath)
-            self.map = map
             app.show(map)
+            map.talk.composer.startsFocused = app.fleetKind == .talk
+            self.map = map
             await map.follow()
             if app.fleetMap === map { app.fleetMap = nil }
         }
         .onChange(of: reduceMotion) { _, isReduced in map?.setReduced(isReduced) }
         .onChange(of: isUnderneath) { _, isUnderneath in map?.setUnderneath(isUnderneath) }
     }
-
-    /// The composer, and what is asked over it.
-    private func under(_ map: FleetMapModel, _ page: CGSize) -> some View {
-        let talk = map.talk
-        let hasMap = app.activity.isOnMap
-        return VStack(spacing: 0) {
-            if hasMap, talk.welcome.now.elsewhere > 0 {
-                ElsewhereQuestion(welcome: talk.welcome)
-                    .liesOver(map, as: .question)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, FleetTalk.apart)
-            }
-            ComposerView(
-                app: app, composer: talk.composer, map: map, window: CGSize(width: window, height: page.height),
-                page: page, room: min(page.width, 720) - 48
-            )
-            .id(ObjectIdentifier(talk.composer))
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { talk.setHeight($0) }
-            .padding(.bottom, hasMap || talk.bar != nil ? 0 : FleetTalk.apart)
-        }
-    }
 }
 
-/// The map's name in the window's top row, and the button of Fleet's panel.
+/// Fleet's name in the window's top row, or whose page is in front of its map,
+/// and the button of Fleet's panel.
 struct FleetHeader: View {
     static let height: CGFloat = 44
 
@@ -83,6 +74,17 @@ struct FleetHeader: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        Group {
+            if let map = app.fleetMap, map.front.isDived {
+                FleetInsideHeader(app: app, map: map) { panel }
+            } else {
+                name
+            }
+        }
+        .frame(height: Self.height)
+    }
+
+    private var name: some View {
         HStack(spacing: 0) {
             Words("Fleet", 14, .medium, spacing: -0.01)
                 .foregroundStyle(look.high)
@@ -98,17 +100,20 @@ struct FleetHeader: View {
             }
             // The window moves by what is between.
             Spacer(minLength: 0).allowsHitTesting(false)
-            Press("Show Fleet panel", radius: 7, hint: "Show Fleet panel") {
-                app.notHereYet("Fleet's panel")
-            } content: { isHovered in
-                Icon(.panelRight, 16, stroke: 1.75)
-                    .foregroundStyle(isHovered ? look.high : look.dim)
-                    .frame(width: 28, height: 28)
-                    .background(box(7).fill(look.ink(isHovered ? 0.07 : 0)))
-                    .moves(Motion.Easing.ease.animation(0.12), with: isHovered)
-            }
+            panel
         }
-        .frame(height: Self.height)
+    }
+
+    private var panel: some View {
+        Press("Show Fleet panel", radius: 7, hint: "Show Fleet panel") {
+            app.notHereYet("Fleet's panel")
+        } content: { isHovered in
+            Icon(.panelRight, 16, stroke: 1.75)
+                .foregroundStyle(isHovered ? look.high : look.dim)
+                .frame(width: 28, height: 28)
+                .background(box(7).fill(look.ink(isHovered ? 0.07 : 0)))
+                .moves(Motion.Easing.ease.animation(0.12), with: isHovered)
+        }
     }
 }
 
@@ -118,18 +123,41 @@ private struct FleetMapView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            FleetWires(map: map)
-            OnMap(map: map) { FleetNodes(map: map) }
+            FleetWires(map: map).modifier(ComesCloser(map: map))
+            OnMap(map: map) { FleetNodes(map: map) }.modifier(ComesCloser(map: map))
+            // It draws nothing, and gives the map its frames also behind a page.
             FleetSurface(map: map)
                 .accessibilityHidden(true)
-            OnMap(map: map) { FleetBodies(app: app, map: map) }
-            OnMap(map: map) { FleetNotes(map: map) }
-            FleetPills(map: map)
-            FleetPanels(map: map)
+            OnMap(map: map) { FleetBodies(app: app, map: map) }.modifier(ComesCloser(map: map))
+            OnMap(map: map) { FleetNotes(map: map) }.modifier(ComesCloser(map: map))
+            Group {
+                FleetPills(map: map)
+                FleetPanels(map: map)
+            }
+            .modifier(ComesCloser(map: map))
         }
+        .allowsHitTesting(map.front.inside == nil)
+        .accessibilityHidden(map.front.isDived)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { map.setPlace($0) }
+    }
+}
+
+/// Has a layer of the map get larger, and go, as the user dives into something
+/// on it.
+private struct ComesCloser: ViewModifier {
+    let map: FleetMapModel
+
+    func body(content: Content) -> some View {
+        let (dive, field) = (map.dive, map.place.size)
+        let anchor = UnitPoint(x: dive.at.x / max(field.width, 1), y: dive.at.y / max(field.height, 1))
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .scaleEffect(dive.scale, anchor: anchor)
+            .opacity(dive.map)
+            // Its fields don't get the keyboard behind a page.
+            .disabled(map.front.isDived)
     }
 }
 

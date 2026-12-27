@@ -68,6 +68,7 @@ pub use fleet::{
         },
         FleetControl, FleetDeskBack, FleetDeskErrand, FleetDeskOutcome,
     },
+    dive::{fleet_says, FleetAgent, FleetFront, FleetInside, FleetLook, FleetRunBit},
     fleet_pace,
     open::{FleetCardFacts, FleetDeed},
     state::{

@@ -3,11 +3,11 @@
 use std::time::Instant;
 
 use fleetify_viewmodel::fleet::bar::{Bar, BarDeed};
+use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::talk::{self, Selected, CONFIRMS};
 use fleetify_viewmodel::fleet::turn::Target;
 use gpui::{Context, EventEmitter, Window};
 
-use super::dive::Inside;
 use super::scene::Scene;
 
 /// The user wants to write: the keyboard goes to the composer.
@@ -19,11 +19,11 @@ impl Scene {
     /// Who a message goes to. `None` when that is Fleet itself.
     pub fn target(&self) -> Option<Target> {
         let target = || self.talk.target(&self.stage);
-        (!self.talks).then(target).flatten()
+        (!self.front.talks()).then(target).flatten()
     }
 
     pub fn is_hub_selected(&self) -> bool {
-        !self.talks && talk::is_hub_selected(&self.stage)
+        !self.front.talks() && talk::is_hub_selected(&self.stage)
     }
 
     /// Whether the next press of "Stop all" does it.
@@ -57,7 +57,8 @@ impl Scene {
     /// Whether there is something for the bar on the composer: agents on the
     /// map, or what Fleet said last.
     pub fn is_docked(&self, cx: &gpui::App) -> bool {
-        !self.talks && (self.talk.has_spoken || self.state.read(cx).agents().next().is_some())
+        !self.front.talks()
+            && (self.talk.has_spoken || self.state.read(cx).agents().next().is_some())
     }
 
     /// Notes whether anything was said in Fleet's own chat.
@@ -70,14 +71,11 @@ impl Scene {
 
     /// Fleet's own chat takes the map's place, or gives it back.
     pub fn set_talking(&mut self, talks: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.talks == talks {
-            return;
+        if self.front.set_talking(&mut self.stage, talks) {
+            self.let_go_of_writer();
+            self.stir(window, cx);
+            cx.notify();
         }
-        self.end_dive(cx);
-        self.talks = talks;
-        self.stage.map.set_behind(talks);
-        self.wake(window, cx);
-        cx.notify();
     }
 
     /// The control centre was opened to search in it, or closed.

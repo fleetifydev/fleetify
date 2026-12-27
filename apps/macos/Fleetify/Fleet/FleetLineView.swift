@@ -8,7 +8,6 @@ private let rise = TokenCurve(x1: 0.2, y1: 0.8, x2: 0.2, y2: 1)
 /// opens the last exchange over it: while the pointer is there, or until it is
 /// pressed again.
 struct FleetLineView: View {
-    let app: AppModel
     let map: FleetMapModel
     /// How large the window is.
     let window: CGSize
@@ -36,7 +35,7 @@ struct FleetLineView: View {
                     .frame(height: 0)
                     .overlay(alignment: .bottomLeading) {
                         if isOpen, talk.hasWord {
-                            LastExchange(app: app, map: map, last: onMap.last, window: window)
+                            LastExchange(map: map, last: onMap.last, window: window)
                                 .offset(x: -6)
                         }
                     }
@@ -139,7 +138,6 @@ private struct Breathes: ViewModifier {
 
 /// What the user wrote last, and what Fleet answered.
 private struct LastExchange: View {
-    let app: AppModel
     let map: FleetMapModel
     let last: FleetLast
     let window: CGSize
@@ -208,7 +206,7 @@ private struct LastExchange: View {
     private var foot: some View {
         Press("The whole conversation", radius: 0) {
             map.talk.closePeek()
-            app.goOn(from: .talks, on: map)
+            map.dive(into: .fleet)
         } content: { isHovered in
             HStack(spacing: 6) {
                 Spacer(minLength: 0)

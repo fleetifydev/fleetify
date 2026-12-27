@@ -50,6 +50,12 @@ final class FleetMapModel {
     @ObservationIgnored let dock: FleetDock
     /// What stands under it.
     @ObservationIgnored let talk: FleetTalk
+    /// What stands in front of it, and how far that is on its way in or out.
+    private(set) var front = FleetFront(inside: nil, isDived: false, hasLanded: false, isMapSeen: true, agent: nil)
+    private(set) var dive = onlyMap
+    private(set) var cockpit: FleetCockpit?
+    /// Fleet's own chat is in its place.
+    private(set) var talks = false
     /// Where those are in the window.
     @ObservationIgnored var covers: [FleetCover: CGRect] = [:]
 
@@ -67,6 +73,8 @@ final class FleetMapModel {
     @ObservationIgnored var focusChanged: (Bool) -> Void = { _ in }
     /// Does what the control centre leaves to the app.
     @ObservationIgnored var run: (FleetDeskErrand) -> Void = { _ in }
+    /// Has the app do for a chat what that can't do itself.
+    @ObservationIgnored var prepares: (ChatModel) -> Void = { _ in }
     /// Where that view is in the window.
     @ObservationIgnored private(set) var place = CGRect.zero
     @ObservationIgnored private var looks: [String: FleetCardLook] = [:]
@@ -81,8 +89,15 @@ final class FleetMapModel {
     @ObservationIgnored private(set) var isUnderneath = false
     @ObservationIgnored private var welcoming: Task<Void, Never>?
     @ObservationIgnored private var goingOn: Task<Void, Never>?
+    @ObservationIgnored private let app: Core
+
+    /// Nothing is in front of it.
+    private static let onlyMap = FleetLook(
+        scale: 1, at: FleetPoint(x: 0, y: 0), map: 1, page: 0, size: 1, content: 1, composer: 1
+    )
 
     init(core: Core, isReduced: Bool) {
+        app = core
         self.core = core.fleetMap(ruler: SystemRuler(), isReduced: isReduced)
         dock = FleetDock(core: core)
         talk = FleetTalk(core: core, map: self.core)
@@ -102,6 +117,7 @@ final class FleetMapModel {
         }
         welcoming?.cancel()
         goingOn?.cancel()
+        cockpit?.leave()
         dock.close()
     }
 
@@ -141,14 +157,17 @@ final class FleetMapModel {
             change(\.keys, to: top.keys)
         }
         if let below = stirred.below { talk.show(below) }
+        if let front = stirred.front { take(front) }
+        change(\.dive, to: front.inside == nil ? Self.onlyMap : core.diveLook())
         if let answered = stirred.answered { goOn(from: answered) }
         if stirred.moves || stirred.redraws || stirred.top != nil { dock.control?.mapChanged() }
         keepPace()
     }
 
     private func keepPace() {
+        // Behind a page only what moves on the map goes on, unseen.
         let needed: Frames =
-            if isUnderneath {
+            if isUnderneath || !front.isMapSeen && !isMoving {
                 .none
             } else if isMoving || isStale || wiring.isMoving {
                 .all
@@ -166,7 +185,8 @@ final class FleetMapModel {
         if isMoving { isMoving = core.frame() }
         stir()
         let isNew = isStale || wasMoving
-        isStale = false
+        isStale = isNew && !front.isMapSeen
+        guard front.isMapSeen else { return keepPace() }
         if isNew {
             take(core.drawing())
             // A small difference counts only once the camera rests.
@@ -181,9 +201,50 @@ final class FleetMapModel {
     private func goOn(from id: String) {
         goingOn?.cancel()
         goingOn = Task { [weak self] in
-            guard await rest(fleetPace().afterAnswer) else { return }
-            self?.act { $0.goOnFrom(sessionId: id) }
+            guard await rest(fleetPace().afterAnswer), let self, !isBusyInside else { return }
+            act { $0.goOnFrom(sessionId: id) }
         }
+    }
+
+    /// Follows the user into an agent or into Fleet, and out again.
+    private func take(_ next: FleetFront) {
+        let before = front
+        front = next
+        let agent = next.inside?.agent
+        if cockpit?.id != agent {
+            cockpit?.leave()
+            cockpit = agent.map { FleetCockpit(id: $0) }
+        }
+        if before.isDived != next.isDived || next.isDived && before.inside != next.inside {
+            if next.isDived { dock.leave() }
+            talk.composer.close()
+            talk.closePeek()
+            // Nothing would show that it still listens.
+            if isInAgent { talk.composer.stopListening() }
+            // The composer that had the keyboard may go.
+            if !talks, !isCovered() { surface?.window?.makeFirstResponder(surface) }
+        }
+        if next.hasLanded, let cockpit, cockpit.chat == nil {
+            let chat = ChatModel(core: app, session: cockpit.id, isInside: true)
+            prepares(chat)
+            cockpit.land(chat)
+        }
+        talk.watchFolder()
+    }
+
+    /// The map shows again in place of the chat, whose composer had the keyboard.
+    func takeKeyboard() {
+        guard talk.composer.hasKeyboard, let window = talk.composer.field?.window else { return }
+        // A view that is about to come takes it itself.
+        window.makeFirstResponder(surface?.window === window ? surface : nil)
+    }
+
+    /// Fleet's own chat takes the map's place, or gives it back.
+    func setTalking(_ talks: Bool) {
+        guard talks != self.talks else { return }
+        self.talks = talks
+        if talks { dock.leave() }
+        act { $0.setTalking(talks: talks) }
     }
 
     /// What the user opened in an open card.

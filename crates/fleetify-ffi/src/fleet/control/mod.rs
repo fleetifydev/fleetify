@@ -34,6 +34,7 @@ use tokio::sync::{watch, Notify};
 use tokio::task::AbortHandle;
 
 use self::shown::{key_of, FleetDesk, FleetFoot, FleetFootButton};
+use super::dive::FleetInside;
 use super::open::FleetDeed;
 use super::{unix_now, FleetMap, Seat};
 use crate::core::Core;
@@ -603,7 +604,7 @@ impl FleetControl {
             Deed::OpenAccounts | Deed::OpenProviders => {
                 return Some(FleetDeskErrand::OpenProviders)
             }
-            Deed::Dive(id) => return Some(FleetDeskErrand::OpenSession { id }),
+            Deed::Dive(id) => self.map.dive(FleetInside::Agent { session_id: id }),
             Deed::Write(id) => return Some(FleetDeskErrand::Write { id }),
             Deed::MessageAll => return Some(FleetDeskErrand::WriteAll),
             Deed::New(folder) => return Some(FleetDeskErrand::New { folder }),
@@ -665,9 +666,8 @@ impl FleetControl {
                 self.turn_camera(&mut seat, mode);
                 seat.stage.say(camera_says(mode));
             }
-            (Order::Dive | Order::OpenPage, Some(id)) => {
-                return Some(FleetDeskErrand::OpenSession { id })
-            }
+            (Order::Dive, Some(_)) => seat.dive_selected(),
+            (Order::OpenPage, Some(id)) => return Some(FleetDeskErrand::OpenSession { id }),
             (Order::Talk, Some(id)) => return Some(FleetDeskErrand::Write { id }),
             (Order::Session(SessionOrder::Stop), Some(id)) => {
                 self.map.stop_these(&mut seat, &[id]);

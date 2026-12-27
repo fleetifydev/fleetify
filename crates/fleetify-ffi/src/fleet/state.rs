@@ -12,6 +12,7 @@ use fleetify_viewmodel::fleet::wires::{Station, Stroke};
 
 use super::below::FleetBelow;
 use super::card::FleetCard;
+use super::dive::FleetFront;
 use super::top::FleetTop;
 use super::work::FleetWork;
 
@@ -453,6 +454,8 @@ pub struct FleetStir {
     pub top: Option<FleetTop>,
     /// The same of what stands under it.
     pub below: Option<FleetBelow>,
+    /// The same of what stands in front of it.
+    pub front: Option<FleetFront>,
     /// The session that a key answered. A moment later the map goes on from
     /// there, with `go_on_from`.
     pub answered: Option<String>,
@@ -498,10 +501,10 @@ pub enum FleetKey {
     Opens {
         session_id: String,
     },
-    /// It leads to Fleet's own chat.
-    Talks,
-    /// The composer under the map gets the keyboard.
+    /// The composer that shows gets the keyboard.
     Writes,
+    /// It leads to the workspace of the agent that the user is inside of.
+    Works,
     /// It leads to the page for a new session.
     Starts,
 }

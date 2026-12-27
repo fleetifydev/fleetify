@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 @Observable
 final class ComposerModel {
     @ObservationIgnored let core: Composer
-    /// It stands under Fleet's map, which has the keys that aren't typed here.
+    /// It is the one of Fleet's own chat, under its map or on a page.
     @ObservationIgnored let isOnMap: Bool
     /// Its field gets the keyboard as it comes into the window.
     @ObservationIgnored var startsFocused: Bool
@@ -45,6 +45,10 @@ final class ComposerModel {
     @ObservationIgnored var looked: () -> Void = {}
     /// Closes what is open beside it. False when nothing is.
     @ObservationIgnored var closesMore: () -> Bool = { false }
+    /// Where it stands, which decides what the keys that aren't typed do.
+    @ObservationIgnored var stands: () -> Stands = { .page }
+    /// Whether it is there without being seen. The keyboard doesn't get to it then.
+    @ObservationIgnored var isHidden: () -> Bool = { false }
     /// Whether something is open over the page that has the keyboard then.
     @ObservationIgnored var isUnderDialog: () -> Bool = { false }
     /// The field gets the keyboard once the dialog is closed.
@@ -70,6 +74,15 @@ final class ComposerModel {
         case mode
         /// The menus of the row over a composer whose session isn't started yet.
         case source, branches, history
+    }
+
+    enum Stands {
+        /// On the page of a chat, whose keys are its own.
+        case page
+        /// Under Fleet's map, which has them.
+        case map
+        /// On a page in front of the map. Escape only leads out of that.
+        case front
     }
 
     enum RunRow {
@@ -151,6 +164,12 @@ final class ComposerModel {
     var hasKeyboard: Bool {
         guard let field, let window = field.window else { return false }
         return window.firstResponder === field
+    }
+
+    /// Whether there is something in it that the user would miss.
+    var holdsSomething: Bool {
+        !text.isEmpty || !state.files.isEmpty || state.queued != nil
+            || state.dictation.mic.map { $0.does != .rests } == true
     }
 
     /// Something takes the whole window. The field gets the keyboard back after
@@ -333,10 +352,11 @@ final class ComposerModel {
     /// `typedIn` is what the keyboard is in.
     func takes(_ event: NSEvent, _ key: String, _ held: NSEvent.ModifierFlags, typedIn: NSTextView?) -> Bool {
         let isHere = typedIn != nil && typedIn === field
-        if isOnMap {
-            if event.keyCode == 53, held.isEmpty { return letsGo(typedIn, isHeld: event.isARepeat) }
-            guard holds(typedIn) else { return false }
+        let stands = stands()
+        if stands != .page, event.keyCode == 53, held.isEmpty {
+            return letsGo(typedIn, isHeld: event.isARepeat, stops: stands == .map)
         }
+        if stands == .map, !holds(typedIn) { return false }
         if event.keyCode == 53, held.isEmpty {
             // Held, it closes what is open but doesn't go on to stop the agent.
             if event.isARepeat || act({ $0.dismiss() }) || close() || act({ $0.stop() }) { return true }
@@ -378,13 +398,14 @@ final class ComposerModel {
         return place.contains(CGPoint(x: at.midX, y: whole - at.midY))
     }
 
-    /// Escape under Fleet's map. False when nothing is left to let go of: from
-    /// the field the keyboard goes back to the map then.
-    private func letsGo(_ typedIn: NSTextView?, isHeld: Bool) -> Bool {
+    /// Escape under Fleet's map, or in front of it, where it `stops` nobody.
+    /// False when nothing is left to let go of: from the field the keyboard goes
+    /// back to the map then.
+    private func letsGo(_ typedIn: NSTextView?, isHeld: Bool, stops: Bool) -> Bool {
         let isHere = holds(typedIn)
         if isHere, act({ $0.dismiss() }) { return true }
         if close() || closesMore() { return true }
         guard isHere else { return false }
-        return isHeld || act { $0.stop() }
+        return isHeld || stops && act { $0.stop() }
     }
 }

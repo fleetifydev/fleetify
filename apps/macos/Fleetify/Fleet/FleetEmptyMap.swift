@@ -122,34 +122,17 @@ struct FleetEmptyMap: View {
 
     // MARK: Ways to start
 
-    private struct Start {
-        let name: String
-        let icon: Glyph
-        /// What it writes for the user. Without that it opens a new session.
-        var text: String?
-    }
-
-    private static let ways = [
-        Start(name: "Open a project", icon: .folderOpen),
-        Start(name: "Fix a bug", icon: .bug, text: "Fix the bug where "),
-        Start(name: "Build a feature", icon: .plus, text: "Build "),
-        Start(
-            name: "Review my changes", icon: .check,
-            text: "Review my uncommitted changes and tell me what to fix."
-        ),
-    ]
-
     private var starts: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(Self.ways.enumerated()), id: \.offset) { nth, start in
+            ForEach(Array(FleetStart.all.enumerated()), id: \.offset) { nth, start in
                 button(start).item(nth, of: \.right, in: $places)
             }
         }
     }
 
-    private func button(_ start: Start) -> some View {
+    private func button(_ start: FleetStart) -> some View {
         Press(start.name, radius: 16) {
-            begin(start)
+            start.begin(app, map)
         } content: { isHovered in
             HStack(spacing: 8) {
                 Icon(start.icon, 13, stroke: 1.8).foregroundStyle(look.dim)
@@ -171,9 +154,28 @@ struct FleetEmptyMap: View {
             .moves(Motion.Easing.ease.animation(0.15), with: isHovered)
         }
     }
+}
 
-    private func begin(_ start: Start) {
-        guard let text = start.text else { return app.newSession(from: .local) }
+/// A way to start with Fleet.
+struct FleetStart {
+    let name: String
+    let icon: Glyph
+    /// What it writes for the user. Without that it opens a new session.
+    var text: String?
+
+    static let all = [
+        FleetStart(name: "Open a project", icon: .folderOpen),
+        FleetStart(name: "Fix a bug", icon: .bug, text: "Fix the bug where "),
+        FleetStart(name: "Build a feature", icon: .plus, text: "Build "),
+        FleetStart(
+            name: "Review my changes", icon: .check,
+            text: "Review my uncommitted changes and tell me what to fix."
+        ),
+    ]
+
+    @MainActor
+    func begin(_ app: AppModel, _ map: FleetMapModel) {
+        guard let text else { return app.newSession(from: .local) }
         let composer = map.talk.composer
         composer.act { $0.takeIn(text: text) }
         composer.focus()

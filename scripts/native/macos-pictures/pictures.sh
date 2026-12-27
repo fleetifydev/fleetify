@@ -133,6 +133,20 @@ if [ "$theme" = map ]; then
   picture map-mention
   hand key escape
   hand key 51
+  # Into the first agent: on the way, there, its menu, and out again.
+  hand key escape
+  hand key 1
+  hand key 36
+  picture map-dive 0
+  picture map-inside 3
+  hand click 993 53
+  picture map-inside-menu
+  hand key escape
+  hand key escape
+  picture map-out 2
+  # Fleet's chat as a page of its own, by the switch in the sidebar.
+  hand click 230 53
+  picture fleet-chat 3
   rm "$out/hand"
   exit
 fi

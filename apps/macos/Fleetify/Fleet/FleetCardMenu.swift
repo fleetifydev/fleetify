@@ -45,7 +45,9 @@ struct FleetCardMenu: View {
         } does: {
             map.toggle(id)
         }
-        row("Open the full chat", key: "↵") { Icon(.externalLink, 13) } does: { app.open(id) }
+        row("Open the full chat", key: "↵") { Icon(.externalLink, 13) } does: {
+            map.dive(into: .agent(sessionId: id))
+        }
         line
         if facts.isWorking {
             row("Stop", isDanger: true) {

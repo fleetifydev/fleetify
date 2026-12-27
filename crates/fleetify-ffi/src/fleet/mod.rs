@@ -23,6 +23,7 @@ use fleetify_viewmodel::fleet::wires::Wires;
 use crate::core::Core;
 use below::Below;
 use card::FleetCard;
+use dive::Fore;
 use following::Follower;
 use own::Own;
 use state::{
@@ -35,6 +36,7 @@ use top::Top;
 pub(crate) mod below;
 pub(crate) mod card;
 pub(crate) mod control;
+pub(crate) mod dive;
 pub(crate) mod following;
 pub(crate) mod open;
 pub(crate) mod own;
@@ -88,6 +90,7 @@ struct Seat {
     answered: Option<String>,
     top: Top,
     below: Below,
+    fore: Fore,
 }
 
 /// Now, in Unix milliseconds.
@@ -116,6 +119,7 @@ impl FleetMap {
                 answered: None,
                 top: Top::new(),
                 below: Below::default(),
+                fore: Fore::default(),
             }),
             follower: Follower::start(core),
             ruler,
@@ -175,12 +179,16 @@ impl FleetMap {
         seat.is_stale = true;
         let known: HashSet<&str> = sessions.iter().map(|session| &*session.id).collect();
         seat.told.retain(|id, _| known.contains(&**id));
+        seat.fore
+            .front
+            .keep(&mut seat.stage, |id| known.contains(id));
         // The figures follow a turn that starts or ends.
         if seat.stage.set_sessions(sessions, tree) {
             self.follower.measure(false);
         }
         seat.top.take(&facts, &seat.stage);
         seat.below.is_due();
+        seat.fore.is_due = true;
     }
 
     // ── How it looks ──
@@ -189,7 +197,14 @@ impl FleetMap {
     pub fn stirred(&self) -> FleetStir {
         let mut seat = self.seat();
         let seat = &mut *seat;
-        let stirred = seat.stage.stirred();
+        let mut stirred = seat.stage.stirred();
+        // From inside of an agent the user goes on into the next one.
+        if stirred.selects && seat.is_dived() {
+            seat.dive_selected();
+            let more = seat.stage.stirred();
+            stirred.redraws |= more.redraws;
+            stirred.moves |= more.moves;
+        }
         if let Some(says) = stirred.says {
             seat.top.say(says);
         }
@@ -199,6 +214,7 @@ impl FleetMap {
             moves: stirred.moves,
             top: seat.top.news(&seat.stage),
             below: self.below(seat, stirred.redraws),
+            front: self.fore(seat, stirred.redraws),
         }
     }
 
@@ -282,7 +298,8 @@ impl FleetMap {
 
     /// Moves on by a frame. False once nothing moves any more.
     pub fn frame(&self) -> bool {
-        self.with_stage(Stage::frame)
+        let seat = &mut *self.seat();
+        seat.fore.front.frame(&mut seat.stage)
     }
 
     /// Sees to what is due without a frame. Swift calls it a few times a second.
@@ -401,15 +418,23 @@ impl FleetMap {
         let mut seat = self.seat();
         let seat = &mut *seat;
         if with_command {
-            return match (&*typed, &*name) {
-                (_, "enter") => seat.opens(),
-                ("f", _) => FleetKey::Finds,
-                _ => FleetKey::Unused,
-            };
+            let is_dived = seat.is_dived();
+            match (&*typed, &*name) {
+                (_, "enter") if !is_dived => seat.dive_selected(),
+                ("f", _) => {
+                    seat.surface();
+                    return FleetKey::Finds;
+                }
+                _ => return FleetKey::Unused,
+            }
+            return FleetKey::Used;
         }
         if let "tab" | "backtab" = &*name {
             seat.stage.step_waiting(name == "tab");
             return FleetKey::Used;
+        }
+        if seat.is_dived() {
+            return self.key_inside(seat, &typed, &name, repeats);
         }
         seat.stage.stop_bringing();
         let mut done = FleetKey::Used;
@@ -418,7 +443,8 @@ impl FleetMap {
             ("a" | "A", _) => self.permit_selected(seat, true, false),
             ("d" | "D", _) => self.permit_selected(seat, false, false),
             ("r" | "R", _) => done = seat.reply_here(),
-            ("o" | "O", _) => done = seat.opens(),
+            ("o", _) => seat.dive_selected(),
+            ("O", _) => done = seat.opens(),
             ("c" | "C", _) => seat.stage.toggle_all(),
             ("l" | "L" | "?", _) if repeats => {}
             ("l" | "L", _) => seat.top.toggle_feed(),
@@ -443,7 +469,7 @@ impl FleetMap {
     /// Escape was pressed. False when there is nothing to let go of.
     pub fn escape(&self) -> bool {
         let mut seat = self.seat();
-        seat.top.close_keys() || seat.stage.escape()
+        seat.surface() || seat.top.close_keys() || seat.stage.escape()
     }
 
     /// The keyboard came back to the map from the composer.
@@ -502,7 +528,7 @@ impl Seat {
             Some(Node::Head(key)) => stage.fit_project(&key),
             Some(Node::Fold(key)) => stage.toggle_finished(&key),
             Some(Node::Hub) => return self.talk_to_fleet(),
-            Some(Node::Card(_)) => return self.opens(),
+            Some(Node::Card(_)) => self.dive_selected(),
         }
         FleetKey::Used
     }

@@ -199,16 +199,37 @@ final class AppModel {
         show(.fleet)
     }
 
-    /// The page is Fleet's map, or what is there before the map has an agent.
+    /// The page is Fleet's.
     var showsFleet: Bool {
-        start == .up && chat == nil && here.page == .fleet && fleetView == .map && activity.hasFleet && list.loaded
+        start == .up && chat == nil && here.page == .fleet && activity.hasFleet && list.loaded
     }
 
-    /// The page is Fleet's map itself.
-    var showsMap: Bool { showsFleet && activity.isOnMap }
+    /// What Fleet's page has under its header.
+    enum FleetKind {
+        case map
+        /// What is there instead of the map before there is an agent.
+        case empty
+        /// Fleet's own chat.
+        case talk
+    }
 
-    /// Where the user writes: in a chat, or under Fleet's map.
-    var composer: ComposerModel? { chat?.composer ?? (showsFleet ? fleetMap?.talk.composer : nil) }
+    var fleetKind: FleetKind {
+        if fleetView == .chat { return .talk }
+        if activity.isOnMap { return .map }
+        return fleetMap?.talk.isSilent == false ? .talk : .empty
+    }
+
+    /// The page is Fleet's map itself, also behind what the user is inside of.
+    var showsMap: Bool { showsFleet && fleetKind == .map }
+
+    /// The same, with nothing in front of it.
+    var isOnMap: Bool { showsMap && fleetMap?.front.isDived != true }
+
+    /// Where the user writes: in a chat, or on Fleet's page.
+    var composer: ComposerModel? { chat?.composer ?? (showsFleet ? fleetMap?.composer : nil) }
+
+    /// The conversation that shows, on a page of its own or on Fleet's.
+    var shownChat: ChatModel? { chat ?? (showsFleet ? fleetMap?.shownChat : nil) }
 
     // MARK: How it looks
 
@@ -610,12 +631,15 @@ enum Menu: Equatable {
     case tool(String, by: CGRect)
     /// What can be done with the session whose card on Fleet's map is there.
     case card(String, at: CardMenuPlace)
+    /// What is rarely done with the agent that the user is inside of, by the
+    /// button that is here.
+    case agent(String, by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
-            .tool(_, let button):
+            .tool(_, let button), .agent(_, let button):
             button
         case .card(_, .over(let button)): button
         case .session, .draft, .list, .selection, .account, .card: nil

@@ -55,6 +55,7 @@ struct OpenMenu: View {
         case .tool(let name, let button): tool(name, by: button)
         case .card(let id, .at(let point)): card(id, at: point)
         case .card(let id, .over(let button)): card(id, over: button)
+        case .agent(let id, let button): agent(id, by: button)
         }
     }
 
@@ -65,6 +66,14 @@ struct OpenMenu: View {
                 model.menuFrame = $0
             }
             .offset(x: button.maxX - DeviceMenu.width, y: min(button.maxY + 4, window.height - menu.height - 8))
+    }
+
+    private func agent(_ id: String, by button: CGRect) -> some View {
+        FleetAgentMenu(app: model, id: id)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .offset(x: button.maxX - FleetAgentMenu.width, y: button.maxY + 4)
     }
 
     private func server(_ id: String, by button: CGRect) -> some View {

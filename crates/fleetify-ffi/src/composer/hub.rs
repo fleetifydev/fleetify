@@ -23,6 +23,8 @@ pub struct ComposerOnMap {
     pub last: FleetLast,
     /// Anything was said in that chat.
     pub has_spoken: bool,
+    /// Nothing was: its messages were read, and there is none.
+    pub is_silent: bool,
     /// A message goes to agents, and not to Fleet.
     pub has_target: bool,
     pub mode: FleetModeRow,
@@ -260,6 +262,7 @@ impl Now {
         Some(ComposerOnMap {
             line: exchange.line().into(),
             has_spoken: exchange.has_spoken(),
+            is_silent: self.seen.history.loaded && !exchange.has_spoken(),
             last: exchange.into(),
             has_target: self.has_target(),
             mode: row(on),

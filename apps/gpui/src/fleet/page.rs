@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::fleet::bar::IDLE;
+use fleetify_viewmodel::fleet::cockpit::fleet_says;
+use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::layout::Size;
 use fleetify_viewmodel::fleet::stage::Spot;
 use gpui::{
@@ -19,7 +20,6 @@ use gpui::{
 
 use super::cards::Cards;
 use super::cockpit::{self, Cockpit};
-use super::dive::Inside;
 use super::dock::{self, Dock};
 use super::empty::{Begins, Empty};
 use super::feed::{self, Feed};
@@ -607,7 +607,7 @@ impl FleetPage {
 
     fn who_is_fleet(&self, palette: Palette, cx: &App) -> gpui::Div {
         let runs = self.transcript.read(cx).transcript().turn.running;
-        let says = if runs { "On it…" } else { IDLE };
+        let says = fleet_says(runs);
         let lead = mark(16.0, palette.high());
         cockpit::named(lead, "Fleet".into(), palette).child(
             div()

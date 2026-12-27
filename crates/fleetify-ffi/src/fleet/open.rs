@@ -14,6 +14,8 @@ use fleetify_viewmodel::fleet::work::Work;
 use fleetify_viewmodel::fleet::{branch, folder};
 use fleetify_viewmodel::sessions::CommandError;
 
+use tokio::task::JoinHandle;
+
 use super::work::{came, changes, FleetCame, FleetHunk, FleetWork};
 use super::{unix_now, FleetMap, Seat};
 
@@ -61,6 +63,8 @@ pub enum FleetDeed {
     Fork,
     Pin,
     Unpin,
+    /// It starts over with its next message.
+    Reset,
 }
 
 impl FleetDeed {
@@ -71,6 +75,7 @@ impl FleetDeed {
             Self::Fork => "Fork",
             Self::Pin => "Pin",
             Self::Unpin => "Unpin",
+            Self::Reset => "Reset",
         }
     }
 }
@@ -228,6 +233,7 @@ impl FleetMap {
         let outcome = match deed {
             FleetDeed::Stop => runtime.spawn(vm.stop(&session_id)),
             FleetDeed::Restart => runtime.spawn(vm.restart(&session_id)),
+            FleetDeed::Reset => runtime.spawn(vm.reset(&session_id)),
             FleetDeed::Pin => runtime.spawn(vm.pin(&session_id, true)),
             FleetDeed::Unpin => runtime.spawn(vm.pin(&session_id, false)),
             FleetDeed::Fork => {
@@ -235,21 +241,14 @@ impl FleetMap {
                 runtime.spawn(async move { forks.await.map(|_| ()) })
             }
         };
-        let name = deed.name();
-        let why = match outcome.await {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(error) => Some(error.to_string()),
-        };
-        let says = match &why {
-            None => format!("{name}: done"),
-            Some(why) => {
-                tracing::warn!(why, "couldn't {name} a session");
-                format!("{name} did not work")
-            }
-        };
-        self.with_stage(|stage| stage.say(says));
-        why
+        self.tell_of(deed.name(), outcome).await
+    }
+
+    /// Gives a session another name. It says the same.
+    pub async fn rename(&self, session_id: String, title: String) -> Option<String> {
+        let renames = self.follower.vm.rename(&session_id, &title);
+        let outcome = self.follower.runtime.spawn(renames);
+        self.tell_of("Rename", outcome).await
     }
 
     /// Stops a session. The card shows what comes of it.
@@ -293,6 +292,29 @@ impl FleetMap {
                 card.read(&talk.shown);
             }
         }
+    }
+
+    /// Has the map say how something went that was done with a session. Returns
+    /// why it didn't work.
+    async fn tell_of(
+        &self,
+        name: &str,
+        outcome: JoinHandle<Result<(), CommandError>>,
+    ) -> Option<String> {
+        let why = match outcome.await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(error) => Some(error.to_string()),
+        };
+        let says = match &why {
+            None => format!("{name}: done"),
+            Some(why) => {
+                tracing::warn!(why, "couldn't {name} a session");
+                format!("{name} did not work")
+            }
+        };
+        self.with_stage(|stage| stage.say(says));
+        why
     }
 
     /// Changes something that shows on a card.

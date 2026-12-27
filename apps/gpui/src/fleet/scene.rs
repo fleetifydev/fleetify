@@ -14,6 +14,7 @@ use fleetify_client::protocol::{Metrics, Session};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::fleet::answer::{Keyed, Told as Tells};
 use fleetify_viewmodel::fleet::control::{About, Since};
+use fleetify_viewmodel::fleet::dive::{Does, Front, Inside};
 use fleetify_viewmodel::fleet::face::{servers_of, Activity, Face, Told};
 use fleetify_viewmodel::fleet::feed::{feed, unread, Entry, Source, Trail};
 use fleetify_viewmodel::fleet::layout::{NodeState, Placed, Size, TreeSession};
@@ -30,9 +31,9 @@ use gpui::{
     MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, Window,
 };
 
-use super::dive::{Dive, Inside};
 use super::talk::Writes;
 use crate::assets::system_ui;
+use crate::chat::Composer;
 use crate::launch::way_in::WayIn;
 use crate::state::{not_here_yet, AppState};
 use crate::ui::text::wide_in;
@@ -106,10 +107,10 @@ pub struct Scene {
     pub(super) confirming: Task<()>,
     /// The control centre was opened to search in it.
     pub(super) searches: bool,
-    /// Whose page is in front of the map.
-    pub(super) dive: Option<Dive>,
-    /// Fleet's own chat is in the map's place.
-    pub(super) talks: bool,
+    /// What stands in front of the map.
+    pub(super) front: Front,
+    /// The composer of the agent that the user is inside of.
+    pub(super) writer: Option<Entity<Composer>>,
     pub(super) chats: HashMap<String, Followed>,
     metrics: Metrics,
     /// When they were read, or 0 until they are.
@@ -156,8 +157,8 @@ impl Scene {
             talk: Talk::default(),
             confirming: Task::ready(()),
             searches: false,
-            dive: None,
-            talks: false,
+            front: Front::default(),
+            writer: None,
             chats: HashMap::new(),
             metrics: Metrics::default(),
             metrics_at: 0,
@@ -250,10 +251,8 @@ impl Scene {
         let sessions: Vec<_> = self.state.read(cx).agents().cloned().collect();
         let known: HashSet<&str> = sessions.iter().map(|session| &*session.id).collect();
         self.chats.retain(|id, _| known.contains(&**id));
-        let is_gone = matches!(self.inside(), Some(Inside::Agent(id)) if !known.contains(&**id));
-        if is_gone {
-            self.end_dive(cx);
-        }
+        self.front.keep(&mut self.stage, |id| known.contains(id));
+        self.let_go_of_writer();
         self.follow_chats(&sessions, window, cx);
         let of = |session: &Arc<Session>| {
             let chat = self.chats.get(&session.id);
@@ -477,12 +476,8 @@ impl Scene {
 
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stage.set_reduced(cx.reduce_motion());
-        let is_diving = self.advance_dive(self.stage.now(), cx);
-        let mut is_busy = self.stage.frame();
-        if is_diving {
-            self.stage.stay_awake();
-            is_busy = true;
-        }
+        let is_busy = self.front.frame(&mut self.stage);
+        self.let_go_of_writer();
         self.stir(window, cx);
         if is_busy {
             Self::next_frame(window, cx);
@@ -603,15 +598,6 @@ impl Scene {
     }
 
     // ── What is selected ──
-
-    pub(super) fn choose(
-        &mut self,
-        node: Option<Node>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.with_stage(window, cx, |stage| stage.choose(node));
-    }
 
     /// Brings all of the project of this name into view.
     pub fn show_project(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -814,9 +800,6 @@ impl Scene {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(inside) = self.dived().cloned() else {
-            return false;
-        };
         let stroke = &event.keystroke;
         let keys = stroke.modifiers;
         if keys.secondary(cx) && stroke.key == "f" && !keys.shift && !keys.alt {
@@ -827,42 +810,22 @@ impl Scene {
         if keys.control || keys.platform || keys.alt {
             return false;
         }
-        let agent = match &inside {
-            Inside::Fleet => None,
-            Inside::Agent(id) => Some(id.clone()),
-        };
         let typed = stroke.key_char.as_deref().unwrap_or(&stroke.key);
-        match (typed, agent) {
-            ("n", _) => self.step_waiting(true, window, cx),
-            ("N", _) => self.step_waiting(false, window, cx),
-            ("h" | "H", _) => {
-                self.surface(window, cx);
-                self.choose(Some(Node::Hub), window, cx);
-            }
-            ("/", _) => {
-                self.surface(window, cx);
-                self.search(cx);
-                return true;
-            }
-            ("a" | "A" | "d" | "D" | "i" | "I" | "r" | "R", _) if repeats => {}
-            ("a" | "A", Some(id)) => self.permit_waiting(id, true, false, window, cx),
-            ("d" | "D", Some(id)) => self.permit_waiting(id, false, false, window, cx),
-            ("i" | "I", Some(_)) => not_here_yet(&self.state, "The workspace", window, cx),
-            ("r" | "R", _) => cx.emit(Writes),
-            (digit, agent) if matches!(digit.as_bytes(), [b'1'..=b'9']) => {
-                // An agent's question is answered on its own page.
-                if agent.is_some_and(|id| self.asks_for_one(&id)) {
-                    cx.emit(Writes);
-                } else {
-                    let number = usize::from(digit.as_bytes()[0] - b'0');
-                    self.with_stage(window, cx, |stage| stage.numbered(number));
-                }
-            }
-            _ if stroke.key == "enter" && !repeats => cx.emit(Writes),
-            _ => return stroke.key == "enter",
+        let agent = self.dived().and_then(Inside::agent);
+        let asks = agent.is_some_and(|id| self.asks_for_one(id));
+        let does = self
+            .front
+            .key(&mut self.stage, typed, &stroke.key, repeats, asks);
+        self.let_go_of_writer();
+        match does {
+            Does::Nothing => return false,
+            Does::Done => {}
+            Does::Finds => self.search(cx),
+            Does::Answers { id, allows } => self.permit_waiting(id, allows, false, window, cx),
+            Does::Workspace => not_here_yet(&self.state, "The workspace", window, cx),
+            Does::Writes => cx.emit(Writes),
         }
-        self.stage.keyboard = true;
-        cx.notify();
+        self.stir(window, cx);
         true
     }
 
