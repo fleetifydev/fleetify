@@ -13,6 +13,7 @@ mod hub;
 mod menus;
 mod picking;
 mod presence;
+mod prompts;
 mod pull_dialog;
 mod pulls;
 mod review_dialog;
@@ -102,8 +103,8 @@ enum Enhanced {
     #[default]
     No,
     Underway,
-    /// What to say about it.
-    Says(&'static str),
+    /// What to say about it, or about a prompt that wasn't sent.
+    Says(gpui::SharedString),
     /// It took the place of this one.
     Instead(String),
 }
@@ -129,6 +130,8 @@ pub struct Composer {
     mentioned: Vec<String>,
     /// It goes out when the turn that runs ends.
     queued: Option<Unsent>,
+    /// That one begins with a saved prompt, from which no command is read.
+    queues_prompt: bool,
     dragging: bool,
 
     mark: Entity<Mark>,
@@ -258,6 +261,7 @@ impl Composer {
             files: Vec::new(),
             mentioned: Vec::new(),
             queued: None,
+            queues_prompt: false,
             dragging: false,
             mark,
             place,
