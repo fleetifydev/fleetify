@@ -6,15 +6,9 @@ use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, AUTO};
 use fleetify_viewmodel::agents::modes::{self, is_allowed, permission_of, Mode};
 use fleetify_viewmodel::agents::{Group, Lineup, Model};
-use fleetify_viewmodel::chat::branches::{cut_in_the_middle, place, Branch, Git, Place};
 
-use super::state::{
-    ComposerChoices, EffortChoice, ModeChoice, ModelChoice, ModelGroup, WorkBranch, WorkPlace,
-};
+use super::state::{ComposerChoices, EffortChoice, ModeChoice, ModelChoice, ModelGroup};
 use super::{same, Came, Now};
-
-/// How many letters of a branch show.
-const LETTERS: usize = 32;
 
 /// What the composer picks from, for the session as it is now.
 #[derive(Default)]
@@ -151,7 +145,6 @@ impl Now {
                 .spawn(async move { agents.discover_one(&agent).await });
         }
 
-        let had_folder = self.folder();
         self.choices = Choices {
             efforts: models::efforts(&groups, agent, model),
             model: models::label(&groups, agent, model),
@@ -169,13 +162,7 @@ impl Now {
         if is_new_agent {
             self.ask_for_plugins();
         }
-        if self.folder() != had_folder {
-            if self.links.draft.is_some() {
-                // What git said was of the folder before.
-                self.git = Git::default();
-            }
-            self.door.asks_git.notify_one();
-        }
+        self.follow_branches();
     }
 
     /// The commands of the plugins that the session's agent has.
@@ -312,25 +299,5 @@ impl Now {
             has_folder: self.links.map.is_none()
                 && session.is_some_and(|session| !session.project_path.is_empty()),
         }
-    }
-
-    /// The branches the session works on.
-    pub(super) fn place(&self) -> Option<WorkPlace> {
-        let session = self.session().filter(|_| self.links.map.is_none())?;
-        let shown = |branch: Branch| WorkBranch {
-            short: cut_in_the_middle(&branch.name, LETTERS),
-            name: branch.name,
-            is_faint: branch.is_faint,
-        };
-        let (own, base) = match place(session, &self.git)? {
-            Place::Base(base) => (None, base),
-            Place::Own { branch, base } => (Some(branch), base),
-        };
-        let worktree = session.worktree_path.as_deref();
-        Some(WorkPlace {
-            own: own.map(shown),
-            base: shown(base),
-            is_worktree: worktree.is_some_and(|folder| !folder.is_empty()),
-        })
     }
 }
