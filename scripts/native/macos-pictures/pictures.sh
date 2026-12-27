@@ -531,6 +531,23 @@ picture help 2
 hand click 560 137
 picture help-commands 2
 hand key escape
+# Two of the user's own prompts.
+for prompt in "Weekly changelog" "Review my branch"; do
+  slug=$(tr 'A-Z ' 'a-z-' <<< "$prompt")
+  mkdir -p "$FLEETIFY_HOME/library/items/$slug" "$FLEETIFY_HOME/prompts"
+  cat > "$FLEETIFY_HOME/library/items/$slug/meta.json" <<JSON
+{"id": "$slug", "kind": "prompt", "name": "$prompt", "slug": "$slug", "description": "A sample to send",
+ "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+JSON
+  echo "Say hello." > "$FLEETIFY_HOME/prompts/$slug.md"
+done
+order /prompts
+picture prompts 3
+hand type "week"
+picture prompts-found 2
+hand key escape
+rm -rf "$FLEETIFY_HOME"/library/items/{weekly-changelog,review-my-branch}
+rm -f "$FLEETIFY_HOME"/prompts/{weekly-changelog,review-my-branch}.md
 rm -rf "$remote" /tmp/.git /tmp/gh-signed-in /tmp/.claude /tmp/CLAUDE.md
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)
