@@ -52,10 +52,10 @@ private struct RunsWith: View {
                     dot
                     words(mode.word)
                 }
-                if state.contextPercent > 0 {
+                if let limits = state.limits {
                     dot
-                    UsageRing(percent: state.contextPercent, size: 11)
-                    words("\(state.contextPercent)%")
+                    UsageRing(limits: limits, size: 11)
+                    words("\(limits.peak)%")
                 }
             }
             .foregroundStyle(isHovered ? look.low : look.dim)
@@ -88,9 +88,9 @@ private struct OpensRun: ViewModifier {
     }
 }
 
-/// How full the context is, as a ring.
+/// How much of the tightest limit is used, as a ring.
 struct UsageRing: View {
-    let percent: UInt64
+    let limits: Limits
     let size: CGFloat
 
     @Environment(\.look) private var look
@@ -101,7 +101,7 @@ struct UsageRing: View {
         ZStack {
             Circle().stroke(look.ink(0.16), style: StrokeStyle(lineWidth: 2.2 * grid))
             Circle()
-                .trim(from: 0, to: CGFloat(min(percent, 100)) / 100)
+                .trim(from: 0, to: CGFloat(min(limits.peak, 100)) / 100)
                 .stroke(color, style: StrokeStyle(lineWidth: 2.2 * grid, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
@@ -110,14 +110,16 @@ struct UsageRing: View {
         .accessibilityHidden(true)
     }
 
-    private var color: Color { usageColor(percent) ?? look.med }
+    private var color: Color { limits.level.warning ?? look.med }
 }
 
-/// What warns of a context that is nearly full.
-func usageColor(_ percent: UInt64) -> Color? {
-    switch percent {
-    case 90...: rgb(0xec6868)
-    case 70...: rgb(0xe2ac48)
-    default: nil
+extension LimitLevel {
+    /// What warns of a limit that is near.
+    var warning: Color? {
+        switch self {
+        case .short: rgb(0xec6868)
+        case .near: rgb(0xe2ac48)
+        case .fine: nil
+        }
     }
 }
