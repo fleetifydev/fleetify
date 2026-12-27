@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let launch = Result { LaunchModel(core: try boot(locale: Locale.preferredLanguages.first ?? "en-US")) }
 
     func applicationWillFinishLaunching(_: Notification) {
+        // The one that runs shows itself.
+        if case .failure(CoreError.HandedOver) = launch { exit(0) }
         (try? launch.get())?.start()
     }
 

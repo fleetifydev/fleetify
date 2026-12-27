@@ -42,6 +42,9 @@ use crate::sessions::SessionList;
 /// Why there is no running core. `reason` is for people.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
+    /// The app runs already, and shows itself now. This process is to end.
+    #[error("Fleetify is already running")]
+    HandedOver,
     /// It didn't boot: another app runs on its home, or the home can't be used.
     #[error("{reason}")]
     NotBooted { reason: String },

@@ -90,6 +90,7 @@ final class SessionListModel {
 func reason(of error: any Error) -> String {
     switch error {
     case CoreError.NotBooted(let reason), CoreError.NoBackend(let reason): reason
+    case CoreError.HandedOver: "Fleetify is already running."
     default: String(describing: error)
     }
 }

@@ -11,7 +11,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::account::{SignInEvent as Told, Standing};
 use fleetify_host::backend::AppParts;
 use fleetify_host::ui_state::UiStateStore;
-use fleetify_host::{environment, Host, HostOptions, Link};
+use fleetify_host::{environment, BootError, Host, HostOptions, Link};
 use fleetify_viewmodel::account::{
     self, Account, ACCEPTS, PROMISE, SIGNING_IN, SIGN_IN, WHAT_IT_DOES, WORKS_WITH,
 };
@@ -83,7 +83,8 @@ pub(crate) struct Boot {
 /// # Errors
 ///
 /// When `FLEETIFY_HOME` isn't set, or the core can't boot: another app runs on
-/// that home, or the home can't be used.
+/// that home, or the home can't be used. [`CoreError::HandedOver`] is none: the
+/// app that runs shows itself, and this process is to end.
 pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Launch>, CoreError> {
     let not_booted = |reason| CoreError::NotBooted { reason };
     // Until this app takes over from the Tauri one, it must not open the
@@ -105,7 +106,11 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Launch>, CoreError> {
     let data_dir = home.join("app-data");
     options.data_dir = Some(data_dir.clone());
     options.log_dir = Some(home.join("logs"));
-    let host = Host::boot(options).map_err(|error| not_booted(error.to_string()))?;
+    let mut host = Host::boot(options).map_err(|error| match error {
+        BootError::HandedOver => CoreError::HandedOver,
+        error => not_booted(error.to_string()),
+    })?;
+    let starts = host.starts();
     let link = host.link().clone();
     let remembered = UiStateStore::open(&data_dir, link.handle().clone());
     Ok(Arc::new(Launch {
@@ -118,6 +123,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Launch>, CoreError> {
             locale: locale.to_owned(),
         },
         told: tokio::sync::Mutex::new(told),
+        starts: tokio::sync::Mutex::new(starts),
         closed: Notify::new(),
         asked: Mutex::default(),
         core: Mutex::default(),
@@ -133,6 +139,8 @@ pub struct Launch {
     boot: Boot,
     /// Held by whoever waits for the next one.
     told: tokio::sync::Mutex<mpsc::UnboundedReceiver<Told>>,
+    /// Likewise.
+    starts: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<Vec<String>>>>,
     closed: Notify,
     /// What asks the sign-in server now.
     asked: Mutex<Option<AbortHandle>>,
@@ -319,6 +327,15 @@ impl Launch {
             Told::SignedOut => SignInEvent::SignedOut,
             Told::NotKept => SignInEvent::NotKept,
         })
+    }
+
+    /// Waits until the app is started once more: its window is to show. False
+    /// once the core ends.
+    pub async fn next_start(&self) -> bool {
+        match &mut *self.starts.lock().await {
+            Some(starts) => starts.recv().await.is_some(),
+            None => false,
+        }
     }
 
     /// Ends the wait of whoever waits for the next event.

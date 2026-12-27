@@ -77,6 +77,9 @@ final class LaunchModel {
                 }
             }
         }
+        Task {
+            while await core.nextStart() { comeForward() }
+        }
         starting = Task {
             let waits = Task {
                 // The user may sign in meanwhile.
@@ -91,6 +94,14 @@ final class LaunchModel {
             case .stopped: break
             }
         }
+    }
+
+    /// Shows the window to who started the app again.
+    private func comeForward() {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        guard let window = NSApplication.shared.windows.first(where: \.canBecomeMain) else { return }
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 
     // MARK: Signing in and out

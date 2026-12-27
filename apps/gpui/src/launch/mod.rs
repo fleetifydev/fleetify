@@ -29,7 +29,7 @@ use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::Link;
 use fleetify_viewmodel::account::Account;
 use gpui::{
-    px, size, AppContext as _, Bounds, Context, SharedString, Task, WindowBounds,
+    px, size, App, AppContext as _, Bounds, Context, SharedString, Task, WindowBounds,
     WindowDecorations, WindowOptions,
 };
 use gpui_base::Root;
@@ -76,6 +76,8 @@ pub struct Parts {
     /// What the pulls of models say.
     pub pulls: broadcast::Sender<Value>,
     pub sign_ins: mpsc::UnboundedReceiver<SignInEvent>,
+    /// Tells of each time that the app is started while it runs.
+    pub starts: Option<mpsc::UnboundedReceiver<Vec<String>>>,
 }
 
 /// What was asked of the core. It ends with whoever waits for the answer.
@@ -125,6 +127,14 @@ pub struct Launch {
     _sign_ins: Task<()>,
 }
 
+/// Shows the window to who started the app again.
+fn come_forward(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx.windows().first() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
 /// Whether somebody went through the first set-up on this computer.
 fn is_set_up(link: &Link) -> bool {
     let dir = link.services().data_dir();
@@ -139,7 +149,16 @@ impl Launch {
             remembered,
             pulls,
             mut sign_ins,
+            starts,
         } = parts;
+        if let Some(mut starts) = starts {
+            cx.spawn(async move |_, cx| {
+                while starts.recv().await.is_some() {
+                    cx.update(come_forward);
+                }
+            })
+            .detach();
+        }
         // Somebody was signed in, so they most likely are.
         let is_known = is_no_auth() || remembered.get().account != Account::default();
         let is_next = is_known && is_set_up(&link);

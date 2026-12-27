@@ -50,7 +50,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::account::SignInEvent;
 use fleetify_host::backend::AppParts;
 use fleetify_host::ui_state::UiStateStore;
-use fleetify_host::{environment, Host, HostOptions};
+use fleetify_host::{environment, BootError, Host, HostOptions};
 use gpui::{App, AppContext as _, Application};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -87,7 +87,10 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
     options.log_dir = Some(home.join("logs"));
     // First, since it panics without the display that the environment names.
     let app = application()?.with_assets(Assets);
-    let host = Host::boot(options).context("couldn't start Fleetify's core")?;
+    let mut host = match Host::boot(options) {
+        Err(BootError::HandedOver) => return Ok(()),
+        host => host.context("couldn't start Fleetify's core")?,
+    };
 
     let remembered = UiStateStore::open(&data_dir, host.handle().clone());
     let parts = Parts {
@@ -95,6 +98,7 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
         remembered,
         pulls,
         sign_ins,
+        starts: host.starts(),
     };
     app.run(move |cx: &mut App| {
         gpui_base::init(cx);

@@ -14,13 +14,13 @@ use fleetify_client::{Client, TransportError};
 use fleetify_desktop::auth::{AuthHost, NoBearer};
 use fleetify_desktop::events::EventSink;
 use fleetify_desktop::host::{DesktopHost, HostFuture};
-use fleetify_desktop::single_instance::{lock_home, HomeLock, LockError};
+use fleetify_desktop::single_instance::{self, HomeLock, LockError, Start};
 use fleetify_desktop::{
     auth, config, github_link, head_watcher, integrations_cache, logging, migration, pty, runtime,
 };
 use serde_json::Value;
 use tokio::runtime::{Handle, Runtime};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::backend::{AppParts, BackendOptions};
 use crate::backend_ready::{self, BackendStart};
@@ -45,6 +45,8 @@ pub struct HostOptions {
     /// The log's folder, or `None` for the system's own, where the installed
     /// app's log and crash flag are.
     pub log_dir: Option<PathBuf>,
+    /// What the process was started with, for the app that runs already.
+    pub args: Vec<String>,
 }
 
 impl HostOptions {
@@ -55,6 +57,7 @@ impl HostOptions {
             events,
             data_dir: paths::data_dir(),
             log_dir: None,
+            args: std::env::args().skip(1).collect(),
         }
     }
 }
@@ -62,6 +65,9 @@ impl HostOptions {
 /// Why nothing was booted.
 #[derive(Debug, thiserror::Error)]
 pub enum BootError {
+    /// The app runs already, and shows itself now. This process is to end.
+    #[error("Fleetify is already running")]
+    HandedOver,
     /// Another app runs on this Fleetify home, or the home can't be used.
     #[error(transparent)]
     Home(#[from] LockError),
@@ -82,6 +88,8 @@ pub struct Host {
     /// Kept so the log's last lines are written.
     _log: Option<tracing_appender::non_blocking::WorkerGuard>,
     home: HomeLock,
+    /// What the app was started with each time that it ran already.
+    starts: Option<mpsc::UnboundedReceiver<Vec<String>>>,
 }
 
 impl Host {
@@ -94,11 +102,16 @@ impl Host {
             events,
             data_dir,
             log_dir,
+            args,
         } = options;
         let app_started = Instant::now();
         // Before anything is written: the log's crash flag and the database
         // are the other app's if there is one.
-        let home = lock_home(&fleetify_core::fleetify_home())?;
+        let folder = fleetify_core::fleetify_home();
+        let mut home = match single_instance::start(&folder, &args)? {
+            Start::First(home) => home,
+            Start::HandedOver => return Err(BootError::HandedOver),
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("fleetify-core")
             .enable_all()
@@ -116,6 +129,12 @@ impl Host {
             Some(dir) => logging::init_in(dir),
             None => logging::init(paths::fallback_log_dir),
         };
+        let (tell, starts) = mpsc::unbounded_channel();
+        // Nobody listens once the app has quit.
+        let opened = home.on_start(&folder, move |args| drop(tell.send(args)));
+        if let Err(error) = opened {
+            tracing::warn!(%error, "starting Fleetify again won't show its window");
+        }
         let services = Arc::new(Services {
             events,
             data_dir: data_dir.clone(),
@@ -165,12 +184,19 @@ impl Host {
             link,
             _log: log,
             home,
+            starts: Some(starts),
         })
     }
 
     /// What the app's windows need of it.
     pub fn link(&self) -> &Link {
         &self.link
+    }
+
+    /// Tells of each time that the app is started while it runs: its window is
+    /// to show. The first caller gets it.
+    pub fn starts(&mut self) -> Option<mpsc::UnboundedReceiver<Vec<String>>> {
+        self.starts.take()
     }
 
     /// As [`Link::client`].
@@ -201,7 +227,9 @@ impl Host {
     /// # Panics
     ///
     /// When called from an async task.
-    pub fn shutdown(self) {
+    pub fn shutdown(mut self) {
+        // Who starts the app now gets one of their own.
+        self.home.leaves();
         head_watcher::shutdown();
         pty::kill_piped();
         // The timer is made inside the future: outside a runtime that panics.
