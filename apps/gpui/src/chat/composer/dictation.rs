@@ -7,7 +7,7 @@ use fleetify_desktop::voice::capture::{self, RecordingState, VoiceDevice};
 use fleetify_desktop::voice::transcribe_bytes;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
-use fleetify_viewmodel::chat::dictation::{heard, is_ready, put_in, CANT_LISTEN};
+use fleetify_viewmodel::chat::dictation::{heard, is_gone, is_ready, put_in, Mic, CANT_LISTEN};
 use fleetify_viewmodel::settings::voice::Engine;
 use gpui::{
     anchored, deferred, div, fill, point, prelude::*, px, rgba, size, Anchor, Animation,
@@ -59,14 +59,6 @@ pub(super) struct Dictation {
     place: Place,
 }
 
-/// What the button is while it has to do with dictation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mic {
-    Rests,
-    Listens,
-    Writes,
-}
-
 impl Dictation {
     pub fn new(cx: &mut Context<Composer>) -> Self {
         let place = Place::default();
@@ -102,27 +94,13 @@ impl Dictation {
 
     /// What the button says of itself.
     pub fn title(&self, mic: Mic) -> SharedString {
-        match (mic, &self.failed) {
-            (Mic::Listens, _) => "Stop and insert what you said".into(),
-            (Mic::Writes, _) => "Transcribing…".into(),
-            (Mic::Rests, Some((why, _))) => why.clone(),
-            (Mic::Rests, None) => "Dictate: click to start, again to insert".into(),
-        }
+        let failed = self.failed.as_ref().map(|(why, _)| &**why);
+        mic.title(failed).to_owned().into()
     }
 
     /// Where the wave goes.
     pub fn waves(&self) -> AnyElement {
         self.place.keep(WAVE).into_any_element()
-    }
-}
-
-impl Mic {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Rests => "Dictate",
-            Self::Listens => "Stop dictating",
-            Self::Writes => "Transcribing",
-        }
     }
 }
 
@@ -355,10 +333,7 @@ impl Composer {
             let _ = this.update(cx, |this, cx| {
                 let remembered = &this.state.read(cx).remembered;
                 let picked = remembered.get().voice.microphone;
-                let is_gone =
-                    picked.is_some_and(|picked| listed.iter().all(|one| one.id != picked));
-                // The system's own is what is used in its place.
-                if is_gone && !listed.is_empty() {
+                if is_gone(picked.as_deref(), listed.iter().map(|one| &*one.id)) {
                     remembered.update(|kept| kept.voice.microphone = None);
                 }
                 this.dictation.microphones = listed;

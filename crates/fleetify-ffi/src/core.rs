@@ -12,6 +12,7 @@ use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
 
 use crate::chat::Chat;
+use crate::composer::dictating::KnownModels;
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
 
@@ -103,6 +104,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         link,
         view_models,
         remembered,
+        voice_models: KnownModels::default(),
         data_dir,
         host: Mutex::new(Some(host)),
     }))
@@ -126,8 +128,10 @@ pub struct Core {
     /// `None` once it was shut down.
     host: Mutex<Option<Host>>,
     pub(crate) link: Link,
-    view_models: ViewModels,
+    pub(crate) view_models: ViewModels,
     pub(crate) remembered: UiStateStore,
+    /// What dictation can work with on this computer, for every chat.
+    pub(crate) voice_models: KnownModels,
     /// Where the settings are.
     pub(crate) data_dir: PathBuf,
 }
@@ -162,12 +166,7 @@ impl Core {
     /// A window on the chat of a session. It starts with what the chat showed
     /// last, and the messages are fetched.
     pub fn chat(&self, session_id: String) -> Arc<Chat> {
-        Arc::new(Chat::open(
-            &self.view_models,
-            &session_id,
-            self.link.client().clone(),
-            self.link.handle().clone(),
-        ))
+        Arc::new(Chat::open(self, &session_id))
     }
 
     /// Where the user is in a window, from Fleet on. Each window has its own.

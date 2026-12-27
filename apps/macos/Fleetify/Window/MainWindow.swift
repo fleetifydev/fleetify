@@ -39,6 +39,7 @@ final class MainWindowView: NSView {
         // Nothing stays open in a window that opens again.
         model.closeMenu()
         model.chat?.composer.close()
+        model.chat?.composer.stopListening()
         model.keepName()
         model.rows.endDrag()
         model.rows.closeCard()

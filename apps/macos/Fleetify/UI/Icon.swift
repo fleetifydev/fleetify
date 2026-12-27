@@ -39,6 +39,7 @@ enum Glyph: String {
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
     case messagesSquare = "messages-square"
+    case mic
     case monitor
     case moon
     case network

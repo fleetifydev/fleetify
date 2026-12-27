@@ -2,6 +2,7 @@
 
 use fleetify_viewmodel::agents::modes::Tone;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
+use fleetify_viewmodel::chat::dictation::Mic;
 
 /// A composer at one moment.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -29,6 +30,7 @@ pub struct ComposerState {
     pub picking: Option<ComposerPicking>,
     pub enhanced: ComposerEnhanced,
     pub can_enhance: bool,
+    pub dictation: ComposerDictation,
     /// How full the chat's context is.
     pub context_percent: u64,
     /// The same in tokens: "45k of 200k".
@@ -58,6 +60,8 @@ pub struct TextRange {
 pub enum ComposerEffect {
     /// A message went out: the chat goes to its end.
     Sent,
+    /// What was said is in the field, where the user goes on.
+    Heard,
     /// The user wants another session.
     NewSession,
     OpenRunPanel,
@@ -181,6 +185,36 @@ pub enum ComposerEnhanced {
     },
     /// It is in the field, and the one before can come back.
     Done,
+}
+
+/// Writing by voice.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerDictation {
+    /// The button while it has to do with dictation. Without one it does what
+    /// `ComposerState::does` says.
+    pub mic: Option<MicButton>,
+    /// Why the last one didn't work, for a while.
+    pub failed: Option<String>,
+    /// The microphones there are, once they were looked for.
+    pub microphones: Vec<Microphone>,
+    /// The `id` of the one that was picked. Without one it is the system's own.
+    pub microphone: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MicButton {
+    pub does: Mic,
+    pub name: String,
+    /// What it says of itself.
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+    /// The system's own.
+    pub is_default: bool,
 }
 
 /// Where a session works.

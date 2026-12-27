@@ -4,7 +4,8 @@
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
-> The macOS app has the window's layout, the sidebar and the chat with its composer.
+> The macOS app has the window's layout, the sidebar and the chat with its composer,
+> dictation included.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -357,6 +358,7 @@ What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac
 | `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
 | `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, the branches, and the panel that changes it |
 | `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
+| `apps/macos/Fleetify/Composer/Dictating.swift` | Dictation: the arrow beside the microphone's button with its menu, the wave, and why it didn't work |
 | `apps/macos/Fleetify/Model/ComposerModel.swift` | What it shows: a copy of the core's, what is open over it, and its keys |
 | `crates/fleetify-ffi/src/composer/` | What Swift sees of it: what it shows now, and all that can be done in it |
 
@@ -369,10 +371,12 @@ A chat opens with the keyboard in the field. Escape closes the list that is pick
 from, then what is open, then stops the agent. The keys for a permission (Escape, ⌘↵,
 ⌘⇧↵) work wherever the keyboard is, but not in another field or under a dialog.
 
+With nothing to send, the button at the end dictates, as set in Settings → Voice. The
+core listens and writes down what was said; Swift asks macOS for the microphone first.
+The app has the speech engine for this computer, whisper.cpp, as the other two do.
+
 ### What it leaves out
 
-- **Dictation,** which comes with a change of its own. Without a text, the button at
-  the end is Send, at rest.
 - **What was typed isn't kept** when another chat opens, as today.
 - **What [the GPUI app's](#what-it-leaves-out-2) leaves out** of the composer and under
   it. What the agent does, other views and styles of the chat, and the setting that
@@ -385,6 +389,12 @@ from, then what is open, then stops the agent. The keys for a permission (Escape
   session's own agent's, as in the GPUI app.
 - **The run panel and the menus** fade and shift as they open, without growing.
 - **A file in the list** is picked as the mouse is let go, not as it is pressed.
+- **Without macOS's permission** for the microphone, a dictation says at once that it
+  can't listen. Today it listens to silence.
+- **Dictation ends with its chat,** as in the GPUI app, and when the window closes.
+  Why one failed stays in the window, and its menu scrolls when there are many
+  microphones.
+- **The arrow beside the microphone** also shows when the keyboard is on the button.
 
 ### Checked
 
@@ -392,12 +402,17 @@ The Swift code against stand-ins, and the model over the real core without a win
 with a stand-in for the agent's CLI. There: the lists of commands and files, picking
 with the keys, a mentioned file, positions after emoji, the permission mode and the
 effort, attached files and images, sending, stopping, queueing, a permission that is
-allowed, two questions with an answer of the user's own, and earlier messages.
+allowed, two questions with an answer of the user's own, and earlier messages. And a
+dictation, with silence for a microphone and a stand-in for the service: into an empty
+field and into the middle of a text, picking a microphone and one that is gone, and
+closing the microphone while it opens, while it listens and with its chat.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show. What it feels like
 to type, an input method for Chinese or Japanese, pasting and dropping, the wheel over
 the effort, the keyboard's way through the buttons, and the panels for a permission
-and for questions as they are drawn. What to look at first is in
+and for questions as they are drawn. Of dictation: macOS's question for the
+microphone, a real microphone and service, and the engine on a Mac. What to look at
+first is in
 [the guide](README.md#what-to-look-at-first-on-a-mac).
 
 ## A new session

@@ -71,7 +71,8 @@ struct Tool<Menu: View>: View {
     }
 }
 
-/// What the button at the end of the row does: it sends, queues or stops.
+/// What the button at the end of the row does: it sends, queues or stops, and
+/// with nothing to send it listens.
 struct PrimaryButton: View {
     let composer: ComposerModel
 
@@ -79,17 +80,24 @@ struct PrimaryButton: View {
 
     var body: some View {
         let does = composer.state.does
+        let mic = composer.state.dictation.mic
         // Without dictation it is Send, at rest.
-        let isIdle = does == .listen || does == .nothing
-        Press(name(does), radius: 8, ring: .soft, hint: title(does)) {
-            composer.act { $0.submit() }
+        let isIdle = mic == nil && (does == .listen || does == .nothing)
+        Press(mic?.name ?? name(does), radius: 8, ring: .soft, hint: mic?.title ?? title(does)) {
+            if mic == nil { composer.act { $0.submit() } } else { composer.dictate() }
         } content: { isHovered in
             let isOn = isHovered && !isIdle
-            shown(does, isOn)
-                .foregroundStyle(color(does, isOn))
-                .frame(width: 28, height: 28)
-                .background { ground(does, isOn) }
-                .moves(Motion.Easing.ease.animation(0.18), with: isOn)
+            Group {
+                if let mic {
+                    Dictates(does: mic.does, isOn: isOn)
+                } else {
+                    shown(does, isOn)
+                        .foregroundStyle(color(does, isOn))
+                        .frame(width: 28, height: 28)
+                        .background { ground(does, isOn) }
+                }
+            }
+            .moves(Motion.Easing.ease.animation(0.18), with: isOn)
         }
         .disabled(isIdle)
     }
@@ -121,7 +129,7 @@ struct PrimaryButton: View {
         }
     }
 
-    private static let red = rgb(0xf06e6e)
+    fileprivate static let red = rgb(0xf06e6e)
 
     @ViewBuilder
     private func shown(_ does: ComposerDoes, _ isOn: Bool) -> some View {
@@ -150,6 +158,35 @@ struct PrimaryButton: View {
         } else {
             box(8).fill(does == .stop ? Self.red.opacity(isOn ? 0.08 : 0) : look.ink(isOn ? 0.07 : 0))
         }
+    }
+}
+
+/// The same button while it has to do with dictation.
+private struct Dictates: View {
+    let does: Mic
+    let isOn: Bool
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        switch does {
+        case .rests:
+            Icon(.mic, 16, stroke: 1.9)
+                .modifier(TurnsIn())
+                .foregroundStyle(isOn ? look.high : look.dim)
+                .on(look.ink(isOn ? 0.07 : 0))
+        case .listens: Wave(color: PrimaryButton.red).on(rgb(0xe85454, 0.12))
+        case .writes: Loader(size: 16, stroke: 1.9, color: look.med).on(.clear)
+        }
+    }
+}
+
+extension View {
+    /// In the middle of the button, over its `fill`.
+    fileprivate func on(_ fill: Color) -> some View {
+        fixedSize()
+            .frame(width: 28, height: 28)
+            .background(box(8).fill(fill))
     }
 }
 

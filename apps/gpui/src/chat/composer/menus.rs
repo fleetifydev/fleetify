@@ -6,13 +6,13 @@ use std::time::Duration;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::chat::composer::{Does, Moment};
+use fleetify_viewmodel::chat::dictation::Mic;
 use gpui::{
     deferred, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Animation,
     AnimationExt as _, AnyElement, App, BoxShadow, Context, Div, Hsla, MouseButton, MouseDownEvent,
     SharedString, Stateful, Window,
 };
 
-use super::dictation::Mic;
 use super::{noted, Composer, Enhanced, Open};
 use crate::assets::Icon;
 use crate::state::not_here_yet;
