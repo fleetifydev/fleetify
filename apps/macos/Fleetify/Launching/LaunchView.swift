@@ -12,21 +12,26 @@ struct LaunchView: View {
         ZStack {
             if launch.screen == .main, let app = launch.app {
                 Shell(model: app).id(ObjectIdentifier(app))
+                if let way = app.wayIn { WayInVeil(way: way) }
             }
             if launch.hasLight { light }
-            if case .welcome(let isLaunch) = launch.screen {
+            if launch.screen == .main, let way = launch.app?.wayIn { WayInLockup(way: way) }
+            if let setUp = launch.setUp {
+                SetUpView(setUp: setUp) { launch.enterFleet(reduceMotion: reduceMotion) }
+            }
+            if let isLaunch = launch.welcome {
                 WelcomeView(launch: launch, isLaunch: isLaunch && !reduceMotion)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(MainWindow(model: launch.screen == .main ? launch.app : nil, isLarge: launch.isLarge))
+        .background(MainWindow(model: launch.screen == .main ? launch.app : nil, setUp: launch.setUp, isLarge: launch.isLarge))
         .ignoresSafeArea()
     }
 
     /// It lies over the app at first, and goes once that had a moment to draw.
     private var light: some View {
         let isOver = launch.screen == .main
-        let goes = Motion.Easing.standard.animation(LaunchModel.fades).delay(LaunchModel.rests)
+        let goes = Motion.Easing.standard.animation(LaunchModel.fades).delay(launch.rests)
         return ZStack {
             look.theme.color.surface.page
             Backdrop()

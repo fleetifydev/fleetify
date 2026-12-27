@@ -97,6 +97,10 @@ jobs:
           FLEETIFY_NOAUTH: "1"
         run: |
           export FLEETIFY_HOME="$RUNNER_TEMP/fleetify-home"
+          # Its user went through the first set-up, but not through the tour.
+          mkdir -p "$FLEETIFY_HOME/app-data"
+          echo '{"onboardingComplete":true,"telemetry":{"cloud_sync_enabled":false}}' \
+            > "$FLEETIFY_HOME/app-data/fleet.config.json"
           start() {
             apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS/Fleetify &
             app=$!
@@ -125,13 +129,24 @@ jobs:
           kill -0 "$app"
           kill "$app"
           wait "$app" || true
-          # Its page before there is a session, in a home of its own.
+          # Its page before there is a session, in a home of its own. Its user was never
+          # asked about the dashboard sync.
           export FLEETIFY_HOME="$RUNNER_TEMP/empty-home"
+          mkdir -p "$FLEETIFY_HOME/app-data"
+          echo '{"theme":"dark"}' > "$FLEETIFY_HOME/app-data/ui-state.json"
+          echo '{"onboardingComplete":true,"tourComplete":true}' > "$FLEETIFY_HOME/app-data/fleet.config.json"
+          start
+          scripts/native/macos-pictures/pictures.sh empty "$RUNNER_TEMP/pictures"
+          kill -0 "$app"
+          kill "$app"
+          wait "$app" || true
+          # The first set-up, and the way from there onto that page.
+          export FLEETIFY_HOME="$RUNNER_TEMP/setup-home"
           mkdir -p "$FLEETIFY_HOME/app-data"
           echo '{"theme":"dark"}' > "$FLEETIFY_HOME/app-data/ui-state.json"
           echo '{"tourComplete":true}' > "$FLEETIFY_HOME/app-data/fleet.config.json"
           start
-          scripts/native/macos-pictures/pictures.sh empty "$RUNNER_TEMP/pictures"
+          scripts/native/macos-pictures/pictures.sh setup "$RUNNER_TEMP/pictures"
           kill -0 "$app"
           kill "$app"
           wait "$app" || true

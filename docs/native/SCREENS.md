@@ -1788,8 +1788,6 @@ screen, and "Sign out of all" asks first.
 ### What it leaves out
 
 - **The bar about an update** over the sign-in screen, as in [the GPUI app](#splash-and-signing-in).
-- **The first set-up.** Until it is here, who signs in for the first time goes straight to the
-  app.
 
 ### What differs on purpose
 
@@ -1863,6 +1861,41 @@ and into Fleet's chat; reduced motion, which leaves the way in out.
 **Not checked:** installing an agent or Ollama; a key that is saved, since that asks its
 provider; an agent that signs in by a command or with another provider's key; signing out
 meanwhile; Windows, Wayland, a real GPU.
+
+## The first set-up on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/first_setup.rs` | The set-up as Swift sees it, and the question about the dashboard sync |
+| `apps/macos/Fleetify/Model/SetUpModel.swift` | A copy of it, with what is ticked and written |
+| `apps/macos/Fleetify/SettingUp/` | The chat (`SetUpView.swift`), what to work with (`SetUpPicker.swift`), how that stands (`SetUpCheck.swift`), what Fleet drives first (`SetUpFirst.swift`), GitHub (`SetUpGitHubPanel.swift`), the shared look (`SetUpParts.swift`), and the notice about the dashboard sync (`SyncNotice.swift`) |
+| `apps/macos/Fleetify/Model/WayIn.swift` | The way from there into the app |
+
+It is as in [the GPUI app](#the-first-set-up), over the same core. The signing in to an agent,
+its keys and the themes to pick from are the settings' own views.
+
+### What it leaves out
+
+- **Growing and blurring,** as in the GPUI app.
+
+### What differs on purpose
+
+- **The way into the app** stays in one window, which takes the app's size while the lockup
+  rests in its middle, as today. In the GPUI app it goes through two.
+- **The rest** is as [the GPUI app's](#the-first-set-up) list says.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), without a sign-in and without a network: every question up to
+the end, keys and an address that can't be used, a sign-in to an agent that is stopped, GitHub's
+CLI with its code and stopping to wait for it, the way into the app, that the set-up doesn't come
+again, and the question about the dashboard sync. CI's pictures go through the set-up and onto
+the empty map.
+
+**Not checked:** what a Mac shows and CI's pictures don't, so the motion, the way onto a map with
+agents, and VoiceOver; installing an agent, Ollama or Python's package; a key that is saved; an
+agent that signs in by a command or with another provider's key; signing out meanwhile.
 
 ## The first launch's tour
 

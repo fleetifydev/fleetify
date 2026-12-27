@@ -44,6 +44,8 @@ extension AppModel {
             let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.isEmpty
             return held.contains(.command) && !isEditing && key != "q"
         }
+        // It can only be answered.
+        if syncQuestion != nil { return false }
         if let tour { return takes(event, key, held, isEscape: isEscape, in: tour) }
         if let palette { return takes(event, key, held, isEscape: isEscape, in: palette) }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }

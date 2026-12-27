@@ -36,7 +36,13 @@ struct FleetEmptyMap: View {
         // the composer is in the middle of that.
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .clipped()
-        .background { EmptyMapLines(places: places) }
+        .background {
+            EmptyMapLines(places: places)
+                // From the middle to both sides.
+                .comes(as: .wires, on: app.wayIn) { lines, isThere in
+                    lines.mask { Rectangle().scaleEffect(x: isThere ? 1 : 0) }
+                }
+        }
         .coordinateSpace(.named(Self.space))
         .padding(.bottom, Self.under)
         .task { app.core.lookForAgents(anew: false) }
@@ -55,6 +61,7 @@ struct FleetEmptyMap: View {
         .foregroundStyle(look.high)
         .fixedSize()
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { places.name = $0 }
+        .landingPlace(of: app.wayIn, on: .empty)
         .accessibilityElement(children: .combine)
         .overlay(alignment: .bottom) {
             Color.clear
@@ -68,6 +75,7 @@ struct FleetEmptyMap: View {
                     .frame(width: 300)
                     .fixedSize()
                     .padding(.top, 12)
+                    .comes(as: .words, on: app.wayIn)
                 }
         }
     }
@@ -77,11 +85,16 @@ struct FleetEmptyMap: View {
     private var agents: some View {
         let programs = map.talk.welcome.now.programs
         return VStack(alignment: .trailing, spacing: 14) {
-            Line("Your agents", 11, .semibold).foregroundStyle(look.dim).padding(.bottom, 2)
+            Line("Your agents", 11, .semibold)
+                .foregroundStyle(look.dim)
+                .padding(.bottom, 2)
+                .comes(as: .title, on: app.wayIn)
             if let programs {
-                if programs.isEmpty { none.item(0, of: \.left, in: $places) }
+                if programs.isEmpty { none.modifier(Comes(nth: 0, from: 10, way: app.wayIn)).item(0, of: \.left, in: $places) }
                 ForEach(Array(programs.enumerated()), id: \.element.id) { nth, program in
-                    pill(program).item(nth, of: \.left, in: $places)
+                    pill(program)
+                        .modifier(Comes(nth: nth, from: 10, way: app.wayIn))
+                        .item(nth, of: \.left, in: $places)
                 }
             }
         }
@@ -125,7 +138,9 @@ struct FleetEmptyMap: View {
     private var starts: some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(FleetStart.all.enumerated()), id: \.offset) { nth, start in
-                button(start).item(nth, of: \.right, in: $places)
+                button(start)
+                    .modifier(Comes(nth: nth, from: -10, way: app.wayIn))
+                    .item(nth, of: \.right, in: $places)
             }
         }
     }
@@ -179,6 +194,20 @@ struct FleetStart {
         let composer = map.talk.composer
         composer.act { $0.takeIn(text: text) }
         composer.focus()
+    }
+}
+
+/// Has the item `nth` of a side come in as its line is there.
+private struct Comes: ViewModifier {
+    let nth: Int
+    /// How far it is away at first.
+    let from: CGFloat
+    let way: WayIn?
+
+    func body(content: Content) -> some View {
+        content
+            .comes(as: .itemMove(nth), on: way) { $0.offset(x: $1 ? 0 : from) }
+            .comes(as: .item(nth), on: way)
     }
 }
 

@@ -75,8 +75,14 @@ final class AppModel {
     /// The tour of the first launch, over all of it, and where its parts are.
     private(set) var tour: TourModel?
     @ObservationIgnored let spots = TourSpots()
+    /// Whether to turn the dashboard sync on, for who was never asked.
+    private(set) var syncQuestion: SetUpSyncQuestion?
     /// One of these has the keyboard.
-    var isUnderForm: Bool { gitHub != nil || palette != nil || feedback != nil || tour != nil }
+    var isUnderForm: Bool {
+        gitHub != nil || palette != nil || feedback != nil || tour != nil || syncQuestion != nil
+    }
+    /// The way from the first set-up into the app, while it takes.
+    var wayIn: WayIn?
     /// One of them does: what is under it doesn't hear of the user.
     var isAway: Bool { settings != nil || library != nil }
 
@@ -131,10 +137,21 @@ final class AppModel {
         guard tour == nil, core.isTourDue() else { return }
         var wasClear = false
         while (try? await Task.sleep(for: .milliseconds(450))) != nil {
-            let isClear = start == .up && list.loaded && !isCovered && !isPageCovered
+            let isClear = start == .up && list.loaded && wayIn == nil && !isCovered && !isPageCovered
             // The sessions get a moment to show first.
             if isClear, wasClear, openTour() { return }
             wasClear = isClear
+        }
+    }
+
+    /// Asks about the dashboard sync as the app opens, unless the user was asked.
+    func askAboutSync() { syncQuestion = core.syncQuestion() }
+
+    func answerSync(_ isOn: Bool) {
+        Task {
+            await core.answerSync(isOn: isOn)
+            syncQuestion = nil
+            dialogClosed()
         }
     }
 

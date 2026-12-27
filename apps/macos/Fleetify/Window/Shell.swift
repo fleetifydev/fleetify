@@ -70,6 +70,9 @@ struct Shell: View {
                     PaletteView(app: model, palette: palette, window: window.size)
                         .id(ObjectIdentifier(palette))
                 }
+                if let question = model.syncQuestion {
+                    SyncNotice(app: model, question: question)
+                }
                 if let dialog = model.dialog {
                     DialogView(dialog: dialog, agreed: model.agree, cancelled: model.cancelDialog)
                         .id(ObjectIdentifier(dialog))
@@ -87,12 +90,13 @@ struct Shell: View {
         ZStack(alignment: .topLeading) {
             look.theme.color.surface.card
                 .padding(.leading, sidebarWidth)
-            Light(window: window)
+            WindowLight(window: window)
             HStack(spacing: 0) {
                 if model.isSidebarOpen {
                     Sidebar(model: model)
                         .frame(width: model.sidebarWidth)
                         .tourSpot(.sidebar, in: model.spots)
+                        .comes(as: .sidebar, on: model.wayIn)
                 }
                 PageArea(model: model, window: window.width)
             }
@@ -121,7 +125,7 @@ private struct Kept: ViewModifier {
 }
 
 /// The faint light at the window's bottom right corner.
-private struct Light: View {
+struct WindowLight: View {
     let window: CGSize
 
     @Environment(\.look) private var look
@@ -153,6 +157,10 @@ private struct PageArea: View {
             if let launch = model.launch, launch.isNotKept { NotKeptBar(launch: launch) }
             FleetBeside(app: model, window: window) { page }
         }
+        // The way in from the set-up ends on Fleet's page alone.
+        .onChange(of: isElsewhere, initial: true) { _, isElsewhere in
+            if isElsewhere { model.wayIn?.landsNowhere() }
+        }
     }
 
     private var page: some View {
@@ -183,6 +191,7 @@ private struct PageArea: View {
                 FleetHeader(app: model)
                     .padding(.leading, model.isSidebarOpen ? 16 : 136)
                     .padding(.trailing, 18)
+                    .comes(as: .header, on: model.wayIn)
                 if model.isOnMap, let map = model.fleetMap {
                     FleetDockView(app: model, map: map, window: window)
                         .id(ObjectIdentifier(map))
@@ -194,6 +203,11 @@ private struct PageArea: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var isElsewhere: Bool {
+        if case .failed = model.start { return true }
+        return model.start == .up && model.list.loaded && !model.showsFleet
     }
 
     private var chat: ChatModel? { model.start == .up ? model.chat : nil }
