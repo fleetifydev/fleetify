@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use fleetify_desktop::updater::package::is_installed;
+
 /// The bundle identifier, which names the folders.
 const IDENTIFIER: &str = "com.fleetify.app";
 
@@ -10,6 +12,35 @@ const IDENTIFIER: &str = "com.fleetify.app";
 /// when the system names no home.
 pub fn data_dir() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join(IDENTIFIER))
+}
+
+/// Where an app keeps its settings and its log.
+pub struct Folders {
+    pub data: PathBuf,
+    /// `None` for the system's own place.
+    pub log: Option<PathBuf>,
+}
+
+/// The folders of this app: those in `FLEETIFY_HOME` if it is set, or else the
+/// system's, which an installed app shares with the Tauri one.
+///
+/// # Errors
+///
+/// Why there are none, for people. A build of one's own doesn't open the
+/// installed app's folders unless it is told to.
+pub fn folders() -> Result<Folders, &'static str> {
+    if std::env::var_os("FLEETIFY_HOME").is_some_and(|home| !home.is_empty()) {
+        let home = fleetify_core::fleetify_home();
+        return Ok(Folders {
+            data: home.join("app-data"),
+            log: Some(home.join("logs")),
+        });
+    }
+    if !is_installed() {
+        return Err("set FLEETIFY_HOME to a folder of its own");
+    }
+    let data = data_dir().ok_or("the system names no folder for the app's settings")?;
+    Ok(Folders { data, log: None })
 }
 
 /// The log folder for a system whose own one can't be found

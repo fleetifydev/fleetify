@@ -2,7 +2,8 @@
 //! its place.
 //!
 //! The package says so itself, in the file [`MARK`] beside the program. A build
-//! that no package put there has none, and so never updates.
+//! that no package put there has none. So it never updates, and never opens the
+//! folders of the installed app by itself.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,26 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context as _};
 use fleetify_core::process::command;
 
-/// Holds the kind of the package: `deb`, `rpm`, `appimage` or `nsis`.
+/// Holds the kind of the package: `deb`, `rpm`, `appimage` or `nsis`, and `app`
+/// on macOS (`scripts/native/package.mjs`).
 const MARK: &str = "package-format";
+
+/// What the package says it is, if this app came from one.
+fn mark() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    // Nothing but programs belongs beside one in a Mac app.
+    let mark = if cfg!(target_os = "macos") {
+        program.parent()?.with_file_name("Resources").join(MARK)
+    } else {
+        program.with_file_name(MARK)
+    };
+    std::fs::read_to_string(mark).ok()
+}
+
+/// Whether this app was installed, and isn't a build of one's own.
+pub fn is_installed() -> bool {
+    mark().is_some()
+}
 
 /// What the app starts as it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +94,7 @@ impl Package {
     /// `None` for one that wasn't installed.
     pub(super) fn of_this_app() -> Option<Self> {
         let program = std::env::current_exe().ok()?;
-        let kind = std::fs::read_to_string(program.with_file_name(MARK)).ok()?;
-        let kind = match kind.trim() {
+        let kind = match mark()?.trim() {
             "deb" if cfg!(target_os = "linux") => Kind::Deb,
             "rpm" if cfg!(target_os = "linux") => Kind::Rpm,
             "appimage" if cfg!(target_os = "linux") => Kind::AppImage,
