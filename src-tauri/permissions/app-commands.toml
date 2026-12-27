@@ -108,6 +108,7 @@ permissions = [
   "allow-voice-list-devices",
   "allow-voice-start-recording",
   "allow-voice-stop-recording",
+  "allow-voice-discard-recording",
   "allow-voice-transcribe",
   "allow-voice-set-byok-key",
   "allow-voice-has-byok-key",
