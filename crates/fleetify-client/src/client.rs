@@ -17,7 +17,7 @@ use crate::protocol::{
     FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama,
     FoundProviders, GitDiff, GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks,
     LibraryDraft, LibraryItem, ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics,
-    NewAccount, NewSession, NextRound, OllamaModel, OllamaModels, Persona, PluginBackup,
+    NewAccount, NewPlace, NewSession, NextRound, OllamaModel, OllamaModels, Persona, PluginBackup,
     PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall,
     PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote,
     RemoteBranches, RoutingModels, RoutingSummary, Rules, SavedPrompt, ScannedAgent, Server,
@@ -144,6 +144,18 @@ impl Client {
         change: &SessionChange,
     ) -> Result<Session, ClientError> {
         let body = serde_json::to_value(change)?;
+        let path = session_path(session_id);
+        self.call(Method::Patch, path, vec![], Some(body)).await
+    }
+
+    /// Has `session_id` work in `place` from its next message on, and gives it
+    /// as it is now.
+    pub async fn move_session(
+        &self,
+        session_id: &str,
+        place: &NewPlace,
+    ) -> Result<Session, ClientError> {
+        let body = serde_json::to_value(place)?;
         let path = session_path(session_id);
         self.call(Method::Patch, path, vec![], Some(body)).await
     }

@@ -304,6 +304,14 @@ impl SessionListVm {
         self.asks.tell(|core| core.add(session));
     }
 
+    /// Takes a session over as the backend has it since it was changed.
+    pub fn replace(&self, session: Session) {
+        self.asks.tell(|core| {
+            let id = session.id.clone();
+            core.change(&id, |had| *had = session);
+        });
+    }
+
     /// Pins a session, or lets it go.
     pub fn pin(&self, session_id: &str, pinned: bool) -> impl Future<Output = Outcome> + Send {
         let id = session_id.to_owned();

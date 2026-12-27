@@ -199,6 +199,31 @@ pub enum RunsAt {
     Container(ContainerRecipe),
 }
 
+/// Where a session that is there already works from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "exec_mode")]
+pub enum NewPlace {
+    /// In a folder of this computer's.
+    #[serde(rename = "host")]
+    Here { project_path: String },
+    #[serde(rename = "ssh")]
+    Server {
+        remote_connection_id: String,
+        /// The folder there.
+        remote_workdir: String,
+    },
+    /// In one of the user's containers, which the folder names.
+    #[serde(rename = "docker-attach")]
+    InContainer { project_path: String },
+    /// In a container that Fleetify starts, which has this folder.
+    #[serde(rename = "docker-run")]
+    Container {
+        project_path: String,
+        #[serde(flatten)]
+        recipe: ContainerRecipe,
+    },
+}
+
 /// A repository that was cloned to this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Cloned {
