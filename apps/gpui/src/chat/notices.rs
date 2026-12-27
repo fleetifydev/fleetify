@@ -4,18 +4,24 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::{size as sizes, weight};
-use fleetify_viewmodel::chat::notices::{Notice, Tone, UsageSection};
-use gpui::{div, prelude::*, px, relative, rgb, App, Div, FontWeight, Hsla, SharedString, Window};
+use fleetify_viewmodel::chat::notices::{
+    ListCard, ListOf, ListRow, ListSection, MemoryText, Notice, Tone, UsageSection,
+};
+use gpui::{
+    div, prelude::*, px, relative, rgb, AnyElement, App, Div, FontWeight, Hsla, SharedString,
+    Window,
+};
 use gpui_base::motion::transition;
 use serde_json::Value;
 
 use crate::assets::Icon;
 use crate::chat::ink::{Flow, Ink};
+use crate::chat::markdown::wide;
 use crate::chat::message::error;
 use crate::theme::hsla;
 use crate::ui::icon::icon;
 use crate::ui::motion::over;
-use crate::ui::rich::Look;
+use crate::ui::rich::{Look, Wrap};
 use crate::ui::text::label;
 
 const SEMIBOLD: FontWeight = FontWeight(weight::SEMIBOLD as f32);
@@ -41,6 +47,9 @@ pub fn notice(
             free,
         } => context(used, percent, free, ink, window, cx),
         Notice::Usage(sections) => usage(sections, ink),
+        Notice::List(found) => list(found, ink),
+        Notice::Diff { files, text } => diff(files, text, ink, window, cx),
+        Notice::Memory(files) => memory(files, ink, window, cx),
     })
 }
 
@@ -208,75 +217,270 @@ fn context(
 }
 
 fn usage(sections: Vec<UsageSection>, ink: &Ink) -> Flow {
-    let muted = muted(ink);
     let count: usize = sections.iter().map(|section| section.rows.len()).sum();
-    let head = div()
+    let sections = sections.into_iter().map(|section| {
+        let row = |(name, value): (&str, String)| ListRow {
+            name: name.to_owned(),
+            badge: None,
+            about: Some(value),
+            is_off: false,
+        };
+        ListSection {
+            title: section.title.to_owned(),
+            rows: section.rows.into_iter().map(row).collect(),
+            empty: String::new(),
+        }
+    });
+    let head = head(
+        Icon::ChartColumn,
+        0x06_b6_d4,
+        "Usage",
+        count.to_string(),
+        ink,
+    );
+    listed(head, sections.collect(), None, ink)
+}
+
+fn list(list: ListCard, ink: &Ink) -> Flow {
+    let ListCard {
+        of,
+        title,
+        count,
+        sections,
+        foot,
+    } = list;
+    let (sign, color) = match of {
+        ListOf::Skills => (Icon::Lightbulb, 0xa7_8b_fa),
+        ListOf::Hooks => (Icon::Webhook, 0x00f9_7316),
+        ListOf::Commands => (Icon::Command, 0x22_c5_5e),
+        ListOf::Servers => (Icon::Plug, 0x06_b6_d4),
+    };
+    let foot = foot.map(|foot| {
+        let plain = |text: &str| (text.to_owned().into(), Look::default());
+        let dot = |color| {
+            let look = Look {
+                color: Some(rgb(color).into()),
+                ..Look::default()
+            };
+            ("●".into(), look)
+        };
+        let mut parts: Vec<(SharedString, Look)> = vec![plain(&foot)];
+        if of == ListOf::Servers {
+            parts.extend([
+                plain(" "),
+                dot(0x22_c5_5e),
+                plain(" connected "),
+                dot(0xea_b3_08),
+                plain(" needs auth "),
+                dot(0xef_44_44),
+                plain(" failed"),
+            ]);
+        }
+        let text = ink.text(parts, false).within(px(ink.width - 2.0 - 32.0));
+        div()
+            .mt(px(10.0))
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(line(ink))
+            .text_size(px(sizes::S11))
+            .text_color(muted(ink))
+            .child(text)
+    });
+    let head = head(sign, color, title, count.to_string(), ink);
+    listed(head, sections, foot, ink)
+}
+
+/// The border of a card, and what parts it.
+fn line(ink: &Ink) -> Hsla {
+    hsla(ink.palette.theme.color.border.control)
+}
+
+/// What stands above a card: its icon and title, and `end` at the other side.
+fn head(sign: Icon, color: u32, title: impl Into<SharedString>, end: String, ink: &Ink) -> Div {
+    div()
         .flex()
         .items_center()
         .gap(px(6.0))
-        .mb(px(10.0))
         .child(
             div()
-                .text_color(rgb(0x06_b6_d4))
-                .child(icon(Icon::ChartColumn, 14.0)),
+                .flex_none()
+                .text_color(rgb(color))
+                .child(icon(sign, 14.0)),
         )
         .child(
             div()
+                .flex()
                 .flex_1()
+                .min_w_0()
                 .text_size(px(sizes::S13))
                 .font_weight(SEMIBOLD)
                 .text_color(ink.palette.high())
-                .child(label("Usage")),
+                .child(label(title.into()).cut()),
         )
         .child(
             div()
                 .flex_none()
                 .text_size(px(sizes::S11))
-                .text_color(muted)
-                .child(label(count.to_string())),
-        );
-    let line = hsla(ink.palette.theme.color.border.control);
-    let sections = sections
-        .into_iter()
-        .enumerate()
-        .map(|(nth, UsageSection { title, rows })| {
-            let last = rows.len() - 1;
-            let rows = rows.into_iter().enumerate().map(|(nth, (name, value))| {
+                .text_color(muted(ink))
+                .child(label(end)),
+        )
+}
+
+fn listed(head: Div, sections: Vec<ListSection>, foot: Option<Div>, ink: &Ink) -> Flow {
+    let last = sections.len().saturating_sub(1);
+    let sections = sections.into_iter().enumerate().map(|(nth, section)| {
+        let ListSection { title, rows, empty } = section;
+        let is_empty = rows.is_empty();
+        let end = rows.len().saturating_sub(1);
+        let rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(nth, row)| listed_row(row, nth < end, ink));
+        div()
+            .when(nth < last, |section| section.mb(px(10.0)))
+            .child(
                 div()
-                    .py(px(6.0))
-                    .when(nth < last, |row| row.border_b_1().border_color(line))
-                    .child(
-                        div()
-                            .text_size(px(sizes::S12))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ink.palette.high())
-                            .child(label(name)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .text_size(px(sizes::S11))
-                            .text_color(muted)
-                            .child(label(value).cut()),
-                    )
-            });
-            div()
-                .when(nth == 0, |section| section.mb(px(10.0)))
-                .child(
+                    .mb(px(4.0))
+                    .text_size(px(sizes::S10))
+                    .font_weight(SEMIBOLD)
+                    .text_color(muted(ink))
+                    // 0.4 px at this size.
+                    .child(label(title).spacing(0.04)),
+            )
+            .children(rows)
+            .when(is_empty, |section| {
+                section.child(
                     div()
-                        .mb(px(4.0))
-                        .text_size(px(sizes::S10))
-                        .font_weight(SEMIBOLD)
-                        .text_color(muted)
-                        // 0.4 px at this size.
-                        .child(label(title).spacing(0.04)),
+                        .py(px(4.0))
+                        .text_size(px(sizes::S12))
+                        .italic()
+                        .text_color(muted(ink))
+                        .child(label(empty)),
                 )
-                .children(rows)
-        });
+            })
+    });
     let card = framed(ink)
         .px(px(16.0))
         .py(px(14.0))
-        .child(head)
-        .children(sections);
+        .child(head.mb(px(10.0)))
+        .children(sections)
+        .children(foot);
     Flow::new(0.0, 12.0, card)
+}
+
+fn listed_row(row: ListRow, has_line: bool, ink: &Ink) -> Div {
+    let ListRow {
+        name,
+        badge,
+        about,
+        is_off,
+    } = row;
+    let badge = badge.map(|badge| {
+        div()
+            .flex_none()
+            .text_size(px(sizes::S10))
+            .text_color(muted(ink))
+            .child(label(badge))
+    });
+    let about = about.map(|about| {
+        div()
+            .flex()
+            .text_size(px(sizes::S11))
+            .text_color(muted(ink))
+            .child(label(about).cut())
+    });
+    div()
+        .py(px(6.0))
+        .when(has_line, |row| row.border_b_1().border_color(line(ink)))
+        .when(is_off, |row| row.opacity(0.5))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .text_size(px(sizes::S12))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ink.palette.high())
+                        .child(label(name).cut()),
+                )
+                .children(badge),
+        )
+        .children(about)
+}
+
+/// A card whose head stands over a text that scrolls.
+fn with_text(head: Div, text: AnyElement, ink: &Ink) -> Div {
+    framed(ink)
+        .overflow_hidden()
+        .child(
+            head.px(px(14.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(line(ink)),
+        )
+        .child(
+            div()
+                .font_family(ink.mono.clone())
+                .text_size(px(sizes::S11_5))
+                .line_height(relative(1.5))
+                .text_color(ink.palette.high())
+                .child(text),
+        )
+}
+
+fn diff(files: String, text: String, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
+    let head = head(Icon::FilePen, 0x06_b6_d4, "Working-tree diff", files, ink);
+    let text = ink
+        .text(vec![(text.into(), Look::default())], true)
+        .wrap(Wrap::Never);
+    let text = wide(ink, div().px(px(14.0)).py(px(10.0)).child(text));
+    let text = ink.scrolled(360.0, text, window, cx);
+    Flow::new(0.0, 12.0, with_text(head, text, ink))
+}
+
+fn memory(files: Vec<MemoryText>, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
+    let files = files.into_iter().map(|file| {
+        let MemoryText { path, scope, text } = file;
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(0xa7_8b_fa))
+                    .child(icon(Icon::FileText, 14.0)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(ink.mono.clone())
+                    .text_size(px(sizes::S12))
+                    .text_color(ink.palette.high())
+                    .child(label(path).cut()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(sizes::S10))
+                    .font_weight(SEMIBOLD)
+                    .text_color(muted(ink))
+                    .child(label(scope).spacing(0.04)),
+            );
+        let text = ink
+            .text(vec![(text.into(), Look::default())], true)
+            .within(px(ink.width - 2.0 - 28.0));
+        let text = div().px(px(14.0)).py(px(10.0)).child(text);
+        let text = ink.scrolled(280.0, text, window, cx);
+        with_text(head, text, ink)
+    });
+    let files: Vec<_> = files.collect();
+    let cards = div().flex().flex_col().gap(px(10.0)).children(files);
+    Flow::new(0.0, 12.0, cards)
 }
