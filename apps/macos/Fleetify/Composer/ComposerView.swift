@@ -151,10 +151,15 @@ struct ComposerView: View {
             PresenceButton(composer: composer)
                 .padding(.bottom, 2)
             let isOnMap = composer.isOnMap
+            let choices = composer.choices
             let servers = composer.state.servers == nil ? 0 : composer.serversWidth
-            let rest = (isOnMap ? 92 : 152) + composer.arrow + servers
+            let sandbox = choices.sandbox == nil ? 0 : composer.sandboxWidth
+            let tools = choices.toolRules == nil ? 0 : composer.toolsWidth
+            let rest = (isOnMap ? 92 : 152) + composer.arrow + servers + sandbox + tools
             ComposerField(composer: composer, width: max(0, width - rest))
             if !isOnMap {
+                if let sandbox = choices.sandbox { SandboxButton(composer: composer, sandbox: sandbox) }
+                if let rules = choices.toolRules { ToolsButton(composer: composer, rules: rules) }
                 if let servers = composer.state.servers { ServersButton(composer: composer, servers: servers) }
                 // A menu that is wider than what is free beside it moves back.
                 let free = (page.width - width) / 2 + 89
@@ -245,6 +250,8 @@ private struct OverComposer: View {
                 PresenceCardView(composer: composer, card: card, lately: lately, window: window)
             } else if composer.open == .servers, let servers = composer.state.servers, servers.refusal == nil {
                 ServersMenu(app: app, composer: composer, servers: servers)
+            } else if composer.open == .sandbox, let sandbox = composer.choices.sandbox, sandbox.isOn == nil {
+                SandboxMenu(composer: composer, sandbox: sandbox)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
