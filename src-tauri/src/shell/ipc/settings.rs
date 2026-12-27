@@ -1,5 +1,10 @@
-//! The renderer's settings (`fleet.config.json`) and the telemetry switches.
+//! The renderer's settings (`fleet.config.json`), what it picked for the native
+//! app that takes this one's place, and the telemetry switches.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use fleetify_host::old_settings;
 use tauri::Manager;
 
 use crate::shell::{config, telemetry};
@@ -32,6 +37,44 @@ pub async fn config_set(app: tauri::AppHandle, config: serde_json::Value) -> ser
             tracing::warn!(error = %error, "settings not saved");
             serde_json::json!({ "ok": false, "error": error })
         }
+    }
+}
+
+// ── What the native app takes over ────────────────────────────────
+// The rest of what the user picks is in the page's storage, which no other
+// app can read. A script in the page writes it down (src/hand-over.js).
+
+/// The script, with the names of what it writes down.
+pub fn hand_over_script() -> String {
+    let names = serde_json::json!(old_settings::NAMES);
+    format!(
+        "{}({names});",
+        include_str!("../../hand-over.js").trim_end()
+    )
+}
+
+/// Where the native app looks. A debug build's page has other values than the
+/// installed app's, so they only go beside a home of its own.
+fn hand_over_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return app.path().app_data_dir().ok();
+    }
+    std::env::var_os("FLEETIFY_HOME")
+        .filter(|home| !home.is_empty())
+        .map(|_| fleetify_core::fleetify_home().join("app-data"))
+}
+
+/// Writes down what the page's storage holds (`old_settings::hand_over`).
+/// Nothing hangs on it here, so a failure is only logged.
+#[tauri::command]
+pub async fn settings_hand_over(app: tauri::AppHandle, values: BTreeMap<String, String>) {
+    let Some(dir) = hand_over_dir(&app) else {
+        return;
+    };
+    let written =
+        tauri::async_runtime::spawn_blocking(move || old_settings::hand_over(&dir, values)).await;
+    if let Ok(Err(error)) = written {
+        tracing::warn!(%error, "couldn't write down the settings for the native app");
     }
 }
 
