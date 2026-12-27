@@ -249,6 +249,9 @@ were looked at last, `/diff` shows what isn't committed and `/memory` the CLAUDE
 No agent hears of them. The view models ask the backend (`chat/orders.rs`) and say what is
 in each card (`chat/notices.rs`).
 
+**`/help` opens a dialog** with the shortcuts that work in the app, what the user can tell
+Fleet, and the commands of each agent. `help.rs` in the view models has the lists.
+
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
 the Normal view, the steps of each turn are folded into "Worked for 42s · 3 steps" under
@@ -270,7 +273,9 @@ These say that they aren't here yet where the user can reach them.
   its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **Commands:** `/help` and the saved prompts.
+- **Commands:** the saved prompts.
+- **In `/help`:** the shortcuts to commit and push, merge, pull, open a pull request and
+  stop all agents, which this app doesn't have.
 - **In the composer:** sandbox and tools, the limits a server
   sets on modes, the model that routing picked, the account's limits, the MCP
   issues of the presence mark (the amber dot), and the dashed line that
@@ -302,6 +307,10 @@ These say that they aren't here yet where the user can reach them.
   Today it says that there is nothing to diff while there are some. It works for a session on
   a server too. `/skills`, `/hooks`, `/commands` and `/memory` say there that they can't
   look, where today they show what is on this computer.
+- **`/help`** has the keyboard while it is open; today what is typed goes into the message
+  under it. It also lists `/compact` and `/context` for Claude Code and `/compact` for
+  Codex, what an agent says itself that it takes when it isn't one of the six listed, and
+  says of `/memory` what the app does with it.
 - **The presence mark's card** makes room for a suggestion with two lines, where today's
   second line runs into the next one. Its days and prompts also count the chats that
   Fleet's map opened.
@@ -365,6 +374,8 @@ and calls tools on command.
   `/context` and `/plan`.
 - **Dark only:** the lists of skills, hooks, commands and MCP servers, a diff that is wider
   and higher than its card, two memory files, and all of them after another chat was open.
+- **Dark only:** `/help` in a chat and in a draft: its three parts, scrolled to the end,
+  closed by Escape and by a press beside it.
 - **Dark only:** opened tool rows, the question panel, a queued message, the file
   list, tooltips, an answer as it streams, earlier messages, a pasted image.
 - **Dictation,** in both themes, with silence for a microphone and a stand-in for the
@@ -439,7 +450,8 @@ in them, what their tool rows open to, the earlier messages behind the first twe
 opening the same session twice, and renaming from the chat's menu. Later a session was read
 in every style and view: what is folded, what its steps open to, and that the choice is
 kept. Then the app's own commands were given in a chat: what each card says, and that all
-of them are there after another chat was open.
+of them are there after another chat was open. `/help` was opened there too, in a chat and
+in a draft, and closed by Escape.
 
 **Fixed on the way:** the core ended the app when something changed in a chat after
 its servers had been told. It asked a finished question once more.
