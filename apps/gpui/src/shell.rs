@@ -734,6 +734,8 @@ impl Render for Shell {
             Some(settings) => Some(settings.into()),
             None => library.map(Into::into),
         };
+        let shows_sidebar = is_open && over.is_none();
+        self.state.read(cx).other_devices.set_seen(shows_sidebar);
         let glow = over.is_none().then(|| {
             let size = window.viewport_size();
             self.glow.layer(size, window.scale_factor(), palette)

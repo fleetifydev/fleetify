@@ -35,7 +35,7 @@ use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
-use fleetify_viewmodel::sessions::list::folder_name;
+use fleetify_viewmodel::sessions::list::{folder_name, open_elsewhere};
 use fleetify_viewmodel::steps::Names;
 use fleetify_viewmodel::tour::Spot;
 use gpui::{
@@ -648,6 +648,7 @@ impl Render for Composer {
             .map(|composer| self.with_keys(composer, cx))
             // What opens over the unit lies over it.
             .children(planned.map(|planned| div().w(px(self.width)).child(planned)))
+            .children(self.elsewhere(palette))
             .child(
                 div()
                     .relative()
@@ -662,6 +663,23 @@ impl Render for Composer {
 }
 
 impl Composer {
+    /// Says that the session is open outside the app
+    /// (`chat/external-status-line.tsx`).
+    fn elsewhere(&self, palette: Palette) -> Option<impl IntoElement> {
+        let says = open_elsewhere(self.choices.session()?)?;
+        Some(
+            div()
+                .flex()
+                .w(px(self.width))
+                .px(px(4.0))
+                .pb(px(6.0))
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(palette.low())
+                .child(label(says).cut()),
+        )
+    }
+
     /// What is open over the unit.
     fn over(
         &mut self,
