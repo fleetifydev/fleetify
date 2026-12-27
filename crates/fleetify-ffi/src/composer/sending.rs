@@ -10,6 +10,7 @@ use fleetify_viewmodel::chat::composer::{
 use fleetify_viewmodel::chat::orders::{self, Order};
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
 use fleetify_viewmodel::draft;
+use fleetify_viewmodel::help::Help;
 
 use super::files::{keep_most, outgoing, Added, What};
 use super::state::{ComposerEffect, ComposerEnhanced, QueuedMessage};
@@ -394,7 +395,12 @@ impl Now {
     fn carry_out(&mut self, text: &str, order: &Order) {
         let what = match order {
             Order::Models => return self.effects.push(ComposerEffect::OpenRunPanel),
-            Order::Help => "Help",
+            Order::Help => {
+                let tool = self.session().map_or("", |session| &session.tool);
+                // The bridge is for the macOS app alone.
+                let help = Help::of(true, tool, &self.seen.commands);
+                return self.effects.push(ComposerEffect::OpenHelp { help });
+            }
             Order::Prompts(_) => "The saved prompts",
             _ => {
                 if let Some(session) = self.session() {

@@ -5,6 +5,7 @@ use fleetify_viewmodel::chat::branches::Side;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
 use fleetify_viewmodel::chat::pulls::{Outcome, Standing};
+use fleetify_viewmodel::help::Help;
 
 use super::hub::ComposerOnMap;
 use super::servers::ComposerServers;
@@ -74,6 +75,10 @@ pub enum ComposerEffect {
     /// The user wants another session.
     NewSession,
     OpenRunPanel,
+    /// What the app can do is to be listed.
+    OpenHelp {
+        help: Help,
+    },
     /// The user asked for what the app doesn't have yet.
     NotHere {
         what: String,
