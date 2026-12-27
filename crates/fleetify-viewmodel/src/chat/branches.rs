@@ -52,6 +52,12 @@ pub struct Git {
     pub base: Option<String>,
     /// A commit is checked out, and no branch.
     pub is_detached: bool,
+    /// It is a repository, though maybe one without a commit.
+    pub is_repository: bool,
+    pub has_commits: bool,
+    pub has_remote: bool,
+    /// Something isn't committed.
+    pub is_dirty: bool,
     /// The lines that the commits of the branch add to the base, and take away.
     pub plus: u64,
     pub minus: u64,
@@ -66,15 +72,27 @@ impl Git {
         let text = |key: &str| said[key].as_str().map(str::to_owned);
         let count = |key: &str| said[key].as_u64().unwrap_or(0);
         let branch = text("branch");
-        let has_commits = said["error"].is_null() && said["unborn"] != true;
+        let is_repository = said.is_object() && said["error"].is_null();
+        let has_commits = is_repository && said["unborn"] != true;
         Self {
-            is_detached: branch.is_none() && has_commits && said.is_object(),
+            is_detached: branch.is_none() && has_commits,
+            is_repository,
+            has_commits,
+            has_remote: !said["remoteHttpsUrl"].is_null(),
+            is_dirty: false,
             branch,
             base: text("baseBranch"),
             plus: count("plus"),
             minus: count("minus"),
             behind: count("baseBehind"),
         }
+    }
+
+    /// The same, with what `git::working_diff` answers.
+    pub fn with_working(mut self, said: &Value) -> Self {
+        let some = |key: &str| said[key].as_u64().unwrap_or(0) > 0;
+        self.is_dirty = some("files") || some("untracked");
+        self
     }
 
     /// The branch, if it isn't the one that the others come from.
