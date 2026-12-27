@@ -56,6 +56,7 @@ on its own.
 | `apps/gpui/src/state.rs` | What the views share, and the commands on the core's runtime |
 | `crates/fleetify-viewmodel/src/navigation.rs` | Pages, and the way back and forward |
 | `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
+| `crates/fleetify-host/src/old_settings.rs` | The same from today's app, taken over once ([ADR-0014](adr/0014-settings-of-the-tauri-app.md)) |
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |
@@ -1606,11 +1607,6 @@ fields, the keyboard's ring, and VoiceOver.
 source's menu of a new session. Fleetify brings the plugin for GitHub itself: its page says
 "Setting up…" meanwhile, and why it didn't work.
 
-### What it leaves out
-
-- **What was chosen in today's app.** It is kept in that app's web view, so the user
-  chooses once more.
-
 ### What differs on purpose
 
 - **A sign-in that waits goes on** when the dialog closes, and shows again when it opens.
@@ -1701,7 +1697,6 @@ is deleted lies over the page alone, as today: the sidebar stays in use beside i
 
 ### What it leaves out
 
-- **The routines of today's app.** They are kept in that app's web view.
 - **"Filter"** says that it isn't there yet. Today nothing happens.
 
 ### What differs on purpose
@@ -2197,8 +2192,6 @@ and Escape leave them.
 
 ### What they leave out
 
-- **Remote:** the hosts that a much older version kept in the web view and today's app
-  still takes over.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.

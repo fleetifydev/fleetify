@@ -66,6 +66,7 @@ file, never silently.
 | [0011](adr/0011-identity-and-secrets.md) | OIDC in `fleetify-desktop`; the platform only opens the browser; secrets stay in the OS store |
 | [0012](adr/0012-telemetry.md) | Product events move into the core; consent gates and ANALYTICS.md unchanged |
 | [0013](adr/0013-minimum-os.md) | macOS 14+, Windows 10/11, Linux on Wayland or X11 with Vulkan or GLES |
+| [0014](adr/0014-settings-of-the-tauri-app.md) | The Tauri app writes down what its page keeps; a native app takes it into `ui-state.json` once |
 
 ## Target architecture
 
@@ -164,9 +165,10 @@ the plan and the inventory were taken from (`9790702`).
 - **One lock for both apps,** taken before the database opens
   ([ADR-0010](adr/0010-packaging-signing-updates.md)), and a home and port of
   their own for native development instances ([ADR-0003](adr/0003-process-model.md)).
-- **Commands:** 149 now. New: `browser_embed_snapshot`, `browser_save_png`,
+- **Commands:** 150 now. New: `browser_embed_snapshot`, `browser_save_png`,
   `remote_open_terminal`, `wallpaper_tint`, `window_request_attention`,
-  `window_set_appearance`.
+  `window_set_appearance`, and `settings_hand_over`
+  ([ADR-0014](adr/0014-settings-of-the-tauri-app.md)).
 - **Shell modules:** new `wallpaper`, `traffic_lights` and `ipc/remote`.
 - **WebSocket frames:** new `agent_message_injected`, `remote_refusal` and
   `subscription_ended`; `cursor_ask_question` and `cursor_create_plan` are gone
@@ -940,7 +942,7 @@ on Windows and everything on a Mac.
 13. **Builds that compose these crates elsewhere** must repeat the root's
     `[patch.crates-io]`, profiles and lockfile changes; every milestone that
     touches them says so in its PR.
-14. **Counts in the planning brief** (as of `9790702`; there are 149 commands
+14. **Counts in the planning brief** (as of `9790702`; there are 150 commands
     now). The brief speaks of 145 Tauri commands.
     There are 143 (`src-tauri/src/app_commands.rs` and `generate_handler!`
     agree, and no commit ever had 145); 145 is the number of preload API members
@@ -962,10 +964,6 @@ on Windows and everything on a Mac.
   existing keychain items without a prompt ([ADR-0011](adr/0011-identity-and-secrets.md)).
 - Whether file I/O is allowed in `fleetify-viewmodel` (the window size and the
   close policy would need it), or stays in desktop services.
-- Whether the values the renderer keeps in `localStorage` (about 15 modules:
-  routines, Fleet modes, theme and look, sidebar order, voice preferences…)
-  migrate. Where they live natively is settled: in `ui-state.json`, next to the
-  app's settings (`crates/fleetify-host/src/ui_state.rs`), each with its screen.
 - Whether the backend's pure helpers that the renderer mirrors in TypeScript
   (URL policy, directive neutralising, terminal-session rules, branch names)
   move into a shared crate the view models can link, instead of being ported.
