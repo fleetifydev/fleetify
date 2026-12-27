@@ -17,7 +17,12 @@ export async function openRenderer() {
     appType: "custom",
     logLevel: "error",
     cacheDir: path.join(repoRoot, "node_modules/.vite-native-parity"),
-    resolve: { alias: { "@": path.join(ui, "src") } },
+    resolve: {
+      alias: [
+        { find: "@", replacement: path.join(ui, "src") },
+        { find: /^react-dom$/, replacement: path.join(import.meta.dirname, "react-dom.mjs") },
+      ],
+    },
     define: { __APP_VERSION__: JSON.stringify("0.0.0") },
     optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, hmr: false, watch: null, ws: false },
