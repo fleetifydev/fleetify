@@ -202,7 +202,7 @@ struct TerminalMenu: View {
 extension AppModel {
     /// The terminals of the session that shows, while their view is in front.
     var shells: ShellsModel? {
-        guard workspace.now.front == .terminal, let chat else { return nil }
+        guard workspace.now.front == .terminal, let chat = beside else { return nil }
         return workspace.shells[chat.session]
     }
 
@@ -213,6 +213,6 @@ extension AppModel {
 
     /// Closes a terminal. The last one takes the view along.
     func closeShell(_ id: UInt32, of shells: ShellsModel) {
-        if shells.close(id) { workspace.change { $0.closeView(view: .terminal) } }
+        if shells.close(id) { workspace.letGo(of: shells) }
     }
 }

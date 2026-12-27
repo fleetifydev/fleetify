@@ -27,7 +27,7 @@ final class WorkspaceModel {
     /// The browser, for as long as its view is open.
     private(set) var browser: BrowserModel?
     @ObservationIgnored private let core: Core
-    @ObservationIgnored private let own = Workspace()
+    @ObservationIgnored private let own: Workspace
 
     /// What an agent does that the one of a session started.
     struct Run {
@@ -38,6 +38,7 @@ final class WorkspaceModel {
 
     init(core: Core) {
         self.core = core
+        own = core.workspace()
         now = own.look()
         letters = core.terminalLetters()
     }
@@ -45,13 +46,25 @@ final class WorkspaceModel {
     /// Changes which views are open.
     func change(_ change: (Workspace) -> Void) {
         change(own)
+        look()
+    }
+
+    /// Goes on beside the agent that the user is inside of on Fleet's map, or
+    /// beside the chats without one. Its page `isThere` once the way in is over,
+    /// and until the way out begins.
+    func follow(_ agent: String?, isThere: Bool) {
+        own.follow(sessionId: agent, isThere: isThere)
+        look()
+    }
+
+    private func look() {
         let next = own.look()
         if next != now { now = next }
-        if !next.views.contains(.terminal), !shells.isEmpty {
-            for shells in shells.values { shells.closeAll() }
-            shells = [:]
+        for (session, own) in shells where !self.own.keepsTerminals(sessionId: session) {
+            own.closeAll()
+            shells[session] = nil
         }
-        if !next.views.contains(.browser), let browser {
+        if !next.hasBrowser, let browser {
             browser.close()
             self.browser = nil
         }
@@ -71,6 +84,13 @@ final class WorkspaceModel {
             shells[id] = nil
         }
         if shells[session] == nil { shells[session] = ShellsModel(core: core, session: session, folder: folder) }
+    }
+
+    /// Closes the view of these, which have no terminal any more. Where it is open
+    /// elsewhere too, it begins with a new one.
+    func letGo(of empty: ShellsModel) {
+        shells[empty.session] = nil
+        change { $0.closeView(view: .terminal) }
     }
 
     /// Has the side chat of `session`.
@@ -173,8 +193,16 @@ extension WorkspaceView {
 }
 
 extension AppModel {
-    /// It is open beside the chat that shows.
-    var showsWorkspace: Bool { workspace.now.isOpen && chat != nil && !showsFleet }
+    /// The chat that something can be open beside: the one that shows, or that
+    /// of the agent that the user is inside of on Fleet's map.
+    var beside: ChatModel? {
+        guard showsFleet else { return chat }
+        guard let agent = workspace.now.inside, fleetMap?.cockpit?.id == agent else { return nil }
+        return fleetMap?.cockpit?.chat
+    }
+
+    /// It is open beside that.
+    var showsWorkspace: Bool { workspace.now.isOpen && beside != nil }
 
     /// It has the sidebar's room too.
     var hasWideWorkspace: Bool { showsWorkspace && workspace.now.isWide }
@@ -194,10 +222,15 @@ extension AppModel {
 
     /// The views that the open session has.
     var workspaceViews: [WorkspaceEntry] {
-        guard let chat else { return [] }
+        workspaceViews(hasAgent: false)
+    }
+
+    /// The same, for one that `hasAgent` with the view of what its agents do.
+    func workspaceViews(hasAgent: Bool) -> [WorkspaceEntry] {
+        guard let chat = beside else { return [] }
         let folder = sessions.facts(sessionId: chat.session)?.folder ?? ""
         let server = core.devServer(sessionId: chat.session)
-        return workspaceEntries(isStarted: chat.draft == nil, folder: folder, server: server)
+        return workspaceEntries(isStarted: chat.draft == nil, folder: folder, server: server, hasAgent: hasAgent)
     }
 
     func turnViews(by button: CGRect, below: CGFloat) {
@@ -207,7 +240,7 @@ extension AppModel {
 
     /// Does what a key means beside a chat. Whether it means anything there.
     func workspaceTakes(_ key: String, _ held: NSEvent.ModifierFlags, isRepeat: Bool) -> Bool {
-        guard chat != nil, !showsFleet else { return false }
+        guard beside != nil else { return false }
         if held == [.command, .shift], key == "." || key == ">" {
             if !isRepeat { workspace.change { $0.toggle() } }
             return true
@@ -221,7 +254,7 @@ extension AppModel {
             case (.command, ";"): .sideChat
             default: nil
             }
-        guard let chat, let view, workspaceViews.contains(where: { $0.view == view }) else { return false }
+        guard let chat = beside, let view, workspaceViews.contains(where: { $0.view == view }) else { return false }
         if isRepeat { return true }
         if view == .sideChat { workspace.askAside(in: chat.session) } else { workspace.open(view) }
         return true

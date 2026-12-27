@@ -117,6 +117,7 @@ struct FileTree: View {
             .focusable(true, interactions: .edit)
             .focusEffectDisabled()
             .focused($isOnRows)
+            .onChange(of: isOnRows) { files.isOnRows = isOnRows }
             .onKeyPress(phases: [.down, .repeat]) { press($0, place) }
             .onHover { isHovered = $0 }
             .onChange(of: files.wanted, initial: true) { reveal(place) }

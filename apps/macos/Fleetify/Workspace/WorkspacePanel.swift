@@ -164,10 +164,13 @@ private struct WorkspaceBar: View {
             if now.front == .sideChat, let side = app.workspace.side, !side.turns.isEmpty {
                 WorkspaceButton(name: "New side chat", icon: .rotateBack, size: 15) { side.clear() }
             }
-            WorkspaceButton(
-                name: now.isWide ? "Back to the side" : "Full size", icon: now.isWide ? .minimize : .maximize,
-                size: 15, isOn: now.isWide
-            ) { app.workspace.change { $0.turnWide() } }
+            // Inside of an agent on Fleet's map there is no more room.
+            if now.inside == nil {
+                WorkspaceButton(
+                    name: now.isWide ? "Back to the side" : "Full size", icon: now.isWide ? .minimize : .maximize,
+                    size: 15, isOn: now.isWide
+                ) { app.workspace.change { $0.turnWide() } }
+            }
             WorkspaceButton(name: "Hide panel", icon: .panelRight, size: 16, isOn: true) {
                 app.workspace.change { $0.close() }
             }

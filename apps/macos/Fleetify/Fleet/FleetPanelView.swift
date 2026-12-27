@@ -130,13 +130,34 @@ struct WorkspaceBeside<Page: View>: View {
     @State private var shows: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private struct Turn: Equatable {
+        let isFleets: Bool
+        let isOpen: Bool
+    }
+
+    /// The agent that the user is inside of on Fleet's map, also on the way out.
+    private struct Inside: Equatable {
+        let agent: String?
+        let isThere: Bool
+
+        @MainActor
+        init(app: AppModel) {
+            let front = app.showsFleet ? app.fleetMap?.front : nil
+            agent = front?.inside?.agent
+            isThere = front?.isDived == true && front?.hasLanded == true
+        }
+    }
+
     var body: some View {
-        let isOpen = app.showsWorkspace
-        WorkspaceSlides(app: app, window: window, page: page, isOpen: isOpen, slid: slid, shows: shows)
-            .onChange(of: isOpen, initial: true) { before, now in
-                let whole: CGFloat = now ? 1 : 0
+        let turn = Turn(isFleets: app.showsFleet, isOpen: app.showsWorkspace)
+        WorkspaceSlides(app: app, window: window, page: page, isOpen: turn.isOpen, slid: slid, shows: shows)
+            .onChange(of: Inside(app: app), initial: true) { _, now in
+                app.workspace.follow(now.agent, isThere: now.isThere)
+            }
+            .onChange(of: turn, initial: true) { before, now in
+                let whole: CGFloat = now.isOpen ? 1 : 0
                 // On another page it isn't there at once.
-                let isStill = reduceMotion || before == now || app.chat == nil
+                let isStill = reduceMotion || before == now || before.isFleets != now.isFleets || app.beside == nil
                 withAnimation(isStill ? nil : Motion.Easing.snap.animation(0.3)) { slid = whole }
                 withAnimation(isStill ? nil : Motion.Easing.ease.animation(0.24)) { shows = whole }
             }
@@ -157,7 +178,7 @@ private struct Agents: Equatable {
 
     @MainActor
     init(app: AppModel) {
-        // Fleet's page has no place for them.
+        // Beside an agent on Fleet's map they wait until the user looks, as today.
         let shown = app.showsFleet ? nil : app.chat
         chat = shown.map(ObjectIdentifier.init)
         isKnown = shown?.status.loaded ?? false
@@ -184,7 +205,7 @@ private struct WorkspaceSlides<Page: View>: View, Animatable {
             app: app, window: window, page: page, width: app.workspaceWidth(in: window), isOpen: isOpen,
             hasEdge: isOpen && !app.hasWideWorkspace, slid: slid, shows: shows
         ) {
-            if slid > 0, let chat = app.chat {
+            if slid > 0, let chat = app.beside {
                 WorkspacePanel(app: app, chat: chat, window: window)
             }
         }
