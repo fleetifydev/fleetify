@@ -26,6 +26,7 @@ pub mod library;
 pub mod mcp_servers;
 mod models;
 pub mod new_session;
+pub mod other_devices;
 pub mod paths;
 pub mod plugin_sign_ins;
 pub mod plugins;
