@@ -19,6 +19,7 @@ mod message;
 pub mod notes;
 pub mod notices;
 pub mod orders;
+pub mod outline;
 #[cfg(test)]
 mod parity;
 mod prompts;
