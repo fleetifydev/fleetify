@@ -10,6 +10,9 @@ struct ComposerView: View {
     let composer: ComposerModel
     /// What the session is going to be, while it isn't started yet.
     var draft: DraftModel?
+    /// Fleet's map, if it stands under that, and how large the window is.
+    var map: FleetMapModel?
+    var window = CGSize.zero
     /// How large the page is, and how much of its width there is for this.
     let page: CGSize
     let room: CGFloat
@@ -40,27 +43,30 @@ struct ComposerView: View {
     }
 
     private var unit: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Chips(composer: composer, width: width)
-            if composer.isDropping { DropHint() }
-            if let question = composer.state.question {
-                Opening { QuestionPanel(composer: composer, question: question) }
-                    .id(question.id)
-            }
-            if let permission = composer.state.permission {
-                Opening { PermissionPanel(composer: composer, permission: permission, window: page.height) }
-                    .id(permission.id)
-            }
-            row
+        let bar = map?.talk.bar
+        // On the map the box with the field lies over the line under it. Its
+        // shadow falls on that, and on the edge.
+        let isRaised = map != nil && (app.activity.isOnMap || composer.state.onMap?.hasSpoken == true)
+        let edge = composer.isDropping ? look.ink(0.3) : look.theme.color.border.control
+        let hasStroke = !isRaised || composer.isDropping
+        return VStack(alignment: .leading, spacing: 0) {
+            upper(bar)
+                .modifier(Raised(isOn: isRaised))
+                .zIndex(1)
             Tray(composer: composer)
+                .background(isRaised ? look.theme.color.surface.sidebar : .clear)
+                .clipShape(UnevenRoundedRectangle(
+                    bottomLeadingRadius: isRaised ? 11 : 0, bottomTrailingRadius: isRaised ? 11 : 0,
+                    style: .continuous
+                ))
         }
         .padding(1)
         .frame(width: width)
-        .background(box(12).fill(look.theme.color.surface.sidebar))
+        .background(box(12).fill(hasStroke ? look.theme.color.surface.sidebar : edge))
         .overlay {
             box(12)
                 .strokeBorder(
-                    composer.isDropping ? look.ink(0.3) : look.theme.color.border.control,
+                    hasStroke ? edge : .clear,
                     style: StrokeStyle(lineWidth: 1, dash: composer.isDropping ? [3, 3] : [])
                 )
                 .allowsHitTesting(false)
@@ -79,24 +85,48 @@ struct ComposerView: View {
                     OverComposer(composer: composer, width: width)
                 }
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { composer.place = $0 }
+        .modifier(OverMap(map: map))
+    }
+
+    /// What is over the line at the unit's end.
+    private func upper(_ bar: FleetBar?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let map, let bar { FleetBarView(app: app, map: map, bar: bar, window: window) }
+            Chips(composer: composer, width: width)
+            if composer.isDropping { DropHint() }
+            if let question = composer.state.question {
+                Opening { QuestionPanel(composer: composer, question: question) }
+                    .id(question.id)
+            }
+            if let permission = composer.state.permission {
+                Opening { PermissionPanel(composer: composer, permission: permission, window: page.height) }
+                    .id(permission.id)
+            }
+            row
+            if let onMap = composer.state.onMap { FleetHubRow(app: app, composer: composer, onMap: onMap) }
+        }
     }
 
     private var row: some View {
         HStack(alignment: .bottom, spacing: 2) {
             PresenceButton(app: app, composer: composer)
                 .padding(.bottom, 2)
-            ComposerField(composer: composer, width: max(0, width - 152 - composer.arrow))
-            // A menu that is wider than what is free beside it moves back.
-            let free = (page.width - width) / 2 + 89
-            Tool(composer: composer, which: .attach, title: "Attach, mention a file, run a command", icon: .plus) {
-                AttachMenu(composer: composer)
+            let isOnMap = composer.isOnMap
+            ComposerField(composer: composer, width: max(0, width - (isOnMap ? 92 : 152) - composer.arrow))
+            if !isOnMap {
+                // A menu that is wider than what is free beside it moves back.
+                let free = (page.width - width) / 2 + 89
+                Tool(composer: composer, which: .attach, title: "Attach, mention a file, run a command", icon: .plus) {
+                    AttachMenu(composer: composer)
+                }
+                .menuMoved(by: min(0, free - ComposerMenu<EmptyView>.width))
+                .padding(.bottom, 2)
+                Tool(composer: composer, which: .more, title: "More actions", icon: .ellipsis) {
+                    MoreMenu(app: app, composer: composer)
+                }
+                .padding(.bottom, 2)
             }
-            .menuMoved(by: min(0, free - ComposerMenu<EmptyView>.width))
-            .padding(.bottom, 2)
-            Tool(composer: composer, which: .more, title: "More actions", icon: .ellipsis) {
-                MoreMenu(app: app, composer: composer)
-            }
-            .padding(.bottom, 2)
             EndButton(composer: composer, page: page, free: (page.width - width) / 2 + 9)
                 .padding(.leading, 4)
         }
@@ -105,6 +135,48 @@ struct ComposerView: View {
         .animation(
             composer.hasArrow && !reduceMotion ? Motion.Easing.glide.animation(0.18) : nil, value: composer.arrow
         )
+    }
+}
+
+/// Keeps the pointer from Fleet's map where the composer is over that.
+private struct OverMap: ViewModifier {
+    let map: FleetMapModel?
+
+    func body(content: Content) -> some View {
+        if let map {
+            content
+                // Only behind it: around it, the shape would keep presses from
+                // what opens over the composer.
+                .background(Color.clear.contentShape(box(12)).onTapGesture {})
+                .pointer(.arrow)
+                .liesOver(map, as: .composer)
+        } else {
+            content
+        }
+    }
+}
+
+/// The box with the field while it lies over the line under it. That turns
+/// without a branch, which would make the field anew, without the keyboard.
+private struct Raised: ViewModifier {
+    let isOn: Bool
+
+    @Environment(\.look) private var look
+
+    func body(content: Content) -> some View {
+        let shadows = [
+            TokenShadow(.black.opacity(0.6), y: 18, blur: 50, spread: -12),
+            TokenShadow(.black.opacity(0.25), y: 2, blur: 6),
+        ]
+        content
+            .background(
+                UnevenRoundedRectangle(topLeadingRadius: 11, topTrailingRadius: 11, style: .continuous)
+                    .fill(isOn ? look.theme.color.surface.sidebar : .clear)
+                    // The light on its edge is under what is in it: a menu that
+                    // opens from there lies over both.
+                    .shadows(isOn ? [TokenShadow(look.ink(0.07), y: 1, inset: true)] : [], radius: 11)
+            )
+            .shadows(isOn ? shadows : [], radius: 11)
     }
 }
 
@@ -118,12 +190,20 @@ private struct OverComposer: View {
             if let picking = composer.state.picking {
                 PickingPopup(composer: composer, picking: picking, width: width)
             } else if composer.open == .run {
-                RunPanel(composer: composer)
+                RunPanel(composer: composer, left: left)
                     .transition(.runPanel)
+            } else if composer.open == .mode, let onMap = composer.state.onMap {
+                FleetModeMenu(composer: composer, onMap: onMap)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .moves(Motion.Easing.easeIn.animation(0.12), with: composer.open == .run)
+    }
+
+    /// Where the run panel starts: under Fleet's map, by the button that opens it.
+    private var left: CGFloat {
+        guard composer.isOnMap else { return 3 }
+        return max(0, min(composer.chipFrame.minX - composer.place.minX - 4, width - RunPanel.width))
     }
 }
 

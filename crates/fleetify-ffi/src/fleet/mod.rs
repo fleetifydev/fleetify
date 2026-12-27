@@ -21,8 +21,10 @@ use fleetify_viewmodel::fleet::stage::{self, fold_text, Button, MapKey, Spot, CA
 use fleetify_viewmodel::fleet::wires::Wires;
 
 use crate::core::Core;
+use below::Below;
 use card::FleetCard;
 use following::Follower;
+use own::Own;
 use state::{
     counted, FleetBox, FleetCamera, FleetCardSpot, FleetChip, FleetCursor, FleetDrawing, FleetFold,
     FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile, FleetNode, FleetOpening,
@@ -30,12 +32,15 @@ use state::{
 };
 use top::Top;
 
+pub(crate) mod below;
 pub(crate) mod card;
 pub(crate) mod control;
 pub(crate) mod following;
 pub(crate) mod open;
+pub(crate) mod own;
 pub(crate) mod state;
 pub(crate) mod top;
+pub(crate) mod welcome;
 pub(crate) mod work;
 
 /// Measures texts for the map, which can't do it without a UI.
@@ -62,6 +67,7 @@ pub struct FleetMap {
     seat: Mutex<Seat>,
     follower: Follower,
     ruler: Arc<dyn FleetRuler>,
+    pub(crate) own: Arc<Own>,
 }
 
 struct Seat {
@@ -81,6 +87,7 @@ struct Seat {
     /// The session that a key answered.
     answered: Option<String>,
     top: Top,
+    below: Below,
 }
 
 /// Now, in Unix milliseconds.
@@ -108,9 +115,11 @@ impl FleetMap {
                 keyed: None,
                 answered: None,
                 top: Top::new(),
+                below: Below::default(),
             }),
             follower: Follower::start(core),
             ruler,
+            own: core.fleets_own.clone(),
         }
     }
 
@@ -171,6 +180,7 @@ impl FleetMap {
             self.follower.measure(false);
         }
         seat.top.take(&facts, &seat.stage);
+        seat.below.is_due();
     }
 
     // ── How it looks ──
@@ -188,6 +198,7 @@ impl FleetMap {
             redraws: stirred.redraws,
             moves: stirred.moves,
             top: seat.top.news(&seat.stage),
+            below: self.below(seat, stirred.redraws),
         }
     }
 
@@ -403,9 +414,10 @@ impl FleetMap {
         seat.stage.stop_bringing();
         let mut done = FleetKey::Used;
         match (&*typed, &*name) {
-            ("a" | "A" | "d" | "D", _) | (_, "enter") if repeats => {}
-            ("a" | "A", _) => self.permit_selected(seat, true),
-            ("d" | "D", _) => self.permit_selected(seat, false),
+            ("a" | "A" | "d" | "D" | "r" | "R", _) | (_, "enter") if repeats => {}
+            ("a" | "A", _) => self.permit_selected(seat, true, false),
+            ("d" | "D", _) => self.permit_selected(seat, false, false),
+            ("r" | "R", _) => done = seat.reply_here(),
             ("o" | "O", _) => done = seat.opens(),
             ("c" | "C", _) => seat.stage.toggle_all(),
             ("l" | "L" | "?", _) if repeats => {}
@@ -432,6 +444,13 @@ impl FleetMap {
     pub fn escape(&self) -> bool {
         let mut seat = self.seat();
         seat.top.close_keys() || seat.stage.escape()
+    }
+
+    /// The keyboard came back to the map from the composer.
+    pub fn took_keyboard(&self) {
+        let mut seat = self.seat();
+        seat.stage.keyboard = true;
+        seat.is_stale = true;
     }
 }
 
@@ -471,8 +490,8 @@ type Camera = (f64, f64, f64);
 impl Seat {
     /// The page of the session that is selected.
     fn opens(&self) -> FleetKey {
-        let id = self.stage.selection.session().map(str::to_owned);
-        id.map_or(FleetKey::Used, |session_id| FleetKey::Opens { session_id })
+        self.selected()
+            .map_or(FleetKey::Used, |session_id| FleetKey::Opens { session_id })
     }
 
     /// Goes into what is selected.
@@ -482,7 +501,7 @@ impl Seat {
             None => stage.step_waiting(true),
             Some(Node::Head(key)) => stage.fit_project(&key),
             Some(Node::Fold(key)) => stage.toggle_finished(&key),
-            Some(Node::Hub) => {}
+            Some(Node::Hub) => return self.talk_to_fleet(),
             Some(Node::Card(_)) => return self.opens(),
         }
         FleetKey::Used

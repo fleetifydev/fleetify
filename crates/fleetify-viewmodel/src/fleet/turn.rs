@@ -18,6 +18,7 @@ pub const FLEET_TITLE: &str = "Staff Agent";
 /// How much Fleet does with a message on its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FleetMode {
     #[default]
     Manual,

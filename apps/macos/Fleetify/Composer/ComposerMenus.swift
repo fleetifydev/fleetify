@@ -31,6 +31,7 @@ struct Tool<Menu: View>: View {
     let icon: Glyph
     @ViewBuilder let menu: Menu
     private var moved: CGFloat = 0
+    private var isSmall = false
 
     @Environment(\.look) private var look
 
@@ -52,21 +53,29 @@ struct Tool<Menu: View>: View {
         return tool
     }
 
+    /// As it is in the row under the field, on Fleet's map.
+    func small() -> Tool {
+        var tool = self
+        tool.isSmall = true
+        return tool
+    }
+
     var body: some View {
         let isOpen = composer.open == which
-        Press(title, radius: 8, ring: .soft, hint: isOpen ? nil : title) {
+        let (size, radius): (CGFloat, CGFloat) = isSmall ? (26, 7) : (28, 8)
+        Press(title, radius: radius, ring: .soft, hint: isOpen ? nil : title) {
             composer.turn(which)
         } content: { isHovered in
             let isOn = isOpen || isHovered
-            Icon(icon, 16, stroke: 1.9)
-                .foregroundStyle(isOn ? look.high : look.dim)
-                .frame(width: 28, height: 28)
-                .background(box(8).fill(look.ink(isOn ? 0.07 : 0)))
+            Icon(icon, isSmall ? 15 : 16, stroke: 1.9)
+                .foregroundStyle(isOn ? look.high : isSmall ? look.low : look.dim)
+                .frame(width: size, height: size)
+                .background(box(radius).fill(look.ink(isOn ? 0.07 : 0)))
                 .moves(Motion.Easing.ease.animation(0.15), with: isOn)
         }
         .opens(which, in: composer)
         .overlay(alignment: which == .attach ? .bottomLeading : .bottomTrailing) {
-            if isOpen { menu.offset(x: moved, y: -34) }
+            if isOpen { menu.offset(x: moved, y: -size - 6) }
         }
     }
 }
@@ -272,7 +281,15 @@ private struct ComposerItem: View {
 }
 
 struct AttachMenu: View {
+    private static let sources: [(DraftSource, String)] = [
+        (.local, "Local folder"), (.git, "Clone from Git"), (.remote, "Remote SSH"), (.container, "Docker container"),
+    ]
+
     let composer: ComposerModel
+    /// Starts a session from one of the sources, where that can be done here.
+    var starts: (@MainActor (DraftSource) -> Void)?
+
+    @Environment(\.look) private var look
 
     var body: some View {
         let canWrite = !composer.state.isLocked
@@ -285,6 +302,15 @@ struct AttachMenu: View {
             }
             if canWrite {
                 ComposerItem(name: "Run a command", key: "/") { start { $0.command() } }
+            }
+            if let starts {
+                look.ink(0.07)
+                    .frame(height: 1)
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 6)
+                ForEach(Self.sources, id: \.0) { source, name in
+                    ComposerItem(name: name) { composer.pick { starts(source) } }
+                }
             }
         }
     }

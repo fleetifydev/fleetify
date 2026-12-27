@@ -6,6 +6,7 @@ use std::sync::Arc;
 use fleetify_client::protocol::Answer;
 use fleetify_viewmodel::chat::asking::{asked, Answering, Asked};
 use fleetify_viewmodel::chat::PermissionRequest;
+use fleetify_viewmodel::fleet::ask;
 
 use super::state::{ComposerOption, ComposerPermission, ComposerQuestion, OwnAnswer};
 use super::{same, Now};
@@ -35,10 +36,15 @@ impl Asking {
 impl Now {
     /// Takes the questions the agent asks now.
     pub(super) fn look_at_questions(&mut self) {
-        let asked = self.seen.questions.as_ref();
-        let id = asked.map(|asked| &*asked.id);
+        let asked = self.seen.questions.clone().or_else(|| {
+            // Fleet can ask in a message, too.
+            let _ = self.links.map.as_ref()?;
+            let asked = ask::asked(&self.seen)?;
+            (self.done_with.as_ref() != Some(&asked.id)).then(|| Arc::new(asked))
+        });
+        let id = asked.as_ref().map(|asked| &*asked.id);
         if self.answering.as_ref().map(Answering::id) != id {
-            self.answering = asked.cloned().map(Answering::new);
+            self.answering = asked.map(Answering::new);
         }
     }
 
@@ -116,8 +122,16 @@ impl Now {
             return;
         };
         if let Some(answers) = answers {
-            let id = answering.id();
-            self.links.chat.answer_questions(id, Some(answers));
+            let id = answering.id().to_owned();
+            if ask::is_of_message(&id) {
+                // Without having gone out they stay, to be sent again.
+                if !self.answer_fleet(ask::answer(&answers)) {
+                    return;
+                }
+                self.is_done_with(&id);
+            } else {
+                self.links.chat.answer_questions(&id, Some(answers));
+            }
         } else if answering.step() == from {
             return;
         }
@@ -131,9 +145,12 @@ impl Now {
         }
     }
 
-    pub(super) fn skip_questions(&self) {
-        if let Some(answering) = &self.answering {
-            self.links.chat.answer_questions(answering.id(), None);
+    pub(super) fn skip_questions(&mut self) {
+        let id = self.answering.as_ref().map(|now| now.id().to_owned());
+        if let Some(id) = id {
+            if !self.is_done_with(&id) {
+                self.links.chat.answer_questions(&id, None);
+            }
         }
     }
 
@@ -157,6 +174,9 @@ impl Now {
     }
 
     pub(super) fn stop(&self) -> bool {
+        if self.links.map.is_some() {
+            return self.stop_fleet();
+        }
         let runs = self.seen.turn.running;
         // The stop first: after a no the agent would go on for a moment.
         if runs {

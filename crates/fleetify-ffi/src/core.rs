@@ -23,6 +23,7 @@ use crate::chat::Chat;
 use crate::draft::LastDraft;
 use crate::fleet::control::RulesDraft;
 use crate::fleet::following::AccountsRead;
+use crate::fleet::own::Own;
 use crate::fleet::{FleetMap, FleetRuler};
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
@@ -122,7 +123,9 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         remembered.clone(),
     ));
     let (client, services) = (link.client().clone(), link.services());
+    let (sessions, chats) = (view_models.sessions.clone(), view_models.chats.clone());
     let core = Core {
+        fleets_own: Arc::new(Own::new(&link, sessions, chats)),
         servers: RemoteServers::new(client.clone(), link.handle().clone()),
         mcp: McpStore::new(client.clone(), link.handle().clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
@@ -176,6 +179,8 @@ pub struct Core {
     pub(crate) last_draft: LastDraft,
     /// What was written of `FLEET.md` in the control centre, but not saved.
     pub(crate) rules_draft: RulesDraft,
+    /// The session behind Fleet's own chat.
+    pub(crate) fleets_own: Arc<Own>,
     /// What was found of the agents on this computer, and their sign-ins.
     pub(crate) agent_setup: AgentSetup,
     /// The services that route.
@@ -237,6 +242,11 @@ impl Core {
     /// `is_reduced` says that the user asked for less motion.
     pub fn fleet_map(&self, ruler: Arc<dyn FleetRuler>, is_reduced: bool) -> Arc<FleetMap> {
         Arc::new(FleetMap::open(self, ruler, is_reduced))
+    }
+
+    /// Fleet's own chat, for the composer under its map.
+    pub fn fleet_chat(&self, map: Arc<FleetMap>) -> Arc<Chat> {
+        Arc::new(Chat::of_fleet(self, map))
     }
 
     /// Where the user is in a window, from Fleet on. Each window has its own.

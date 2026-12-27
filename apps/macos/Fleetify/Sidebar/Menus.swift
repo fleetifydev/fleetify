@@ -53,7 +53,8 @@ struct OpenMenu: View {
         case .models(_, let card): models(under: card)
         case .server(let id, let button): server(id, by: button)
         case .tool(let name, let button): tool(name, by: button)
-        case .card(let id, let point): card(id, at: point)
+        case .card(let id, .at(let point)): card(id, at: point)
+        case .card(let id, .over(let button)): card(id, over: button)
         }
     }
 
@@ -103,6 +104,17 @@ struct OpenMenu: View {
                     x: min(point.x, max(place.minX, place.maxX - room.width)),
                     y: min(point.y, max(place.minY, place.maxY - room.height))
                 )
+        }
+    }
+
+    @ViewBuilder
+    private func card(_ id: String, over button: CGRect) -> some View {
+        if let map = model.fleetMap {
+            FleetCardMenu(app: model, map: map, id: id, comesFrom: .bottomTrailing)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .frame(width: button.maxX, height: button.minY - 6, alignment: .bottomTrailing)
         }
     }
 

@@ -4,6 +4,8 @@ use fleetify_viewmodel::agents::modes::Tone;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
 
+use super::hub::ComposerOnMap;
+
 /// A composer at one moment.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ComposerState {
@@ -40,6 +42,8 @@ pub struct ComposerState {
     pub place: Option<WorkPlace>,
     /// Another number has other choices (`Composer::choices`).
     pub choices_number: u64,
+    /// What there is besides under Fleet's map.
+    pub on_map: Option<ComposerOnMap>,
 }
 
 /// A text with a caret in it. Places are in UTF-16 units.
@@ -157,6 +161,10 @@ pub enum PickingRows {
         /// More may come.
         is_searching: bool,
     },
+    /// The agents to mention to Fleet, and then the folders they work in.
+    Agents {
+        agents: Vec<MentionRow>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -172,6 +180,19 @@ pub struct FileRow {
     /// The folder it is in, from the session's. Empty for that one.
     pub folder: String,
     pub is_folder: bool,
+}
+
+/// An agent to mention, or a folder.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MentionRow {
+    pub name: String,
+    /// What stands beside the name: a folder, or how the agent is.
+    pub about: String,
+    /// That is a folder.
+    pub has_folder: bool,
+    /// How the agent is: running, waiting, starting or idle. `None` for a
+    /// folder.
+    pub status: Option<String>,
 }
 
 /// What became of the draft that was to be written better.

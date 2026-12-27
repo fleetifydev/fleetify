@@ -66,14 +66,17 @@ extension AppModel {
             chat.newName = nil
             return true
         }
-        if let composer = chat?.composer, composer.takes(event, key, held, typedIn: field) { return true }
+        let writes = composer?.holds(field) == true
+        if let composer, writes || chat != nil, composer.takes(event, key, held, typedIn: field) { return true }
         if showsMap, let control = fleetMap?.dock.control, control.takes(event, key, held, typedIn: field) {
             return true
         }
+        if let composer, !writes, chat == nil, composer.takes(event, key, held, typedIn: field) { return true }
         if showsMap, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
-        if isEscape, held.isEmpty, showsMap, field != nil, let surface = fleetMap?.surface {
-            // The keyboard goes back to the map from a field on it.
-            event.window?.makeFirstResponder(surface)
+        if isEscape, held.isEmpty, showsFleet, field != nil {
+            // The keyboard goes back to the map from a field on it, or under it.
+            event.window?.makeFirstResponder(fleetMap?.surface)
+            if writes { fleetMap?.tookKeyboard() }
             return true
         }
         if isEscape, held.isEmpty { return leaveChat() }
@@ -198,16 +201,8 @@ extension AppModel {
             // Held, it would go on in what it led to, or open and close a card.
             if event.isARepeat { return true }
         }
-        switch map.key(typed: typed, name: name, withCommand: held == .command, repeats: event.isARepeat) {
-        case .unused: return false
-        case .used: return true
-        case .finds:
-            map.dock.search()
-            return true
-        case .opens(let id):
-            open(id)
-            return true
-        }
+        let key = map.key(typed: typed, name: name, withCommand: held == .command, repeats: event.isARepeat)
+        return goOn(from: key, on: map)
     }
 
     /// Goes back to Fleet from a chat. A turn that goes on is Escape's to stop.
@@ -256,7 +251,7 @@ extension AppModel {
         if settings == nil {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
-            if dialog == nil { chat?.composer.pressed(at: point) }
+            if dialog == nil { composer?.pressed(at: point) }
         }
         guard let menu, !menuFrame.contains(point) else { return }
         // The account's row closes its menu itself, and so does a button.
@@ -272,9 +267,9 @@ extension AppModel {
         if menu?.button != nil, !menuFrame.contains(point) { closeMenu() }
         if case .card = menu { closeMenu() }
         guard !isCovered else { return false }
-        if showsMap, let fleetMap { return fleetMap.surface?.hears(event) ?? false }
-        guard let chat else { return false }
-        return chat.composer.scrolled(event, at: point)
+        if composer?.scrolled(event, at: point) == true { return true }
+        guard showsMap, let fleetMap else { return false }
+        return fleetMap.surface?.hears(event) ?? false
     }
 
     /// Two fingers were moved apart or together somewhere in the window.
@@ -295,7 +290,7 @@ extension AppModel {
             return true
         }
         if showsMap, let id = fleetMap?.card(at: point) {
-            open(.card(id, at: point))
+            open(.card(id, at: .at(point)))
             return true
         }
         if let texts = chat?.texts, texts.isOnPage(point), let selected = texts.selected {

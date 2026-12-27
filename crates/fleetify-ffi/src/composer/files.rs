@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use fleetify_host::attachments::{packed, read};
 use fleetify_viewmodel::chat::composer::{File, MOST_AT_ONCE, MOST_FILES};
+use fleetify_viewmodel::chat::Image;
 
 use super::state::ComposerFile;
 use super::{Came, Now};
@@ -23,6 +24,11 @@ impl Added {
             name: self.file.name.clone(),
             is_image: self.file.content.preview.is_some(),
         }
+    }
+
+    /// What goes out of it with a message.
+    pub fn content(&self) -> Image {
+        self.file.content.clone()
     }
 }
 

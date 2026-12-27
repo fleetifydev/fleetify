@@ -127,7 +127,7 @@ private struct PageArea: View {
                         .foregroundStyle(look.dim)
                         .frame(width: 22, height: 22)
                 }
-                .padding(.leading, chat == nil && !model.showsMap ? 84 : 100)
+                .padding(.leading, chat == nil && !model.showsFleet ? 84 : 100)
                 .frame(height: 44)
             }
             if let chat {
@@ -136,11 +136,11 @@ private struct PageArea: View {
                     .padding(.trailing, 18)
                     .id(ObjectIdentifier(chat))
             }
-            if model.showsMap {
+            if model.showsFleet {
                 FleetHeader(app: model)
                     .padding(.leading, model.isSidebarOpen ? 16 : 136)
                     .padding(.trailing, 18)
-                if let map = model.fleetMap {
+                if model.showsMap, let map = model.fleetMap {
                     FleetDockView(app: model, map: map, window: window)
                         .id(ObjectIdentifier(map))
                         .padding(.top, FleetDockView.top)
@@ -168,7 +168,7 @@ private struct PageArea: View {
                 switch model.here.page {
                 case .routines: Notice(notHere: "The Routines page")
                 case .plugins: Notice(notHere: "The Plugins page")
-                case .fleet: FleetPage(app: model)
+                case .fleet: FleetPage(app: model, window: window)
                 }
             }
         }
@@ -179,17 +179,17 @@ private struct PageArea: View {
 /// little smaller and softer, the other comes from a touch larger.
 private struct FleetPage: View {
     let app: AppModel
+    /// How wide the window is.
+    let window: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if app.activity.hasFleet {
             ZStack {
-                if app.showsMap {
-                    FleetMapPage(app: app).transition(change)
-                } else if app.fleetView == .map {
-                    Notice(notHere: "Fleet's empty map").transition(change)
-                } else {
+                if app.showsFleet {
+                    FleetMapPage(app: app, window: window).transition(change)
+                } else if app.fleetView == .chat {
                     Notice(notHere: "Fleet's chat").transition(change)
                 }
             }
@@ -227,7 +227,7 @@ private struct Swap: ViewModifier {
 }
 
 /// Words in the middle of a page.
-private struct Notice: View {
+struct Notice: View {
     let title: String
     let message: String?
 

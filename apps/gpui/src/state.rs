@@ -19,6 +19,7 @@ use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
+use fleetify_viewmodel::fleet::access::Access;
 use fleetify_viewmodel::fleet::on_map;
 use fleetify_viewmodel::fleet::pace::ACCOUNTS_HOLD;
 use fleetify_viewmodel::navigation::{History, Location, Page};
@@ -33,7 +34,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
-use crate::fleet::{Access, Own, Planner};
+use crate::fleet::{Own, Planner};
 use crate::launch::way_in::WayIn;
 use crate::launch::Launch;
 use crate::library::LibraryStore;
