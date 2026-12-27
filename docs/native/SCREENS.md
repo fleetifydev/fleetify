@@ -260,6 +260,13 @@ plugins, to search and to send one. `/prompts <slug>` sends one at once.
 pointer the marks list the last sixteen, and a press goes there, or to the start.
 `chat/outline.rs` in the view models says what counts.
 
+**The list button in the header shows the session's details:** where its agent works, with
+the user's own rules for it, how full the context is, the agents that it started, how long it
+worked and what it wrote, and its changes with their pull request. They are a column beside
+the chat, or a card over it while the workspace is open. `chat/details.rs` in the view models
+says what is in them, as rows that both apps draw, and `details.rs` in `fleetify-host` reads
+the rules and what the session has used.
+
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
 the Normal view, the steps of each turn are folded into "Worked for 42s · 3 steps" under
@@ -275,8 +282,11 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, the
-  details panel, split panes.
+- **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, and split
+  panes.
+- **In the session's details:** its connectors, dev servers, background tasks, tools, outputs
+  and the files that it read; the changes of the sessions that it started; "Create PR" and the
+  pull request's menu, which are under the composer.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
   its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
@@ -318,6 +328,9 @@ These say that they aren't here yet where the user can reach them.
   under it. It also lists `/compact` and `/context` for Claude Code and `/compact` for
   Codex, what an agent says itself that it takes when it isn't one of the six listed, and
   says of `/memory` what the app does with it.
+- **The session's details** say "A server" for a session that works on one, where today's say
+  "This Mac" everywhere, and leave out the folder on this computer that it hasn't. What was
+  read from the cache and written to it is one number, as the backend counts it.
 - **The outline** brings a message under the header; today it ends up behind that.
 - **Files that were added** stay for the next message when a command of the app's is sent.
   Today they are gone.
@@ -390,6 +403,9 @@ and calls tools on command.
   and higher than its card, two memory files, and all of them after another chat was open.
 - **Dark only:** `/help` in a chat and in a draft: its three parts, scrolled to the end,
   closed by Escape and by a press beside it.
+- **Dark only:** the session's details as a column and as a card: a call and a pull request
+  that open, rules that are written and saved, the context before and after a turn, and an
+  agent that begins and ends.
 - **Dark only:** the outline of a chat with nine messages of the user's: the mark that is
   on, the list, the first one, one in the middle, the last but one and the start.
 - **Dark only:** the saved prompts in a chat and in a draft: the keys, a search that finds
@@ -471,7 +487,8 @@ kept. Then the app's own commands were given in a chat: what each card says, and
 of them are there after another chat was open. `/help` was opened there too, in a chat and
 in a draft, and closed by Escape. The saved prompts were searched and sent there as well,
 from their dialog and by their slug. The outline's list was read in a chat with sixteen
-messages, and what it opens of the earlier ones.
+messages, and what it opens of the earlier ones. The session's details were read there before
+and after a turn, with rules that were saved and a call that opened.
 
 **Fixed on the way:** the core ended the app when something changed in a chat after
 its servers had been told. It asked a finished question once more.
