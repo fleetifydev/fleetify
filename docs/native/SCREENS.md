@@ -161,8 +161,6 @@ What isn't here yet says so.
 - **In the sidebar:** what [the GPUI app's](#what-it-leaves-out) leaves out.
 - **The desktop picture's colour** in the light at the window's corner. It is
   Fleetify's blue, as on Windows and Linux.
-- **Shortcuts** for what isn't here yet: ⇧⌘A, which stops all agents, and those of
-  the editor, the terminal and git.
 - **Scrolling the list by its bar.** The bar shows where the list is; the wheel and
   the trackpad move it.
 
@@ -293,8 +291,6 @@ These say that they aren't here yet where the user can reach them.
 
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **In `/help`:** the shortcuts to commit and push, merge, pull, open a pull request and
-  stop all agents, which this app doesn't have.
 - **In the composer:** sandbox and tools, the limits a server
   sets on modes, the model that routing picked, the account's limits, the MCP
   issues of the presence mark (the amber dot), and the dashed line that
@@ -330,6 +326,8 @@ These say that they aren't here yet where the user can reach them.
   under it. It also lists `/compact` and `/context` for Claude Code and `/compact` for
   Codex, what an agent says itself that it takes when it isn't one of the six listed, and
   says of `/memory` what the app does with it.
+- **Commit & push and Merge** ask first when their keys are pressed, and say in the chat what
+  they did or why not. Today both happen at once, and a small notice tells of it.
 - **Beside other chats:** a session that is open already gets the keyboard when it is opened
   from the sidebar, where today it shows twice. The details are a card in a chat that would
   have no room for its messages beside them, and a press in a chat gives its composer the
@@ -415,6 +413,8 @@ and calls tools on command.
   that open, rules that are written and saved, the context before and after a turn, and an
   agent that begins and ends; a server's error, a dev server, a command under its program,
   the menu of the changes and "Create PR".
+- **Dark only:** the keys to commit and push, merge, pull, open a pull request's page and stop
+  all agents, the last one also under the settings.
 - **Dark only:** two, three and four chats side by side: dragged to each edge and the middle,
   also over the details, the edge between two, changes beside one of them, and closing one.
 - **Dark only:** the outline of a chat with nine messages of the user's: the mark that is
