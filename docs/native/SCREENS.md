@@ -788,8 +788,8 @@ and four ways to start.
 
 ### What it leaves out
 
-- **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
-  head of the overview, and the commands for the look, the island and the demo.
+- **In the control centre:** the map's look, and the commands for the look, the island and the
+  demo.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
