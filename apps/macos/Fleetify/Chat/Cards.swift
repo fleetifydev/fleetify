@@ -25,6 +25,9 @@ func cardFlow(_ card: ChatCard) -> Flow {
     case .context(let used, let percent, let free):
         Flow(bottom: 12) { ContextCard(used: used, percent: percent, free: free) }
     case .usage(let sections): Flow(bottom: 12) { UsageCard(sections: sections) }
+    case .list(let list): Flow(bottom: 12) { ListCardView(list: list) }
+    case .diff(let files, let text): Flow(bottom: 12) { DiffCard(files: files, text: text) }
+    case .memory(let files): Flow(bottom: 12) { MemoryTexts(files: files) }
     }
 }
 

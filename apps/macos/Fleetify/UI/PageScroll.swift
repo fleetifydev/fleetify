@@ -160,6 +160,7 @@ final class PageScroll {
         if abs(shown - place.shown) > 0.5 {
             place.shown = shown
             place.offset = offset
+            if startsAtEnd, most - place.offset < 1 { isAway = false }
             // The end stays in sight.
             if !isAway { move(to: most) }
             return
@@ -189,6 +190,9 @@ final class PageScroll {
         }
         guard !isAway else {
             place.offset = offset
+            // It got so much shorter, or its place so much higher, that its end is
+            // in sight again.
+            if startsAtEnd, most - place.offset < 1 { isAway = false }
             return
         }
         if isOtherWidth || ends > 0 {
