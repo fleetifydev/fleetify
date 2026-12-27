@@ -104,7 +104,16 @@ final class PageScroll {
 
     // MARK: The scroll view
 
-    func hold(_ view: NSScrollView?) {
+    /// Moves `view` from now on, in place of the one before.
+    func hold(_ view: NSScrollView) { take(view) }
+
+    /// `view` goes away. A page that is drawn anew elsewhere is there before the
+    /// one it was goes: that one takes nothing from it.
+    func letGo(of view: NSScrollView?) {
+        if view === self.view { take(nil) }
+    }
+
+    private func take(_ view: NSScrollView?) {
         guard view !== self.view else { return }
         for watch in watches { NotificationCenter.default.removeObserver(watch) }
         watches = []

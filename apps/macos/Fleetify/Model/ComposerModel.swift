@@ -41,7 +41,7 @@ final class ComposerModel {
     var isDropping: Bool { isOverUnit || isOverField }
     /// The pointer or the keyboard is on the button at the end, or on its arrow.
     var isNearMic = false
-    /// How much of the row the button of the servers takes.
+    /// How much of the row the button of the servers takes, where there is one.
     var serversWidth: CGFloat = 0
     /// Counts how often the keys went to another row of what is picked from.
     private(set) var steps = 0

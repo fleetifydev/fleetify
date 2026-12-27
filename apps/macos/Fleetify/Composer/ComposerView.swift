@@ -142,7 +142,8 @@ struct ComposerView: View {
             PresenceButton(composer: composer)
                 .padding(.bottom, 2)
             let isOnMap = composer.isOnMap
-            let rest = (isOnMap ? 92 : 152) + composer.arrow + composer.serversWidth
+            let servers = composer.state.servers == nil ? 0 : composer.serversWidth
+            let rest = (isOnMap ? 92 : 152) + composer.arrow + servers
             ComposerField(composer: composer, width: max(0, width - rest))
             if !isOnMap {
                 if let servers = composer.state.servers { ServersButton(composer: composer, servers: servers) }

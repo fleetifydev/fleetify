@@ -124,6 +124,8 @@ struct HoldsScroll: NSViewRepresentable {
 
     private final class Holder: NSView {
         private let scroll: PageScroll
+        /// The one it is in.
+        private weak var page: NSScrollView?
 
         init(scroll: PageScroll) {
             self.scroll = scroll
@@ -135,7 +137,10 @@ struct HoldsScroll: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            scroll.hold(window == nil ? nil : enclosingScrollView)
+            guard window != nil else { return scroll.letGo(of: page) }
+            guard let page = enclosingScrollView else { return }
+            self.page = page
+            scroll.hold(page)
         }
     }
 }

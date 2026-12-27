@@ -68,7 +68,8 @@ private struct RunsWith: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
             composer.runsWithFrame = $0
         }
-        .onDisappear { composer.runsWithFrame = .zero }
+        // Elsewhere it only goes with its composer, which may be drawn anew by then.
+        .onDisappear { if composer.isOnMap { composer.runsWithFrame = .zero } }
         .modifier(OpensRun(composer: composer))
         .padding(.leading, -6)
     }
