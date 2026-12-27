@@ -137,7 +137,8 @@ private struct Writer {
         while let first = rest.first {
             let inline = rest.prefix { $0.kind.isInline }
             if inline.isEmpty {
-                if let flow = block(first, around, leads: around == .item && flows.isEmpty) { flows.append(noted(flow, first)) }
+                let leads = around == .item && flows.isEmpty
+                if let flow = block(first, around, leads: leads) { flows.append(noted(flow, first)) }
                 rest = rest.dropFirst()
             } else {
                 // Text that stands in no paragraph has no space around it.

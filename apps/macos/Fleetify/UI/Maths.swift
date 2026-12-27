@@ -10,11 +10,6 @@ struct SetMath: Equatable {
     let pieces: [MathPiece]
     let tags: MathPiece?
 
-    /// The same TeX is always set the same.
-    static func == (one: Self, other: Self) -> Bool {
-        one.tex == other.tex && one.isBlock == other.isBlock && one.pieces.count == other.pieces.count
-    }
-
     /// The numbers of its rows, as a formula of their own.
     var numbers: SetMath? { tags.map { SetMath(tex: " ", isBlock: isBlock, pieces: [$0], tags: nil) } }
 
