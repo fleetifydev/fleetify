@@ -40,6 +40,13 @@ ignore = [
   { id = "RUSTSEC-2025-0100", reason = "tauri-utils upstream: unic-ucd-ident (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },
   { id = "RUSTSEC-2024-0429", reason = "tauri upstream: glib 0.18's VariantStrIter is unsound; gtk-rs 0.18 is tauri 2's Linux GTK3 stack (tao, wry, muda) and Fleetify doesn't use VariantStrIter" },
   { id = "RUSTSEC-2024-0370", reason = "tauri upstream: proc-macro-error (unmaintained, compile time only) via glib-macros and gtk3-macros 0.18, tauri 2's Linux GTK3 stack" },
+  # tao: fixed in 0.37.2, which takes tauri 2.12 and so a new port of the
+  # vendored tauri-runtime-wry patches. Only a dialog tied to a window asks for
+  # the display handle on Linux. Fleetify's own dialogs aren't tied to one, and
+  # the page may only call the dialog plugin's `open`, which isn't on Linux
+  # either: look at this again before allowing `save` or `message`, or giving a
+  # dialog a parent.
+  { id = "RUSTSEC-2026-0717", reason = "tauri upstream: tao before 0.37.2 (tauri 2.11 needs 0.35) doesn't check for a null X11 display in its raw display handle, which nothing in Fleetify asks for on Linux" },
 
   # zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5, the newest
   # release for tauri 2.11 (see src-tauri/Cargo.toml): zbus 6 absorbed these

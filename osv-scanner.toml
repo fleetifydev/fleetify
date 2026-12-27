@@ -46,6 +46,10 @@ id = "RUSTSEC-2024-0370"
 reason = "proc-macro-error is unmaintained and runs only at compile time, via glib-macros and gtk3-macros 0.18 in tauri 2's Linux GTK3 stack"
 
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0717"
+reason = "tao before 0.37.2 doesn't check for a null X11 display in its raw display handle; tauri 2.11 needs tao 0.35, and nothing in Fleetify asks for that handle on Linux"
+
+[[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
 reason = "zvariant 5 is unmaintained (merged into zbus 6; no known vulnerability), via tauri-plugin-single-instance 2.4.5; its zbus 4 copy in Cargo.lock is keyring upstream"
 

@@ -184,12 +184,12 @@ export function onStatus(mgr: WSManager, sessionId: string, data: Extract<WSServ
     // follow-up turn of the same exchange, which stays streaming.
     if (data.continues) store.continueStreaming(sessionId);
     else {
-      store.clearStreaming(sessionId);
+      mgr.clearTurnView(sessionId);
       // what the agent left running ended with its turn
       useChatStore.getState().settleSubagents(sessionId);
       // A transcript reload that failed while the turn ran is tried
-      // again now that it has ended.
-      if (mgr.staleViews.delete(sessionId)) void mgr.reloadTranscript(sessionId);
+      // again now that it has ended, unless the next one is about to start.
+      if (!mgr.waitsForTurn(sessionId) && mgr.staleViews.delete(sessionId)) void mgr.reloadTranscript(sessionId);
     }
   }
 }
