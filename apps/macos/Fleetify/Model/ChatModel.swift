@@ -128,7 +128,9 @@ final class ChatModel {
         model.composer = composer
         model.picked = { [weak self, weak app] what in
             guard let self else { return }
-            endPicking()
+            takeRowAway()
+            // A new one, which takes another pick.
+            if let app, status.isUnset { showPlace(in: app) }
             switch what {
             case .place where status.isUnset: Task { [weak self] in await self?.move(to: place, in: app) }
             case .place(let question): app?.askToMove(place, question)
@@ -144,8 +146,6 @@ final class ChatModel {
     private func move(to place: SessionDraft, in app: AppModel?) async {
         guard let why = await place.moveSession() else { return }
         app?.tell("Couldn't move the session", why)
-        // With the place that it still has.
-        if let app, status.isUnset { showPlace(in: app) }
     }
 
     /// The row goes again, unless nothing was said yet.
