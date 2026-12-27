@@ -9,6 +9,7 @@ use fleetify_host::session_removal::{is_terminal_linked, worktree_to_stash};
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::fleet::on_map;
 use fleetify_viewmodel::fleet::panel::is_running;
+use fleetify_viewmodel::fleet::text::offered_name;
 use fleetify_viewmodel::sessions::list::{folder_tail, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 
@@ -68,19 +69,21 @@ impl From<&Session> for SessionFacts {
             project_path: session.project_path.clone(),
             project: folder_tail(&session.project_path),
             branch: filled(&session.worktree_branch),
-            model: filled(&session.model_name),
+            model: filled(&session.model_name).map(|model| offered_name(&model)),
             deletion,
         }
     }
 }
 
 /// What the sidebar says of all the agents together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FleetActivity {
     /// How many there are, whatever the list is searched for.
     pub agents: usize,
     /// One of them works.
     pub is_working: bool,
+    /// The sessions that wait for the user's word, listed or not.
+    pub waiting: Vec<String>,
     /// Fleet's map has something to show.
     pub is_on_map: bool,
     /// This build has Fleet, as far as is known.
@@ -101,6 +104,10 @@ fn activity(sessions: &SessionListVm, agents: &AgentsVm) -> FleetActivity {
         is_working: all
             .iter()
             .any(|session| matches!(&*session.status, "running" | "starting")),
+        waiting: {
+            let waits = all.iter().filter(|session| session.status == "waiting");
+            waits.map(|session| session.id.clone()).collect()
+        },
         is_on_map,
         has_fleet: agents.lineup().snapshot().features.fleet,
     }
@@ -157,7 +164,8 @@ impl FleetActivityUpdates {
             }
             let now = activity(&self.vm, &self.agents);
             let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-            if told.replace(now) != Some(now) {
+            if told.as_ref() != Some(&now) {
+                *told = Some(now.clone());
                 return Some(now);
             }
         }

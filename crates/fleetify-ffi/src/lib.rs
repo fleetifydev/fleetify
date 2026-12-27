@@ -36,6 +36,7 @@ mod tasks;
 mod terminal;
 mod tour;
 mod updates;
+mod waiting;
 mod workspace;
 
 pub use browser::{
