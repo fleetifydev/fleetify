@@ -710,7 +710,11 @@ impl TranscriptView {
             self.scroll_by(step);
             goes_on = true;
         } else if let Some(step) = self.reveal(part(0.2)) {
-            self.list.scroll_by(step);
+            if self.kept.revealed().is_some_and(|one| one.is_goal) {
+                self.scroll_by(step);
+            } else {
+                self.list.scroll_by(step);
+            }
             goes_on = true;
         } else if self.is_working() && !self.is_away {
             let rest = self.below();
@@ -755,9 +759,17 @@ impl TranscriptView {
             return None;
         }
         let page = self.list.viewport_bounds();
-        let step = revealed.bounds.map_or(px(0.0), |bounds| {
+        let bounds = if revealed.is_goal {
+            self.kept.take_bounds()
+        } else {
+            revealed.bounds
+        };
+        let step = bounds.map_or(px(0.0), |bounds| {
             let below = bounds.bottom() - (page.bottom() - px(28.0));
             let room = bounds.top() - (page.top() + px(84.0));
+            if revealed.is_goal {
+                return room.clamp(-self.above(), self.below().max(px(0.0)));
+            }
             below.min(room).max(px(0.0))
         });
         Some(step * part)
