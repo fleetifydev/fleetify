@@ -6,6 +6,7 @@
 //! is the only one: a window that falls behind gets a fresh whole instead of
 //! everything it missed.
 
+mod browser;
 mod changes;
 mod chat;
 mod chat_export;
@@ -37,6 +38,11 @@ mod tour;
 mod updates;
 mod workspace;
 
+pub use browser::{
+    is_page_address, page_address, page_host, page_may_load, page_refusal, page_target,
+    page_widths, AgentPath, BrowserBook, BrowserPage, PageOpened, PageRead, PageWidth,
+    SavedPicture,
+};
 pub use changes::{
     code_columns, searched_parts, ChangeFile, ChangeLine, ChangePaint, ChangeRow, ChangeSide,
     ChangesBook, ChangesFound, ChangesLook, SearchedPart,
@@ -272,8 +278,7 @@ pub use terminal::{
 pub use tour::{tour_steps, TourSpot, TourStep};
 
 pub use workspace::{
-    workspace_entries, workspace_view_missing, workspace_view_name, Workspace, WorkspaceEntry,
-    WorkspaceLook,
+    workspace_entries, workspace_view_name, Workspace, WorkspaceEntry, WorkspaceLook,
 };
 
 #[doc(hidden)]

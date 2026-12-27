@@ -260,7 +260,12 @@ impl Core {
         ground: u32,
     ) -> Option<Arc<TerminalScreen>> {
         let works = self.terminal_works(session_id);
-        let purpose = match works.unwrap_or(Works::Here(folder)) {
+        let works = works.unwrap_or(Works::Here(folder));
+        let here = match &works {
+            Works::Here(folder) => folder.clone(),
+            Works::On(_) => None,
+        };
+        let purpose = match works {
             Works::Here(folder) => Purpose::Shell {
                 folder,
                 shell: None,
@@ -279,6 +284,9 @@ impl Core {
         let colors = Theme::of(is_dark).colors(ground);
         let runtime = self.link.handle().clone();
         let terminal = Terminal::open(purpose, size.into(), colors, true, runtime);
+        if let Some(folder) = here {
+            terminal.tells(&self.view_models.browser.servers, &folder);
+        }
         Some(Arc::new(TerminalScreen::of(terminal)))
     }
 
