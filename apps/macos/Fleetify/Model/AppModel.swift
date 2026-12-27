@@ -40,6 +40,9 @@ final class AppModel {
     private(set) var chat: ChatModel?
     /// The MCP servers that failed, or wait for the user to sign in.
     private(set) var troubles: [ServerTrouble] = []
+    /// The account's other devices with sessions that the sidebar's search finds.
+    private(set) var otherDevices: [OtherDevice] = []
+    var foldsOtherDevices: Bool { didSet { core.foldOtherDevices(folds: foldsOtherDevices) } }
     /// The app is the one that the user works in.
     private(set) var isInFront = true
     /// The chats that are side by side, `chat` among them. None while that one has
@@ -143,6 +146,7 @@ final class AppModel {
         chatReads = core.chatReads()
         fleetView = core.fleetView()
         showsDetails = core.showsDetails()
+        foldsOtherDevices = core.foldsOtherDevices()
         servers = ServersModel(core: core)
         chats = WorkspaceModel(core: core)
         planner = FleetPlannerModel(core: core)
@@ -166,6 +170,7 @@ final class AppModel {
             group.addTask { await self.waitForTour() }
             group.addTask { await self.watchFront() }
             group.addTask { await self.followTroubles() }
+            group.addTask { await self.followOtherDevices() }
         }
         // The window is closed. The next one waits for the tour anew.
         tour = nil
@@ -176,6 +181,17 @@ final class AppModel {
         let updates = core.serverTroubles()
         await withTaskCancellationHandler {
             while let now = await updates.next() { troubles = now }
+        } onCancel: {
+            // Rust doesn't hear of the cancellation: this ends the wait.
+            updates.close()
+        }
+    }
+
+    /// Knows what goes on on the account's other devices.
+    private func followOtherDevices() async {
+        let updates = core.otherDevices()
+        await withTaskCancellationHandler {
+            while let now = await updates.next() { otherDevices = now }
         } onCancel: {
             // Rust doesn't hear of the cancellation: this ends the wait.
             updates.close()
