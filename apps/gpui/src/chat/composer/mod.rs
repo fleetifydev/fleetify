@@ -17,6 +17,7 @@ mod presence;
 mod prompts;
 mod pull_dialog;
 mod pulls;
+mod reach;
 mod review_dialog;
 mod run_panel;
 mod sending;
@@ -554,7 +555,7 @@ impl Composer {
     ) -> impl IntoElement {
         let does = self.does();
         let arrow = self.arrow_width(does == Does::Listen, window, cx);
-        let room = arrow + self.servers_width(window, cx);
+        let room = arrow + self.servers_width(window, cx) + self.reach_width(palette, window);
         let field = self.field(room, palette, window, cx);
         let is_here = self.hub.is_none();
         let tools = is_here.then(|| self.tools(palette, window, cx));
@@ -697,6 +698,7 @@ impl Composer {
             .or_else(|| self.run_panel(palette, window, cx))
             .or_else(|| self.card(palette, window, cx))
             .or_else(|| self.servers_menu(palette, window, cx))
+            .or_else(|| self.sandbox_menu(palette, window, cx))
             .or_else(|| self.mode_menu(palette, window, cx))?;
         let above = div().absolute().left_0().right_0().bottom(relative(1.0));
         Some(above.child(shown))
