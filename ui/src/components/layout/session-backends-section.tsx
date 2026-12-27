@@ -22,6 +22,7 @@
  * section's open state too.
  */
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 
@@ -290,7 +291,9 @@ function BackendSection({ backend, search, awaiting }: {
         </button>
       )}
       </div>
-      {starting && <NewBackendSessionDialog backend={backend} onClose={() => setStarting(false)} />}
+      {/* On the page: the sidebar would cut it off (its backdrop-filter holds
+          what is position:fixed). */}
+      {starting && createPortal(<NewBackendSessionDialog backend={backend} onClose={() => setStarting(false)} />, document.body)}
       {open && unreachable && (
         // The backend's own reason when it gives one, which tells apart
         // why (the service is out of reach, or the host is offline).
