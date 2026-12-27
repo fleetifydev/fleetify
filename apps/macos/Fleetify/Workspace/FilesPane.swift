@@ -279,7 +279,7 @@ private struct FileShown: View {
             }
             .scrollIndicators(.never)
         }
-        .overlay(alignment: .topTrailing) { PageThumb(place: files.page.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: files.page) }
         .environment(\.pageTexts, files.texts)
     }
 

@@ -29,7 +29,7 @@ struct TasksPane: View {
                     }
                     .scrollIndicators(.never)
                 }
-                .overlay(alignment: .topTrailing) { PageThumb(place: tasks.scroll.place) }
+                .overlay(alignment: .topTrailing) { PageThumb(scroll: tasks.scroll) }
             }
         }
         .environment(\.pageTexts, tasks.texts)

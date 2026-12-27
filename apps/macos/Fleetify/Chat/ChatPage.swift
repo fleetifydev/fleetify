@@ -143,7 +143,7 @@ struct Transcript<Over: View, Under: View>: View {
         }
         .overlay(alignment: .top) { if isBare { fade(from: .bottom, to: .top) } }
         .overlay(alignment: .bottom) { fade(from: .top, to: .bottom) }
-        .overlay(alignment: .topTrailing) { PageThumb(place: chat.scroll.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: chat.scroll) }
         .overlay(alignment: .topLeading) { if !isRun { OutlineMarks(chat: chat) } }
     }
 

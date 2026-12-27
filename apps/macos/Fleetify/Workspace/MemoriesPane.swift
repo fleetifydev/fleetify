@@ -56,7 +56,7 @@ struct MemoriesPane: View {
             }
             .scrollIndicators(.never)
         }
-        .overlay(alignment: .topTrailing) { PageThumb(place: memories.scroll.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: memories.scroll) }
     }
 
     private func list(_ shown: MemoriesLook) -> some View {

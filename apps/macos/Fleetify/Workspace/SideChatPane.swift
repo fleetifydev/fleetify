@@ -25,7 +25,7 @@ struct SideChatPane: View {
                 }
                 .scrollIndicators(.never)
             }
-            .overlay(alignment: .topTrailing) { PageThumb(place: side.scroll.place) }
+            .overlay(alignment: .topTrailing) { PageThumb(scroll: side.scroll) }
             foot.disabled(chat.draft != nil)
         }
         .shows(side)
