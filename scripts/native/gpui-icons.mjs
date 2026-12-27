@@ -46,15 +46,15 @@ const ICONS = [
   "layers", "layout-grid", "layout-template", "library", "link", "link-horizontal", "list", "list-checks", "list-plus", "list-todo",
   "loader-circle", "locate", "lock", "log-in", "log-out", "message-circle",
   "message-square", "message-square-text", "messages-square", "mic", "minimize-2", "minus",
-  "monitor", "moon", "network", "notebook-pen", "octagon-x", "package",
+  "monitor", "moon", "mouse-pointer-2", "network", "notebook-pen", "octagon-x", "package",
   "package-open", "palette", "panel-left", "panel-right", "paperclip", "pencil", "pencil-line", "pin",
   "pin-off", "play", "plug", "plus", "power", "radio", "refresh-cw", "repeat", "replace",
   "rotate-ccw", "rotate-ccw-clock", "rotate-cw", "route",
   "scissors", "scroll-text", "search", "search-code", "send", "server", "settings",
   "settings-2", "share", "share-2", "shield", "shield-check", "shield-exclamation-point",
-  "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "star", "sticky-note", "code", "file-image", "arrows-to-axis-dashed-horizontal", "square",
+  "ship", "slash", "sliders-horizontal", "smartphone", "sparkles", "star", "sticky-note", "code", "file-image", "arrows-to-axis-dashed-horizontal", "square", "square-mouse-pointer",
   "square-terminal", "store", "sun", "terminal", "text-search", "timer", "trash",
-  "triangle-exclamation-point", "undo-2", "upload", "user", "user-round", "variable", "volume-2",
+  "triangle-exclamation-point", "type", "undo-2", "upload", "user", "user-round", "variable", "volume-2",
   "wand-sparkles", "webhook", "workflow", "wrench", "x", "zap",
 ];
 
