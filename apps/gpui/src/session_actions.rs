@@ -136,6 +136,48 @@ pub fn reset(state: &Entity<AppState>, session: &Session, window: &mut Window, c
     ask(state, question, answer, window, cx);
 }
 
+/// Stops these sessions once the user agrees.
+pub fn stop_all(state: &Entity<AppState>, ids: Vec<String>, window: &mut Window, cx: &mut App) {
+    if ids.is_empty() {
+        return;
+    }
+    let plural = if ids.len() == 1 { "" } else { "s" };
+    let question = Question {
+        title: format!("Stop {} running session{plural}?", ids.len()).into(),
+        agree: "OK".into(),
+        ..Question::default()
+    };
+    let answer = move |state: &Entity<AppState>, _: SharedString, _: &mut Window, cx: &mut App| {
+        let state = state.read(cx);
+        for id in &ids {
+            state.stop(id);
+        }
+    };
+    ask(state, question, answer, window, cx);
+}
+
+/// Archives these sessions, which nobody touched for a day, once the user
+/// agrees.
+pub fn archive_idle(state: &Entity<AppState>, ids: Vec<String>, window: &mut Window, cx: &mut App) {
+    if ids.is_empty() {
+        return;
+    }
+    let plural = if ids.len() == 1 { "" } else { "s" };
+    let question = Question {
+        title: format!("Archive {} session{plural} idle 24h+?", ids.len()).into(),
+        agree: "OK".into(),
+        ..Question::default()
+    };
+    let answer = move |state: &Entity<AppState>, _: SharedString, _: &mut Window, cx: &mut App| {
+        state.update(cx, |state, cx| {
+            for id in &ids {
+                state.archive(id, cx);
+            }
+        });
+    };
+    ask(state, question, answer, window, cx);
+}
+
 /// Deletes the session once the user agrees.
 pub fn delete(state: &Entity<AppState>, session: &Session, window: &mut Window, cx: &mut App) {
     let has_worktree = session

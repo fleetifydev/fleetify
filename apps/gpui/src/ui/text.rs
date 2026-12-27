@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use fleetify_tokens::typography::body;
 use gpui::{
-    point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, FontFeatures,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Style,
-    Styled, TextAlign, TextRun, Window,
+    point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, Font,
+    FontFeatures, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString,
+    Style, Styled, TextAlign, TextRun, Window,
 };
 
 use crate::assets::FAMILY;
 use crate::theme::Palette;
 
-const ELLIPSIS: &str = "…";
+pub(super) const ELLIPSIS: &str = "…";
 
 /// The app's own lettering, for the window and for what GPUI draws apart from
 /// the element that it is in (`deferred`, tooltips): that doesn't inherit it.
@@ -53,6 +53,11 @@ fn on_one_line(text: SharedString) -> SharedString {
     } else {
         text
     }
+}
+
+/// The text with one space for several, as HTML shows it.
+pub fn closed_up(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl Label {
@@ -153,7 +158,28 @@ impl Setting {
         px(((free / 2.0).floor() + set.above) / self.scale)
     }
 
-    fn paint(&self, glyphs: &[Glyph], from: Point<Pixels>, window: &mut Window) {
+    /// Paints what fits in `width` of the letters after the first `start`, and
+    /// "…" after them.
+    fn paint_cut(
+        &self,
+        set: &Set,
+        start: usize,
+        width: Pixels,
+        from: Point<Pixels>,
+        window: &mut Window,
+    ) {
+        let dots = self.set(ELLIPSIS, window);
+        let start_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
+        let room = start_of(start) + width - dots.width;
+        // A letter fits when the next one would start within the room.
+        let ends = (start + 1..=set.glyphs.len()).map(start_of);
+        let end = start + ends.take_while(|end| *end <= room).count();
+        let from = from - point(start_of(start), px(0.0));
+        self.paint(&set.glyphs[start..end], from, window);
+        self.paint(&dots.glyphs, from + point(start_of(end), px(0.0)), window);
+    }
+
+    pub fn paint(&self, glyphs: &[Glyph], from: Point<Pixels>, window: &mut Window) {
         for glyph in glyphs {
             let at = from + glyph.at;
             // It was shaped with this font, so the only failure is a full
@@ -284,19 +310,7 @@ impl Element for Label {
             setting.paint(&set.glyphs, from, window);
             return;
         }
-        let dots = setting.set(ELLIPSIS, window);
-        let room = bounds.size.width - dots.width;
-        // A letter fits when the next one would start within the room.
-        let ends = set
-            .glyphs
-            .iter()
-            .skip(1)
-            .map(|glyph| glyph.at.x)
-            .chain([set.width]);
-        let fit = ends.take_while(|end| *end <= room).count();
-        let end = set.glyphs.get(fit).map_or(set.width, |glyph| glyph.at.x);
-        setting.paint(&set.glyphs[..fit], from, window);
-        setting.paint(&dots.glyphs, from + point(end, px(0.0)), window);
+        setting.paint_cut(&set, 0, bounds.size.width, from, window);
     }
 }
 
@@ -307,6 +321,19 @@ pub struct Paragraph {
     spacing: f32,
     within: Option<Pixels>,
     room: Pixels,
+    most: usize,
+    /// The spaces in the text that a line ends at whatever its width.
+    breaks: Vec<usize>,
+}
+
+/// A paragraph that keeps the lines of its text (`white-space: pre-wrap`).
+pub fn written(text: &str) -> Paragraph {
+    let text = text.replace('\r', "").replace('\t', "    ");
+    let breaks = text.match_indices('\n').map(|(at, _)| at).collect();
+    Paragraph {
+        breaks,
+        ..paragraph(text)
+    }
 }
 
 pub fn paragraph(text: impl Into<SharedString>) -> Paragraph {
@@ -315,6 +342,8 @@ pub fn paragraph(text: impl Into<SharedString>) -> Paragraph {
         spacing: 0.0,
         within: None,
         room: px(0.0),
+        most: usize::MAX,
+        breaks: Vec::new(),
     }
 }
 
@@ -338,17 +367,52 @@ impl Paragraph {
         self.room = px(width);
         self
     }
+
+    /// Shows this many lines at most, the last of which then ends in "…". It
+    /// needs its width ([`within`](Self::within)).
+    pub fn most(mut self, lines: usize) -> Self {
+        self.most = lines;
+        self
+    }
+}
+
+/// How high a line is where CSS says `line-height: normal`, in parts of the
+/// font's size.
+pub fn natural_height(font: &Font, window: &Window) -> f32 {
+    let size = px(100.0);
+    let system = window.text_system();
+    let id = system.resolve_font(font);
+    let (above, below) = (system.ascent(id, size), system.descent(id, size));
+    (f32::from(above) + f32::from(below).abs()) / 100.0
+}
+
+/// How wide a line of `text` is, in a font of the size `size`.
+pub fn width_of(text: &str, font: Font, size: f32, window: &Window) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = on_one_line(SharedString::new(text));
+    let line = window
+        .text_system()
+        .shape_line(text, px(size), &[run], None);
+    line.width.into()
 }
 
 /// The glyphs of each line when `set` has `width`: broken after a space, or
-/// within a word that is too long for a line of its own.
-fn wrapped(text: &str, set: &Set, width: Pixels) -> Vec<std::ops::Range<usize>> {
+/// within a word that is too long for a line of its own. A line also ends at
+/// each of `breaks`.
+fn wrapped(text: &str, breaks: &[usize], set: &Set, width: Pixels) -> Vec<std::ops::Range<usize>> {
     let end_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
     let is_space = |nth: usize| text[set.glyphs[nth].index..].starts_with(' ');
     let mut lines = Vec::new();
     let mut start = 0;
     let mut after_space = 0;
-    for nth in 0..set.glyphs.len() {
+    for (nth, glyph) in set.glyphs.iter().enumerate() {
         // A space at the end of a line may stick out.
         let too_wide = end_of(nth + 1) - end_of(start) > width + SLACK && !is_space(nth);
         if too_wide && nth > start {
@@ -362,6 +426,10 @@ fn wrapped(text: &str, set: &Set, width: Pixels) -> Vec<std::ops::Range<usize>> 
         }
         if is_space(nth) {
             after_space = nth + 1;
+        }
+        if breaks.binary_search(&glyph.index).is_ok() {
+            lines.push(start..nth + 1);
+            start = nth + 1;
         }
     }
     lines.push(start..set.glyphs.len());
@@ -391,20 +459,22 @@ impl Element for Paragraph {
         let set = setting.set(&self.text, window);
         let fits = set.width <= self.room;
         if let Some(width) = self.within.or(fits.then_some(set.width)) {
-            let lines = wrapped(&self.text, &set, width).len();
+            let lines = wrapped(&self.text, &self.breaks, &set, width)
+                .len()
+                .min(self.most);
             let lines = high(setting.line_height * lines as f32, window, cx);
             let mut style = Style::default();
             style.size.width = width.into();
             return (window.request_layout(style, [lines], cx), ());
         }
-        let text = self.text.clone();
+        let (text, breaks) = (self.text.clone(), self.breaks.clone());
         let layout = window.request_measured_layout(Style::default(), move |known, room, _, _| {
             let width = known.width.or(match room.width {
                 gpui::AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
             let width = width.unwrap_or(set.width);
-            let lines = wrapped(&text, &set, width).len();
+            let lines = wrapped(&text, &breaks, &set, width).len();
             size(set.width.min(width), setting.line_height * lines as f32)
         });
         (layout, ())
@@ -436,12 +506,17 @@ impl Element for Paragraph {
         let baseline = setting.baseline(&set);
         let is_centered = window.text_style().text_align == TextAlign::Center;
         let start_of = |nth: usize| set.glyphs.get(nth).map_or(set.width, |glyph| glyph.at.x);
-        for (nth, line) in wrapped(&self.text, &set, bounds.size.width)
-            .into_iter()
-            .enumerate()
-        {
+        let lines = wrapped(&self.text, &self.breaks, &set, bounds.size.width);
+        let is_cut = lines.len() > self.most;
+        let strike = setting.run.strikethrough;
+        for (nth, line) in lines.into_iter().take(self.most).enumerate() {
             let start = start_of(line.start);
             let down = setting.line_height * nth as f32 + baseline;
+            if is_cut && nth + 1 == self.most {
+                let from = bounds.origin + point(px(0.0), down);
+                setting.paint_cut(&set, line.start, bounds.size.width, from, window);
+                continue;
+            }
             let aside = if is_centered {
                 // The space that a line ends with sticks out.
                 let is_space = |nth: usize| self.text[set.glyphs[nth].index..].starts_with(' ');
@@ -452,6 +527,14 @@ impl Element for Paragraph {
                 px(0.0)
             };
             let from = bounds.origin + point(aside - start, down);
+            if let Some(mut strike) = strike {
+                strike.color.get_or_insert(setting.color());
+                // Through the middle of the small letters, as browsers do.
+                let up = setting.size * 0.3;
+                let width = start_of(line.end) - start;
+                let from = bounds.origin + point(aside, down - up);
+                window.paint_strikethrough(from, width, &strike);
+            }
             setting.paint(&set.glyphs[line], from, window);
         }
     }

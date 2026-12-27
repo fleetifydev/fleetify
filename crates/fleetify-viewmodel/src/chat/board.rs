@@ -203,7 +203,8 @@ impl Board {
     pub fn next_due(&self) -> Option<i64> {
         let chats = self.chats.values().flat_map(|chat| {
             let deadline = chat.deadlines.values().map(|deadline| deadline.at).min();
-            [chat.next_send(), chat.enhance_until(), deadline]
+            let live = chat.live_until;
+            [chat.next_send(), chat.enhance_until(), deadline, live]
         });
         chats.chain([self.grace, self.sweep]).flatten().min()
     }
@@ -214,7 +215,8 @@ impl Board {
             .iter()
             .filter(|(_, chat)| {
                 let deadline = chat.deadlines.values().map(|deadline| deadline.at).min();
-                let next = [chat.next_send(), chat.enhance_until(), deadline];
+                let live = chat.live_until;
+                let next = [chat.next_send(), chat.enhance_until(), deadline, live];
                 next.into_iter().flatten().any(|at| at <= now)
             })
             .map(|(id, _)| id.clone())
@@ -223,6 +225,7 @@ impl Board {
             self.on(&id, now, |chat, cx| {
                 chat.give_up_enhance(cx);
                 chat.give_up_dispatches(cx);
+                chat.outlive(cx.now);
                 chat.send_waiting(cx);
             });
         }
@@ -431,6 +434,7 @@ fn show(chat: &mut Chat, cx: &mut Cx, event: Event) {
         Event::Context { used, window } => {
             chat.shown.context = (window > 0).then_some(Context { used, most: window });
         }
+        Event::Live { kind, detail } => chat.on_live(cx.now, &kind, &detail),
         Event::AvailableModelsUpdate {
             models,
             current_model,

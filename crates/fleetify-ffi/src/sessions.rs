@@ -138,7 +138,7 @@ fn shown_change(change: vm::SessionListChange) -> Option<SessionListChange> {
         Change::Trouble(message) => SessionListChange::Trouble {
             message: message.as_deref().map(str::to_owned),
         },
-        Change::Places(_) | Change::Options(_) => return None,
+        Change::Places(_) | Change::Options(_) | Change::Fleet(_) => return None,
     })
 }
 

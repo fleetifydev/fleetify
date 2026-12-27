@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::ui::selection::{Place, PlacedLine, TextKey, Texts};
-use crate::ui::text::{high, Setting, SLACK};
+use crate::ui::text::{high, Set, Setting, ELLIPSIS, SLACK};
 
 /// How a part of a text differs from the style around it.
 #[derive(Clone, Default)]
@@ -69,6 +69,7 @@ pub struct Rich {
     spacing: f32,
     wrap: Wrap,
     within: Option<Pixels>,
+    most: usize,
     selected: Option<(Texts, TextKey, Hsla)>,
     follow: Option<Follow>,
 }
@@ -80,6 +81,7 @@ pub fn rich(parts: Vec<(SharedString, Look)>) -> Rich {
         spacing: 0.0,
         wrap: Wrap::Words,
         within: None,
+        most: usize::MAX,
         selected: None,
         follow: None,
     }
@@ -101,6 +103,12 @@ impl Rich {
     /// pixel that lines of an uneven height add up to.
     pub fn within(mut self, width: Pixels) -> Self {
         self.within = Some(width);
+        self
+    }
+
+    /// Shows so many lines, the last with "…" if there are more.
+    pub fn most(mut self, lines: usize) -> Self {
+        self.most = lines;
         self
     }
 
@@ -334,6 +342,17 @@ impl Letters {
         lines
     }
 
+    /// Shortens a line to what fits in `room`, without the spaces it ends in.
+    fn make_room(&self, line: &mut std::ops::Range<usize>, room: Pixels) {
+        let start = self.all.get(line.start).map_or(px(0.0), |l| l.start);
+        while let Some(last) = line.clone().next_back() {
+            if self.end_of(last) - start <= room && !self.is_space(last) {
+                return;
+            }
+            line.end = last;
+        }
+    }
+
     /// How wide the widest of `lines` is, without the space it ends in.
     fn widest(&self, lines: &[std::ops::Range<usize>]) -> Pixels {
         let width = |line: &std::ops::Range<usize>| {
@@ -367,6 +386,8 @@ fn stretches<T: PartialEq + Copy>(
 
 pub struct Prepared {
     lines: Vec<std::ops::Range<usize>>,
+    /// What the last line ends in when there are more.
+    dots: Option<(Setting, Set)>,
     whole: Hitbox,
 }
 
@@ -394,7 +415,7 @@ impl Element for Rich {
         // Lines that don't wrap are as many over any width.
         let natural = (wrap == Wrap::Never).then(|| letters.width.ceil());
         if let Some(width) = self.within.or(natural) {
-            let lines = letters.lines(wrap, width).len();
+            let lines = letters.lines(wrap, width).len().min(self.most);
             let lines = high(letters.line_height * lines as f32, window, cx);
             let mut style = Style {
                 flex_shrink: 0.0,
@@ -403,7 +424,7 @@ impl Element for Rich {
             style.size.width = width.into();
             return (window.request_layout(style, [lines], cx), letters);
         }
-        let measured = letters.clone();
+        let (measured, most) = (letters.clone(), self.most);
         let layout = window.request_measured_layout(Style::default(), move |known, room, _, _| {
             let width = known.width.or(match room.width {
                 AvailableSpace::Definite(width) => Some(width),
@@ -413,7 +434,7 @@ impl Element for Rich {
             let widest = measured.widest(&lines);
             size(
                 width.map_or(widest, |width| widest.min(width)),
-                measured.line_height * lines.len() as f32,
+                measured.line_height * lines.len().min(most) as f32,
             )
         });
         (layout, letters)
@@ -428,8 +449,20 @@ impl Element for Rich {
         window: &mut Window,
         _: &mut App,
     ) -> Prepared {
+        let mut lines = letters.lines(self.wrap, bounds.size.width);
+        let is_cut = lines.len() > self.most;
+        lines.truncate(self.most);
+        let dots = is_cut.then(|| {
+            let setting = Setting::here(self.spacing, false, window);
+            let dots = setting.set(ELLIPSIS, window);
+            if let Some(line) = lines.last_mut() {
+                letters.make_room(line, bounds.size.width - dots.width);
+            }
+            (setting, dots)
+        });
         Prepared {
-            lines: letters.lines(self.wrap, bounds.size.width),
+            lines,
+            dots,
             whole: window.insert_hitbox(bounds, HitboxBehavior::Normal),
         }
     }
@@ -466,6 +499,17 @@ impl Element for Rich {
                 continue;
             }
             self.paint_line(place, letters, line, &mut links, window);
+        }
+        if let (Some((setting, dots)), Some(line)) = (&prepared.dots, prepared.lines.last()) {
+            let place = line_bounds(prepared.lines.len() - 1);
+            let start = letters.all.get(line.start).map_or(px(0.0), |l| l.start);
+            let end = line.clone().next_back().map(|last| letters.end_of(last));
+            let after = end.map_or(px(0.0), |end| end - start);
+            setting.paint(
+                &dots.glyphs,
+                place.origin + point(after, letters.baseline),
+                window,
+            );
         }
         self.listen(links, &prepared.whole, window, cx);
     }

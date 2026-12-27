@@ -37,7 +37,7 @@ impl Choices {
     /// Whether the session isn't started yet.
     pub fn is_draft(&self) -> bool {
         self.session()
-            .is_some_and(|session| session.id == draft::ID)
+            .is_some_and(|session| session.id == draft::ID || session.id == draft::FLEET_ID)
     }
 
     pub fn is_linked(&self) -> bool {

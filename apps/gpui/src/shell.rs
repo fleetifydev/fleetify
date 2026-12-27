@@ -1,29 +1,36 @@
 //! The window's layout (`layout/app-shell.tsx`): the title bar over the
 //! sidebar and the page, and what opens over them.
 
+use std::time::Duration;
+
 use fleetify_host::backend_ready::BackendStart;
-use fleetify_host::ui_state::FleetView;
+use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use gpui::{
     actions, div, prelude::*, px, App, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
-    Entity, FocusHandle, KeyBinding, MouseButton, MouseDownEvent, Pixels, ResizeEdge,
-    StyleRefinement, Window,
+    Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, ResizeEdge, StyleRefinement, Subscription, Window,
 };
+use gpui_base::motion::transition;
 
 use crate::chat::{self, ChatPage};
-use crate::fleet::unavailable;
+use crate::fleet::{self, unavailable, FleetPage, FleetPanel, NextWaiting, PreviousWaiting};
 use crate::overlays::Overlays;
 use crate::remote::Prompts;
+use crate::settings::parts::line;
 use crate::settings::{SettingsPage, Tab};
 use crate::sidebar::{self, Sidebar};
 use crate::state::{not_here_yet, AppState, PAGE_GAP, SIDEBAR_WIDTHS};
 use crate::theme::{hsla, palette, Palette};
 use crate::title_bar::{self, TitleBar};
 use crate::ui::glow::Glow;
+use crate::ui::held::Held;
 use crate::ui::mark::{FleetPlace, FleetUnderway};
+use crate::ui::motion::over;
 use crate::ui::nudged;
 use crate::ui::text::{label, lettered, paragraph};
+use crate::ui::tooltip;
 
 actions!(
     fleetify,
@@ -41,11 +48,12 @@ actions!(
 /// Opens the session with this place in the list, from 1.
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = fleetify, no_json)]
-struct OpenNth(u8);
+pub struct OpenNth(pub u8);
 
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
     chat::bind_keys(cx);
+    fleet::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
         KeyBinding::new("ctrl-w", ArchiveSession, None),
@@ -64,6 +72,15 @@ pub fn bind_keys(cx: &mut App) {
 /// The sidebar's edge, while it is dragged.
 struct SidebarEdge;
 
+/// The same of Fleet's panel.
+struct PanelEdge;
+
+/// How long the panel takes to open and to close, and to fade.
+const PANEL_MOVES: Duration = Duration::from_millis(300);
+const PANEL_FADES: Duration = Duration::from_millis(240);
+/// How far it slides within its place meanwhile.
+const PANEL_SLIDES: f32 = 14.0;
+
 pub struct Shell {
     state: Entity<AppState>,
     title_bar: Entity<TitleBar>,
@@ -71,13 +88,18 @@ pub struct Shell {
     fleet_underway: Entity<FleetUnderway>,
     overlays: Entity<Overlays>,
     _prompts: Entity<Prompts>,
+    _keys: Subscription,
     /// The chat of the session that is open.
     chat: Option<Entity<ChatPage>>,
+    /// Fleet's page, while it is open.
+    fleet: Option<Entity<FleetPage>>,
+    /// The panel beside it, from when it is first open.
+    panel: Option<Entity<FleetPanel>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
     glow: Glow,
     focus: FocusHandle,
-    /// Where the pointer last was while it drags the sidebar's edge.
+    /// Where the pointer last was while it drags an edge.
     edge_at: Pixels,
 }
 
@@ -91,21 +113,40 @@ impl Shell {
         // The shortcuts reach the window's views only along the focused one.
         cx.on_focus_lost(window, |this, window, cx| {
             let open = this.overlays.read(cx).focus().cloned();
-            open.unwrap_or_else(|| this.focus.clone()).focus(window, cx);
+            let map = this.fleet.as_ref().filter(|_| !this.is_busy(cx));
+            let map = map.map(|fleet| fleet.focus_handle(cx));
+            let next = open.or(map).unwrap_or_else(|| this.focus.clone());
+            next.focus(window, cx);
         })
         .detach();
+        // Another window hears of the keys that are let go meanwhile.
+        cx.observe_window_activation(window, |this, _, cx| {
+            this.state
+                .update(cx, |state, _| state.held = Held::default());
+        })
+        .detach();
+        // Seen here before a shortcut takes it.
+        let (keys, handle) = (state.clone(), window.window_handle());
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == handle {
+                keys.update(cx, |state, _| state.held.pressed(&event.keystroke));
+            }
+        });
         let fleet_place = FleetPlace::default();
         let (overlays, remote) = {
             let state = state.read(cx);
             (state.overlays.clone(), state.remote.clone())
         };
         Self {
+            _keys: keys,
             _prompts: cx.new(|cx| Prompts::new(remote, overlays.clone(), window, cx)),
             title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
             overlays,
             chat: None,
+            fleet: None,
+            panel: None,
             settings: None,
             glow: Glow::default(),
             focus,
@@ -185,6 +226,127 @@ impl Shell {
         self.chat.clone()
     }
 
+    /// Fleet's page, if that is what is open.
+    fn fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FleetPage>> {
+        let is_shown = {
+            let state = self.state.read(cx);
+            !matches!(state.start, BackendStart::Failed(_) | BackendStart::Pending)
+                && matches!(state.page(), None | Some(Page::Fleet))
+                && state.lineup().features.fleet
+                && state.list().loaded
+        };
+        if !is_shown {
+            self.fleet = None;
+            self.panel = None;
+        } else if self.fleet.is_none() {
+            let state = self.state.clone();
+            self.fleet = Some(cx.new(|cx| FleetPage::new(state, window, cx)));
+        }
+        self.fleet.clone()
+    }
+
+    /// The panel beside Fleet's page, as much of it as shows in this frame. It
+    /// keeps its width while it opens, against the window's edge.
+    fn panel(
+        &mut self,
+        page: &Entity<FleetPage>,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let (is_open, width) = {
+            let state = self.state.read(cx);
+            let whole = f32::from(window.viewport_size().width);
+            (state.panel_open, state.panel_in(whole))
+        };
+        let is_open = is_open && !page.read(cx).is_in_agent(cx);
+        let whole = if is_open { 1.0 } else { 0.0 };
+        let slid = transition(
+            "panel slid",
+            whole,
+            over(PANEL_MOVES, easing::SNAP),
+            window,
+            cx,
+        );
+        let shows = transition(
+            "panel shows",
+            whole,
+            over(PANEL_FADES, easing::EASE),
+            window,
+            cx,
+        );
+        // A new width holds at once: only opening and closing take their time.
+        let takes = slid * width;
+        self.state.update(cx, |state, _| state.panel_takes = takes);
+        if self.panel.is_none() && is_open {
+            // It comes in by itself if it was open before the page was.
+            let comes_in = takes > 0.0;
+            let state = self.state.clone();
+            self.panel = Some(cx.new(|cx| FleetPanel::new(state, comes_in, window, cx)));
+        }
+        let panel = self.panel.clone()?;
+        panel.update(cx, |panel, cx| panel.set_shown(is_open, width, cx));
+        if takes <= 0.0 {
+            return None;
+        }
+        let edge = is_open.then(|| {
+            div()
+                .id("panel-edge")
+                .absolute()
+                .top_0()
+                .left_0()
+                .bottom_0()
+                .w(px(6.0))
+                .cursor(CursorStyle::ResizeColumn)
+                .hover(|style| style.bg(line(palette)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        this.edge_at = event.position.x;
+                    }),
+                )
+                .on_drag(PanelEdge, |_, _, _, cx| cx.new(|_| Empty))
+        });
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(takes))
+                .h_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-PANEL_SLIDES * (1.0 - slid)))
+                        .w(px(width))
+                        .opacity(shows)
+                        .child(panel.cached(StyleRefinement::default().size_full())),
+                )
+                .children(edge),
+        )
+    }
+
+    /// Fleet's map, when a key that was pressed is for it: nothing is open over
+    /// it and nobody types.
+    fn keyed_fleet(&self, window: &Window, cx: &App) -> Option<Entity<FleetPage>> {
+        let is_typing = || {
+            let around = window.context_stack();
+            around.iter().any(|context| context.contains("Input"))
+        };
+        let fleet = self.fleet.as_ref().filter(|_| !self.is_busy(cx))?;
+        (fleet.read(cx).has_map() && !is_typing()).then(|| fleet.clone())
+    }
+
+    /// Goes on to the next session that waits for the user on Fleet's map.
+    fn step_waiting(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.keyed_fleet(window, cx) {
+            Some(fleet) => fleet.update(cx, |fleet, cx| fleet.step_waiting(forward, window, cx)),
+            None => cx.propagate(),
+        }
+    }
+
     /// The settings, if they are open. The rest of the window waits meanwhile.
     fn settings(
         &mut self,
@@ -224,6 +386,10 @@ impl Shell {
                 .pt(px(44.0))
                 .child(unavailable(palette, window, cx));
         }
+        // Fleet's page comes with the sessions, which takes a moment.
+        if is_up && is_fleet {
+            return div().flex_1();
+        }
         let (title, message) = match (&state.start, state.open(), state.page()) {
             (BackendStart::Failed(why), _, _) => (
                 "Fleetify's core didn't start".to_owned(),
@@ -233,9 +399,7 @@ impl Shell {
             (_, _, page) => {
                 let name = match page {
                     Some(Page::Routines) => "Routines",
-                    Some(Page::Plugins) => "Plugins",
-                    _ if state.fleet_view() == FleetView::Map => "Fleet's map",
-                    _ => "Fleet's chat",
+                    _ => "Plugins",
                 };
                 (name.to_owned(), "This page isn't here yet.".to_owned())
             }
@@ -294,15 +458,37 @@ impl Render for Shell {
                     return below.child(settings);
                 }
                 let below = below.children(is_open.then(|| self.sidebar(width, palette, cx)));
-                match self.chat(window, cx) {
-                    Some(chat) => below.child(chat),
+                if let Some(chat) = self.chat(window, cx) {
+                    self.fleet = None;
+                    self.panel = None;
+                    return below.child(chat);
+                }
+                match self.fleet(window, cx) {
+                    Some(fleet) => {
+                        let panel = self.panel(&fleet, palette, window, cx);
+                        below.child(fleet).children(panel)
+                    }
                     None => below.child(self.page(palette, window, cx)),
                 }
             });
+        let mut context = KeyContext::default();
+        context.add("Shell");
+        if self.fleet.is_some() {
+            context.add(fleet::CONTEXT);
+        }
         div()
             .id("shell")
-            .key_context("Shell")
+            .key_context(context)
             .track_focus(&self.focus)
+            .capture_any_mouse_down(|event, _, cx| tooltip::pressed(event.position, cx))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.is_held {
+                    this.state.update(cx, |state, _| state.held.repeats());
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event, _, cx| {
+                this.state.update(cx, |state, _| state.held.let_go(event));
+            }))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -313,7 +499,7 @@ impl Render for Shell {
                     this.state.update(cx, |state, cx| state.toggle_sidebar(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
                 if this.overlays.read(cx).is_busy() {
                     this.overlays
                         .update(cx, |overlays, cx| overlays.close_top(cx));
@@ -330,11 +516,29 @@ impl Render for Shell {
                 {
                     return;
                 }
+                if let Some(fleet) = this.fleet.clone() {
+                    fleet.update(cx, |fleet, cx| fleet.escape(window, cx));
+                    return;
+                }
                 this.state.update(cx, |state, cx| {
                     if state.open().is_some() {
                         state.show(Page::Fleet, cx);
                     }
                 });
+            }))
+            .on_action(cx.listener(|this, _: &NextWaiting, window, cx| {
+                this.step_waiting(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousWaiting, window, cx| {
+                this.step_waiting(false, window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if let Some(fleet) = this.keyed_fleet(window, cx) {
+                    let repeats = this.state.read(cx).held.is_repeated();
+                    if fleet.update(cx, |fleet, cx| fleet.key(event, repeats, window, cx)) {
+                        cx.stop_propagation();
+                    }
+                }
             }))
             .on_action(cx.listener(|this, _: &ArchiveSession, _, cx| {
                 if this.is_busy(cx) {
@@ -353,8 +557,13 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
-                if !this.is_busy(cx) {
-                    not_here_yet(&this.state, "The command palette", window, cx);
+                if this.is_busy(cx) {
+                    return;
+                }
+                // On the map everything is found from the island.
+                match this.fleet.as_ref().filter(|fleet| fleet.read(cx).has_map()) {
+                    Some(fleet) => fleet.update(cx, |fleet, cx| fleet.search(window, cx)),
+                    None => not_here_yet(&this.state, "The command palette", window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
@@ -376,6 +585,16 @@ impl Render for Shell {
                     this.state.update(cx, |state, cx| {
                         state.sidebar_width = (state.sidebar_width + wider).clamp(least, most);
                         cx.notify();
+                    });
+                }),
+            )
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<PanelEdge>, window, cx| {
+                    let now = event.event.position.x;
+                    let narrower = f32::from(now - std::mem::replace(&mut this.edge_at, now));
+                    let whole = f32::from(window.viewport_size().width);
+                    this.state.update(cx, |state, cx| {
+                        state.widen_panel(-narrower, whole, cx);
                     });
                 }),
             )

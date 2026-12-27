@@ -9,6 +9,7 @@ use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::agents::commands::{of_draft, of_session, Command};
 use fleetify_viewmodel::chat::composer::{command_at, mention_at, put};
+use fleetify_viewmodel::fleet::turn::Mention;
 use gpui::{
     div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, Context, Div,
     FontWeight, MouseButton, ScrollHandle, Stateful, Task, Window,
@@ -37,13 +38,15 @@ pub(super) struct Picking {
     /// What was typed of it.
     typed: String,
     /// Which one Enter picks.
-    on: usize,
-    scroll: ScrollHandle,
+    pub on: usize,
+    pub scroll: ScrollHandle,
     from: From,
 }
 
 enum From {
     Commands(Vec<Command>),
+    /// The agents and folders of Fleet's map.
+    Agents(Vec<Mention>),
     Files {
         found: Vec<FoundFile>,
         searching: bool,
@@ -52,9 +55,25 @@ enum From {
 }
 
 impl Picking {
+    /// Which child of the list the picked one is.
+    fn child(&self) -> usize {
+        let From::Agents(mentions) = &self.from else {
+            return self.on;
+        };
+        let is_agent = |one: &&Mention| matches!(one, Mention::Agent { .. });
+        let agents = mentions.iter().filter(is_agent).count();
+        // Each kind has its name over it, with a line between them.
+        match self.on {
+            0 => 0,
+            on if agents > 0 && on >= agents => on + 3,
+            on => on + 1,
+        }
+    }
+
     fn count(&self) -> usize {
         match &self.from {
             From::Commands(commands) => commands.len(),
+            From::Agents(mentions) => mentions.len(),
             From::Files { found, .. } => found.len(),
         }
     }
@@ -69,6 +88,7 @@ impl Composer {
             self.dismissed = None;
         }
         let found = match mention {
+            Some(at) if self.hub.is_some() => self.look_for_agents(at, cx),
             Some(at) => self.look_for_files(at, cx),
             None => command_at(&self.text, caret).map(|at| self.look_for_commands(at)),
         };
@@ -76,6 +96,24 @@ impl Composer {
             self.picking = found;
             cx.notify();
         }
+    }
+
+    fn look_for_agents(&mut self, at: Range<usize>, cx: &Context<Self>) -> Option<Picking> {
+        if self.dismissed == Some(at.start) {
+            return None;
+        }
+        let typed = self.text[at.clone()].to_owned();
+        let mentions = self.mentions(&typed, cx)?;
+        let before = self.picking.take();
+        let before = before.filter(|p| matches!(p.from, From::Agents(_)) && p.typed == typed);
+        let on = before.map_or(0, |before| before.on.min(mentions.len() - 1));
+        Some(Picking {
+            on,
+            scroll: ScrollHandle::new(),
+            from: From::Agents(mentions),
+            at,
+            typed,
+        })
     }
 
     fn look_for_commands(&mut self, at: Range<usize>) -> Picking {
@@ -90,6 +128,10 @@ impl Composer {
         } else {
             of_session(agent, &self.plugins, &self.seen.commands)
         };
+        if self.hub.is_some() {
+            // These set a mode that Fleet itself has no use for.
+            commands.retain(|command| !matches!(&*command.name, "/plan" | "/permissions"));
+        }
         commands.retain(|command| command.name.starts_with(&typed));
         Picking {
             on: on.unwrap_or_default(),
@@ -190,7 +232,7 @@ impl Composer {
         self.pick(on, window, cx)
     }
 
-    fn pick(&mut self, nth: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn pick(&mut self, nth: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(picking) = self.picking.take_if(|picking| nth < picking.count()) else {
             return false;
         };
@@ -200,6 +242,11 @@ impl Composer {
                 let file = &found[nth];
                 self.mentioned.push(file.relative.clone());
                 put(&self.text, at, &format!("{} ", file.relative))
+            }
+            From::Agents(mentions) => {
+                let name = mentions[nth].name();
+                self.mentioned.push(name.to_owned());
+                put(&self.text, at, &format!("{name} "))
             }
             From::Commands(commands) => match &commands[nth].text {
                 Some(template) => {
@@ -226,7 +273,7 @@ impl Composer {
         }
         let last = count.saturating_sub(1);
         picking.on = picking.on.saturating_add_signed(by).min(last);
-        picking.scroll.scroll_to_item(picking.on);
+        picking.scroll.scroll_to_item(picking.child());
         cx.notify();
         true
     }
@@ -239,14 +286,14 @@ impl Composer {
         let Some(picking) = self.picking.take_if(shows) else {
             return false;
         };
-        if matches!(picking.from, From::Files { .. }) {
+        if matches!(picking.from, From::Files { .. } | From::Agents(_)) {
             self.dismissed = Some(picking.at.start);
         }
         cx.notify();
         true
     }
 
-    fn point_at(&mut self, nth: usize, cx: &mut Context<Self>) {
+    pub(super) fn point_at(&mut self, nth: usize, cx: &mut Context<Self>) {
         if let Some(picking) = &mut self.picking {
             if picking.on != nth {
                 picking.on = nth;
@@ -263,6 +310,10 @@ impl Composer {
                 self.commands(picking, commands, palette, cx)
                     .into_any_element()
             }),
+            From::Agents(mentions) => Some(
+                self.mentionable(picking, mentions, palette, cx)
+                    .into_any_element(),
+            ),
             From::Files {
                 found, searching, ..
             } => Some(
@@ -473,7 +524,7 @@ fn row(id: impl Into<gpui::ElementId>, name: &str) -> Stateful<Div> {
     pressable(id, name.to_owned()).w_full()
 }
 
-fn surface(id: &'static str, palette: Palette) -> Stateful<Div> {
+pub(super) fn surface(id: &'static str, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()

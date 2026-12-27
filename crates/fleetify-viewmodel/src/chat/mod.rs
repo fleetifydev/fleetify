@@ -11,6 +11,7 @@ pub mod dictation;
 mod fleet;
 mod glance;
 mod history;
+mod live;
 mod message;
 pub mod notes;
 pub mod orders;
@@ -25,6 +26,7 @@ mod turn;
 mod vm;
 
 pub use context::EnhanceError;
+pub use live::{Live, LiveKind, LiveTone};
 pub use message::{
     Attachment, Block, CliLogin, Decision, Image, Message, Page, PageKind, RefusalCard,
     ReportLevel, Role,

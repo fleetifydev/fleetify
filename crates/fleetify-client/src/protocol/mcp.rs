@@ -28,6 +28,12 @@ pub struct McpProbe {
     pub tools: Vec<McpTool>,
     #[serde(default)]
     pub error: Option<String>,
+    /// How to sign in to it, as it says.
+    #[serde(default)]
+    pub auth_hint: Option<String>,
+    /// When that was, in RFC 3339.
+    #[serde(default)]
+    pub probed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

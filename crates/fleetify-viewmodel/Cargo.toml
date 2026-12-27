@@ -9,6 +9,7 @@ publish.workspace = true
 # I/O of its own (docs/native/adr/0002-crate-boundaries.md and 0004).
 [dependencies]
 fleetify-client = { workspace = true, features = ["live"] }
+fleetify-content.workspace = true
 # `rc`: what a snapshot shares is written like anything else.
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

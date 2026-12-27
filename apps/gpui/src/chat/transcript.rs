@@ -37,6 +37,8 @@ const WINDOW: usize = 12;
 const MORE: usize = 80;
 /// The room above the messages: the header lies over it.
 const ABOVE: f32 = 68.0;
+/// The same where no header does.
+const ABOVE_BARE: f32 = 24.0;
 const BELOW: f32 = 8.0;
 const BESIDE: f32 = 32.0;
 /// How high the fade is that the messages end in.
@@ -100,6 +102,8 @@ pub struct TranscriptView {
     settling: u8,
     drawn: Instant,
     width: f32,
+    /// Whether a header lies over its start.
+    has_header: bool,
     selecting: Option<gpui::Point<Pixels>>,
     /// Draws the seconds of a compaction as they pass.
     ticks: Option<Task<()>>,
@@ -194,6 +198,7 @@ impl TranscriptView {
             settling: 0,
             drawn: Instant::now(),
             width: 0.0,
+            has_header: true,
             selecting: None,
             ticks: None,
             focus: cx.focus_handle(),
@@ -214,6 +219,15 @@ impl TranscriptView {
         if self.width != width {
             self.width = width;
             self.list.remeasure();
+            cx.notify();
+        }
+    }
+
+    /// Without a header over their start, the messages end in a fade there too.
+    pub fn set_header(&mut self, has_header: bool, cx: &mut Context<Self>) {
+        if self.has_header != has_header {
+            self.has_header = has_header;
+            self.list.remeasure_items(0..1);
             cx.notify();
         }
     }
@@ -617,7 +631,7 @@ impl TranscriptView {
                 .child(button)
         });
         div()
-            .pt(px(ABOVE))
+            .pt(px(if self.has_header { ABOVE } else { ABOVE_BARE }))
             .flex()
             .flex_col()
             .children(more)
@@ -706,18 +720,21 @@ impl Render for TranscriptView {
         let card = hsla(palette.theme.color.surface.card);
         // The messages end in a fade. It is only over them, so that the light in
         // the window's corner goes on beside it.
-        let fade = div()
-            .absolute()
-            .left_0()
-            .right(px(THUMB))
-            .bottom_0()
-            .flex()
-            .justify_center()
-            .child(div().w(px(self.column())).h(px(FADE)).bg(linear_gradient(
-                0.0,
-                linear_color_stop(card, 0.0),
-                linear_color_stop(card.opacity(0.0), 1.0),
-            )));
+        let fade = |angle: f32| {
+            div()
+                .absolute()
+                .left_0()
+                .right(px(THUMB))
+                .flex()
+                .justify_center()
+                .child(div().w(px(self.column())).h(px(FADE)).bg(linear_gradient(
+                    angle,
+                    linear_color_stop(card, 0.0),
+                    linear_color_stop(card.opacity(0.0), 1.0),
+                )))
+        };
+        let above = (!self.has_header).then(|| fade(180.0).top_0());
+        let fade = fade(0.0).bottom_0();
         let messages = list(
             self.list.clone(),
             cx.processor(|this, ix, window, cx| this.row(ix, window, cx)),
@@ -759,6 +776,7 @@ impl Render for TranscriptView {
             )
             .child(messages)
             .child(fade)
+            .children(above)
             .children(thumb("transcript", page, more, self.above(), palette))
     }
 }

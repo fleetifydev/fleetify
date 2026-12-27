@@ -5,7 +5,7 @@ use fleetify_client::protocol::{NewSession, Session, SessionChange};
 use fleetify_client::{Client, ClientError};
 use fleetify_desktop::config;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, Role};
-use fleetify_viewmodel::draft::{self, Defaults, Draft};
+use fleetify_viewmodel::draft::{self, Defaults, Draft, Source};
 use fleetify_viewmodel::navigation::{Location, Page};
 use gpui::{AsyncApp, Context};
 
@@ -24,6 +24,8 @@ pub(crate) struct Composing {
     is_starting: bool,
     /// The message it couldn't be started with, for its composer.
     unsent: Option<Unsent>,
+    /// The kind of place whose choices its composer opens with.
+    opens_at: Option<Source>,
 }
 
 /// What to start a session from.
@@ -44,6 +46,20 @@ impl AppState {
         self.composing.as_ref().map(|composing| composing.number)
     }
 
+    /// What the user wants new sessions to start with.
+    pub(crate) fn defaults(&self) -> Defaults {
+        let config = self.services.data_dir();
+        let config = config.map(|dir| config::load_config_from(&dir));
+        let config = config.unwrap_or_default();
+        let default = config::session_default_from(&config);
+        Defaults {
+            folder: config::default_folder_from(&config).map(str::to_owned),
+            model: default.model,
+            effort: default.effort,
+            first_model: config::first_model_from(&config),
+        }
+    }
+
     /// Opens a new session, which starts with its first message.
     pub fn new_session(&mut self, cx: &mut Context<Self>) {
         self.history.go_to(Location {
@@ -51,23 +67,14 @@ impl AppState {
             session: None,
         });
         self.moved(cx);
-        let config = self.services.data_dir();
-        let config = config.map(|dir| config::load_config_from(&dir));
-        let config = config.unwrap_or_default();
-        let default = config::session_default_from(&config);
-        let defaults = Defaults {
-            folder: config::default_folder_from(&config).map(str::to_owned),
-            model: default.model,
-            effort: default.effort,
-            first_model: config::first_model_from(&config),
-        };
-        let draft = Draft::new(defaults, self.agents_sessions());
+        let draft = Draft::new(self.defaults(), self.agents_sessions());
         self.drafts += 1;
         self.composing = Some(Composing {
             draft,
             number: self.drafts,
             is_starting: false,
             unsent: None,
+            opens_at: None,
         });
         self.heal_draft();
     }
@@ -82,6 +89,18 @@ impl AppState {
         self.heal_draft();
     }
 
+    /// Opens a new session with the choice of a place of this kind.
+    pub fn new_session_from(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.new_session(cx);
+        if let Some(composing) = &mut self.composing {
+            composing.opens_at = Some(source);
+        }
+    }
+
+    pub(crate) fn take_source(&mut self) -> Option<Source> {
+        self.composing.as_mut()?.opens_at.take()
+    }
+
     /// The message the draft couldn't be started with, for its composer.
     pub(crate) fn take_unsent(&mut self) -> Option<Unsent> {
         self.composing.as_mut()?.unsent.take()
@@ -90,8 +109,8 @@ impl AppState {
     /// The sessions of the user's own agents.
     pub fn agents_sessions(&self) -> impl Iterator<Item = &Session> {
         let hidden = &self.list().options.hidden;
-        let own = self.sessions().filter(|one| !hidden.contains(&one.id));
-        own.map(|one| &**one)
+        let all = self.sessions().map(|one| &**one);
+        all.filter(|one| !hidden.contains(&one.id) && !self.is_fleets(&one.id))
     }
 
     /// Has the draft use only what there is, now that this may have changed.

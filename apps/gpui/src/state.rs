@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
@@ -20,23 +21,33 @@ use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
+use fleetify_viewmodel::usage::Usage;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::draft::Composing;
+use crate::fleet::{Access, Own, Planner};
 use crate::mcp::McpStore;
 use crate::overlays::Overlays;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
 use crate::theme::Picked;
+use crate::ui::held::Held;
 
 /// The sidebar's width, and how far a drag can take it.
 pub const SIDEBAR_WIDTH: f32 = 256.0;
 pub const SIDEBAR_WIDTHS: (f32, f32) = (170.0, 360.0);
+/// How wide Fleet's panel is at first, how wide at least, and what it leaves
+/// the page beside it.
+const PANEL_WIDTH: f32 = 580.0;
+const PANEL_LEAST: f32 = 280.0;
+const PANEL_LEAVES: f32 = 360.0 + 24.0;
 /// What stays free between a page and the window's right edge.
 pub const PAGE_GAP: f32 = 8.0;
+/// How long what the agents say of their accounts holds.
+const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
 
 /// What the window is made from: the core's side of it.
 pub struct Core {
@@ -114,6 +125,11 @@ pub struct AppState {
     pub history: History,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
+    /// Whether Fleet's panel is open beside its page, and how wide it is then.
+    pub panel_open: bool,
+    pub panel_width: f32,
+    /// How much of the window it takes in the frame that is being drawn.
+    pub panel_takes: f32,
     pub search_open: bool,
     /// The settings are over the window, at this page of theirs.
     pub settings: Option<Tab>,
@@ -133,6 +149,12 @@ pub struct AppState {
     pub remote: Entity<RemoteServers>,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
+    /// The goal that Fleet plans.
+    pub planner: Entity<Planner>,
+    /// What is written in the editor of Fleet's rules and isn't saved.
+    pub rules_draft: Option<String>,
+    /// Whether the last key was held down.
+    pub held: Held,
     /// The session that isn't started yet, while its chat shows.
     pub(crate) composing: Option<Composing>,
     /// How many there were.
@@ -140,12 +162,20 @@ pub struct AppState {
     /// The chat of the session that was started from it, until the session is
     /// in the list and its chat shows.
     pub(crate) handed_over: Option<ChatTranscriptVm>,
+    /// Fleet's own session while there is none yet.
+    pub(crate) fleet_own: Option<Own>,
+    /// The chat of the one that was started, until the map shows it.
+    pub(crate) fleet_started: Option<ChatTranscriptVm>,
+    pub(crate) fleet_access: Access,
     list: Shown<SessionList>,
     sessions: Shown<Sessions>,
     lineup: Shown<Lineup>,
+    usage: Shown<Usage>,
+    /// When the agents were last asked how their accounts are paid for.
+    accounts_read: Option<Instant>,
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
-    _tasks: [Task<()>; 4],
+    _tasks: [Task<()>; 5],
     /// Asks who is signed in.
     signing: Task<()>,
     /// The sessions that are being deleted, which can take git a while.
@@ -167,12 +197,15 @@ impl AppState {
             remembered,
         } = core;
         let start = started.borrow_and_update().clone();
+        let kept = remembered.get();
+        chats.restore_usage(kept.plans, kept.runs);
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
         let tasks = [
             follow(vm.list().clone(), |this| &mut this.list, cx),
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
             follow(agents.lineup().clone(), |this| &mut this.lineup, cx),
+            follow(chats.usage().clone(), |this| &mut this.usage, cx),
             cx.spawn(async move |this, cx| {
                 while started.changed().await.is_ok() {
                     let start = started.borrow_and_update().clone();
@@ -190,6 +223,10 @@ impl AppState {
         let voice = cx.new(|_| VoiceModels::new(runtime.clone()));
         let remote = cx.new(|_| RemoteServers::new(runtime.clone(), client.clone()));
         let mcp = cx.new(|_| McpStore::new(runtime.clone(), client.clone()));
+        let planner = cx.new(|_| {
+            let (runtime, client) = (runtime.clone(), client.clone());
+            Planner::new(runtime, client, vm.clone(), overlays.clone())
+        });
         Self {
             vm,
             client,
@@ -205,6 +242,9 @@ impl AppState {
             history: History::new(Location::default()),
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
+            panel_open: false,
+            panel_width: PANEL_WIDTH,
+            panel_takes: 0.0,
             search_open: false,
             settings: None,
             points_at_bypass: false,
@@ -215,12 +255,20 @@ impl AppState {
             voice,
             remote,
             mcp,
+            planner,
+            rules_draft: None,
+            held: Held::default(),
             composing: None,
             drafts: 0,
             handed_over: None,
+            fleet_own: None,
+            fleet_started: None,
+            fleet_access: Access::default(),
             list: Shown::default(),
             sessions: Shown::default(),
             lineup: Shown::default(),
+            usage: Shown::default(),
+            accounts_read: None,
             servers: HashMap::new(),
             _tasks: tasks,
             signing,
@@ -246,6 +294,9 @@ impl AppState {
         if id == draft::ID {
             return self.draft().map(|draft| draft.session());
         }
+        if id == draft::FLEET_ID {
+            return self.fleet_draft().map(|draft| draft.session());
+        }
         self.sessions().find(|session| session.id == id)
     }
 
@@ -257,6 +308,26 @@ impl AppState {
     /// The agents and models to pick from.
     pub fn lineup(&self) -> &Lineup {
         &self.lineup.snapshot
+    }
+
+    /// How the agents are paid for, and what is used of their plans.
+    pub fn usage(&self) -> &Usage {
+        &self.usage.snapshot
+    }
+
+    /// Asks the agents how their accounts are paid for. It starts the agents'
+    /// own programs.
+    pub fn read_accounts(&mut self) {
+        self.accounts_read = Some(Instant::now());
+        self.chats.read_accounts();
+    }
+
+    /// Asks them again once what they said is old.
+    pub fn need_accounts(&mut self) {
+        let is_fresh = |read: Instant| read.elapsed() < ACCOUNTS_HOLD;
+        if !self.accounts_read.is_some_and(is_fresh) {
+            self.read_accounts();
+        }
     }
 
     /// Every session's title and its folder's name.
@@ -299,6 +370,19 @@ impl AppState {
         .detach();
     }
 
+    /// As [`ask_for_servers`](Self::ask_for_servers), once for each session.
+    pub fn need_servers(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.servers.contains_key(id) {
+            self.servers.insert(id.to_owned(), Arc::default());
+            self.ask_for_servers(id, cx);
+        }
+    }
+
+    /// The servers attached to a session, as far as they were asked for.
+    pub fn attached(&self, id: &str) -> &[Attachment] {
+        self.servers.get(id).map_or(&[], |servers| &**servers)
+    }
+
     /// The name of the server that the session's tools call `slug`.
     pub fn server_name(&self, session_id: &str, slug: &str) -> String {
         let servers = self.servers.get(session_id);
@@ -314,9 +398,23 @@ impl AppState {
             .0
             .iter()
             .filter(|session| {
-                !is_studio_tool(&session.tool) && !self.list().options.hidden.contains(&session.id)
+                !is_studio_tool(&session.tool)
+                    && !self.list().options.hidden.contains(&session.id)
+                    && !self.is_fleets(&session.id)
             })
             .count()
+    }
+
+    /// The sessions on Fleet's map: not Fleet's own, and none that is archived
+    /// or wasn't given a task yet.
+    pub fn agents(&self) -> impl Iterator<Item = &Arc<Session>> {
+        let hidden = &self.list().options.hidden;
+        self.sessions().filter(move |session| {
+            session.archived_at.is_none()
+                && session.title.trim() != "New chat"
+                && !hidden.contains(&session.id)
+                && !self.is_fleets(&session.id)
+        })
     }
 
     /// Whether one of the sessions works.
@@ -353,6 +451,15 @@ impl AppState {
             session: Some(id.to_owned()),
         });
         self.moved(cx);
+    }
+
+    /// Opens the chat of a session, which Fleet has on its own page.
+    pub fn open_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_fleets(id) {
+            self.show_fleet(FleetView::Chat, cx);
+        } else {
+            self.open_session(id, cx);
+        }
     }
 
     /// Leaves a session that is gone.
@@ -394,13 +501,43 @@ impl AppState {
 
     pub(crate) fn moved(&mut self, cx: &mut Context<Self>) {
         self.drop_draft();
-        let open = self.history.here().session.clone();
+        let here = self.history.here();
+        // The other pages have no panel.
+        self.panel_open &= here.page == Page::Fleet;
+        let open = here.session.clone();
         self.vm.set_open(open.into_iter().collect());
         cx.notify();
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        self.panel_open = !self.panel_open;
+        cx.notify();
+    }
+
+    /// How wide Fleet's panel is in a window `whole` px wide, whose page keeps
+    /// some room too.
+    pub fn panel_in(&self, whole: f32) -> f32 {
+        self.panel_width.min(self.widest_panel(whole))
+    }
+
+    fn widest_panel(&self, whole: f32) -> f32 {
+        let sidebar = if self.sidebar_open {
+            self.sidebar_width
+        } else {
+            0.0
+        };
+        (whole - sidebar - PANEL_LEAVES).max(PANEL_LEAST)
+    }
+
+    /// Makes Fleet's panel `by` px wider, in a window `whole` px wide.
+    pub fn widen_panel(&mut self, by: f32, whole: f32, cx: &mut Context<Self>) {
+        let most = self.widest_panel(whole);
+        self.panel_width = (self.panel_in(whole) + by).clamp(PANEL_LEAST, most);
         cx.notify();
     }
 
@@ -490,6 +627,28 @@ impl AppState {
                 .update(|state| state.set_list_options(options));
         }
     }
+
+    /// Keeps what is used of the plans, and how the agents ran, for the next
+    /// launch.
+    fn remember_usage(&self) {
+        let plans = self.usage().accounts();
+        // Before the first answer, what was kept isn't in it yet.
+        if !plans.is_empty() {
+            self.remembered.update(|state| {
+                if state.plans != plans {
+                    state.plans = plans.to_vec();
+                }
+            });
+        }
+        let runs = self.usage().runs();
+        if !runs.is_empty() {
+            self.remembered.update(|state| {
+                if !Arc::ptr_eq(&state.runs, runs) {
+                    state.runs = runs.clone();
+                }
+            });
+        }
+    }
 }
 
 /// Says that a screen isn't in this app yet.
@@ -553,7 +712,9 @@ fn follow<S: Snapshot + Default>(
                 cx.notify();
                 let kept = shown(this).update(update);
                 this.look_at_draft(cx);
+                this.look_at_fleet();
                 this.remember_list();
+                this.remember_usage();
                 kept
             });
             match kept {

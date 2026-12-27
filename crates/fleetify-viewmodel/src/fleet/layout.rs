@@ -261,6 +261,33 @@ pub fn spill(columns: Vec<TreeColumn>, max_rows: usize) -> Vec<TreeColumn> {
     out
 }
 
+/// The stacks, by their keys, whose one session is named as its project. The
+/// card stands for both, and the project's label isn't drawn.
+pub fn merged<'a>(
+    columns: &[TreeColumn],
+    title_of: impl Fn(&str) -> Option<&'a str>,
+) -> HashSet<String> {
+    let letters = |name: &str| -> String {
+        let name = name.to_lowercase();
+        name.chars().filter(char::is_ascii_alphanumeric).collect()
+    };
+    let is_merged = |column: &&TreeColumn| match &column.rows[..] {
+        [row] if column.folded == 0 => {
+            title_of(&row.id).is_some_and(|title| letters(title) == letters(&column.project))
+        }
+        _ => false,
+    };
+    let merged = columns.iter().filter(is_merged);
+    merged.map(|column| column.key.clone()).collect()
+}
+
+/// How wide a closed card is on Metro's map in a view `w` wide: it takes the
+/// room there is on each side of the hub, within limits.
+pub fn card_width(w: f64) -> f64 {
+    const ELSE: f64 = gap::ROOT + gap::PAD + gap::BRANCH + gap::INDENT + 6.0;
+    ((w - 150.0) / 2.0 - ELSE).clamp(400.0, 440.0).round()
+}
+
 /// The tree's spacing, px.
 mod gap {
     /// Between the hub and the first column on each side.
@@ -322,13 +349,13 @@ pub struct Size {
     pub h: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side {
     Left,
     Right,
 }
 
-const SIDES: [Side; 2] = [Side::Left, Side::Right];
+pub const SIDES: [Side; 2] = [Side::Left, Side::Right];
 
 /// A stack of cards to place.
 #[derive(Debug, Clone, PartialEq)]

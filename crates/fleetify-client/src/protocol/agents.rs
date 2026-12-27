@@ -1,7 +1,8 @@
 //! What the composer asks of the agents: their models, their commands and the
 //! files of the folder they work in.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use super::chat::readable;
 
@@ -118,6 +119,13 @@ pub struct Features {
     pub auto_routing: bool,
     /// Whether it can write a draft better.
     pub prompt_enhancer: bool,
+    /// Whether Fleet is free for now, and will need a paid plan later.
+    #[serde(rename = "fleet_plan", deserialize_with = "is_early_access")]
+    pub early_access: bool,
+}
+
+fn is_early_access<'de, D: Deserializer<'de>>(plan: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(plan)? == "early_access")
 }
 
 impl Default for Features {
@@ -126,6 +134,7 @@ impl Default for Features {
             fleet: true,
             auto_routing: true,
             prompt_enhancer: true,
+            early_access: false,
         }
     }
 }

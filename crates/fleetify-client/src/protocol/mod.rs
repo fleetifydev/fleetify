@@ -8,11 +8,15 @@ mod agents;
 mod chat;
 mod command;
 mod frames;
+mod ledger;
 mod mcp;
+mod metrics;
+mod planning;
 mod providers;
 mod remote;
 mod session;
 mod settings;
+mod usage;
 
 pub use agents::{
     CatalogCheck, Effort, Features, FoundFile, ListedModel, ListedModels, PluginCommand,
@@ -31,8 +35,18 @@ pub use command::{
 pub use frames::{
     now_ms, Attach, Event, Frame, LogPos, RejectReason, RuntimeState, StreamFrame, TextDelta, Turn,
 };
+pub(crate) use ledger::FleetAnswer;
+pub use ledger::{
+    Activity, FleetSnapshot, FleetSnapshotSession, LastDeed, MemoryItem, NamedRouter,
+    RoutingDecision, RoutingSummary, RoutingTotals, SessionDetail, Todo, UserMemory,
+};
 pub(crate) use mcp::McpAnswer;
 pub use mcp::{McpBundle, McpProbe, McpServer, McpStatus, McpTool};
+pub use metrics::{
+    LiveTurn, Metrics, Outcomes, Pace, PaceBasis, Rate, RecentTurn, SessionMetrics, Spread,
+    TokenCount, TurnGroup, TurnSummary,
+};
+pub use planning::{BatchDispatch, Dispatch, FleetBatch, FleetPlan};
 pub use providers::{
     Account, AccountKind, AgentSignIn, Deleted, FoundOllama, KeyCheck, KeyProvider, Modalities,
     OllamaModel, ScannedAgent, TokenCheck,
@@ -50,5 +64,10 @@ pub use session::{
     is_display_only, AgentMessage, Cloned, KeptConversation, Message, NewSession, RemoteBranches,
     Session, SessionChange, StatusChange, Stopped,
 };
-pub use settings::ElsewhereSwitch;
-pub(crate) use settings::{ElsewhereSwitches, Rules, Switched};
+pub use settings::{AgentMode, ElsewhereQuestion, ElsewhereSwitch};
+pub(crate) use settings::{ElsewhereSwitches, KeptAgentMode, Rules, Switched};
+pub(crate) use usage::AgentAccounts;
+pub use usage::{
+    AccountPlan, AgentAccount, AgentSetup, Billing, ModelTokens, PlanWindow, SetupServer,
+    TurnReport, WindowStatus,
+};

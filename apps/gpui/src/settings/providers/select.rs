@@ -49,6 +49,8 @@ pub struct Select {
     has_hint: bool,
     /// Its edge is stronger while it has the keyboard, in place of a ring.
     is_lit: bool,
+    /// Only its value and a small arrow show, in a tile that is drawn around it.
+    is_bare: bool,
     at: Rc<Cell<Bounds<Pixels>>>,
     list: Option<Entity<List>>,
 }
@@ -68,6 +70,7 @@ impl Select {
             picked: 0,
             has_hint: false,
             is_lit: false,
+            is_bare: false,
             at: Rc::default(),
             list: None,
         }
@@ -85,11 +88,27 @@ impl Select {
         self
     }
 
+    /// Leaves its surface to what it is in.
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
+    }
+
     /// Starts with `value`, where it is one of them.
     pub fn picked(mut self, value: &str) -> Self {
         let at = self.options.iter().position(|(one, _)| one == value);
         self.picked = at.unwrap_or_default();
         self
+    }
+
+    /// Shows `value` as picked, where it is one of them.
+    pub fn show(&mut self, value: &str, cx: &mut Context<Self>) {
+        let at = self.options.iter().position(|(one, _)| one == value);
+        let at = at.unwrap_or_default();
+        if self.picked != at {
+            self.picked = at;
+            cx.notify();
+        }
     }
 
     /// What is picked: the first until the user picks another.
@@ -163,6 +182,21 @@ impl Render for Select {
             palette.srf()
         };
         let select = pressable("select", self.name);
+        if self.is_bare {
+            let select = ringed(select, "select", 2.0, window, cx);
+            return select
+                .role(Role::ComboBox)
+                .aria_expanded(self.list.is_some())
+                .w_full()
+                .min_w_0()
+                .pr(px(14.0))
+                .text_size(px(shape.size))
+                .text_color(palette.high())
+                .child(places.absolute().inset_0())
+                .child(div().flex().min_w_0().child(label(shown).cut()))
+                .child(small_arrow(palette))
+                .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)));
+        }
         let (select, edge) = if self.is_lit {
             let focus = own_focus("focus", window, cx);
             let is_on = self.list.is_some() || focus.is_focused(window);
@@ -212,6 +246,27 @@ impl Render for Select {
             )
             .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)))
     }
+}
+
+/// The arrow of a bare one: two triangles of 4 px beside each other.
+fn small_arrow(palette: Palette) -> impl IntoElement {
+    const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4" viewBox="0 0 8 4"><path d="M0 0H8L4 4Z" fill="#000"/></svg>"##;
+    div()
+        .absolute()
+        .right(px(1.0))
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .child(
+            gpui::svg()
+                .data(ARROW)
+                .relative()
+                .top(px(1.0))
+                .w(px(8.0))
+                .h(px(4.0))
+                .text_color(palette.dim()),
+        )
 }
 
 /// The values to pick from.

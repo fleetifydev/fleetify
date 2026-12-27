@@ -7,8 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use fleetify_viewmodel::fleet::map::CameraMode;
+use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
+use fleetify_viewmodel::usage::{AccountUse, Runs};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
@@ -47,7 +50,7 @@ pub enum ProvidersTab {
 
 /// What is remembered from one launch to the next. A value the file leaves out
 /// is the default, so a new one needs no migration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
     pub theme: ThemeMode,
@@ -62,6 +65,63 @@ pub struct UiState {
     pub member_since: Option<i64>,
     pub providers_tab: ProvidersTab,
     pub voice: VoicePrefs,
+    /// How much of each agent's plan was used, as its agent last told.
+    pub plans: Vec<AccountUse>,
+    /// How each session's agent ran.
+    #[serde(with = "shared")]
+    pub runs: Runs,
+    pub camera: Camera,
+    /// How much Fleet does with a message on its own.
+    pub fleet_mode: FleetMode,
+    /// Whether the user has read that Fleet is free for now.
+    pub knows_plan: bool,
+}
+
+/// Something shared, as what it is of.
+mod shared {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(of: &Arc<T>, to: S) -> Result<S::Ok, S::Error> {
+        T::serialize(of, to)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<T>, D::Error> {
+        T::deserialize(from).map(Arc::new)
+    }
+}
+
+/// [`CameraMode`], as the file has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Camera {
+    #[default]
+    Follow,
+    Fleet,
+    Still,
+}
+
+impl From<CameraMode> for Camera {
+    fn from(mode: CameraMode) -> Self {
+        match mode {
+            CameraMode::Follow => Self::Follow,
+            CameraMode::Fleet => Self::Fleet,
+            CameraMode::Still => Self::Still,
+        }
+    }
+}
+
+impl From<Camera> for CameraMode {
+    fn from(kept: Camera) -> Self {
+        match kept {
+            Camera::Follow => Self::Follow,
+            Camera::Fleet => Self::Fleet,
+            Camera::Still => Self::Still,
+        }
+    }
 }
 
 /// [`SortBy`], as the file has it.

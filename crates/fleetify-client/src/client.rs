@@ -8,13 +8,15 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{json, Map, Value};
 
 use crate::protocol::{
-    readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
-    CatalogCheck, Cloned, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features,
-    FoundFile, FoundOllama, KeptConversation, KeyCheck, KeyChecks, ListedModels, McpAnswer,
-    McpBundle, McpProbe, McpServer, Message, NewAccount, NewSession, OllamaModel, OllamaModels,
-    PluginCommand, ProviderScan, RemoteBranches, RoutingModels, Rules, ScannedAgent, Server,
-    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped, Switched,
-    TestAnswer, TokenCheck,
+    readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
+    AgentMessage, AgentMode, AgentSignIn, Attachment, CatalogCheck, Cloned, ConfigHost, Deleted,
+    Dispatch, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer,
+    FleetBatch, FleetPlan, FleetSnapshot, FoundFile, FoundOllama, KeptAgentMode, KeptConversation,
+    KeyCheck, KeyChecks, ListedModels, McpAnswer, McpBundle, McpProbe, McpServer, Message, Metrics,
+    NewAccount, NewSession, OllamaModel, OllamaModels, PluginCommand, ProviderScan, RemoteBranches,
+    RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved,
+    ServerSetup, ServerTest, Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer,
+    TokenCheck, UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -30,6 +32,7 @@ const ELSEWHERE: &str = "/api/cli-sessions/settings";
 const FLEET_SEES: &str = "/api/cli-sessions/fleet-aware";
 const SERVERS: &str = "/api/remote/connections";
 const MCP_SERVERS: &str = "/api/mcp/servers";
+const USER_MEMORY: &str = "/api/user/memory";
 
 /// Why a call didn't give its answer.
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +137,20 @@ impl Client {
         self.call(Method::Patch, path, vec![], Some(body)).await
     }
 
+    /// How much `session_id` may spend, in dollars. `None` for as much as it
+    /// takes.
+    pub async fn set_budget(
+        &self,
+        session_id: &str,
+        limit: Option<f64>,
+    ) -> Result<(), ClientError> {
+        let path = format!("{}/budget", session_path(session_id));
+        let body = json!({ "budget_limit": limit });
+        self.call(Method::Patch, path, vec![], Some(body))
+            .await
+            .map(done)
+    }
+
     /// Makes a session with a copy of `session_id`'s messages.
     pub async fn fork_session(&self, session_id: &str) -> Result<Session, ClientError> {
         self.act_on(session_id, "fork").await
@@ -224,6 +241,122 @@ impl Client {
         let query = vec![("ids", session_id.to_owned())];
         let path = "/api/sessions/stats/bulk".to_owned();
         self.call(Method::Get, path, query, None).await
+    }
+
+    /// How the sessions performed over `since` (`24h`, `7d`), and how the turns
+    /// that run get on.
+    pub async fn metrics(&self, since: &str) -> Result<Metrics, ClientError> {
+        let query = vec![("since", since.to_owned())];
+        let path = "/api/metrics".to_owned();
+        self.call(Method::Get, path, query, None).await
+    }
+
+    /// What `session_id` has used and done so far.
+    pub async fn session_detail(&self, session_id: &str) -> Result<SessionDetail, ClientError> {
+        let path = format!("{}/detail", session_path(session_id));
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// What `session_id` did last, newest first: at most `limit`. What can't
+    /// be read is left out.
+    pub async fn activity(
+        &self,
+        session_id: &str,
+        limit: u32,
+    ) -> Result<Vec<Activity>, ClientError> {
+        let path = format!("{}/activity", session_path(session_id));
+        let query = vec![("limit", limit.to_string())];
+        let rows: Value = self.call(Method::Get, path, query, None).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// Which router is on, and what it picked in the last 24 hours.
+    pub async fn routing_summary(&self) -> Result<RoutingSummary, ClientError> {
+        let path = "/api/routing/summary".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// What Fleet keeps about the user: at most `limit`.
+    pub async fn user_memory(&self, limit: u32) -> Result<Vec<UserMemory>, ClientError> {
+        let query = vec![("limit", limit.to_string())];
+        let rows: Value = self
+            .call(Method::Get, USER_MEMORY.into(), query, None)
+            .await?;
+        Ok(readable(rows)?)
+    }
+
+    /// Has Fleet keep a fact about the user.
+    pub async fn add_user_memory(
+        &self,
+        title: &str,
+        content: &str,
+    ) -> Result<UserMemory, ClientError> {
+        let body = json!({
+            "title": title, "content": content, "kind": "fact", "importance": 4,
+        });
+        self.call(Method::Post, USER_MEMORY.into(), vec![], Some(body))
+            .await
+    }
+
+    /// Corrects what Fleet keeps as `id`.
+    pub async fn correct_user_memory(
+        &self,
+        id: &str,
+        content: &str,
+    ) -> Result<UserMemory, ClientError> {
+        let body = json!({ "content": content });
+        self.call(Method::Patch, user_memory_path(id), vec![], Some(body))
+            .await
+    }
+
+    /// Has Fleet forget what it keeps as `id`.
+    pub async fn forget_user_memory(&self, id: &str) -> Result<(), ClientError> {
+        self.call(Method::Delete, user_memory_path(id), vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// Asks Fleet about the sessions in `snapshot`. It does nothing but
+    /// answer, once its model has: the call takes as long as that does.
+    pub async fn ask_fleet(
+        &self,
+        question: &str,
+        snapshot: &FleetSnapshot,
+    ) -> Result<String, ClientError> {
+        let body = json!({
+            "session_id": "", "question": question, "fleet_context": snapshot,
+        });
+        let answer: FleetAnswer = self
+            .call_slowly("/api/fleet/chat".into(), Some(body))
+            .await?;
+        Ok(answer.text)
+    }
+
+    /// Asks Fleet which agents could do what for `goal`. Nothing is given out
+    /// yet. The call takes as long as its model does.
+    pub async fn plan_fleet(&self, goal: &str) -> Result<FleetPlan, ClientError> {
+        let body = json!({ "goal": goal });
+        self.call_slowly("/api/fleet/plan".into(), Some(body)).await
+    }
+
+    /// Gives out `dispatches`, which are to reach `goal`. Unless the user has
+    /// `approved` them, the backend holds them to what Fleet's own agent may do.
+    pub async fn delegate_fleet(
+        &self,
+        dispatches: &[Dispatch],
+        goal: &str,
+        approved: bool,
+    ) -> Result<FleetBatch, ClientError> {
+        let body = json!({ "dispatches": dispatches, "approved": approved, "goal": goal });
+        self.call_slowly("/api/fleet/delegate".into(), Some(body))
+            .await
+    }
+
+    /// How far the agents of `batch_id` are.
+    pub async fn fleet_batch(&self, batch_id: &str) -> Result<FleetBatch, ClientError> {
+        let id = utf8_percent_encode(batch_id, PATH_PART);
+        let path = format!("/api/fleet/delegate/{id}");
+        self.call(Method::Get, path, vec![], None).await
     }
 
     /// The servers attached to `session_id`.
@@ -349,6 +482,13 @@ impl Client {
         self.switch(ELSEWHERE, Some(on)).await
     }
 
+    /// Whether the user is still to be asked if the sessions in other apps
+    /// should show, and how many are open there.
+    pub async fn asks_about_elsewhere(&self) -> Result<ElsewhereQuestion, ClientError> {
+        let path = "/api/cli-sessions/first-run".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
     /// Whether Fleet may read what the sessions in other apps are at.
     pub async fn fleet_sees_elsewhere(&self) -> Result<bool, ClientError> {
         self.switch(FLEET_SEES, None).await
@@ -393,6 +533,20 @@ impl Client {
         let body = json!({ "content": content });
         let rules: Rules = self.call(Method::Put, path, vec![], Some(body)).await?;
         Ok(rules.content)
+    }
+
+    /// How the agents run that Fleet starts.
+    pub async fn agent_mode(&self) -> Result<AgentMode, ClientError> {
+        let path = "/api/fleet/agent-mode".to_owned();
+        let kept: KeptAgentMode = self.call(Method::Get, path, vec![], None).await?;
+        Ok(kept.mode)
+    }
+
+    pub async fn set_agent_mode(&self, mode: AgentMode) -> Result<(), ClientError> {
+        let path = "/api/fleet/agent-mode".to_owned();
+        let body = json!({ "mode": mode });
+        let _: KeptAgentMode = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(())
     }
 
     /// How each provider answers with its saved key.
@@ -443,6 +597,14 @@ impl Client {
     pub async fn accounts(&self, id: &str) -> Result<Vec<Account>, ClientError> {
         let path = accounts_path(id);
         let accounts: Accounts = self.call(Method::Get, path, vec![], None).await?;
+        Ok(accounts.accounts)
+    }
+
+    /// Every account of the agents that can say how they are paid for. Each is
+    /// asked, which can take some seconds.
+    pub async fn agent_accounts(&self) -> Result<Vec<AgentAccount>, ClientError> {
+        let path = "/api/usage/accounts".to_owned();
+        let accounts: AgentAccounts = self.call(Method::Get, path, vec![], None).await?;
         Ok(accounts.accounts)
     }
 
@@ -806,6 +968,11 @@ impl Client {
 fn session_path(session_id: &str) -> String {
     let id = utf8_percent_encode(session_id, PATH_PART);
     format!("/api/sessions/{id}")
+}
+
+fn user_memory_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("{USER_MEMORY}/{id}")
 }
 
 fn accounts_path(id: &str) -> String {

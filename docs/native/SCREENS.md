@@ -1,8 +1,9 @@
 # Native apps: Phase 2 (screens)
 
 > **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
-> new session and the settings are written for Windows and Linux. Next: Fleet's map
-> and chat, then the rest. The macOS app still has M5's placeholder window.
+> new session, Fleet's map, chat, panel and planner, and the settings are written for
+> Windows and Linux. Next: Routines, Plugins and Library, then the rest. The macOS app
+> still has M5's placeholder window.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -26,7 +27,10 @@ on its own.
 | Chat, with its composer | [written](#chat) | to do |
 | A new session | [written](#a-new-session) | to do |
 | Settings | [written](#settings) | to do |
-| Fleet's map and chat | to do, but for the note of a build without Fleet | to do |
+| Fleet's map, with the composer under it | [written](#fleets-map) | to do |
+| Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
+| Fleet's panel | [written](#fleets-panel) | to do |
+| Fleet's planner | [written](#fleets-planner) | to do |
 | Routines, Plugins, Library | to do | to do |
 | Command palette, feedback, first-run tour | to do | to do |
 
@@ -57,8 +61,7 @@ and to pin, change its width, and pick the theme.
   models' display names: the card shows the model's ID.
 - **At the window's bottom right:** the first-run tour, and the notice that an
   agent waits.
-- **Motion:** the cross-fade between Fleet's map and chat, which comes with those
-  pages, and the slight growing of a menu or dialog as it opens. GPUI can't scale
+- **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
 ### What differs on purpose
@@ -147,7 +150,7 @@ These say that they aren't here yet where the user can reach them.
 - **In the head:** the share menu, the run indicator.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
   its session. A click opens their run in the right panel.
-- **In the transcript:** Fleet's own chat and its cards, the full cards for a
+- **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in and a refusing server, images from a host, math, and other views and
   styles than the default.
 - **Commands:** `/help`, the saved prompts, and the cards that list skills,
@@ -232,7 +235,7 @@ Claude Code, and dictation with a real microphone or a real service.
 | `apps/gpui/src/chat/landing.rs` | The line over a composer in the middle of the page, and how both move when the first message comes |
 | `apps/gpui/src/chat/composer/setup/` | The row over the composer: the source, the folder, the branch, the worktree and the history, with their menus |
 | `apps/gpui/src/chat/composer/starting.rs` | The first message, and what is said when a folder is missing |
-| `apps/gpui/src/fleet.rs` | What stands in Fleet's place in a build without it |
+| `apps/gpui/src/fleet/unavailable.rs` | What stands in Fleet's place in a build without it |
 
 "New session" in the sidebar and in the list's menu, Ctrl+T and `/new` open it.
 
@@ -282,6 +285,373 @@ As for the chat, with repositories and conversations made for the purpose.
 
 **Not checked:** the list of repositories, and picking a folder in the system's own
 dialog.
+
+## Fleet's map
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/fleet/map.rs`, `layout.rs` | What is on the map and where, and the camera: following, fitting, dragging, zooming |
+| `crates/fleetify-viewmodel/src/fleet/face.rs` | What a card says, by how much room it has |
+| `crates/fleetify-viewmodel/src/fleet/work.rs`, `opened.rs` | What an open card shows of its session, and which cards are open |
+| `crates/fleetify-viewmodel/src/fleet/selection.rs`, `nav.rs` | What is selected, and the ways there by key |
+| `crates/fleetify-viewmodel/src/fleet/lines.rs`, `motion.rs`, `edges.rs` | The lines, how everything comes, moves and goes, and what waits out of sight |
+| `crates/fleetify-viewmodel/src/fleet/island.rs`, `feed.rs` | What the island says in turn, and what happened across the fleet |
+| `crates/fleetify-viewmodel/src/fleet/control/` | What the control centre lists and says, its search and commands, and what can be done from it |
+| `crates/fleetify-viewmodel/src/usage.rs`, `chat/live.rs` | How much of each plan is used, how each agent ran, and what one goes through at the moment |
+| `apps/gpui/src/fleet/scene.rs` | The map in the window: it follows the chats and the figures, and takes the pointer and the keys |
+| `apps/gpui/src/fleet/open.rs` | Opening and closing cards, and what is done in them: answering, sending, going on to the next |
+| `apps/gpui/src/fleet/body.rs`, `questions.rs`, `menu.rs` | What an open card shows, the questions of an agent, and the menu on a card |
+| `apps/gpui/src/fleet/island.rs`, `gauge.rs`, `feed.rs`, `help.rs` | The island at the top with its round marks, the activity and the sheet of keys |
+| `apps/gpui/src/fleet/dock.rs`, `control/` | The island's frame, which grows into the control centre, and the control centre |
+| `apps/gpui/src/fleet/deeds.rs` | What the control centre asks of the map |
+| `crates/fleetify-viewmodel/src/fleet/turn.rs`, `ask.rs`, `bar.rs` | Who a message under the map goes to and what goes along with it, what Fleet asks, and the bar on the composer |
+| `apps/gpui/src/fleet/talk.rs`, `own.rs` | Who the composer writes to, and the session behind Fleet's own chat |
+| `apps/gpui/src/fleet/bar.rs`, `peek.rs`, `mention.rs`, `chat/composer/hub.rs` | The bar on the composer, what Fleet said last in full, the list behind an `@`, and what the composer has more of under the map |
+| `apps/gpui/src/fleet/empty.rs`, `notes.rs` | The page before there is an agent, and what it says about early access and other apps' sessions |
+| `apps/gpui/src/fleet/wires.rs`, `cards.rs`, `card.rs`, `overlay.rs` | What draws it: the lines and the hub, the cards, a card's face, what lies over the map |
+
+Fleet is not part of this repository's build, which shows the note that stands in
+its place. The map is for a build that has it.
+
+A click selects a card and opens it, and a click on its face closes it. One that waits
+for the user opens as it is selected. Space opens and closes it too, `C` all of them, a
+double click all of a project. Enter and `O` go into its session, and Shift+O opens the
+session's own page. `A` and `D` answer a permission, the digits and Enter a question. A right click
+opens the card's menu. The map is dragged, scrolled and zoomed. The digits, the arrows,
+`J`, `K`, Tab, `N`, `H`, `Z`, Backspace, `+`, `-` and `0` go around on it as they do
+today.
+
+The island at the top says how many agents run, wait and failed, and lets only those
+stay in sight. Beside it stands what the user should know now, one thing after another:
+a plan near its limit, an agent that tries again or whose context is nearly full, the
+longest wait, what finished and the longest run. What the map has to say passes through
+it. `L` opens the activity and `?` the sheet of keys.
+
+Under the pointer, at a press, with `/` or with Ctrl+K the island opens into the control
+centre: what needs the user, the agents, the projects, how the agents perform, the
+accounts, Fleet's settings, and the servers and keys. A row is picked with the arrows,
+its actions with the right arrow, and Enter does what stands first. What is typed
+searches all of it and the map's commands, and the map dims what it doesn't find.
+
+Under the map stands the chat's composer. It writes to the selected agent, to all that
+are picked, to every one that works, or, with none of them, to Fleet. The bar on it says
+who that is and what can be done with them, and what the keys do while they are used.
+`R` goes there from a card. What the user writes to Fleet first starts Fleet's own
+session, which is on neither the map nor the list; its last answer stands in the bar, and
+in full over it. Before there is an agent, the page shows the programs that were found
+and four ways to start.
+
+### What it leaves out
+
+- **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
+  head of the overview, and the commands for the look, the island and the demo.
+- **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
+- **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
+  says so.
+- **How the empty map builds itself up** after the first tour, which comes with the tour.
+- **In a project's head:** what its sessions cost.
+- **Blur** behind what lies over the map.
+
+### What differs on purpose
+
+- **A flick** goes as far as the pointer was fast. Today it goes by the pointer's
+  last step, however long that took.
+- **A double click** is one on what its first click was on. Today the first click can
+  move a project's name away, and the second then falls beside it.
+- **A long command or output in an open card** scrolls with the wheel. Today the map
+  takes the wheel, and its end can't be reached.
+- **An answer that is being written** is plain text in an open card, and formatted once
+  it is there.
+- **An answer picked with a digit** shows as picked in the card if that is open. Today it
+  only does in the bar.
+- **A key that is held down** answers once. Today `A` and `D` go on with what the agent
+  asks for next. The second press of a double click on "Allow" doesn't answer either.
+- **"Always allow"** isn't there when it can't be kept, as in the chat.
+- **After an answer by key** the map stays on a card that asks for the next thing. Today
+  it goes on to another one, or says that nothing waits.
+- **A card's menu** fades in without growing, and buttons don't shrink while they are
+  pressed: GPUI doesn't scale elements.
+- **The sheet of keys and the search button** say Ctrl+K on Windows and Linux. Today they
+  say ⌘K everywhere.
+- **Showing only the agents in one state** ends when none is in it any more. Today the
+  whole map stays dim.
+- **"Retry 2/10"** goes from the island once the model answers, and a switch to another
+  model isn't called a retry. Today both stand there.
+- **The control centre's keys** read Ctrl+ on Windows and Linux. Today they read ⌘
+  everywhere.
+- **The control centre's sections** scroll to the one that is picked. Today the last one
+  is cut off at the edge.
+- **Escape in the editor of Fleet's rules** goes back to the search, and what is written
+  stays, also when the control centre closes. Today Escape closes it, and the text is
+  lost.
+- **Enter that is held down in the control centre** does one thing. Today its repeats
+  confirm what is asked again. An action that is picked or asked again is let go of when
+  its row or itself goes. Today what comes in its place is pressed.
+- **Once a field in the control centre has the keyboard,** it stays open when the pointer
+  leaves. Today it closes, and a budget that is typed is lost. It is also lost today while
+  another change is still on its way.
+- **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
+  like an empty file, which saving would then put in its place.
+- **The providers' keys** stand in the order of their names.
+- **A long folder** breaks at the edge, not after a hyphen.
+- **The sheet of keys** fades in without growing.
+- **The light around the selected hub** follows the letters' line, not each letter.
+- **A message to agents** goes at once. Today it waits while Fleet's own turn runs, and
+  then goes to whoever is selected by that time.
+- **The message to every working agent** is off once Fleet isn't selected any more. Today
+  the bar still says that it goes to all of them, while it goes to Fleet alone.
+- **"Reply" and "Message all working"** let go of the cards that are picked. Today the
+  message goes to those.
+- **A double click on "Stop all"** only asks whether to stop them. Today its second press
+  confirms.
+- **Fleet's last answer** leaves out what Fleet writes for the app to carry out. Today that
+  shows on the bar's line.
+- **How the agents run** is what was picked last, also after two quick changes, and what
+  Fleet has after one that failed. A dictation goes on while Fleet's session starts.
+- **`/status`, `/stop` and `/restart`** answer before Fleet has a session of its own too.
+  Today they say nothing then.
+- **The question about other apps' sessions** stands over the composer. Today it lies
+  across the bar on it.
+- **The programs on the empty map** stand in the settings' order. Today their order
+  changes from one look to the next.
+- **The bar and the empty map's buttons** don't shrink while they are pressed, and the
+  dashes around the buttons are as long as GPUI draws them.
+- **Texts of several lines** stand up to a pixel off, as GPUI places each line on a
+  whole pixel.
+
+### Checked
+
+Side by side with today's app, on a copy of made-up sessions, in a build with
+Fleet's features on.
+
+- **Both themes:** the whole map, cards from near and far, a card that waits, the
+  selection, the numbers, a chip for what is out of sight, and an open card.
+- **One theme only:** in the light one, open cards that want a permission, ask questions
+  or failed; in the dark one, an open card with a plan and with a change that is shown.
+- **Dark only:** how the map comes in, agents at work, a project's finished sessions
+  folded and unfolded.
+- **Light only:** a card and a station under the pointer.
+- **The island** in both themes, at rest, under the pointer and while an agent runs, the
+  activity and the sheet of keys.
+- **The island without today's beside it:** the three ways to show only some agents, the
+  notes, "Re-center", stopping every agent, the count of what is new, and going to an agent
+  from the activity.
+- **The control centre** in both themes: the overview, the agents, the performance and the
+  effort for new sessions; in the dark one alone, the projects, the accounts, the other
+  settings and what a search finds; in the light one alone, the servers and keys, and the
+  actions with the keyboard on them, one asked again.
+- **The control centre without today's beside it:** opening it with the pointer, with a
+  press and with keys, and each way to close it, going through sections, rows and actions
+  by key, allowing, going to an agent on the map and in its chat, a new session in a
+  project, an agent's permissions, effort and budget, the effort for new sessions, saving
+  the rules, and a narrow window.
+- **Without today's beside it:** dragging, the wheel, a double click, a click on the
+  hub, Escape, opening a session and coming back; in open cards allowing and answering by
+  key, picking and typing an answer, "Skip", an answer as it is written, "Continue", a held
+  key and a double click on "Allow" with more to answer, a long changed line, opening a
+  card that is out of sight, and from the menu "Pin" and copying the path.
+- **The composer under the map** in both themes: the bar for Fleet, for one agent and for
+  several, Fleet's last answer, the modes, the models, the list behind an `@`, and the
+  empty map with the note on early access; in the dark one alone, a question of Fleet's.
+- **The composer without today's beside it:** the first message to Fleet, also one that
+  failed while another page was open, one to a selected agent and to all that work, "Reply"
+  with other cards picked, answering Fleet, allowing and answering on the bar for a closed
+  card, `/status`, choosing a mode, how the agents run, also several times in a row, a model
+  and an effort, also with the wheel, "Stop all" with a double click, dictating without
+  sound to a stand-in for the service while Fleet's session starts, the four ways to start,
+  the question about other apps' sessions, and a narrow window.
+- **At rest** the map draws nothing. While an agent works, the window's thread takes
+  about a third more than it does for a chat whose agent works (43 % and 32 % of a
+  core, in a debug build that draws without a graphics card).
+
+**Not checked:** a trackpad, what is said after a while out of sight, more than two
+columns of projects, a session that Fleet started for another one, an open card with
+sub-agents, and one on a remote server; in the island, a plan near its limit, an agent
+that tries again; in the control centre, a plan's limits, a project's pull request, the
+servers of an agent, a failed save, and reduced motion; under the map, adding files,
+dictating with a real microphone, "Refine only" with a build that can do it, and a
+permission that Fleet asks for.
+
+## Fleet's chat, and going into an agent
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/fleet/page.rs` | Fleet's page: the map, the page before there is an agent, or Fleet's chat, and what the user is inside of |
+| `apps/gpui/src/fleet/dive.rs` | Going into an agent or into Fleet and out again: the camera, and what fades when |
+| `apps/gpui/src/fleet/cockpit.rs` | An agent's page: its name, what can be done with it, what it is doing, and its chat |
+| `apps/gpui/src/fleet/facts.rs` | What is known of a session: its branch, changes, model and context. The bar on the composer shows it too |
+| `apps/gpui/src/fleet/welcome.rs` | What Fleet's chat shows before anything is said: the greeting, four ways to start and the programs that were found |
+| `apps/gpui/src/chat/landing.rs` | Where a composer stands: in the middle, at the end, or over the map, and the way between |
+
+Going into an agent moves the map's camera onto its card while its page fades in. The
+page has the agent's chat with its own composer, what it is doing at the moment, and at
+the top its name with Stop, Restart, Fork, Pin, Rename, Reset and Archive. Reset and
+Archive ask once more. Going into the hub shows what was said with Fleet, over the
+composer that is under the map. Escape, or "Fleet" or "Map" at the top, goes back out to
+where the map was.
+
+Inside, Tab and `N` go on to the next agent that waits, `A` and `D` answer a permission,
+`R` or Enter goes to the composer, `H` goes back to the hub, and `/` or Ctrl+K to the
+search.
+
+The switch in the sidebar shows Fleet's chat as a page of its own. It also stands in
+place of the empty map once something was said to Fleet.
+
+### What it leaves out
+
+- **An agent's workspace:** `I` and a press on what the agent is doing say that it isn't
+  here yet. The button for it at the top is left out.
+- **The transcript's outline,** as in the chat.
+- **The page's growing** from 94 % as it comes. GPUI can't scale an element. The map
+  behind it does come closer.
+- **Blur** behind the header of Fleet's chat.
+
+### What differs on purpose
+
+- **The menu behind `…` and the field for a new name** show whole. Today the header cuts
+  them off.
+- **When something at the top fails,** a dialog says so. Today the header hides that.
+- **`/` and Ctrl+K go back out** before the search opens. Today it opens unseen under the
+  page and pushes that aside. `L` and `?` do nothing inside; today they open unseen too.
+- **`R` and Enter inside an agent** go to its composer. Today they go to Fleet's, which
+  can't be seen.
+- **A digit goes to the composer** inside an agent that asks something, where the question
+  is answered. Today it picks an answer unseen, which Enter then sends.
+- **After an answer the page stays** while the user writes to the agent. Today it goes on to
+  the next one that waits, and the text is lost.
+- **The programs that were found** stand in the settings' order, as on the empty map.
+
+### Checked
+
+As for the map.
+
+- **Side by side in both themes:** an agent that is done, Fleet's chat as a page, and the
+  greeting with a way to start under the pointer. In the dark one alone, being inside
+  Fleet.
+- **Without today's beside it:** how a page comes and goes, an agent that waits, works or
+  was never asked anything, going on to the next with Tab, allowing with `A`, a new name,
+  Pin, Fork, Archive, Reset as far as it asks again, writing to an agent and to Fleet from
+  inside, Escape while they work, `I`, `H`, `/`, Ctrl+K, a digit while an agent asks, a double click
+  on Fork, writing right after an answer, a narrower window meanwhile, the first message to Fleet
+  with the composer's way down, and being inside Fleet in a narrow window. Going in and out with
+  reduced motion was tried with that switched on in the code, not in the system's settings.
+
+**Not checked:** Stop, Restart and Reset carried out from an agent's page, one that
+fails, denying with `D`, adding files and dictating inside an agent, and a trackpad.
+
+## Fleet's panel
+
+| Where | What |
+|---|---|
+| `crates/fleetify-client/src/protocol/ledger.rs` | What a session did and used, what the routers picked, and what Fleet is asked and keeps about the user |
+| `crates/fleetify-viewmodel/src/fleet/panel.rs` | What the panel shows of it: the figures, the remarks, the sessions, the news and a session's page |
+| `apps/gpui/src/fleet/panel/mod.rs` | The panel in the window: what it reads and when, and what can be done from it |
+| `apps/gpui/src/fleet/panel/strip.rs`, `rows.rs` | The figures, the remarks and the router; the sessions and the news |
+| `apps/gpui/src/fleet/panel/ask.rs`, `memory.rs` | Asking Fleet, and what it knows about the user |
+| `apps/gpui/src/fleet/panel/detail.rs` | A session's page: its cost, tasks, tool calls, files, memory and activity |
+
+The button at the top right of Fleet's page opens it beside the map or the chat, and its
+left edge makes it wider or narrower. It has how many agents there are and what they
+used, what Fleet noticed, a question to Fleet, what Fleet knows about the user, the
+sessions and what they did last. A session opens its page, and a right click its menu. A
+running one can be stopped where it stands.
+
+### What it leaves out
+
+- **Decisions, reports and what Fleet itself spent:** they come from Fleet's own analysis,
+  which isn't here yet.
+- **An agent's workspace,** which stands in the panel's place inside an agent. The panel
+  goes away there and comes back afterwards.
+- **The panel's growing** from 98.5 % as it comes. GPUI can't scale an element.
+
+### What differs on purpose
+
+- **A session's menu** opens at the pointer. Today it opens outside the window.
+- **"Delete"** deletes, and asks as the sidebar does. Today it says that it can't be undone,
+  and only archives.
+- **"Review"** beside the sessions that nobody touched asks whether to archive them, as
+  "Archive idle" does. Today it does nothing.
+- **"Archive idle"** leaves out Fleet's own session and those that work, wait or failed.
+  Today it takes everything that nobody touched for a day.
+- **Fleet's own session** can't be renamed: the backend knows it by its name. Today's app
+  puts the name back.
+- **What Fleet knows about the user:** when it can't be read or changed, the panel says so.
+- **The panel's width** leaves the page beside it 360 px where the window allows it, not only
+  while its edge is dragged.
+- **It reads its figures** only while it is open and the window can be seen. Today it does
+  all the time.
+- **A session's page** starts at its top, and the list is where it was afterwards.
+- **The model's name** in the composer gives way when the panel leaves little room, as it
+  does today.
+
+### Checked
+
+As for the map.
+
+- **Side by side in both themes:** the whole list, with sessions that wait, failed or were
+  left alone, the router, asking Fleet, the form for what it knows, and a session's page
+  with its tasks and memory. In the light one alone: an answer of Fleet's, changing and
+  forgetting what it knows, a session that works, and an output opened on a page.
+- **Without today's beside it:** a session's menu, "Stop" on a running session, the
+  questions before stopping all, archiving the idle ones and deleting, "Open chat", the
+  widest and the narrowest panel, going into an agent and out again, and leaving Fleet's
+  page and coming back. Fleet's answer came from a stand-in.
+
+**Not checked:** stopping all, archiving and deleting carried out from the panel, a
+question that fails, the panel without a session, a session in a terminal or in the
+background, reduced motion, and a trackpad.
+
+## Fleet's planner
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/fleet/plan.rs` | Which message is a goal, the plan the user agrees to, and what is said about it |
+| `apps/gpui/src/fleet/planner.rs` | Planning, giving out the tasks and following them, and the box over the composer |
+| `apps/gpui/src/chat/composer/hub.rs` | The note that the next message is a goal |
+
+In the modes "Co-pilot" and "Auto" a message to Fleet is a goal: Fleet plans which
+agent does what for it. With "Co-pilot" the user reads the plan first, may leave out
+tasks, and gives out the rest; with "Auto" they go out at once. The box then follows how
+far each agent is. When no agent fits, the user picks a folder, and a new agent works on
+the goal there. Messages to an agent and the app's own commands go where they always do.
+
+### What it leaves out
+
+- **Fleet's mode in the control centre,** as [on the map](#fleets-map).
+
+### What differs on purpose
+
+- **When the tasks can't be given out,** a notice says why, and the tasks that were left
+  out stay out. Today nothing is said, and they are back.
+- **While the tasks are given out,** the box says that Fleet plans. Today it is empty.
+- **When a new agent was started but didn't get the goal,** the goal is offered for that
+  agent. Today the next try starts another one.
+- **A newer goal** has the box, also when the plan of the one before comes later. Today
+  the older plan then shows. With "Auto" the older one's tasks still go out, and a notice
+  says when they can't.
+- **When the system's window to pick a folder can't open,** a notice says why.
+- **What was attached to a goal** stays in the composer, as a plan is made of words alone.
+  Today it is lost.
+- **The note about the next message** goes while an agent is selected, as the message is
+  for that agent. Today it stays.
+- **A long plan** scrolls. Today it grows out of the window.
+- **The box** comes in without growing.
+
+### Checked
+
+Side by side with today's app, with a stand-in for the planner.
+
+- **Dark:** the note, planning, a plan, and the agents waiting, at work, done and failed.
+- **Both themes:** the note, and a goal that no agent fits.
+- **Without today's beside it:** leaving out a task, a planner that can't be reached,
+  tasks that are refused, "Auto", a second goal while the first is planned, a new agent,
+  also one that didn't get the goal, a selected agent, the composer's lists over the box,
+  another page and back, a long plan while the window's height changes, and a second goal
+  with "Auto".
+
+**Not checked:** a real planner, the system's window to pick a folder (a stand-in answered
+for it, also with an error), a goal with something attached, the box in Fleet's chat and on
+the empty map, reduced motion, and a trackpad.
 
 ## Settings
 

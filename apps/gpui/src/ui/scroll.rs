@@ -88,6 +88,30 @@ impl SmoothScroll {
         }));
     }
 
+    /// Has all of `part`, which is drawn there now, be in the area at once: as
+    /// little further as that takes. False when it is already.
+    pub fn reveal(&self, part: Bounds<Pixels>) -> bool {
+        let area = self.handle.bounds();
+        let by = if part.top() < area.top() {
+            area.top() - part.top()
+        } else if part.bottom() > area.bottom() {
+            area.bottom() - part.bottom()
+        } else {
+            return false;
+        };
+        let at = self.handle.offset();
+        let to = (at.y + by).clamp(-self.handle.max_offset().y, px(0.0));
+        self.way.set(None);
+        self.handle.set_offset(point(at.x, to));
+        to != at.y
+    }
+
+    /// Goes back to the start at once.
+    pub fn reset(&self) {
+        self.way.set(None);
+        self.handle.set_offset(point(px(0.0), px(0.0)));
+    }
+
     fn go_on(&self, window: &mut Window, cx: &App) {
         let Some(way) = self.way.get() else { return };
         let at = self.handle.offset();

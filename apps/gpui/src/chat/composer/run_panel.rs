@@ -167,22 +167,35 @@ impl Composer {
                     .into_any_element()
             }
         };
+        // Fleet itself runs nothing, so it needs no permissions.
+        let is_here = self.hub.is_none();
         let rows = div()
             .border_t_1()
             .border_color(palette.fg(0.07))
             .pt(px(4.0))
             .px(px(6.0))
             .pb(px(6.0))
-            .children(self.permissions(panel, palette, window, cx))
+            .children(
+                is_here
+                    .then(|| self.permissions(panel, palette, window, cx))
+                    .flatten(),
+            )
             .children(self.effort_row(panel, palette, window, cx))
-            .children(self.usage(panel, palette, window, cx));
+            .children(
+                is_here
+                    .then(|| self.usage(panel, palette, window, cx))
+                    .flatten(),
+            );
         let shadow = cast(gpui::black().opacity(0.6), [0.0, 18.0], 44.0, -14.0);
         let is_leaving = panel.leaving.is_some();
         let whole = div()
             .id("run-panel")
             .absolute()
             .occlude()
-            .left(px(LEFT))
+            .left(match &self.hub {
+                Some(hub) => hub.panel_left(WIDTH),
+                None => px(LEFT),
+            })
             .bottom(px(8.0))
             .w(px(WIDTH))
             .rounded(px(12.0))

@@ -68,6 +68,12 @@ impl Setup {
         };
         this.look_for_git(cx);
         this.look_at_draft(cx);
+        let source = this.state.update(cx, |state, _| state.take_source());
+        if let Some(source) = source {
+            this.tab = source;
+            this.open = Some(Open::Source);
+            this.read_repositories(cx);
+        }
         this
     }
 

@@ -13,7 +13,7 @@ use gpui_base::motion::transition;
 use crate::theme::Palette;
 use crate::ui::icon::IconView;
 use crate::ui::motion::{over, Hover};
-use crate::ui::tooltip::titled;
+use crate::ui::tooltip::{titled, titled_by};
 
 /// Something to press, with the mouse or from the keyboard. `name` is what a
 /// screen reader says.
@@ -73,11 +73,12 @@ pub struct Fades {
 /// an element of its own `id`, so that its state is.
 pub fn fading(
     id: &'static str,
-    title: &'static str,
+    title: impl Into<SharedString>,
     fades: &Fades,
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
+    let title = title.into();
     window.with_id(id, |window| {
         let hover = Hover::of("hover", window, cx);
         let on = hover.is_on(cx);
@@ -85,7 +86,11 @@ pub fn fading(
         let background = fades.background.opacity(if on { 1.0 } else { 0.0 });
         let color = faded("color", color, fades.duration, window, cx);
         let background = faded("background", background, fades.duration, window, cx);
-        ringed(titled(pressable(id, title), title), title, 0.0, window, cx)
+        // A press can change what the button says while its tooltip is on the way.
+        let says = window.use_keyed_state("title", cx, |_, _| title.clone());
+        says.update(cx, |says, _| says.clone_from(&title));
+        let button = titled_by(pressable(id, title), move |cx| says.read(cx).clone());
+        ringed(button, id, 0.0, window, cx)
             .justify_center()
             .flex_none()
             .text_color(color)

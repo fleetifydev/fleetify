@@ -6,6 +6,7 @@ mod choices;
 mod dictation;
 mod field;
 mod files;
+mod hub;
 mod menus;
 mod picking;
 mod presence;
@@ -43,11 +44,14 @@ use asks::{Asking, Own};
 use choices::Choices;
 use dictation::{Dictation, Wave};
 use files::Added;
+use hub::Hub;
 use menus::{Does, Menu};
 use picking::Picking;
 use presence::{Mark, Place};
 use run_panel::RunPanel;
 use setup::Setup;
+
+pub use hub::Leaves;
 
 /// The column the chat and the composer are in.
 const COLUMN: f32 = 780.0;
@@ -157,6 +161,10 @@ pub struct Composer {
     _asks_git: Task<()>,
     /// The branch whose name was just copied.
     copied: Option<(String, Task<()>)>,
+    /// What it has more of under Fleet's map.
+    hub: Option<Hub>,
+    /// Escape goes back to Fleet's map: it neither stops the agent nor says no.
+    only_leaves: bool,
 }
 
 impl Composer {
@@ -250,6 +258,8 @@ impl Composer {
             git_folder: String::new(),
             _asks_git: Task::ready(()),
             copied: None,
+            hub: None,
+            only_leaves: false,
             state,
         };
         this.look_at_choices(cx);
@@ -258,7 +268,7 @@ impl Composer {
         this.speak(cx);
         this.ask_for_plugins(cx);
         this._asks_git = this.ask_git(cx);
-        if this.choices.is_draft() {
+        if this.choices.is_draft() && !this.is_new_fleet() {
             let setup = cx.new(|cx| Setup::new(this.state.clone(), window, cx));
             cx.observe(&setup, |_, _, cx| cx.notify()).detach();
             this.setup = Some(setup);
@@ -285,7 +295,7 @@ impl Composer {
         }
     }
 
-    fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.focus(window, cx));
     }
 
@@ -295,6 +305,17 @@ impl Composer {
             text: self.text.clone(),
             files: self.files.clone(),
         }
+    }
+
+    /// Whether something of the user's would go with it: what they write, say
+    /// or have queued.
+    pub fn holds_something(&self) -> bool {
+        !self.is_empty() || self.queued.is_some() || self.is_dictating()
+    }
+
+    /// Whether the user types in it.
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
     }
 
     fn has_text(&self) -> bool {
@@ -388,14 +409,26 @@ impl Composer {
         cx.notify();
     }
 
+    /// It is on the page of an agent that the user dived into.
+    pub fn only_leaves(&mut self) {
+        self.only_leaves = true;
+    }
+
     /// Escape was pressed. False when there is nothing for it to do here.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.hub.is_some() {
+            return self.escape_here(cx);
+        }
         if self.dismiss_picking(cx) || self.close_open(cx) {
             return true;
         }
         let setup = self.setup.as_ref();
         if setup.is_some_and(|setup| setup.update(cx, |setup, cx| setup.close(cx))) {
             return true;
+        }
+        if self.only_leaves {
+            cx.emit(Leaves);
+            return false;
         }
         let runs = self.seen.turn.running;
         let asks = self.asking.is_some();
@@ -471,7 +504,8 @@ impl Composer {
         let does = self.does();
         let arrow = self.arrow_width(does == Does::Listen, window, cx);
         let field = self.field(arrow, palette, window, cx);
-        let tools = self.tools(palette, window, cx);
+        let is_here = self.hub.is_none();
+        let tools = is_here.then(|| self.tools(palette, window, cx));
         let primary = self.primary(does, palette, window, cx);
         let primary = self.with_microphones(primary, arrow, palette, window, cx);
         let presence = presence::button(&self.place, self.says.0, palette, window, cx);
@@ -482,7 +516,7 @@ impl Composer {
             .p(px(8.0))
             .child(presence)
             .child(field)
-            .child(tools)
+            .children(tools)
             .child(primary)
     }
 }
@@ -493,7 +527,7 @@ impl Render for Composer {
         let line = if self.dragging {
             palette.fg(0.3)
         } else {
-            hsla(palette.theme.color.border.subtle)
+            hsla(palette.theme.color.border.control)
         };
         let chips = self.chips(self.width, palette, cx);
         let question = self.question_panel(palette, window, cx);
@@ -523,13 +557,37 @@ impl Render for Composer {
                 this.dropped(paths, cx);
                 cx.notify();
             }))
-            .children(chips)
-            .children(self.drop_hint(palette))
-            .child(question)
-            .child(permission)
-            .child(self.row(palette, window, cx))
-            .child(self.tray(palette, window, cx));
+            .map(|unit| {
+                let row = self.row(palette, window, cx);
+                let hub_row = self.hub_row(palette, window, cx);
+                let tray = self.tray(palette, window, cx);
+                let bar = self.hub.as_ref().and_then(Hub::docked).cloned();
+                let is_docked = bar.is_some();
+                let filled = |unit: gpui::Div| {
+                    unit.children(bar)
+                        .children(chips)
+                        .children(self.drop_hint(palette))
+                        .child(question)
+                        .child(permission)
+                        .child(row)
+                        .children(hub_row)
+                };
+                if !is_docked {
+                    return filled(unit).child(tray);
+                }
+                // What is drawn last is over the rest, so the shadow falls on
+                // the tray, and on the edge if that isn't a border.
+                let raised = self.raised(div().w_full(), palette);
+                let sidebar = hsla(palette.theme.color.surface.sidebar);
+                let tray = div().rounded_b(px(11.0)).bg(sidebar).child(tray);
+                unit.flex()
+                    .flex_col_reverse()
+                    .when(!self.dragging, |unit| unit.border_0().p(px(1.0)).bg(line))
+                    .child(tray)
+                    .child(filled(raised))
+            });
         let over = self.over(palette, window, cx);
+        let planned = self.planned(palette, cx);
         div()
             .key_context("Composer")
             .size_full()
@@ -540,10 +598,13 @@ impl Render for Composer {
             .px(px(SIDE))
             .pb(px(SIDE))
             .map(|composer| self.with_keys(composer, cx))
+            // What opens over the unit lies over it.
+            .children(planned.map(|planned| div().w(px(self.width)).child(planned)))
             .child(
                 div()
                     .relative()
                     .w(px(self.width))
+                    .children(self.hub.as_ref().map(|hub| hub.placed(cx)))
                     .children(self.setup.clone())
                     .child(unit)
                     .children(over),
@@ -561,7 +622,8 @@ impl Composer {
     ) -> Option<impl IntoElement> {
         let shown = self
             .picking(palette, cx)
-            .or_else(|| self.run_panel(palette, window, cx))?;
+            .or_else(|| self.run_panel(palette, window, cx))
+            .or_else(|| self.mode_menu(palette, window, cx))?;
         let above = div().absolute().left_0().right_0().bottom(relative(1.0));
         Some(above.child(shown))
     }

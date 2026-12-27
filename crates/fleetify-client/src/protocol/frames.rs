@@ -11,6 +11,7 @@ use super::chat::{
     DispatchStream, ExternalOpen, LoginKind, PermissionPrompt, QuestionPrompt, RemoteRefusal,
     SlashCommand, SpawnForm,
 };
+use super::usage::{AgentSetup, Billing, PlanWindow, TurnReport};
 
 /// The time as the wire has it: Unix milliseconds.
 pub fn now_ms() -> u64 {
@@ -343,6 +344,31 @@ pub enum Event {
     Context {
         used: u64,
         window: u64,
+    },
+    /// How the session's agent is paid for, and how much of its plan is used.
+    Usage {
+        /// The agent as [`AgentAccount::provider`] names it.
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        billing: Option<Billing>,
+        #[serde(default)]
+        plan: Option<String>,
+        #[serde(default, deserialize_with = "readable")]
+        windows: Vec<PlanWindow>,
+    },
+    /// What the session's agent runs with.
+    Env {
+        env: AgentSetup,
+    },
+    /// How a turn that is over went.
+    TurnStats(TurnReport),
+    /// What the agent goes through right now: a retry, a shortening of the
+    /// chat, another model, a long thought.
+    Live {
+        kind: String,
+        #[serde(default)]
+        detail: Value,
     },
     /// Any other frame, whole, or one of the above in a shape this client
     /// doesn't know.

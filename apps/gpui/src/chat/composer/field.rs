@@ -6,8 +6,8 @@ use std::time::Duration;
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::mentions::Mentions;
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, rgba, size, Animation, AnimationExt as _, App,
-    Bounds, Context, Div, Entity, Focusable as _, Font, LineFragment, Pixels, Window,
+    canvas, div, fill, point, prelude::*, px, rgba, size, Animation, AnimationExt as _, AnyElement,
+    App, Bounds, Context, Div, Entity, Focusable as _, Font, Hsla, LineFragment, Pixels, Window,
 };
 use gpui_base::input::{
     Enter, Escape, IndentInline, InputEditorStyle, MoveDown, MoveUp, OutdentInline, Paste,
@@ -33,6 +33,8 @@ const HIGHEST: f32 = 200.0;
 const MOST_LINES: usize = 8;
 /// What the row holds besides the field.
 const REST: f32 = 152.0;
+/// The same under the map, where the other buttons are in a row of their own.
+const REST_ON_MAP: f32 = 92.0;
 /// How long the empty field's words take to come in.
 const COMES: Duration = Duration::from_millis(420);
 
@@ -95,7 +97,12 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let width = self.width - REST - room;
+        let rest = if self.hub.is_some() {
+            REST_ON_MAP
+        } else {
+            REST
+        };
+        let width = self.width - rest - room;
         let text_width = width - 2.0 * BESIDE;
         let font = window.text_style().font();
         let height = match lines(&self.text, px(text_width), font, window) {
@@ -130,15 +137,26 @@ impl Composer {
             .w(px(width))
             .ml(px(4.0))
             .mr(px(6.0))
-            .children(says.then(|| self.voice(text_width, palette)))
-            .children(self.marks())
+            .children(says.then(|| self.voice(text_width, palette, cx)))
+            .children(self.marks(cx))
             .child(area)
             .children(self.enhanced(palette, cx))
     }
 
     /// What the empty field says.
-    fn voice(&self, width: f32, palette: Palette) -> impl IntoElement {
+    fn voice(&self, width: f32, palette: Palette, cx: &Context<Self>) -> AnyElement {
+        if let Some(invites) = self.invites(cx) {
+            return self.words(width, invites, palette.dim()).into_any_element();
+        }
         let coming = Animation::new(COMES).with_easing(curve(easing::GLIDE));
+        self.words(width, self.says.1.clone(), palette.dim().opacity(0.8))
+            .with_animation(("says", self.spoke), coming, |says, time| {
+                says.opacity(time).top(px(PAD + 5.0 * (1.0 - time)))
+            })
+            .into_any_element()
+    }
+
+    fn words(&self, width: f32, says: String, color: Hsla) -> Div {
         div()
             .absolute()
             .top(px(PAD))
@@ -147,23 +165,21 @@ impl Composer {
             .flex()
             .text_size(px(SIZE))
             .line_height(gpui::relative(1.55))
-            .text_color(palette.dim().opacity(0.8))
-            .child(label(self.says.1.clone()).spacing(-0.006).cut())
-            .with_animation(("says", self.spoke), coming, |says, time| {
-                says.opacity(time).top(px(PAD + 5.0 * (1.0 - time)))
-            })
+            .text_color(color)
+            .child(label(says).spacing(-0.006).cut())
     }
 
     /// A wash behind each file mentioned.
-    fn marks(&self) -> Option<impl IntoElement> {
+    fn marks(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         if !self.text.contains('@') {
             return None;
         }
-        let names = Mentions::new(self.mentioned.iter().map(String::as_str));
+        let all = self.known_names(cx);
+        let names = Mentions::new(all.iter().map(String::as_str));
         let known = |at: &std::ops::Range<usize>| {
             let name =
                 self.text[at.start + 1..at.end].trim_end_matches(['.', ',', '!', '?', ':', ';']);
-            self.mentioned.iter().any(|known| known == name)
+            all.iter().any(|known| known == name)
         };
         let marked: Vec<_> = names.of(&self.text).into_iter().filter(known).collect();
         let field = self.field.clone();
