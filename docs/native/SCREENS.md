@@ -2428,7 +2428,8 @@ that a new session is set up with, under a session that has started.
 terminal. The GPUI app beside today's: the chip, its menu, and the card of an agent that
 isn't installed. Without today's: "Check again" before and after, the install that ends
 well, a server that can't be reached and one that allows no port forwarding. The macOS
-app's model over the same, without a window.
+app's model over the same, without a window; and in CI's pictures the chip, its menu and a
+turn that a server which can't be reached refused.
 
 **Not checked:** a real server, an agent's real sign-in or install there.
 
