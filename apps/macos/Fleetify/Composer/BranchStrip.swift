@@ -55,6 +55,9 @@ struct BranchStrip: View {
             }
             Spacer(minLength: 0)
             if let sync = place.sync, !isTighter { button(sync).padding(.trailing, 2) }
+            if let reviewer = place.pulls.reviewer, !isTighter {
+                ReviewButton(app: app, agent: reviewer, isTight: isTight)
+            }
             if let making = place.pulls.making {
                 MakingButton(composer: composer, making: making, hasCounts: place.counts != nil, isTight: isTight)
             }

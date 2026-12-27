@@ -78,6 +78,8 @@ final class AppModel {
     private(set) var feedback: FeedbackModel?
     /// The pull request that the user writes.
     private(set) var pullForm: PullFormModel?
+    /// What an agent says of a branch's changes.
+    private(set) var review: ReviewModel?
     /// Who can see a session, over all of it.
     private(set) var sharing: ShareModel?
     /// A terminal on a server, over all of it.
@@ -90,7 +92,7 @@ final class AppModel {
     /// One of these has the keyboard.
     var isUnderForm: Bool {
         gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil || pullForm != nil
-            || tour != nil || syncQuestion != nil
+            || review != nil || tour != nil || syncQuestion != nil
     }
     /// The way from the first set-up into the app, while it takes.
     var wayIn: WayIn?
@@ -618,6 +620,16 @@ final class AppModel {
         }
     }
 
+    /// Has `agent` review what a session's branch changes.
+    func open(_ form: ReviewForm, by agent: String) {
+        closeMenu()
+        rows.closeCard()
+        review = ReviewModel(core: form, asked: agent) { [weak self] in
+            self?.review = nil
+            self?.dialogClosed()
+        }
+    }
+
     /// Shows who can see a session, and copies of it.
     func share(_ session: String) {
         guard !isUnderForm else { return }
@@ -1046,7 +1058,7 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        let overAll: [(any PageForm)?] = [terminal, sharing, feedback, pullForm, gitHub]
+        let overAll: [(any PageForm)?] = [terminal, sharing, feedback, pullForm, review, gitHub]
         if let form = overAll.compactMap({ $0 }).first { return form }
         return remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }

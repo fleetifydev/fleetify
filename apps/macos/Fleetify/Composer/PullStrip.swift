@@ -495,6 +495,31 @@ private struct ChecksList: View {
 
 // MARK: Making one
 
+/// Has the session's agent review what the branch changes.
+struct ReviewButton: View {
+    let app: AppModel
+    let agent: String
+    let isTight: Bool
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Press("Review changes", radius: 6, hint: "Review with \(agent)") {
+            app.reviewChanges(by: agent)
+        } content: { isHovered in
+            Group {
+                if isTight { Icon(.scanEye, 12) } else { Line("Review", Typography.Size.s11_5) }
+            }
+            .foregroundStyle(isHovered ? look.high : look.low)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(box(6).fill(look.ink(isHovered ? 0.06 : 0)))
+        }
+        .fixedSize()
+        .modifier(ComesFromRight())
+    }
+}
+
 /// Makes a pull request of the session's branch. Once there are changes to be
 /// seen beside it, it is the row's one button that has a ground.
 struct MakingButton: View {
