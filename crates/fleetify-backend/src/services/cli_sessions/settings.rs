@@ -24,7 +24,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use super::{adapter, poller, ADAPTERS};
+use super::{adapter, is_unadopted, poller, ADAPTERS};
+use crate::models::session::Session;
 
 /// The `app_flags` key of a provider adapter's switch: this, then the
 /// provider as in `sessions.tool` ([`provider_flag_key`]).
@@ -102,7 +103,8 @@ pub async fn provider_switches(pool: &SqlitePool) -> Vec<ProviderSwitch> {
 /// Turn the adapter of provider `tool` on or off. `None` when the backend
 /// has no adapter for it, and nothing is stored. The poller reads the switch
 /// on its next pass: off, the provider's sessions are no longer listed or
-/// mirrored, and its rows that are open elsewhere are closed.
+/// mirrored, and its rows that are open elsewhere are closed. The session
+/// list leaves its rows out at once ([`leave_out_switched_off`]).
 pub async fn set_provider_enabled(
     pool: &SqlitePool,
     tool: &str,
@@ -139,6 +141,28 @@ pub(super) async fn providers_off(pool: &SqlitePool) -> sqlx::Result<Vec<&'stati
         }
     }
     Ok(off)
+}
+
+/// Take the sessions from other apps that are switched off out of `rows`,
+/// the session list: all of them while "Show sessions from other apps" is
+/// off, and those of a provider while its own switch is.
+///
+/// They are the rows the poller surfaced that the user has not sent to from
+/// Fleetify ([`is_unadopted`]). A row the user continued here is Fleetify's
+/// own by then, so it stays. Nothing is written: the rows are listed again
+/// once the switch is on. A switch that can't be read counts as on.
+pub async fn leave_out_switched_off(pool: &SqlitePool, rows: &mut Vec<Session>) {
+    if !rows.iter().any(is_unadopted) {
+        return;
+    }
+    if !poller::enabled(pool).await {
+        rows.retain(|s| !is_unadopted(s));
+        return;
+    }
+    match providers_off(pool).await {
+        Ok(off) => rows.retain(|s| !(is_unadopted(s) && off.contains(&s.tool.as_str()))),
+        Err(e) => tracing::warn!("could not read the providers' switches: {e}"),
+    }
 }
 
 /// Whether "Fleet can see them (read-only)" is on, as Settings shows it: it

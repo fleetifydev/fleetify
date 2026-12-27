@@ -288,7 +288,8 @@ pub async fn running_turns(pool: &SqlitePool) -> anyhow::Result<HashSet<String>>
 
 /// Close every row that is open elsewhere, then apply the 24 h rule. This is
 /// the tick while "Show sessions from other apps" is off: nothing is listed,
-/// and the rows already surfaced stay until that rule archives them.
+/// and the session list leaves out the rows already surfaced
+/// (`settings::leave_out_switched_off`).
 pub async fn close_all_and_archive(
     pool: &SqlitePool,
     now: DateTime<Utc>,

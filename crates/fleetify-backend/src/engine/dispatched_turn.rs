@@ -110,15 +110,19 @@ pub fn spawn_dispatched_task(st: &AppState, run: DispatchRun) -> tokio::task::Jo
     })
 }
 
-/// Hard cap on a single dispatched run's working time: time spent waiting
-/// for approval, with a prompt open, doesn't count. Matches the Python
-/// `_DISPATCH_TIMEOUT_SECS = 12 * 60`. Beyond this we abort the bridge
-/// and surface a dispatch_result(success=false, "Task timed out…") so
-/// the caller's pending card never orphan-spinners — long-running
-/// research tasks usually finish well under this; tasks that exceed it
-/// are almost always stuck (resume-id mismatch, infinite tool loop,
-/// hung subprocess) and the user is better served by a clean failure.
+/// How long a dispatched run may go without a word from its agent, with no
+/// prompt open, before it is taken for stuck (a hung subprocess, a lost
+/// resume): the bridge is aborted and the caller gets a
+/// dispatch_result(success=false, "Task timed out…"), so its pending card
+/// never spins forever. Every event the agent sends starts the count again,
+/// so an agent that keeps working is never cut by it.
 pub(super) const DISPATCH_TIMEOUT_SECS: u64 = 12 * 60;
+
+/// Hard cap on a dispatched run's working time (time with a prompt open
+/// doesn't count), for an agent that keeps going without end, such as a tool
+/// loop. It used to be [`DISPATCH_TIMEOUT_SECS`] of working time, which cut
+/// agents that were still building (an API, a web app) at twelve minutes.
+pub(super) const DISPATCH_MAX_WORK_SECS: u64 = 2 * 60 * 60;
 
 /// What a dispatch's caller is told when a Stop ended the run before its
 /// agent started.
@@ -622,23 +626,34 @@ pub(super) async fn run_dispatched_task(
     turn.set_message(&assistant_msg_id);
     let mut partial = PartialPersist::start();
 
-    // Working-time cap on the entire stream loop: time spent waiting for
-    // approval doesn't count. On timeout we abort the bridge (releasing the
-    // subprocess), persist a failure card, live-push to the caller WS, and
-    // bail out with whatever partial content already accumulated.
+    // Two limits on the stream loop, neither counting time spent waiting
+    // for approval: the agent's silence (DISPATCH_TIMEOUT_SECS since its
+    // last event) and the run's working time (DISPATCH_MAX_WORK_SECS). On
+    // either we abort the bridge (releasing the subprocess), persist a
+    // failure card, live-push to the caller WS, and bail out with whatever
+    // partial content already accumulated.
     let bridge_for_abort = any_bridge.clone();
     let mut running_emitted = false;
+    let mut silent = false;
     let waits = scope.waits();
     let stream_result = crate::services::turn_scope::within_budget(
-        std::time::Duration::from_secs(DISPATCH_TIMEOUT_SECS),
+        std::time::Duration::from_secs(DISPATCH_MAX_WORK_SECS),
         &waits,
         async {
             loop {
                 // An Interrupt or a Stop ends the run here, whether or not
-                // the aborted bridge still has something to say.
+                // the aborted bridge still has something to say; so does an
+                // agent that has said nothing for DISPATCH_TIMEOUT_SECS.
                 let ev = tokio::select! {
                     ev = rx.recv() => ev,
                     () = halt.notified() => None,
+                    () = crate::services::turn_scope::quiet_for(
+                        &waits,
+                        std::time::Duration::from_secs(DISPATCH_TIMEOUT_SECS),
+                    ) => {
+                        silent = true;
+                        None
+                    }
                 };
                 let Some(ev) = ev else {
                     break;
@@ -823,8 +838,8 @@ pub(super) async fn run_dispatched_task(
                     // client keeps a notification handler that retains a
                     // `tx.clone()` for the life of the bridge. Without this
                     // break the dispatched run ignores the agent's completion
-                    // and spins until DISPATCH_TIMEOUT, so the staff
-                    // "Dispatching…" card hangs ~12 min and then resolves as a
+                    // and waits out the silence limit (DISPATCH_TIMEOUT_SECS),
+                    // so the staff "Dispatching…" card hangs ~12 min and then resolves as a
                     // FALSE failure even though the agent already finished and
                     // produced its answer. Mirrors the identical guard in
                     // `run_send_flow` (the primary chat loop).
@@ -845,11 +860,13 @@ pub(super) async fn run_dispatched_task(
         },
     )
     .await;
-    let timed_out = stream_result.is_err();
+    // Ran out of working time (the cap) or went silent (the timeout).
+    let capped = stream_result.is_err();
+    let timed_out = capped || silent;
     if timed_out {
         turn.time_out();
     }
-    // The turn ended with its stream (or its time limit): what follows is the app's work.
+    // The turn ended with its stream (or a time limit): what follows is the app's work.
     let measured = turn.finish();
     if timed_out {
         bridge_for_abort.abort().await;
@@ -857,9 +874,18 @@ pub(super) async fn run_dispatched_task(
             target: "dispatch",
             session_id = %target_id,
             staff = %staff_sid,
-            secs = DISPATCH_TIMEOUT_SECS,
+            silent,
+            secs = if silent { DISPATCH_TIMEOUT_SECS } else { DISPATCH_MAX_WORK_SECS },
             "dispatched task timed out — aborting bridge"
         );
+    }
+    // The cap's reason travels as the run's error: the timeout's own message
+    // (`dispatch_outcome`) speaks of the silence.
+    if capped {
+        bridge_error = Some(format!(
+            "The task ran for {} hours, the longest a task may run, so the agent was stopped.",
+            DISPATCH_MAX_WORK_SECS / 3600
+        ));
     }
 
     // Finalize the placeholder assistant row we INSERTed before the
@@ -944,7 +970,7 @@ pub(super) async fn run_dispatched_task(
     // resolves with the real reason instead of a hollow success —
     // a start-up failure must never read as "✓ done".
     let (success, preview) =
-        dispatch_outcome(halted, timed_out, bridge_error.as_deref(), &summary_text);
+        dispatch_outcome(halted, silent, bridge_error.as_deref(), &summary_text);
     // The card shows the run's start; the caller's report gets its end.
     if success {
         crate::intelligence::installed().task_reported(&staff_sid, &target_id, &summary_text);

@@ -8,8 +8,8 @@
 //! which Interrupt and Stop fire.
 //!
 //! A scope also keeps its turn's [`WaitClock`]: how long the turn has spent
-//! with a prompt open. A dispatched turn's time limit counts only the rest
-//! ([`within_budget`]).
+//! with a prompt open. A dispatched turn's time limits count only the rest
+//! ([`within_budget`], [`quiet_for`]).
 //!
 //! The registry is process-wide, as `dispatch_prompts`'s handlers are,
 //! because a dispatched turn runs with no `AppState` at hand.
@@ -274,5 +274,28 @@ pub async fn within_budget<F: Future>(
             out = &mut fut => return Ok(out),
             () = tokio::time::sleep(wake_in) => {}
         }
+    }
+}
+
+/// Resolves once `limit` has gone by with no prompt open on `waits`, counted
+/// from the call: a turn's loop races each next event against it, so an agent
+/// that has gone silent (a hung subprocess, a lost resume) is caught, and one
+/// that keeps working never is. As in [`within_budget`], time with a prompt
+/// open doesn't count.
+pub async fn quiet_for(waits: &WaitClock, limit: Duration) {
+    let start = Instant::now();
+    let waited_before = waits.waited();
+    loop {
+        let wake_in = if waits.is_waiting() {
+            Duration::from_secs(1)
+        } else {
+            let waited = waits.waited().saturating_sub(waited_before);
+            let quiet = start.elapsed().saturating_sub(waited);
+            if quiet >= limit {
+                return;
+            }
+            limit - quiet
+        };
+        tokio::time::sleep(wake_in).await;
     }
 }

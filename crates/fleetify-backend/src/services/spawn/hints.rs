@@ -211,18 +211,36 @@ pub enum ProjectResolution {
 }
 
 /// Resolve a free-text project hint. An absolute path that exists on disk
-/// wins outright. Otherwise match by basename/substring against the known
-/// project paths (the caller's existing sessions). Exactly one match →
-/// `One`; zero → `None`; many → `Many` (the form surfaces candidates).
+/// wins outright, `~/…` read as a folder under the user's home, the way
+/// people (and Fleet) write it. Otherwise match by basename/substring
+/// against the known project paths (the caller's existing sessions).
+/// Exactly one match → `One`; zero → `None`; many → `Many` (the form
+/// surfaces candidates).
 pub fn resolve_project(hint: &str, known: &[String]) -> ProjectResolution {
     let raw = hint.trim();
     if raw.is_empty() {
         return ProjectResolution::None;
     }
-    if std::path::Path::new(raw).is_dir() {
-        return ProjectResolution::One(raw.to_string());
+    let path = under_home(raw);
+    if std::path::Path::new(&path).is_dir() {
+        return ProjectResolution::One(path);
     }
     match_known(raw, known)
+}
+
+/// `~` and `~/…` (`~\…` too) as the user's home and a folder in it; any
+/// other path as it is.
+fn under_home(path: &str) -> String {
+    if path == "~" {
+        return fleetify_core::user_home().to_string_lossy().into_owned();
+    }
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => fleetify_core::user_home()
+            .join(rest)
+            .to_string_lossy()
+            .into_owned(),
+        None => path.to_string(),
+    }
 }
 
 /// Match a free-text project hint by basename/substring against `known`

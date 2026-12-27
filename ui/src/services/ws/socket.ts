@@ -88,6 +88,12 @@ export function startIdleReaper(mgr: WSManager) {
     const activeId = app.activeSessionId;
     for (const sid of Array.from(mgr.subscribed)) {
       if (sid === activeId) continue;
+      // Fleet's own session stays followed while the window is open: its
+      // turns start without the user (the reports of a request's agents come
+      // back to it), and a question it asks there must reach the hub, on the
+      // map too. Reaped, it went quiet after five minutes and its question
+      // never showed.
+      if (sid === app.staffSessionId) continue;
       if (chat.sessions[sid]?.isStreaming) continue;
       // Keep the subscription alive while this session is the target
       // of an in-flight Fleet dispatch. dispatchPreviews entries are

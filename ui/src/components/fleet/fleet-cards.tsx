@@ -16,6 +16,7 @@ import type { Session } from "@/types/session";
 import type { NodeState } from "./roots-layout";
 import { turnsOf, type TStep } from "./card-timeline";
 import { gist, modelName, plain } from "./fleet-text";
+import { stripStreamingTokens } from "@/components/chat/message/directive-text";
 import { AskQuestionCard } from "@/components/chat/ask-question-card";
 import { Spinner } from "@/components/ui/spinner";
 import { StateMark } from "@/components/ui/state-mark";
@@ -600,7 +601,7 @@ export function FleetLine({ sessionId, onOpen, idle }: { sessionId: string | nul
 
   const has = !!(reply || live || thinking || waiting);
   let line: ReactNode;
-  if (live) line = <span className="fr-fl-live"><span>{gist(live).text || plain(live)}</span></span>;
+  if (live) line = <span className="fr-fl-live"><span>{gist(live).text || plain(stripStreamingTokens(live))}</span></span>;
   else if (thinking || waiting) line = <span className="fr-fl-wait">{asked ? <>“{plain(textOf(asked)).slice(0, 80)}” · </> : null}Thinking…</span>;
   else if (g?.text) line = <span key={reply!.id} className="fr-fl-said">{g.text}</span>;
   else line = <span className="fr-fl-idle">{idle}</span>;

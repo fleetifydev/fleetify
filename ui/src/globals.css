@@ -3424,9 +3424,6 @@ button.fr-is-fx:hover { background: var(--c-srf2); }
 /* the centre lockup in the system face, like the sign-in page's */
 .fr-wordmark { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -.025em; }
 
-/* the page's title beside the Map / Chat control */
-.fr-pagetitle { font: 600 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; letter-spacing: -.01em; color: var(--c-high); margin-right: 10px; white-space: nowrap; }
-
 /* ── The empty Fleet hub: the mark, the title and one line, then ways to
    start and the agents on this Mac under the composer (chat-view.tsx
    LandingHeadline, landing-extras.tsx). Same type as the sign-in pages. ── */
@@ -3614,33 +3611,25 @@ html:not(.dark) :is(.app-shell, .side-page) .shell-sidebar { background: color-m
 :root[data-entry] .app-shell [data-chat-header] { opacity: 0; }
 :root[data-entry="build"] .app-shell [data-chat-header] { opacity: 1; transition: opacity 0.6s cubic-bezier(0.2, 0, 0, 1) 1.45s; }
 
-/* ── Sidebar top row: hide sidebar, back / forward and the Map / Chat switch ──
+/* ── Sidebar top row: hide sidebar, back / forward and the Map / Chat button ──
    One button for all of them: a 28pt square, a 16pt icon at 1.75 stroke, the
-   same grey; the switch is the same height, its pill sliding to the chosen side. */
+   same grey. */
 .side-topnav { display: flex; align-items: center; gap: 0; }
 .side-icon { width: 28px; height: 28px; border-radius: 7px; border: 0; background: none; display: grid; place-items: center; color: rgba(var(--fg-rgb), 0.82); cursor: pointer; padding: 0; transition: background-color .12s, color .12s; }
 .side-icon:hover:not(:disabled) { background: rgba(var(--fg-rgb), 0.08); color: var(--c-high); }
 .side-icon:disabled { color: rgba(var(--fg-rgb), 0.38); cursor: default; }
-.side-mode { position: relative; display: inline-flex; height: 26px; padding: 2px; border-radius: 10px; background: rgba(var(--fg-rgb), 0.075); }
-.side-mode button { position: relative; z-index: 1; flex: 0 1 33px; min-width: 22px; height: 22px; border-radius: 8px; border: 0; background: none; display: grid; place-items: center; color: rgba(var(--fg-rgb), 0.55); cursor: pointer; padding: 0; transition: color .2s; }
-.side-mode button:hover:not(.is-on) { color: rgba(var(--fg-rgb), 0.8); }
-.side-mode button.is-on { color: var(--c-high); }
-.side-mode__thumb { position: absolute; left: 2px; top: 2px; width: calc(50% - 2px); height: 22px; border-radius: 8px; background: rgba(var(--fg-rgb), 0.14);
-  box-shadow: inset 0 0 0 0.5px rgba(var(--fg-rgb), 0.18), 0 1px 2px rgba(0, 0, 0, 0.35);
-  transition: transform .34s cubic-bezier(.3, 1.25, .5, 1); }
-.side-mode[data-view="chat"] .side-mode__thumb { transform: translateX(100%); }
-.side-mode button:focus-visible, .side-icon:focus-visible { outline: 2px solid rgba(var(--fg-rgb), .35); outline-offset: 1px; }
-/* The row narrows with the sidebar (sidebar-shell.tsx; the sidebar can be 170pt wide): the switch gives up
-   some width first, then the back / forward arrows go. Off macOS, with no window buttons in the row, there
-   is room for all of it at any width. */
+.side-icon:focus-visible { outline: 2px solid rgba(var(--fg-rgb), .35); outline-offset: 1px; }
+/* The row narrows with the sidebar (sidebar-shell.tsx; the sidebar can be 170pt wide): when the four buttons
+   no longer fit, the back / forward arrows go. Off macOS, with no window buttons in the row, there is room
+   for all of it at any width. */
 .side-toprow { container: side-top / inline-size; }
-@container side-top (max-width: 133px) { .side-arrow { display: none; } }
+@container side-top (max-width: 113px) { .side-arrow { display: none; } }
 
 /* ── Map ⇄ Chat: the page crossfades (sidebar.tsx FleetViewSwitch) ──
    Only while the switch runs: the page leaves a little smaller and softer, the
    other view arrives from a touch larger; the Fleet composer keeps its place
    and glides if the two views hold it in different spots. The rest of the
-   window (the sidebar, its sliding pill) stays live and doesn't fade. */
+   window (the sidebar) stays live and doesn't fade. */
 html[data-fleet-swap] .app-shell__main { view-transition-name: fleet-stage; }
 html[data-fleet-swap] [data-hub-composer] { view-transition-name: fleet-composer; }
 html[data-fleet-swap]::view-transition-old(root) { display: none; }

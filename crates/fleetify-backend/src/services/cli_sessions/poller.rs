@@ -519,7 +519,9 @@ fn accounts_of(tool: &str, label: &'static str) -> &'static str {
 ///   nothing. How each account's listing went is noted in `health`, and
 ///   the rows' failures the loop warned about are in `failures`.
 /// - Switch off: nothing is listed, and every row that is open elsewhere is
-///   closed. The rows stay until the 24 h rule archives them.
+///   closed. The session list leaves the surfaced rows out
+///   ([`settings::leave_out_switched_off`]); the 24 h rule archives those
+///   the user never touched.
 /// - Switch unreadable: unknown, like a listing that failed. Nothing is
 ///   listed and no row changes.
 async fn listing_tick<L, F, R>(

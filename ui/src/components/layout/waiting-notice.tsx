@@ -25,6 +25,8 @@ export function WaitingNotice({ onOpen }: {
 }): JSX.Element {
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const staffSessionId = useAppStore((s) => s.staffSessionId);
+  const composerOpen = useAppStore((s) => s.composer.open);
   const splitPaneIds = useAppStore((s) => s.splitPaneIds);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
   const attending = useAttending();
@@ -54,9 +56,16 @@ export function WaitingNotice({ onOpen }: {
     }
   }, [waitingKey]);
 
+  // Fleet's own session is the hub: with the hub up, map or chat, its
+  // question is already in the hub's composer.
+  const hubShown = activeSessionId === null && !composerOpen;
   const shown = waiting.filter((s) => {
     if (dismissed.has(s.id)) return false;
-    const onScreen = attending && (s.id === activeSessionId || splitPaneIds.includes(s.id));
+    const onScreen = attending && (
+      s.id === activeSessionId
+      || splitPaneIds.includes(s.id)
+      || (s.id === staffSessionId && hubShown)
+    );
     return !onScreen;
   });
   const rows = shown.slice(0, MAX_ROWS);
@@ -106,7 +115,7 @@ export function WaitingNotice({ onOpen }: {
             >
               {server
                 ? `The agent on ${server} is waiting for approval`
-                : `${s.title} is waiting for approval`}
+                : `${s.id === staffSessionId ? "Fleet" : s.title} is waiting for approval`}
             </span>
             <button
               type="button"

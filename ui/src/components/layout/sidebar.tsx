@@ -5,7 +5,7 @@ import {
   Store, Repeat, ArrowUpRight,
   Pin, PinOff,
   SlidersHorizontal, X, Check, MoreHorizontal,
-  PanelLeftClose, ChevronLeft, ChevronRight, ChevronDown, Network, MessageSquare, Workflow,
+  PanelLeftClose, ChevronLeft, ChevronRight, ChevronDown, Map as MapIcon, MessageSquare, Workflow,
 } from "lucide-react";
 import { create } from "zustand";
 import { useAppStore } from "@/stores/app-store";
@@ -136,32 +136,30 @@ function NavArrow({ dir }: { dir: "back" | "forward" }) {
 }
 
 /** Map is Fleet's main surface; Chat is the plain conversation with Fleet, for
- *  those who'd rather talk than look at the map. Either one opens Fleet's home.
- *  The chosen side wears a pill that slides across; the page swaps under it with
- *  a short crossfade (a view transition, globals.css), or at once with reduced
- *  motion or where the browser has no view transitions. */
-function FleetViewSwitch({ onPick }: { onPick: () => void }) {
-  const view = useFleetView(v => v.view);
+ *  those who'd rather talk than look at the map. One button, as the arrows
+ *  beside it: the page itself shows which view is on, so the button offers the
+ *  other one. The page swaps with a short crossfade (a view transition,
+ *  globals.css), or at once with reduced motion or where the browser has no
+ *  view transitions. */
+function FleetViewSwitch() {
+  const other = useFleetView((v): FleetView => v.view === "map" ? "chat" : "map");
   const setView = useFleetView(v => v.setView);
-  const pick = (v: FleetView) => {
-    if (v === view) { onPick(); return; }
-    const swap = () => flushSync(() => { setView(v); onPick(); });
+  const swap = () => {
+    const apply = () => flushSync(() => setView(other));
     const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (doc.startViewTransition && !still) {
-      document.documentElement.dataset.fleetSwap = v;
-      const t = doc.startViewTransition(swap) as { finished?: Promise<void> };
+      document.documentElement.dataset.fleetSwap = other;
+      const t = doc.startViewTransition(apply) as { finished?: Promise<void> };
       t.finished?.finally(() => { delete document.documentElement.dataset.fleetSwap; });
-    } else swap();
+    } else apply();
   };
+  const label = other === "chat" ? "Chat view" : "Map view";
+  const Icon = other === "chat" ? MessageSquare : MapIcon;
   return (
-    <div className="no-drag side-mode" role="tablist" aria-label="Fleet view" data-view={view}>
-      <span className="side-mode__thumb" aria-hidden />
-      <button type="button" role="tab" aria-selected={view === "map"} className={view === "map" ? "is-on" : undefined}
-        onClick={() => pick("map")} title="Map view" aria-label="Map view"><Network size={17} strokeWidth={1.7} /></button>
-      <button type="button" role="tab" aria-selected={view === "chat"} className={view === "chat" ? "is-on" : undefined}
-        onClick={() => pick("chat")} title="Chat view" aria-label="Chat view"><MessageSquare size={17} strokeWidth={1.7} /></button>
-    </div>
+    <button type="button" className="no-drag side-icon" onClick={swap} title={label} aria-label={label}>
+      <Icon size={16} strokeWidth={1.75} />
+    </button>
   );
 }
 
@@ -785,6 +783,8 @@ export function Sidebar() {
   const appMode = useAppStore(s => s.appMode);
   const setAppMode = useAppStore(s => s.setAppMode);
   const studioComposerOpen = useAppStore(s => s.studioComposerOpen);
+  // Fleet's own page: its row is the active one, and the Map / Chat button shows
+  const onFleet = mainView === "fleet" && !activeSessionId && !studioComposerOpen;
   const openStudioComposer = useAppStore(s => s.openStudioComposer);
   const closeStudioComposer = useAppStore(s => s.closeStudioComposer);
   // Sessions that were spawned by a routine — filtered out of the
@@ -1128,9 +1128,9 @@ export function Sidebar() {
       topBar={
         <>
           {/* Top left, after the traffic lights: hide the sidebar, back / forward,
-              then the Map / Chat switch. The gaps between stay a drag region.
-              Off macOS the title bar above has the sidebar's toggle, and the
-              row holds back / forward and the switch. */}
+              then, on Fleet's own page, the Map / Chat button. The gaps between
+              stay a drag region. Off macOS the title bar above has the
+              sidebar's toggle, and the row holds the rest. */}
           <div className="no-drag side-topnav">
             {!usesInAppTitleBar() && (
               <button type="button" className="side-icon" onClick={toggleSidebar} title="Hide sidebar" aria-label="Hide sidebar">
@@ -1141,7 +1141,7 @@ export function Sidebar() {
             <NavArrow dir="forward" />
           </div>
           <div style={{ flex: 1 }} />
-          <FleetViewSwitch onPick={() => { closeStudioComposer(); setMainView("fleet"); setActiveSession(null); }} />
+          {onFleet && <FleetViewSwitch />}
         </>
       }
       aboveScroll={searchOpen && (
@@ -1259,7 +1259,7 @@ export function Sidebar() {
         <SideRow
           icon={<FleetGlyph working={allAgents.some(a => a.status === "running" || a.status === "starting")} />}
           label="Fleet"
-          active={mainView === "fleet" && !activeSessionId && !studioComposerOpen}
+          active={onFleet}
           count={allAgents.length}
           onClick={() => { closeStudioComposer(); setMainView("fleet"); setActiveSession(null); }}
         />
