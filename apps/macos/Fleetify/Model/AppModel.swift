@@ -810,6 +810,15 @@ final class AppModel {
         draft.show(.source)
     }
 
+    /// Moves a session to the place that was picked, once the user agrees.
+    func askToMove(_ place: SessionDraft, _ question: MoveQuestion) {
+        ask(Dialog(title: question.title, message: question.message, agree: question.confirm) { [weak self] _ in
+            Task {
+                if let why = await place.moveSession() { self?.tell("Couldn't move the session", why) }
+            }
+        })
+    }
+
     private func open(_ draft: SessionDraft) {
         navigation.leavePanes()
         navigation.show(page: .fleet)

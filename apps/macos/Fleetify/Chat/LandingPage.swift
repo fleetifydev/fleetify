@@ -31,10 +31,13 @@ struct LandingPage: View, Animatable {
                     if !isLanding { Transcript(chat: chat, isBare: isInside).id(ObjectIdentifier(chat)) }
                 }
                 ComposerView(
-                    app: app, composer: chat.composer, draft: chat.draft, page: page.size,
+                    app: app, composer: chat.composer, draft: chat.draft ?? chat.moving, page: page.size,
                     room: Docking.room(in: page.size.width, wide: docked), column: app.chatReads.style.column
                 )
                 .id(ObjectIdentifier(chat))
+                .onChange(of: chat.composer.open) { _, open in
+                    if open != .source { chat.endPicking() }
+                }
             }
         }
     }

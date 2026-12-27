@@ -10,6 +10,7 @@ struct RefusalCardView: View {
     /// Why it couldn't be found out whether it is fixed.
     @State private var error: String?
     @Environment(AppModel.self) private var app
+    @Environment(ChatModel.self) private var chat
     @Environment(\.look) private var look
 
     var body: some View {
@@ -77,7 +78,7 @@ struct RefusalCardView: View {
         case .install: open(.install(id: id, name: agent))
         case .terminal: app.openTerminal(on: refusal.serverId, name: refusal.server, for: .shell)
         case .settings: app.openSettings(.remote)
-        case .pickFolder: app.notHereYet("Another folder for a session")
+        case .pickFolder: chat.pickPlace(in: app)
         case .serverSignIn:
             app.core.signInToServer(id: refusal.serverId)
             app.servers.look()
