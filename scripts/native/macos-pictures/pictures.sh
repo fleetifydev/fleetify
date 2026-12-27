@@ -147,6 +147,25 @@ if [ "$theme" = map ]; then
   # Fleet's chat as a page of its own, by the switch in the sidebar.
   hand click 230 53
   picture fleet-chat 3
+  # Fleet's panel beside the map, with what Fleet offers once it isn't off: a
+  # session's page, its menu, what Fleet knows of the user and a question.
+  hand click 206 53
+  sleep 2
+  hand key 4
+  sleep 2
+  hand click 390 634
+  hand click 410 267
+  hand click 993 53
+  picture map-panel 3
+  hand click 800 475
+  picture map-panel-page 2
+  hand click 655 105
+  hand right 800 475
+  picture map-panel-menu
+  hand key escape
+  hand click 800 384
+  hand click 690 160
+  picture map-panel-ask 2
   rm "$out/hand"
   exit
 fi

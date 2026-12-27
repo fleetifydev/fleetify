@@ -6,7 +6,7 @@
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, and Fleet's map and
-> chat with its cards, the control centre and the page of an agent.
+> chat with its cards, the control centre, the page of an agent and the panel.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -32,7 +32,7 @@ on its own.
 | Settings | [written](#settings) | [written](#settings-on-macos) |
 | Fleet's map, with the composer under it | [written](#fleets-map) | [the map, its cards and the control centre](#fleets-map-on-macos) |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | [written](#fleets-chat-and-going-into-an-agent-on-macos) |
-| Fleet's panel | [written](#fleets-panel) | to do |
+| Fleet's panel | [written](#fleets-panel) | [written](#fleets-panel-on-macos) |
 | Fleet's planner | [written](#fleets-planner) | to do |
 | Library | [written](#library) | to do |
 | Plugins | [written](#plugins) | to do |
@@ -775,7 +775,6 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
   planned says so.
 - **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
 - **How the empty map comes in.** All of it is there at once.
-- **Fleet's panel.** Its button says that it isn't here yet.
 - **Blur** behind what lies over the map.
 
 ### What differs on purpose
@@ -942,7 +941,8 @@ that fails, and VoiceOver.
 | Where | What |
 |---|---|
 | `crates/fleetify-client/src/protocol/ledger.rs` | What a session did and used, what the routers picked, and what Fleet is asked and keeps about the user |
-| `crates/fleetify-viewmodel/src/fleet/panel.rs` | What the panel shows of it: the figures, the remarks, the sessions, the news and a session's page |
+| `crates/fleetify-viewmodel/src/fleet/panel/mod.rs` | What the panel shows of it: the figures, the remarks, the sessions, the news and a session's page, for both apps |
+| `crates/fleetify-viewmodel/src/fleet/panel/read.rs`, `ask.rs`, `memory.rs` | Reading what the sessions did, questions to Fleet, and what it knows about the user with the changes under way, for both apps |
 | `apps/gpui/src/fleet/panel/mod.rs` | The panel in the window: what it reads and when, and what can be done from it |
 | `apps/gpui/src/fleet/panel/strip.rs`, `rows.rs` | The figures, the remarks and the router; the sessions and the news |
 | `apps/gpui/src/fleet/panel/ask.rs`, `memory.rs` | Asking Fleet, and what it knows about the user |
@@ -999,6 +999,57 @@ As for the map.
 **Not checked:** stopping all, archiving and deleting carried out from the panel, a
 question that fails, a session in a terminal or in the background, reduced motion, and a
 trackpad.
+
+## Fleet's panel on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/fleet/panel/` | What Swift sees of the panel, and the reads that go on while it can be seen |
+| `apps/macos/Fleetify/Model/FleetPanelModel.swift` | What it shows, what is typed in it and what of it is open, for as long as Fleet's page shows |
+| `apps/macos/Fleetify/Fleet/FleetPanelView.swift` | Its place beside the page with the edge that is dragged, its title and its list |
+| `apps/macos/Fleetify/Fleet/FleetPanelRows.swift` | The figures, the remarks and the router; the sessions and the news |
+| `apps/macos/Fleetify/Fleet/FleetPanelAsk.swift` | Asking Fleet, and what it knows about the user |
+| `apps/macos/Fleetify/Fleet/FleetPanelPage.swift` | A session's page: its cost, tasks, tool calls, files, memory and activity |
+| `apps/macos/Fleetify/Fleet/FleetPanelParts.swift` | What those are drawn with, and the mark for how a session stands |
+
+It is [the GPUI app's panel](#fleets-panel), with the same button, sizes and words. What it
+says and how wide it may be comes from the core that both share. Closed, it reads nothing,
+and keeps what is typed in it and where it was scrolled to. The page beside it ends at its
+own edges while the panel is open, so that the island is cut off where it is wider.
+
+It comes in from the right when Fleet's page is opened with it, and grows from 98.5 % as
+today. Core Animation turns the ring of a session that works and has the two bars of one
+that waits breathe.
+
+### What it leaves out
+
+- **Decisions, reports and what Fleet itself spent,** as in the GPUI app.
+- **An agent's workspace.** Inside of an agent the panel goes away, and is back afterwards.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#fleets-panel) differs here too. While a menu is open over
+Fleet's page, the map doesn't hear the letters that the menu has no row for.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos). There: how wide it is in three windows, at its widest and
+at its narrowest, the list before and after the first read, a session's page and back, a
+session that works and "Stop", its menu with the letters that it has and those that it
+hasn't, the questions before stopping all, archiving the idle ones and deleting, "Catch me
+up" with an answer from a stand-in and without one, adding, correcting and forgetting what
+Fleet knows, a change that fails, going into an agent and out again, and leaving Fleet's
+page and coming back.
+
+The GPUI app was tried again, as its panel uses what was moved to the core: the list, a
+question and its answer, adding, correcting and forgetting, a session's page, and the
+widest and the narrowest panel.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how the panel and the
+page beside it move, dragging its edge, the ring and the bars, the caret in a field that is
+corrected, the hints, a session in a terminal or in the background, one with a budget,
+tasks or a branch of its own, reduced motion, and VoiceOver.
 
 ## Fleet's planner
 

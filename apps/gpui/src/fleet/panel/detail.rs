@@ -4,9 +4,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{Local, TimeZone as _};
-use fleetify_client::protocol::Todo;
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::fleet::panel::{Calls, Deed, FileUse, LogLine, Page, Spent};
+use fleetify_viewmodel::fleet::panel::{Calls, Deed, FileUse, LogLine, Page, Spent, Task};
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, Div, FontWeight, SharedString,
     Stateful, Window,
@@ -143,7 +142,7 @@ impl Kit {
             .p(px(AROUND))
             .child(self.about(page, cx))
             .children(rows)
-            .children(self.todos(&page.todos, whole))
+            .children(self.tasks(&page.tasks, whole))
             .children(page.calls.map(|calls| self.calls(calls)))
             .children(self.files(&page.files, window, cx))
             .children(self.notes(&page.notes, whole))
@@ -407,16 +406,15 @@ impl Kit {
             .child(icon(Icon::ChevronRight, 12.0))
     }
 
-    fn todos(&self, todos: &[Todo], room: f32) -> Option<Div> {
-        if todos.is_empty() {
+    fn tasks(&self, tasks: &[Task], room: f32) -> Option<Div> {
+        if tasks.is_empty() {
             return None;
         }
         let palette = self.palette;
-        let done = todos.iter().filter(|todo| todo.status == "completed");
-        let done = done.count();
-        let share = (done as f32 / todos.len() as f32 * 100.0).round() / 100.0;
-        let rows = todos.iter().map(|todo| {
-            let (is_done, is_on) = (todo.status == "completed", todo.status == "in_progress");
+        let done = tasks.iter().filter(|task| task.is_done).count();
+        let share = (done as f32 / tasks.len() as f32 * 100.0).round() / 100.0;
+        let rows = tasks.iter().map(|task| {
+            let (is_done, is_on) = (task.is_done, task.is_on);
             let color = match (is_done, is_on) {
                 (true, _) => palette.dim(),
                 (_, true) => palette.high(),
@@ -441,15 +439,11 @@ impl Kit {
                     .border_color(palette.ghost())
                     .children(is_on.then_some(dot))
             };
-            let text = match &todo.active_form {
-                Some(active) if is_on && !active.is_empty() => active,
-                _ => &todo.content,
-            };
             let look = Look {
                 struck: is_done,
                 ..Look::default()
             };
-            let text = rich(vec![(text.clone().into(), look)]);
+            let text = rich(vec![(task.text.clone().into(), look)]);
             div()
                 .flex()
                 .items_start()
@@ -467,7 +461,7 @@ impl Kit {
                 )
         });
         Some(
-            self.card("Tasks", Some(format!("{done}/{}", todos.len())))
+            self.card("Tasks", Some(format!("{done}/{}", tasks.len())))
                 .child(self.bar(3.0, 2.0, share).mb(px(10.0)))
                 .children(rows),
         )

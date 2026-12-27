@@ -40,6 +40,7 @@ pub(crate) mod dive;
 pub(crate) mod following;
 pub(crate) mod open;
 pub(crate) mod own;
+pub(crate) mod panel;
 pub(crate) mod state;
 pub(crate) mod top;
 pub(crate) mod welcome;

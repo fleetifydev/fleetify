@@ -14,6 +14,7 @@ enum Glyph: String {
     case bookmarkCheck = "bookmark-check"
     case bot
     case box
+    case brain
     case bug
     case chartColumn = "chart-column"
     case chartNoAxesColumn = "chart-no-axes-column"
@@ -21,12 +22,14 @@ enum Glyph: String {
     case chevronDown = "chevron-down"
     case chevronLeft = "chevron-left"
     case chevronRight = "chevron-right"
+    case chevronUp = "chevron-up"
     case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
     case circleAlert = "circle-exclamation-point"
     case circleDot = "circle-dot"
     case circleCheckBig = "circle-check-big"
     case circleHelp = "circle-question-mark"
+    case circleStop = "circle-stop"
     case circleX = "circle-x"
     case clock
     case cloud
@@ -89,6 +92,7 @@ enum Glyph: String {
     case route
     case scissors
     case search
+    case send
     case server
     case settings
     case settings2 = "settings-2"

@@ -1,10 +1,10 @@
 //! What Fleet keeps about the user, to read and to put right
 //! (`FleetMemoryCard`).
 
-use std::future::Future;
-
 use fleetify_client::protocol::UserMemory;
-use fleetify_client::ClientError;
+use fleetify_viewmodel::fleet::panel::memory::{
+    self as kept, Change, Due, DETAIL_HINT, NAME, TITLE_HINT,
+};
 use gpui::{
     div, prelude::*, px, relative, AnyElement, Context, Div, Entity, FontWeight, Hsla,
     SharedString, Stateful, Subscription, Task, Window,
@@ -24,13 +24,6 @@ use crate::ui::icon::icon;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
-/// How many are read at most.
-const MOST: u32 = 200;
-const NOTHING: &str = "Nothing yet. Tell Fleet about yourself in chat (\"remember that…\") or \
-                       add a note below.";
-
-const UNREAD: &str = "Couldn't read what Fleet knows.";
-
 struct Correcting {
     id: String,
     field: Entity<InputState>,
@@ -40,29 +33,19 @@ struct Correcting {
 pub struct Memory {
     state: Entity<AppState>,
     is_open: bool,
-    /// What it keeps, once that is read.
-    kept: Option<Vec<UserMemory>>,
-    /// The last read failed.
-    is_unread: bool,
+    kept: kept::Memory,
     correcting: Option<Correcting>,
     is_adding: bool,
     title: Entity<InputState>,
     detail: Entity<InputState>,
-    /// A new one is being saved.
-    is_saving: bool,
     reading: Option<Task<()>>,
-    /// How often this app has changed them, and how many changes are under way.
-    changes: usize,
-    under_way: usize,
-    /// They are read again once no change is under way.
-    is_due: bool,
     room: f32,
 }
 
 impl Memory {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let title = field("Title (e.g. Prefers Rust)", window, cx);
-        let detail = field("Detail (one sentence)", window, cx);
+        let title = field(TITLE_HINT, window, cx);
+        let detail = field(DETAIL_HINT, window, cx);
         cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.add(window, cx);
@@ -72,17 +55,12 @@ impl Memory {
         Self {
             state,
             is_open: false,
-            kept: None,
-            is_unread: false,
+            kept: kept::Memory::default(),
             correcting: None,
             is_adding: false,
             title,
             detail,
-            is_saving: false,
             reading: None,
-            changes: 0,
-            under_way: 0,
-            is_due: false,
             room: 0.0,
         }
     }
@@ -93,29 +71,27 @@ impl Memory {
 
     // ── What is kept ──
 
-    fn read(&mut self, cx: &mut Context<Self>) {
-        // What is read during a change may be from before it.
-        self.is_due = self.under_way > 0;
-        if self.is_due {
-            return;
-        }
+    /// Reads them if that is `due`, and again as long as it is.
+    fn read(&mut self, due: Option<Due>, cx: &mut Context<Self>) {
+        let Some(due) = due else { return };
         let (client, runtime) = self.core(cx);
-        let changes = self.changes;
-        let read = runtime.spawn(async move { client.user_memory(MOST).await });
+        let read = runtime.spawn(async move { due.read(&client).await });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.reading = None;
-                // The list may be from before the change.
-                if this.changes != changes {
-                    return this.read(cx);
-                }
-                this.is_unread = !matches!(read, Ok(Ok(_)));
-                match read {
-                    Ok(Ok(kept)) => this.kept = Some(kept),
-                    Ok(Err(error)) => tracing::warn!(%error, "couldn't read what Fleet keeps"),
-                    Err(error) => tracing::error!(%error, "a read ended"),
-                }
+                let read = match read {
+                    Ok(Ok(kept)) => Some(kept),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "couldn't read what Fleet keeps");
+                        None
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "a read ended");
+                        None
+                    }
+                };
+                let due = this.kept.take(due, read);
+                this.read(due, cx);
                 cx.notify();
             });
         }));
@@ -126,65 +102,46 @@ impl Memory {
         (state.client.clone(), state.runtime.clone())
     }
 
-    /// Carries out a change, and then does what `done` does with whether it
-    /// was made. Says that it `failed` if it wasn't.
-    fn change<T: Send + 'static>(
-        &mut self,
-        change: impl Future<Output = Result<T, ClientError>> + Send + 'static,
-        failed: &'static str,
-        done: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.changes += 1;
-        self.under_way += 1;
-        let changed = self.state.read(cx).runtime.spawn(change);
+    /// Carries out a change, and says so if it couldn't be made.
+    fn carry_out(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        let (client, runtime) = self.core(cx);
+        let wanted = change.clone();
+        let changed = runtime.spawn(async move { wanted.carry_out(&client).await });
         cx.spawn_in(window, async move |this, cx| {
             let why = match changed.await {
-                Ok(Ok(_)) => None,
+                Ok(Ok(())) => None,
                 Ok(Err(error)) => Some(error.to_string()),
                 Err(error) => Some(error.to_string()),
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.under_way -= 1;
-                done(this, why.is_none(), window, cx);
-                if this.is_due {
-                    this.read(cx);
+                let due = this.kept.end(&change, why.is_none());
+                // What couldn't be added stays, to be tried again.
+                if why.is_none() && matches!(change, Change::Add { .. }) {
+                    this.stop_adding(window, cx);
                 }
+                this.read(due, cx);
                 if let Some(why) = why {
                     tracing::warn!(%why, "couldn't change what Fleet keeps");
                     let overlays = this.state.read(cx).overlays.clone();
-                    overlays.update(cx, |overlays, cx| overlays.tell(failed, why, window, cx));
+                    overlays.update(cx, |overlays, cx| {
+                        overlays.tell(change.failed(), why, window, cx);
+                    });
                 }
+                cx.notify();
             });
         })
         .detach();
         cx.notify();
     }
 
-    /// What was shown before it was made: if it wasn't, what holds is read.
-    fn hold(&mut self, is_made: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if !is_made {
-            self.read(cx);
-        }
-    }
-
     fn forget(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(kept) = &mut self.kept {
-            kept.retain(|one| one.id != id);
-        }
-        let (client, id) = (self.core(cx).0, id.to_owned());
-        self.change(
-            async move { client.forget_user_memory(&id).await },
-            "Couldn't forget it",
-            Self::hold,
-            window,
-            cx,
-        );
+        let change = self.kept.forget(id);
+        self.carry_out(change, window, cx);
     }
 
     fn correct(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let kept = self.kept.iter().flatten().find(|one| one.id == id);
+        let mut kept = self.kept.kept().into_iter().flatten();
+        let kept = kept.find(|one| one.id == id);
         let Some(content) = kept.map(|one| one.content.clone()) else {
             return;
         };
@@ -220,49 +177,20 @@ impl Memory {
         let Some(correcting) = &self.correcting else {
             return;
         };
-        let content = correcting.field.read(cx).value().trim().to_owned();
-        if content.is_empty() {
+        let content = correcting.field.read(cx).value();
+        let Some(change) = self.kept.correct(&correcting.id, &content) else {
             return;
-        }
-        let id = correcting.id.clone();
+        };
         self.correcting = None;
-        let kept = self.kept.iter_mut().flatten().find(|one| one.id == id);
-        if let Some(one) = kept {
-            one.content.clone_from(&content);
-        }
-        let client = self.core(cx).0;
-        self.change(
-            async move { client.correct_user_memory(&id, &content).await },
-            "Couldn't correct it",
-            Self::hold,
-            window,
-            cx,
-        );
+        self.carry_out(change, window, cx);
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.title.read(cx).value().trim().to_owned();
-        let detail = self.detail.read(cx).value().trim().to_owned();
-        if title.is_empty() || detail.is_empty() || self.is_saving {
-            return;
+        let title = self.title.read(cx).value();
+        let detail = self.detail.read(cx).value();
+        if let Some(change) = self.kept.add(&title, &detail) {
+            self.carry_out(change, window, cx);
         }
-        self.is_saving = true;
-        let client = self.core(cx).0;
-        let done = |this: &mut Self, is_made: bool, window: &mut Window, cx: &mut Context<Self>| {
-            this.is_saving = false;
-            // What couldn't be added stays, to be tried again.
-            if is_made {
-                this.stop_adding(window, cx);
-                this.read(cx);
-            }
-        };
-        self.change(
-            async move { client.add_user_memory(&title, &detail).await },
-            "Couldn't save it",
-            done,
-            window,
-            cx,
-        );
     }
 
     fn stop_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -463,28 +391,22 @@ impl Memory {
     fn body(&self, kit: &Kit, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = kit.palette;
         let quiet = |size: f32| div().text_size(px(size)).text_color(palette.ghost());
-        let kept: Vec<_> = match &self.kept {
-            None => {
-                let says = if self.is_unread { UNREAD } else { "Loading…" };
-                vec![quiet(11.0).child(label(says)).into_any_element()]
+        let is_read = self.kept.kept().is_some();
+        let instead = self.kept.instead().map(|says| {
+            if !is_read {
+                return quiet(11.0).child(label(says));
             }
-            Some(kept) if kept.is_empty() => {
-                let says = paragraph(NOTHING).within(px(kit.room - 28.0));
-                vec![quiet(11.5)
-                    .line_height(relative(1.5))
-                    .child(says)
-                    .into_any_element()]
-            }
-            Some(kept) => {
-                let all = kept.iter();
-                all.map(|one| self.one(one, kit, window, cx)).collect()
-            }
-        };
+            let says = paragraph(says).within(px(kit.room - 28.0));
+            quiet(11.5).line_height(relative(1.5)).child(says)
+        });
+        let kept = self.kept.kept().into_iter().flatten();
+        let kept: Vec<_> = kept.map(|one| self.one(one, kit, window, cx)).collect();
         div()
             .mt(px(9.0))
             .flex()
             .flex_col()
             .gap(px(7.0))
+            .children(instead)
             .children(kept)
             .child(self.adds(palette, window, cx))
     }
@@ -584,15 +506,14 @@ impl Render for Memory {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::theme::palette(window, cx);
         let kit = Kit::new(palette, self.room, cx);
-        let count = self.kept.as_ref().map_or(0, Vec::len);
-        let name = "What Fleet knows about you";
+        let count = self.kept.kept().map_or(0, <[_]>::len);
         let head = kit
-            .fold(name, Icon::Sparkles, count, self.is_open, window, cx)
+            .fold(NAME, Icon::Sparkles, count, self.is_open, window, cx)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.is_open = !this.is_open;
-                if this.is_open && this.kept.is_none() && this.reading.is_none() {
-                    this.is_unread = false;
-                    this.read(cx);
+                if this.is_open {
+                    let due = this.kept.open();
+                    this.read(due, cx);
                 }
                 cx.notify();
             }));

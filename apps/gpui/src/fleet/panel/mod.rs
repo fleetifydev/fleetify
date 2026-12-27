@@ -8,23 +8,20 @@ mod parts;
 mod rows;
 mod strip;
 
-use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Duration;
 
-use fleetify_client::protocol::{Activity, FleetSnapshot, RoutingSummary, Session, SessionDetail};
-use fleetify_client::{Client, ClientError};
+use fleetify_client::protocol::{FleetSnapshot, Session};
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::fleet::panel::{is_running, Ledger, Panel, DEEDS};
+use fleetify_viewmodel::fleet::panel::ask::CATCH_UP;
+use fleetify_viewmodel::fleet::panel::read::{read, EVERY};
+use fleetify_viewmodel::fleet::panel::{is_running, Ledger, Panel};
 use fleetify_viewmodel::fleet::turn::FleetMode;
 use gpui::{
     div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, App, Context, Entity,
     FontWeight, Pixels, Point, Task, Window,
 };
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
 
-use self::ask::{AskFleet, CATCH_UP};
+use self::ask::AskFleet;
 use self::detail::{Underway, Unfolded};
 use self::memory::Memory;
 use self::parts::Kit;
@@ -41,10 +38,6 @@ use crate::ui::icon::icon;
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::label;
 
-/// How often it reads what the sessions did.
-const EVERY: Duration = Duration::from_secs(5);
-/// How many sessions it asks after at once.
-const AT_ONCE: usize = 6;
 const COMES: Duration = Duration::from_millis(220);
 const OPENS: Duration = Duration::from_millis(200);
 /// What it keeps clear above, below and at its left.
@@ -63,7 +56,6 @@ struct Opened {
 pub struct FleetPanel {
     state: Entity<AppState>,
     ledger: Ledger,
-    routing: Option<RoutingSummary>,
     page: Option<Opened>,
     pages: usize,
     ask: Entity<AskFleet>,
@@ -77,9 +69,6 @@ pub struct FleetPanel {
     is_window_seen: bool,
     reading: Option<Task<()>>,
 }
-
-/// What was read of one session: what couldn't be read is not there.
-type Read = (String, Option<SessionDetail>, Option<Vec<Activity>>);
 
 impl FleetPanel {
     pub fn new(
@@ -105,7 +94,6 @@ impl FleetPanel {
             memory: cx.new(|cx| Memory::new(state.clone(), window, cx)),
             state,
             ledger: Ledger::default(),
-            routing: None,
             page: None,
             pages: 0,
             scroll: SmoothScroll::default(),
@@ -131,26 +119,14 @@ impl FleetPanel {
 
     // ── What it knows ──
 
-    /// All sessions but those that are archived or weren't given a task yet:
-    /// Fleet's own too.
-    fn sessions(state: &AppState) -> impl Iterator<Item = &Arc<Session>> {
-        let hidden = &state.list().options.hidden;
-        state.sessions().filter(move |session| {
-            session.archived_at.is_none()
-                && session.title.trim() != "New chat"
-                && !hidden.contains(&session.id)
-        })
-    }
-
     /// Has `tell` say something of the sessions and what is known of them.
     fn tell<T>(&self, cx: &App, tell: impl FnOnce(&Panel, &AppState) -> T) -> T {
         let state = self.state.read(cx);
-        let sessions: Vec<&Session> = Self::sessions(state).map(AsRef::as_ref).collect();
+        let sessions: Vec<&Session> = state.in_fleet().map(AsRef::as_ref).collect();
         let panel = Panel {
             now: unix_now(),
             sessions: &sessions,
             ledger: &self.ledger,
-            routing: self.routing.as_ref(),
             fleet: state.list().fleet.as_deref(),
         };
         tell(&panel, state)
@@ -175,13 +151,19 @@ impl FleetPanel {
         };
         self.reading = Some(cx.spawn(async move |this, cx| loop {
             let ids = this.read_with(cx, |this, cx| {
-                let ids = Self::sessions(this.state.read(cx));
+                let state = this.state.read(cx);
+                let ids = state.in_fleet();
                 ids.map(|session| session.id.clone()).collect::<Vec<_>>()
             });
             let Ok(ids) = ids else { return };
-            let read = runtime.spawn(read(client.clone(), ids)).await;
+            let client = client.clone();
+            let read = runtime.spawn(async move { read(&client, ids).await });
+            let read = read.await;
             let told = this.update(cx, |this, cx| match read {
-                Ok((sessions, routing)) => this.take(sessions, routing, cx),
+                Ok(read) => {
+                    this.ledger.take(read);
+                    cx.notify();
+                }
                 Err(error) => tracing::error!(%error, "a read ended"),
             });
             if told.is_err() {
@@ -189,30 +171,6 @@ impl FleetPanel {
             }
             cx.background_executor().timer(EVERY).await;
         }));
-    }
-
-    /// Keeps what was read, and what was known of what couldn't be.
-    fn take(
-        &mut self,
-        sessions: Vec<Read>,
-        routing: Result<RoutingSummary, ClientError>,
-        cx: &mut Context<Self>,
-    ) {
-        let there: HashSet<_> = sessions.iter().map(|(id, ..)| id.clone()).collect();
-        self.ledger.details.retain(|id, _| there.contains(id));
-        self.ledger.deeds.retain(|id, _| there.contains(id));
-        for (id, detail, deeds) in sessions {
-            if let Some(detail) = detail {
-                self.ledger.details.insert(id.clone(), detail);
-            }
-            if let Some(deeds) = deeds {
-                self.ledger.deeds.insert(id, deeds);
-            }
-        }
-        if let Ok(routing) = routing {
-            self.routing = Some(routing);
-        }
-        cx.notify();
     }
 
     // ── What is pressed ──
@@ -479,24 +437,6 @@ fn nobody(kit: &Kit) -> impl IntoElement {
                 .text_color(palette.ghost())
                 .child(label("Spawn one from the canvas to start.")),
         )
-}
-
-/// Reads what these sessions did and used, and what the routers do.
-async fn read(
-    client: Client,
-    ids: Vec<String>,
-) -> (Vec<Read>, Result<RoutingSummary, ClientError>) {
-    let turns = Arc::new(Semaphore::new(AT_ONCE));
-    let mut reads = JoinSet::new();
-    for id in ids {
-        let (client, turns) = (client.clone(), turns.clone());
-        reads.spawn(async move {
-            let _turn = turns.acquire().await;
-            let both = tokio::join!(client.session_detail(&id), client.activity(&id, DEEDS));
-            (id, both.0.ok(), both.1.ok())
-        });
-    }
-    tokio::join!(reads.join_all(), client.routing_summary())
 }
 
 impl Render for FleetPanel {
