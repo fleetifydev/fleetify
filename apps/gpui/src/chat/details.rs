@@ -136,7 +136,7 @@ pub fn detail(call: &Call<'_>, ink: &Ink, window: &mut Window, cx: &mut App) -> 
             let text = div()
                 .font_family(ink.mono.clone())
                 .text_size(px(sizes::S11))
-                .child(wide(ink, text));
+                .child(wide(ink, text, |text| text, window, cx));
             head(ink.scrolled(140.0, text, window, cx))
         }
     };
@@ -520,13 +520,13 @@ fn read(output: &str, path: &str, ink: &Ink, window: &mut Window, cx: &mut App) 
             true,
         )
         .wrap(Wrap::Never);
-    let text = div().flex().py(px(6.0)).children(numbers).child(
+    let text = div().flex().pt(px(6.0)).children(numbers).child(
         div()
             .flex_1()
             .min_w_0()
             .pl(px(if has_numbers { 0.0 } else { 12.0 }))
             .pr(px(12.0))
-            .child(wide(ink, text)),
+            .child(wide(ink, text, |text| text.pb(px(6.0)), window, cx)),
     );
     div()
         .w_full()

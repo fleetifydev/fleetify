@@ -24,6 +24,7 @@ use crate::chat::markdown::{shared, task_box, BOX};
 use crate::theme::{hsla, Palette};
 use crate::ui::picture::{plugin_picture, plugin_picture_at};
 use crate::ui::rich::{rich, Look, Rich, Wrap};
+use crate::ui::scroll::Sideways;
 use crate::ui::selection::Texts;
 use crate::ui::text::paragraph;
 use crate::ui::tooltip::titled;
@@ -320,10 +321,10 @@ impl Writer<'_> {
             }
             Kind::CodeBlock { text, .. } => {
                 let text = text.strip_suffix('\n').unwrap_or(text);
-                vec![self.code(at, text.to_owned())]
+                vec![self.code(at, text.to_owned(), window, cx)]
             }
-            Kind::Math { tex, .. } => vec![self.code(at, format!("$$\n{tex}\n$$"))],
-            Kind::Table => vec![self.table(at, width, window)],
+            Kind::Math { tex, .. } => vec![self.code(at, format!("$$\n{tex}\n$$"), window, cx)],
+            Kind::Table => vec![self.table(at, width, window, cx)],
             Kind::Rule => {
                 let line = div().w_full().h(px(1.0)).bg(edge(self.palette));
                 vec![line.into_any_element()]
@@ -363,23 +364,37 @@ impl Writer<'_> {
     }
 
     /// Code as it is written. What is wider than the page scrolls sideways.
-    fn code(&self, at: usize, text: String) -> AnyElement {
+    fn code(
+        &self,
+        at: usize,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<DetailPage>,
+    ) -> AnyElement {
         let look = Look {
             family: Some(self.mono.clone()),
             ..Look::default()
         };
         let text = rich(vec![(text.into(), look)]).wrap(Wrap::Never);
-        self.wide(at, self.selectable(text))
+        self.wide(at, self.selectable(text), window, cx)
     }
 
-    fn wide(&self, at: usize, content: impl IntoElement) -> AnyElement {
-        div()
-            .id(("wide", at))
+    fn wide(
+        &self,
+        at: usize,
+        content: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<DetailPage>,
+    ) -> AnyElement {
+        let kept = window.use_keyed_state(("wide kept", at), cx, |_, _| Sideways::default());
+        let kept = kept.read(cx).clone();
+        let area = kept
+            .area(("wide", at))
             .w_full()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
             .flex()
-            .child(div().flex_none().child(content))
+            .child(div().flex_none().child(content));
+        kept.with_thumb(("wide thumb", at), area, self.palette)
+            .w_full()
             .into_any_element()
     }
 
@@ -543,7 +558,13 @@ impl Writer<'_> {
     }
 
     /// A table without lines, its columns as wide as what is in them.
-    fn table(&self, at: usize, width: f32, window: &mut Window) -> AnyElement {
+    fn table(
+        &self,
+        at: usize,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<DetailPage>,
+    ) -> AnyElement {
         let rows: Vec<_> = self
             .text
             .children(at)
@@ -590,7 +611,7 @@ impl Writer<'_> {
         });
         let table = div().flex().flex_col().children(rows);
         if widths.iter().sum::<f32>() > width {
-            return self.wide(at, table);
+            return self.wide(at, table, window, cx);
         }
         table.into_any_element()
     }
