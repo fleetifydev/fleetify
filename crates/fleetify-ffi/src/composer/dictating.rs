@@ -219,7 +219,7 @@ impl Now {
         }
     }
 
-    fn put_in_heard(&mut self, words: &str) {
+    pub(super) fn put_in_heard(&mut self, words: &str) {
         let (text, caret) = put_in(&self.text, self.caret, words);
         self.set_text_at(&text, caret);
         if !self.is_locked() {

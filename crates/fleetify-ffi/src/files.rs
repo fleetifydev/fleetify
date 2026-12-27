@@ -74,6 +74,12 @@ pub struct FileLooks {
     /// Why it doesn't show.
     pub trouble: Option<String>,
     pub is_markdown: bool,
+    /// The user wrote what isn't saved.
+    pub is_unsaved: bool,
+    /// Why that couldn't be saved.
+    pub save_trouble: Option<String>,
+    /// The file on the disk is another than the one that the user began from.
+    pub is_conflict: bool,
     /// The line to go to.
     pub line: Option<u32>,
     /// How often one was asked for.
@@ -139,6 +145,9 @@ impl FileBook {
             has_text: file.text.is_some(),
             trouble: file.trouble.as_deref().map(cant_show),
             is_markdown: is_markdown(&file.path),
+            is_unsaved: file.is_unsaved,
+            save_trouble: file.save_trouble.clone(),
+            is_conflict: file.is_conflict,
             line: file.line.map(|(line, _)| line),
             asked: file.line.map_or(0, |(_, nth)| nth),
         });
@@ -175,6 +184,27 @@ impl FileBook {
 
     pub fn open(&self, path: &str, line: Option<u32>) {
         self.files.open(path, line);
+    }
+
+    /// The user wrote in the file at `path`, which has this text now. It is saved
+    /// a little later if it `saves_itself`.
+    pub fn edit(&self, path: &str, text: &str, saves_itself: bool) {
+        self.files.edit(path, text, saves_itself);
+    }
+
+    /// Saves the file that shows.
+    pub fn save(&self) {
+        self.files.save();
+    }
+
+    /// Drops what the user wrote in it, and reads it again.
+    pub fn discard(&self) {
+        self.files.discard();
+    }
+
+    /// What waits is saved once that goes by itself.
+    pub fn set_saves_itself(&self, saves_itself: bool) {
+        self.files.set_saves_itself(saves_itself);
     }
 
     pub fn close_file(&self) {
