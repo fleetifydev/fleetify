@@ -130,6 +130,47 @@ final class ChatModel {
         window += Self.more
     }
 
+    /// What the user said, to go back to.
+    private(set) var asks: [Ask] = []
+    /// Where on the page the user's messages start that show.
+    @ObservationIgnored var places: [String: CGFloat] = [:]
+    @ObservationIgnored private var jump: Task<Void, Never>?
+
+    /// One of the user's messages, for the outline.
+    struct Ask: Equatable, Identifiable {
+        let id: String
+        let text: String
+    }
+
+    /// The place of the last of them that is above this height of the page. One
+    /// that doesn't show is above all that does.
+    func passed(at height: CGFloat) -> Int {
+        asks.lastIndex { places[$0.id].map { $0 <= height } ?? true } ?? 0
+    }
+
+    /// Goes to the user's message `id`, or to the start of all.
+    func go(to id: String?) {
+        let at = id.map { id in messages.firstIndex { $0.id == id } } ?? 0
+        guard let at else { return }
+        if at < hidden {
+            scroll.growsAbove()
+            window = messages.count - at
+        }
+        jump?.cancel()
+        jump = Task { [weak self] in
+            // What is new is laid out first.
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .milliseconds(34))
+                guard !Task.isCancelled, let self else { return }
+                guard let id else { return scroll.leave(to: 0) }
+                if let place = places[id] { return scroll.leave(to: place - Self.underHeader) }
+            }
+        }
+    }
+
+    /// How far under the page's top such a message comes: the header lies over it.
+    private static let underHeader: CGFloat = 44
+
     private func loadOlder() {
         if status.loaded, status.hasOlder, !status.loadingOlder { core.loadOlder() }
     }
@@ -213,7 +254,11 @@ final class ChatModel {
                 let isOtherStart = start < next.count && next[start].id != first
                 if isOtherStart || start > 0 && !hadMore { scroll.growsAbove() }
             }
-            if hadMessages != next { messages = next }
+            if hadMessages != next {
+                messages = next
+                let now = next.compactMap { message in message.ask.map { Ask(id: message.id, text: $0) } }
+                if now != asks { asks = now }
+            }
         }
         changes += 1
         scroll.isGrowing = status.running
