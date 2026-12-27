@@ -12,10 +12,8 @@ func cardFlow(_ card: ChatCard) -> Flow {
     case .signIn(let provider, let url, let inBrowser, let takesCode):
         Flow(top: 6, bottom: 6) { SignIn(provider: provider, url: url, inBrowser: inBrowser, takesCode: takesCode) }
     case .signedIn(let provider): Flow(top: 6, bottom: 6) { SignedIn(provider: provider) }
-    case .agentSignIn(let provider):
-        Flow(top: 6, bottom: 6) {
-            PlainCard(title: "Sign in to \(provider)", more: "You can sign in from Settings → Providers.")
-        }
+    // The room around it goes away with it.
+    case .agentSignIn(let card): Flow { AgentSignInCard(card: card) }
     case .refusal(let refusal): Flow(top: 6, bottom: 6) { RefusalCardView(refusal: refusal) }
     case .info(let tone, let title, let message):
         tone == .error
@@ -472,25 +470,5 @@ private struct CodeField: View {
             .onCard(radius: 6, look.srf2, line: look.line)
             .frame(maxWidth: 420)
         }
-    }
-}
-
-/// What an agent needs first, in words.
-private struct PlainCard: View {
-    let title: String
-    let more: String?
-
-    @Environment(\.look) private var look
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Paragraph(title, Typography.Size.s13, .semibold).foregroundStyle(look.high)
-            if let more { Paragraph(more, Typography.Size.s11_5).foregroundStyle(look.dim) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
-        .onCard(radius: 10, look.srf, line: look.line)
-        .frame(maxWidth: 520)
     }
 }
