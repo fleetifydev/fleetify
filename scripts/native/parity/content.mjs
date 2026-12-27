@@ -114,10 +114,11 @@ function tree(html, linkTarget) {
       }
       case "a": {
         const opens = /^Open (.*?)(?::(\d+)(?::(\d+))?)?$/.exec(p.title ?? "");
-        // A file's path keeps the link's percent signs here, and then names no
-        // file; the native apps read them.
-        const to = opens && !p.rel ? ["file", decodeURIComponent(opens[1]), opens[2] ? +opens[2] : null, opens[3] ? +opens[3] : null]
-          : (t => [t.kind, ...(t.kind === "external" ? [t.url] : t.kind === "anchor" ? [t.id] : [])])(linkTarget(p.href, PAGE));
+        // Each text's footnotes have a name of its own in front, which React makes
+        // up. The native apps tell them apart by the text they stand in.
+        const note = id => id.replace(/^_R_\w*_-(fn|fnref)-/, "user-content-$1-");
+        const to = opens && !p.rel ? ["file", opens[1], opens[2] ? +opens[2] : null, opens[3] ? +opens[3] : null]
+          : (t => [t.kind, ...(t.kind === "external" ? [t.url] : t.kind === "anchor" ? [note(t.id)] : [])])(linkTarget(p.href, PAGE));
         return ["a", to, ...all(children)];
       }
       case "button": return inline(["img", "ask", raw(node).replace(/^Load image from /, ""), p.title ?? ""]);

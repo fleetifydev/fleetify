@@ -5,11 +5,12 @@
  * Instead:
  *   toggle()  →  voice_start_recording (cpal starts WASAPI capture in Rust)
  *   toggle()  →  voice_stop_recording  (cpal stops, WAV encoded, transcribed in Rust)
+ *   cancel() / unmount  →  voice_discard_recording  (cpal stops, audio dropped)
  *
  * This eliminates the browser-style mic permission popup on Windows because
  * cpal uses the OS WASAPI API directly (trusted desktop-app context).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { voice, type VoiceEngine } from "@/lib/voice-api";
 
@@ -179,15 +180,31 @@ export function useVoiceDictation(onTranscript: (text: string) => void): UseVoic
     return () => window.clearTimeout(t);
   }, [error]);
 
-  const cancel = useCallback(() => {
-    // Best-effort stop — discard any captured audio.
-    void voice.stopRecording("auto", "auto", "", "");
-    setState("idle");
+  // Rust holds one recording for the whole app, so a composer only drops one
+  // it started itself: in split view another one may be dictating.
+  const holdsMic = useRef(false);
+  // How often this composer let go. A start that was asked for before the
+  // last time drops its recording as soon as it has begun.
+  const releases = useRef(0);
+  const release = useCallback(() => {
+    releases.current += 1;
+    if (!holdsMic.current) return;
+    holdsMic.current = false;
+    voice.discardRecording().catch(() => { /* nothing left to close it with */ });
   }, []);
+
+  // Leaving the chat closes the microphone.
+  useEffect(() => release, [release]);
+
+  const cancel = useCallback(() => {
+    release();
+    setState("idle");
+  }, [release]);
 
   const toggle = useCallback(() => {
     if (state === "recording") {
       setState("transcribing");
+      holdsMic.current = false;
       const prefs = getVoicePrefs();
       voice
         .stopRecording(prefs.engine, prefs.language, prefs.model, prefs.prompt)
@@ -209,10 +226,16 @@ export function useVoiceDictation(onTranscript: (text: string) => void): UseVoic
     } else if (state === "idle") {
       setError(null);
       const prefs = getVoicePrefs();
+      const askedAt = releases.current;
       voice
         .startRecording(prefs.deviceId)
         .then((res) => {
           if (res.ok) {
+            holdsMic.current = true;
+            if (releases.current !== askedAt) {
+              release();
+              return;
+            }
             setState("recording");
           } else {
             const msg = res.code
@@ -223,7 +246,7 @@ export function useVoiceDictation(onTranscript: (text: string) => void): UseVoic
         })
         .catch(() => setError("Could not start recording."));
     }
-  }, [state, onTranscript]);
+  }, [state, onTranscript, release]);
 
   return {
     state,

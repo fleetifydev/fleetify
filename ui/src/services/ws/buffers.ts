@@ -130,18 +130,23 @@ export function flushCitations(mgr: WSManager, sessionId: string): void {
   mgr.citationBuffers.delete(sessionId);
 }
 
-/** `WSManager.dropStreamBuffers`. */
-export function dropStreamBuffers(mgr: WSManager, sid: string) {
-  const dt = mgr.deltaTimers.get(sid);
-  if (dt !== undefined) cancelAnimationFrame(dt);
-  mgr.deltaTimers.delete(sid);
-  mgr.deltaBuffers.delete(sid);
+/** `WSManager.dropTurnLeftovers`. */
+export function dropTurnLeftovers(mgr: WSManager, sid: string) {
   const tt = mgr.thinkingTimers.get(sid);
   if (tt !== undefined) cancelAnimationFrame(tt);
   mgr.thinkingTimers.delete(sid);
   mgr.thinkingBuffers.delete(sid);
   mgr.thinkingStarts.delete(sid);
   mgr.citationBuffers.delete(sid);
+}
+
+/** `WSManager.dropStreamBuffers`. */
+export function dropStreamBuffers(mgr: WSManager, sid: string) {
+  const dt = mgr.deltaTimers.get(sid);
+  if (dt !== undefined) cancelAnimationFrame(dt);
+  mgr.deltaTimers.delete(sid);
+  mgr.deltaBuffers.delete(sid);
+  mgr.dropTurnLeftovers(sid);
   const auxPrefix = `${sid}::`;
   for (const [key, timer] of Array.from(mgr.auxTimers.entries())) {
     if (key.startsWith(auxPrefix)) {
