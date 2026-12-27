@@ -105,6 +105,9 @@ impl Entry {
     }
 }
 
+/// How high a row is.
+const ROW: f32 = 30.0;
+
 /// Where the button is that a menu belongs to.
 pub type At = Rc<Cell<Bounds<Pixels>>>;
 
@@ -270,8 +273,13 @@ impl Render for QuickMenu {
         let (top, left) = match &self.spot {
             Spot::Under(at, below) => {
                 let button = at.get();
+                let top = button.bottom() + px(*below);
+                // Where there is no room for it, it goes over the button.
+                let high = px(ROW * self.entries.len() as f32 + 12.0);
+                let over = button.top() - px(*below) - high;
+                let has_room = top + high <= view.height || over < edge;
                 (
-                    button.bottom() + px(*below),
+                    if has_room { top } else { over },
                     button.right() - px(self.width),
                 )
             }

@@ -12,7 +12,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 
-use crate::assets::logo_file;
+use crate::assets::{brand_logo, logo_file};
 use crate::theme::palette;
 use crate::ui::icon::paint_svg;
 
@@ -89,7 +89,10 @@ fn art(tool: &str, size: f32) -> Art {
         "router/requesty" => Image("routers/requesty.png"),
         "router/portkey" => Image("routers/portkey.png"),
         "router/weave" => Image("routers/weave.png"),
-        _ => Image("drawn/custom.svg"),
+        _ => match tool.strip_prefix("brand/").and_then(brand_logo) {
+            Some(file) => Mask(file, 1.0),
+            None => Image("drawn/custom.svg"),
+        },
     }
 }
 

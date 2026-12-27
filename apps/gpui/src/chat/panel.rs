@@ -12,19 +12,20 @@ use fleetify_host::details::{Known, SessionDetails};
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::chat::details::{
     DetailButton, DetailCall, DetailContext, DetailDeed, DetailEnd, DetailIcon, DetailMark,
-    DetailPart, DetailPull, DetailRow, DetailSection, DetailShare, DetailShareKind, DetailTone,
+    DetailPart, DetailProgram, DetailPull, DetailRow, DetailSection, DetailShare, DetailShareKind,
+    DetailTone,
 };
 use fleetify_viewmodel::workspace::View;
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, Animation,
-    AnimationExt as _, AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, Pixels,
-    SharedString, Stateful, Task, Window,
+    AnimationExt as _, AnyElement, ClipboardItem, Context, DismissEvent, Div, Entity, FontWeight,
+    Hsla, Pixels, SharedString, Stateful, Task, Window,
 };
 use gpui_base::input::{Escape, TextareaState};
 
 use super::composer::Composer;
 use super::transcript::TranscriptView;
-use crate::assets::{mono, Icon};
+use crate::assets::{mono, Icon, FAMILY};
 use crate::settings::Tab;
 use crate::state::{open_file, AppState};
 use crate::theme::{cast, curve, hsla, palette, Palette};
@@ -37,6 +38,7 @@ use crate::ui::mark::spinner;
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::{label, paragraph, written};
 use crate::ui::tooltip::titled;
+use crate::workspace::quick_menu::{self, placed, At, Entry, QuickMenu, Spot};
 
 pub const WIDTH: f32 = 300.0;
 /// Its padding at both sides.
@@ -46,6 +48,15 @@ const ROOM: f32 = WIDTH - 2.0 * BESIDE - 1.0;
 const HEAD: f32 = 44.0;
 const DOCKS: Duration = Duration::from_millis(300);
 const FLOATS: Duration = Duration::from_millis(160);
+
+/// When what closes has closed for sure.
+const CLOSES: Duration = Duration::from_millis(400);
+
+/// How wide its menus are.
+const MENU: f32 = 200.0;
+
+/// How the ID of a call starts that is in a list of commands.
+const COMMAND: &str = "$ ";
 
 const GREEN: u32 = 0x3f_b9_50;
 const RED: u32 = 0xe5_73_5f;
@@ -70,12 +81,17 @@ pub struct DetailsPanel {
     sections: Vec<DetailSection>,
     /// The sections, rows and calls that are open.
     open: HashSet<String>,
+    /// Those of them that are made: the open ones, and one that still closes. A
+    /// session may have thousands of calls.
+    made: HashSet<String>,
     /// The lists of calls that show all of them.
     whole: HashSet<String>,
     /// What the calls that are open show.
     parts: HashMap<String, Vec<DetailPart>>,
     /// The user's rules for the session, while they are written.
     rules: Option<Entity<TextareaState>>,
+    /// The menu that is open, and what it belongs to.
+    menu: Option<(String, Entity<QuickMenu>)>,
     scroll: SmoothScroll,
     /// What it was drawn from last: the messages, and whether the agent works.
     seen: (usize, bool, usize),
@@ -104,6 +120,10 @@ impl DetailsPanel {
         })
         .detach();
         cx.observe(&state, |this, _, cx| this.read(cx)).detach();
+        // How the connectors stand.
+        let mcp = state.read(cx).mcp.clone();
+        cx.observe(&mcp, |this, _, cx| this.read(cx)).detach();
+        mcp.update(cx, |mcp, cx| mcp.read_quietly(cx));
         cx.observe(&composer, |this, composer, cx| {
             let branches = composer.read(cx).session_branches();
             let is_same = match (&this.branches, &branches) {
@@ -130,9 +150,11 @@ impl DetailsPanel {
             branches,
             sections: Vec::new(),
             open: HashSet::new(),
+            made: HashSet::new(),
             whole: HashSet::new(),
             parts: HashMap::new(),
             rules: None,
+            menu: None,
             scroll: SmoothScroll::default(),
             seen: (0, false, 0),
             _follows: follows,
@@ -186,12 +208,16 @@ impl DetailsPanel {
             let nested = nested.filter(|one| one.parent_id.as_deref() == Some(&*self.session));
             let nested: Vec<_> = nested.cloned().collect();
             let now = now();
+            let known = state.mcp.read(cx).known();
+            let served_at = state.browser.server_at(&self.session);
             self.details.sections(&Known {
                 session,
                 nested: &nested,
                 transcript: self.transcript.read(cx).transcript(),
                 context: self.composer.read(cx).context(),
                 plan: &state.usage().line(session, now),
+                connectors: known.is_listed().then(|| known.all()),
+                served_at: served_at.as_deref(),
                 is_mac: cfg!(target_os = "macos"),
                 now,
             })
@@ -206,15 +232,32 @@ impl DetailsPanel {
         }
     }
 
+    /// Reads what a call opens onto: in a list of commands, whose ID begins with
+    /// `$ `, as a terminal has it.
     fn read_call(&mut self, id: &str, cx: &mut Context<Self>) {
         let transcript = self.transcript.read(cx).transcript();
-        let parts = self.details.parts_of(id, transcript, now());
+        let parts = match id.strip_prefix(COMMAND) {
+            Some(id) => self.details.terminal_of(id, transcript),
+            None => self.details.parts_of(id, transcript, now()),
+        };
         self.parts.insert(id.to_owned(), parts);
     }
 
     fn turn(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.open.remove(key) {
-            self.open.insert(key.to_owned());
+        let key = key.to_owned();
+        if self.open.remove(&key) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CLOSES).await;
+                let _ = this.update(cx, |this, cx| {
+                    if !this.open.contains(&key) && this.made.remove(&key) {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.made.insert(key.clone());
+            self.open.insert(key);
         }
         cx.notify();
     }
@@ -237,6 +280,27 @@ impl DetailsPanel {
                         tracing::warn!(?opened, "couldn't open a folder");
                     }
                 });
+            }
+            DetailDeed::ShowFile { path } => {
+                let path = path.clone();
+                state.read(cx).runtime.spawn(async move {
+                    let shown = system::show_item_in_folder(path).await;
+                    if shown["ok"] != true {
+                        tracing::warn!(?shown, "couldn't show a file");
+                    }
+                });
+            }
+            DetailDeed::CreatePull => {
+                self.composer
+                    .update(cx, |composer, cx| composer.ask_pull(cx));
+            }
+            DetailDeed::RefreshPull => self.details.refresh_pull(),
+            DetailDeed::OpenServer { address } => {
+                state.read(cx).browser.add_server(&self.session, address);
+                Self::show(&state, View::Browser, cx);
+            }
+            DetailDeed::ManageConnectors => {
+                state.update(cx, |state, cx| state.open_settings(Tab::Tools, cx));
             }
             DetailDeed::OpenPage { url } => cx.open_url(url),
             DetailDeed::OpenFile { path } => {
@@ -376,8 +440,22 @@ impl DetailsPanel {
                 .text_color(palette.dim())
                 .child(label(text).tabular())
         };
+        let failed_key = format!("{} failed", section.key);
+        let shows_failed = self.open.contains(&failed_key);
         let end = match &section.end {
             DetailEnd::Says { text } => Some(quiet(text.clone())),
+            DetailEnd::Failed { text, failed } => {
+                let own = failed_key.clone();
+                let turns = pressable("failed", failed.clone())
+                    .aria_expanded(shows_failed)
+                    .text_size(px(12.5))
+                    .text_color(rgb(RED))
+                    .underline()
+                    .child(label(failed.clone()).tabular())
+                    .on_click(cx.listener(move |this, _, _, cx| this.turn(&own, cx)));
+                let both = div().flex().flex_none().items_center();
+                Some(both.child(quiet(text.clone())).child(turns))
+            }
             DetailEnd::Meter { percent } if !is_open => {
                 let bar = div()
                     .w(px(44.0))
@@ -411,11 +489,43 @@ impl DetailsPanel {
                 .children(end)
         });
         let mut body = div();
-        for row in &section.rows {
+        if !section.failed.is_empty() {
+            let parts = self.parts(
+                &failed_key,
+                &section.failed,
+                ROOM - 16.0,
+                palette,
+                window,
+                cx,
+            );
+            let failed = div()
+                .mb(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(Hsla::from(rgb(RED)).opacity(0.14))
+                .bg(Hsla::from(rgb(RED)).opacity(0.06))
+                .child(parts);
+            body = body.child(collapse("failed calls", shows_failed, failed, window, cx));
+        }
+        let whole_key = format!("{} rows", section.key);
+        let is_whole = self.whole.contains(&whole_key);
+        let first = section.first.map_or(usize::MAX, |first| first as usize);
+        let shown = if is_whole { usize::MAX } else { first };
+        for row in section.rows.iter().take(shown) {
             body = body.child(self.row(row, palette, window, cx));
             if matches!(row.does, Some(DetailDeed::EditRules)) {
                 body = body.children(self.rules(palette, cx));
             }
+        }
+        if section.rows.len() > first {
+            let says = if is_whole { "Show less" } else { "Show more" };
+            body = body.child(self.more(whole_key, says.to_owned(), palette, cx));
+        }
+        if !section.parts.is_empty() {
+            let parts = &section.parts;
+            body = body.child(self.parts(&section.key, parts, ROOM, palette, window, cx));
         }
         if let Some(context) = &section.context {
             body = body.child(self.context(context, palette, cx));
@@ -467,6 +577,21 @@ impl DetailsPanel {
                 Icon::named(name).map(|sign| icon(sign, 15.0).into_any_element())
             }
             DetailIcon::Agent { tool } => Some(logo(tool.clone(), 15.0).into_any_element()),
+            DetailIcon::Brand { name, color } => Some(
+                div()
+                    .text_color(color.map_or(palette.med(), |color| rgb(color).into()))
+                    .child(logo(format!("brand/{name}"), 15.0))
+                    .into_any_element(),
+            ),
+            DetailIcon::Letter { letter, color } => Some(
+                div()
+                    .text_size(px(14.0))
+                    .line_height(relative(1.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color.map_or(palette.med(), |color| rgb(color).into()))
+                    .child(label(letter.clone()))
+                    .into_any_element(),
+            ),
             DetailIcon::Spinner => Some(spinner(13.0, 1.7, palette.med()).into_any_element()),
         };
         let note = row.note.as_ref().map(|note| {
@@ -503,6 +628,13 @@ impl DetailsPanel {
                 .text_color(color)
                 .child(label(end.clone()).tabular())
         });
+        let share = row.share.as_ref().map(|share| {
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(palette.ghost())
+                .child(label(share.clone()).tabular())
+        });
         let settings = (row.key == "place").then(|| {
             let state = self.state.clone();
             small_button("settings", "Settings", Icon::Settings, palette).on_click(
@@ -511,6 +643,7 @@ impl DetailsPanel {
                 },
             )
         });
+        let split = self.split(row, palette, window, cx);
         let name = SharedString::from(&row.label);
         let words = div()
             .flex()
@@ -542,13 +675,20 @@ impl DetailsPanel {
                         .flex()
                         .flex_none()
                         .justify_center()
+                        .relative()
                         .w(px(18.0))
                         .text_color(palette.dim())
-                        .children(sign),
+                        .children(sign)
+                        .children(
+                            row.mark
+                                .map(|mark| dot(mark).absolute().right(px(-1.0)).bottom(px(-3.0))),
+                        ),
                 )
                 .child(words)
+                .children(share)
                 .children(end)
                 .children(settings)
+                .children(split)
                 .children(opens.then(|| chevron(is_open, 13.0, palette.ghost())))
         };
         let line = if opens {
@@ -569,7 +709,9 @@ impl DetailsPanel {
             None => line,
         };
         let detail = opens.then(|| {
-            let parts = self.parts(&row.key, &row.parts, ROOM - 38.0, palette, window, cx);
+            let is_made = self.made.contains(&row.key);
+            let parts =
+                is_made.then(|| self.parts(&row.key, &row.parts, ROOM - 38.0, palette, window, cx));
             let detail = div()
                 .mt(px(2.0))
                 .mb(px(8.0))
@@ -577,11 +719,134 @@ impl DetailsPanel {
                 .pl(px(10.0))
                 .border_l_1()
                 .border_color(hsla(palette.theme.color.border.subtle))
-                .child(parts);
+                .children(parts);
             let id = SharedString::from(format!("parts {}", row.key));
             collapse(id, is_open, detail, window, cx)
         });
         div().child(line).children(detail)
+    }
+
+    /// The button of a row, and its menu: one piece of two parts.
+    fn split(
+        &self,
+        row: &DetailRow,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let main = row.button.as_ref()?;
+        let does = main.does.clone();
+        let ground = palette.fg(0.06);
+        let main = pressable("does", main.label.clone())
+            .h_full()
+            .px(px(10.0))
+            .rounded_l(px(8.0))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.high())
+            .hover(move |main| main.bg(ground))
+            .child(label(main.label.clone()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(&does, window, cx);
+            }));
+        let more = self
+            .menu_button(
+                &row.key,
+                "More",
+                Icon::ChevronDown,
+                &row.menu,
+                palette,
+                window,
+                cx,
+            )
+            .h_full()
+            .rounded_none()
+            .rounded_r(px(8.0))
+            .border_l_1()
+            .border_color(palette.fg(0.12));
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .h(px(28.0))
+                .rounded(px(8.0))
+                .bg(palette.fg(0.09))
+                .child(main)
+                .child(more),
+        )
+    }
+
+    /// A button that opens a menu under it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what it looks like, and what draws it"
+    )]
+    fn menu_button(
+        &self,
+        key: &str,
+        name: &'static str,
+        sign: Icon,
+        rows: &[DetailButton],
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = SharedString::from(format!("menu {key}"));
+        let at = window.use_keyed_state(id, cx, |_, _| At::default());
+        let at = at.read(cx).clone();
+        let is_open = matches!(&self.menu, Some((of, _)) if of == key);
+        let (key, rows, place) = (key.to_owned(), rows.to_vec(), at.clone());
+        let button = bare_button(name, name, sign, palette);
+        // Its name would be over the menu.
+        let button = if is_open {
+            button
+        } else {
+            titled(button, name)
+        };
+        button
+            .relative()
+            .aria_expanded(is_open)
+            .when(is_open, |button| {
+                button.bg(palette.fg(0.08)).text_color(palette.high())
+            })
+            .child(placed(&at))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.turn_menu(&key, &rows, place.clone(), window, cx);
+            }))
+    }
+
+    fn turn_menu(
+        &mut self,
+        key: &str,
+        rows: &[DetailButton],
+        at: At,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((open, menu)) = self.menu.take() {
+            menu.update(cx, |_, cx| cx.emit(DismissEvent));
+            if open == key {
+                return;
+            }
+        }
+        let entries = rows.iter().map(|row| {
+            let (this, does) = (cx.weak_entity(), row.does.clone());
+            Entry::new(row.label.clone(), move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.run(&does, window, cx));
+            })
+        });
+        let entries = entries.collect();
+        let spot = Spot::Under(at, 4.0);
+        let menu = quick_menu::open(&self.state, spot, MENU, entries, window, cx);
+        cx.subscribe(&menu, |this, closed, _: &DismissEvent, cx| {
+            this.menu.take_if(|(_, menu)| *menu == closed);
+            cx.notify();
+        })
+        .detach();
+        self.menu = Some((key.to_owned(), menu));
+        cx.notify();
     }
 
     /// What a row or a call opens onto, `room` wide.
@@ -677,6 +942,53 @@ impl DetailsPanel {
                         .children(buttons)
                         .into_any_element()
                 }
+                DetailPart::Chips { names } => {
+                    let chips = names.iter().map(|name| {
+                        div()
+                            .flex()
+                            .max_w_full()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(palette.fg(0.06))
+                            .text_size(px(11.5))
+                            .text_color(palette.med())
+                            .child(label(name.clone()).cut())
+                    });
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.0))
+                        .children(chips)
+                        .into_any_element()
+                }
+                DetailPart::Programs { programs } => {
+                    let programs = programs.iter();
+                    let programs = programs
+                        .map(|one| self.program(key, one, room, palette, window, cx))
+                        .collect::<Vec<_>>();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .ml(px(-6.0))
+                        // What a row opens is cut at its edges.
+                        .when(room >= ROOM, |all| all.mr(px(-6.0)))
+                        .children(programs)
+                        .into_any_element()
+                }
+                DetailPart::Terminal {
+                    command,
+                    printed,
+                    failed,
+                } => self.terminal(
+                    &format!("{key} {nth}"),
+                    (command, printed.as_deref(), *failed),
+                    room,
+                    palette,
+                    window,
+                    cx,
+                ),
                 DetailPart::Calls { calls, first } => self
                     .calls(key, calls, *first as usize, room, palette, window, cx)
                     .into_any_element(),
@@ -770,23 +1082,7 @@ impl DetailsPanel {
             } else {
                 format!("Show all {}", calls.len())
             };
-            let own = key.to_owned();
-            pressable(SharedString::from(format!("more {key}")), says.clone())
-                .mt(px(2.0))
-                .ml(px(22.0))
-                .px(px(6.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .text_size(px(13.0))
-                .text_color(palette.dim())
-                .hover(|more| more.text_color(palette.high()))
-                .child(label(says))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.whole.remove(&own) {
-                        this.whole.insert(own.clone());
-                    }
-                    cx.notify();
-                }))
+            self.more(key.to_owned(), says, palette, cx)
         });
         div()
             .child(
@@ -798,7 +1094,266 @@ impl DetailsPanel {
                     .ml(px(-6.0))
                     .children(rows),
             )
-            .child(div().flex().children(more))
+            .children(more)
+    }
+
+    /// Shows all of a list, or its first ones again.
+    fn more(&self, key: String, says: String, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let more = pressable(SharedString::from(format!("more {key}")), says.clone())
+            .mt(px(2.0))
+            .ml(px(22.0))
+            .px(px(6.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .text_size(px(13.0))
+            .text_color(palette.dim())
+            .hover(|more| more.text_color(palette.high()))
+            .child(label(says))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.whole.remove(&key) {
+                    this.whole.insert(key.clone());
+                }
+                cx.notify();
+            }));
+        div().flex().child(more)
+    }
+
+    /// What was run of one program.
+    fn program(
+        &self,
+        list: &str,
+        program: &DetailProgram,
+        room: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = format!("{list} program {}", program.name);
+        let is_open = self.open.contains(&key);
+        let quiet = |text: String, color: Hsla| {
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(color)
+                .child(label(text).tabular())
+        };
+        let own = key.clone();
+        let head = pressable(SharedString::from(key.clone()), program.name.clone())
+            .aria_expanded(is_open)
+            .w_full()
+            .min_h(px(30.0))
+            .px(px(6.0))
+            .gap(px(10.0))
+            .rounded(px(8.0))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.high())
+            .when(is_open, |head| head.bg(palette.fg(0.05)))
+            .hover(|head| head.bg(palette.fg(0.05)))
+            .on_click(cx.listener(move |this, _, _, cx| this.turn(&own, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(px(18.0))
+                    .text_color(palette.dim())
+                    .children(Icon::named(&program.icon).map(|sign| icon(sign, 15.0))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .child(label(program.name.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(12.0))
+                            .text_color(palette.dim())
+                            .child(label(program.note.clone()).cut()),
+                    ),
+            )
+            .children(
+                program
+                    .failed
+                    .clone()
+                    .map(|says| quiet(says, rgb(RED).into())),
+            )
+            .when(program.is_running, |head| {
+                head.child(
+                    div()
+                        .flex_none()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(rgb(GREEN)),
+                )
+            })
+            .children(
+                program
+                    .times
+                    .clone()
+                    .map(|says| quiet(says, palette.ghost())),
+            )
+            .child(quiet(program.when.clone(), palette.ghost()));
+        let is_made = self.made.contains(&key);
+        let calls = program.calls.iter().filter(|_| is_made);
+        let lines: Vec<_> = calls
+            .map(|call| self.command(&key, call, room - 28.0, palette, window, cx))
+            .collect();
+        let lines = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .pb(px(6.0))
+            .pl(px(28.0))
+            .children(lines);
+        let id = SharedString::from(format!("lines {key}"));
+        div()
+            .child(head)
+            .child(collapse(id, is_open, lines, window, cx))
+    }
+
+    /// One command of a program.
+    fn command(
+        &self,
+        list: &str,
+        call: &DetailCall,
+        room: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = format!("{list} call {}", call.id);
+        let id = format!("{COMMAND}{}", call.id);
+        let is_open = self.open.contains(&key);
+        let failed = call.mark == DetailMark::Failed;
+        let (own, turned) = (key.clone(), id.clone());
+        let line = pressable(SharedString::from(key.clone()), call.text.clone())
+            .aria_expanded(is_open)
+            .w_full()
+            .h(px(26.0))
+            .px(px(8.0))
+            .gap(px(8.0))
+            .rounded(px(7.0))
+            .font_family(mono(cx))
+            .text_size(px(11.5))
+            .text_color(if failed {
+                rgb(RED).into()
+            } else {
+                palette.fg(0.7)
+            })
+            .when(is_open, |line| line.bg(palette.fg(0.05)))
+            .hover(|line| line.bg(palette.fg(0.05)))
+            .on_click(cx.listener(move |this, _, _, cx| this.turn_call(&own, &turned, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label(call.text.clone()).cut()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(FAMILY)
+                    .text_size(px(11.0))
+                    .text_color(if failed {
+                        rgb(RED).into()
+                    } else {
+                        palette.ghost()
+                    })
+                    .child(label(call.when.clone()).tabular()),
+            );
+        let body = is_open.then(|| self.parts.get(&id)).flatten();
+        let body = body.map(|parts| {
+            div()
+                .mt(px(3.0))
+                .mb(px(6.0))
+                .child(self.parts(&key, parts, room, palette, window, cx))
+        });
+        div().child(line).children(body)
+    }
+
+    /// A command and what it printed, as a terminal shows them.
+    fn terminal(
+        &self,
+        key: &str,
+        (command, printed, failed): (&str, Option<&str>, bool),
+        room: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = SharedString::from(format!("printed {key}"));
+        let scroll = window.use_keyed_state(id.clone(), cx, |_, _| SmoothScroll::default());
+        let scroll = scroll.read(cx).clone();
+        let inner = px(room - 22.0 - 16.0);
+        let sign = rgb(if palette.dark { 0x7e_e7_87 } else { 0x1a_7f_37 });
+        let printed = printed.map(|printed| match printed {
+            "" => div()
+                .pl(px(16.0))
+                .text_color(palette.ghost())
+                .child(label("No output"))
+                .into_any_element(),
+            printed => scroll
+                .area(id, window, cx)
+                .max_h(px(200.0))
+                .child(
+                    div()
+                        .pl(px(16.0))
+                        .text_color(if failed {
+                            rgb(0xf0_80_6b).into()
+                        } else {
+                            palette.fg(0.56)
+                        })
+                        .child(written(printed).within(inner)),
+                )
+                .into_any_element(),
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .px(px(11.0))
+            .pt(px(9.0))
+            .pb(px(10.0))
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(palette.fg(0.06))
+            .bg(if palette.dark {
+                gpui::black().opacity(0.28)
+            } else {
+                palette.fg(0.04)
+            })
+            .font_family(mono(cx))
+            .text_size(px(11.5))
+            .line_height(relative(1.5))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(16.0))
+                            .text_color(Hsla::from(sign).opacity(0.8))
+                            .child(label("$")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(palette.fg(0.92))
+                            .child(written(command).within(inner)),
+                    ),
+            )
+            .children(printed)
+            .into_any_element()
     }
 
     fn call(
@@ -1073,6 +1628,31 @@ impl DetailsPanel {
                     cx.open_url(url);
                 }
             });
+        let more = self.menu_button(
+            "pull",
+            "Pull request",
+            Icon::Ellipsis,
+            &pull.menu,
+            palette,
+            window,
+            cx,
+        );
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(div().flex_1().min_w_0().child(title))
+            .child(more);
+        let lines = pull.lines.map(|lines| {
+            let (plus, minus) = line_colors(palette);
+            let count = |sign: &str, count: u64, color| {
+                div()
+                    .flex_none()
+                    .text_color(color)
+                    .child(label(format!("{sign}{}", grouped(count))).tabular())
+            };
+            [count("+", lines.plus, plus), count("−", lines.minus, minus)]
+        });
         let line = div()
             .flex()
             .items_center()
@@ -1085,6 +1665,7 @@ impl DetailsPanel {
                     .min_w_0()
                     .child(label(pull.place.clone()).cut()),
             )
+            .children(lines.into_iter().flatten())
             .child(
                 div()
                     .flex_none()
@@ -1370,7 +1951,16 @@ fn small_button(
     sign: Icon,
     palette: Palette,
 ) -> Stateful<Div> {
-    titled(pressable(id, name), name)
+    titled(bare_button(id, name, sign, palette), name)
+}
+
+fn bare_button(
+    id: &'static str,
+    name: &'static str,
+    sign: Icon,
+    palette: Palette,
+) -> Stateful<Div> {
+    pressable(id, name)
         .flex_none()
         .justify_center()
         .size(px(26.0))

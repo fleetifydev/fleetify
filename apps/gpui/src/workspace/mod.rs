@@ -8,7 +8,7 @@ mod files;
 mod launch;
 mod memories;
 mod menu;
-mod quick_menu;
+pub mod quick_menu;
 pub(crate) mod selecting;
 mod side_chat;
 mod tasks;
