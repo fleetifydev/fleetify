@@ -428,12 +428,6 @@ page full of `>` would end the app.
 **Where the chat differs on purpose.** Each is a slip in today's UI, or timing
 nobody sees:
 
-- A message sent right after a stop keeps its turn on screen. Today the stopped
-  turn's `done` ends it, and the chat looks idle while the agent works.
-- Citations and the start of the thinking are cleared with the turn they belong
-  to, so none shows up in the next one.
-- An error loses no text that was still on its way to the screen.
-- A dispatch keeps its phase and whether it was woken by itself.
 - Answering a prompt closes the card only if it is still that prompt's.
 - A stop takes the messages that wait off the screen at once, and a send never
   fails for want of a connection: it goes out with the next one.
