@@ -57,7 +57,7 @@ pub fn request_digest(wire_type: &str, tool_name: &str, subject: &Value) -> Stri
     hasher.update(tool_name);
     hasher.update("\n");
     hasher.update(subject_text);
-    format!("{:x}", hasher.finalize())
+    crate::hex(&hasher.finalize())
 }
 
 /// Writes `value` to `out` as JSON with no whitespace and the keys of every

@@ -46,8 +46,8 @@ anyhow.workspace = true
 # store keeps Linux sign-in and provider keys across reboots.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
-sha2 = "0.10"
-base64 = "0.22"
+sha2 = "0.11"
+base64 = "0.23"
 rand = "0.10"
 tiny_http = "0.12"
 url = "2"
@@ -64,8 +64,8 @@ uuid = { version = "1", features = ["v4"] }
 # .git/HEAD watcher for the renderer's branch strip — debouncer-mini
 # wraps `notify` and collapses the double-write that `git checkout`
 # produces into a single UI event.
-notify = "6"
-notify-debouncer-mini = "0.4"
+notify = "9"
+notify-debouncer-mini = "0.8"
 # GitHub link manager needs chrono for the connected_at / expires_at
 # timestamps the cloud expects (Z-suffix RFC 3339, matches Electron).
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
@@ -122,7 +122,7 @@ plist = "1"
 # windows-sys's HKEY.
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-winreg = "0.55"
+winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
 
 # libc: `killpg`, so cancelling a piped sign-in (shell/pty.rs) ends the
