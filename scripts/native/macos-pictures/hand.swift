@@ -29,7 +29,7 @@ func point(_ nth: Int) -> CGPoint { CGPoint(x: numbers[nth], y: numbers[nth + 1]
 switch given.first {
 case "key":
     let codes: [String: CGKeyCode] = ["1": 18, "2": 19, "3": 20, "a": 0, "c": 8, "n": 45, ",": 43, "escape": 53,
-                                      "d": 2, "f": 3, ".": 47, ";": 41]
+                                      "d": 2, "f": 3, ".": 47, ";": 41, "p": 35, "down": 125, "return": 36]
     guard let code = codes[given[1]] ?? CGKeyCode(given[1]) else { exit(2) }
     for isDown in [true, false] {
         let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown)

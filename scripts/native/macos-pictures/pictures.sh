@@ -419,8 +419,25 @@ hand click 928 97
 sleep 1
 hand type window
 picture changes-find 2
-rm -rf /tmp/.git
 hand key escape
+# Its files: the tree, a file as text, and a Markdown file as its page.
+hand key f cmd shift
+picture files 4
+hand key p cmd
+sleep 1
+hand type pictures.sh
+sleep 2
+hand key down
+hand key return
+picture files-text 4
+hand key p cmd
+sleep 1
+hand type SHOP
+sleep 2
+hand key down
+hand key return
+picture files-page 3
+rm -rf /tmp/.git
 hand key . cmd shift
 sleep 1
 
