@@ -112,7 +112,7 @@ struct VoicePage: View {
 
     private var vocabulary: some View {
         CodeArea(
-            text: $voice.vocabulary, name: "Vocabulary hint", size: 12.5, line: 18.75, rows: 2, isCode: false,
+            text: $voice.vocabulary, name: "Vocabulary hint", size: 12.5, line: 18.75, isCode: false,
             startsFocused: false, color: look.high, wash: look.ink(0.2)
         )
         .background(alignment: .topLeading) {
@@ -121,8 +121,7 @@ struct VoicePage: View {
                     .foregroundStyle(look.high.opacity(0.5))
             }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
+        .stretches(from: 37.5, line: 18.75, EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
         .onCard(radius: 7, look.srf, line: look.line)
     }
 }

@@ -340,7 +340,7 @@ private struct MemoryEditorView: View {
         let lines: CGFloat = isNote ? 4 : isCode ? 16 : 10
         let height = editor.height ?? lines * line
         return CodeArea(
-            text: $editor.written, name: "Text", size: isCode ? 12 : 13, line: line, rows: nil, isCode: isCode,
+            text: $editor.written, name: "Text", size: isCode ? 12 : 13, line: line, isCode: isCode,
             startsFocused: !isNote, color: look.high, wash: look.ink(0.2), focused: { editor.hasText = $0 }
         )
         .background(alignment: .topLeading) {

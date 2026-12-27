@@ -131,7 +131,7 @@ private struct PullFields: View {
         return VStack(alignment: .leading, spacing: 6) {
             over("Description · Markdown", .text)
             CodeArea(
-                text: $form.openText, name: "Description", size: 12.5, line: Self.line, rows: nil, isCode: true,
+                text: $form.openText, name: "Description", size: 12.5, line: Self.line, isCode: true,
                 color: look.high, wash: look.ink(0.2), focused: { isInText = $0 }
             )
             .background(alignment: .topLeading) {

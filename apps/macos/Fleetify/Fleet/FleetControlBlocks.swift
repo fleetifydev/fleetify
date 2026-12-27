@@ -332,7 +332,7 @@ private struct DeskRules: View {
     var body: some View {
         if control.rules != nil {
             CodeArea(
-                text: $control.rules, name: "FLEET.md", size: Self.size, line: Self.size * 1.55, rows: nil,
+                text: $control.rules, name: "FLEET.md", size: Self.size, line: Self.size * 1.55,
                 startsFocused: false, color: look.high, wash: look.theme.color.selection.normal
             ) { control.setFocus($0, of: .rules) }
                 .background(alignment: .topLeading) {
