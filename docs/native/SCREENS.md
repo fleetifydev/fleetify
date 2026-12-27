@@ -2595,8 +2595,12 @@ button for each thing that can fix it.
 An agent's sign-in or install opens in [a terminal](#a-terminal), and the server is looked
 at again once that ended well.
 
-**Left out:** "Pick another folder", for a session whose folder is gone. It needs the row
-that a new session is set up with, under a session that has started.
+"Pick another folder", for a session whose folder is gone, brings the row back that a new
+session is set up with, with the servers open in it. Once a place was picked, the app asks
+whether the session is to run there: its agent starts a new conversation, and the chat's
+messages stay. The row goes with its menu. A repository is cloned after the user agreed,
+not before, and a container is told to the backend with its folder; when a move fails, a
+notice says why, where today only the log does.
 
 **Checked on Linux** with a stand-in for `ssh` that only says what it would run in a
 terminal. The GPUI app beside today's: the chip, its menu, and the card of an agent that
