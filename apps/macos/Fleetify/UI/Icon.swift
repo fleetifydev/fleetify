@@ -9,6 +9,7 @@ enum Glyph: String {
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
+    case bookBookmark = "book-bookmark"
     case bookOpen = "book-open"
     case bookmark
     case bookmarkCheck = "bookmark-check"
@@ -64,6 +65,7 @@ enum Glyph: String {
     case gitBranch = "git-branch"
     case gitFork = "git-fork"
     case gitMerge = "git-merge"
+    case gitPullRequestDraft = "git-pull-request-draft"
     case gitPullRequest = "git-pull-request"
     case github
     case globe
@@ -84,6 +86,7 @@ enum Glyph: String {
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
+    case laptop
     case layers
     case linkHorizontal = "link-horizontal"
     case listTodo = "list-todo"
@@ -126,6 +129,7 @@ enum Glyph: String {
     case settings2 = "settings-2"
     case shieldAlert = "shield-exclamation-point"
     case share
+    case shield
     case shieldCheck = "shield-check"
     case sparkles
     case square
@@ -136,6 +140,7 @@ enum Glyph: String {
     case sun
     case terminal
     case terminalFrame = "square-terminal"
+    case timer
     case trash
     case triangleAlert = "triangle-exclamation-point"
     case type
