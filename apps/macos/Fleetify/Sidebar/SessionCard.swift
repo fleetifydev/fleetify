@@ -15,12 +15,14 @@ struct SessionCard: View {
     var body: some View {
         if let row = model.list.row(id), let facts = model.sessions.facts(sessionId: id) {
             let beside = model.rows.cardBeside
+            let used = model.core.sessionUsed(sessionId: id, isWhole: true)
             VStack(alignment: .leading, spacing: 10) {
                 head(row, facts)
                 VStack(alignment: .leading, spacing: 0) {
                     Rectangle().fill(look.ink(0.12)).frame(height: 0.5).padding(.bottom, 10)
-                    lines(facts)
+                    lines(facts, used)
                 }
+                if let used, !used.bars.isEmpty { UsedChart(used: used) }
             }
             .padding(EdgeInsets(top: 12, leading: 14, bottom: 11, trailing: 14))
             .frame(width: 280)
@@ -75,7 +77,7 @@ struct SessionCard: View {
         }
     }
 
-    private func lines(_ facts: SessionFacts) -> some View {
+    private func lines(_ facts: SessionFacts, _ used: SessionUsed?) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             if !facts.project.isEmpty {
                 line("Folder") { code(facts.project) }
@@ -94,6 +96,9 @@ struct SessionCard: View {
                     }
                 }
             }
+            if let used, used.bars.isEmpty, let says = used.line {
+                line("Usage") { Words(says, 12).foregroundStyle(look.med) }
+            }
         }
     }
 
@@ -111,5 +116,34 @@ struct SessionCard: View {
             .foregroundStyle(color ?? look.med)
             .lineLimit(1)
             .truncationMode(.tail)
+    }
+}
+
+/// How much each of the last replies took, and all of them.
+private struct UsedChart: View {
+    let used: SessionUsed
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let count = used.bars.count
+        let wide = min(18, (252 - 3 * CGFloat(count - 1)) / CGFloat(count))
+        VStack(alignment: .leading, spacing: 6) {
+            Rectangle().fill(look.ink(0.12)).frame(height: 0.5).padding(.bottom, 4)
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(Array(used.bars.enumerated()), id: \.offset) { nth, part in
+                    box(min(2.5, wide / 2))
+                        .fill(look.ink(nth == count - 1 ? 0.6 : 0.22))
+                        .frame(width: wide, height: max(2, CGFloat(part) * 32))
+                }
+            }
+            .frame(height: 34, alignment: .bottom)
+            .accessibilityHidden(true)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Line(used.tokens, 12, .medium).monospacedDigit().foregroundStyle(look.high).fixedSize()
+                Spacer(minLength: 0)
+                Line(used.replies + (used.amount.map { " · \($0)" } ?? ""), 12).foregroundStyle(look.dim)
+            }
+        }
     }
 }

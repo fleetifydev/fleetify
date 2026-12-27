@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var routines: RoutinesModel?
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
+    /// The app is the one that the user works in.
+    private(set) var isInFront = true
     /// The chats that are side by side, `chat` among them. None while that one has
     /// all of the page.
     private(set) var panes: [PaneModel] = []
@@ -45,7 +47,9 @@ final class AppModel {
     @ObservationIgnored var chatFrame = CGRect.zero
     /// Follows that chat's composer, also while the window is closed.
     @ObservationIgnored private var composing: Task<Void, Never>?
-    private(set) var activity = FleetActivity(agents: 0, isWorking: false, isOnMap: false, hasFleet: true)
+    private(set) var activity = FleetActivity(
+        agents: 0, isWorking: false, waiting: [], isOnMap: false, hasFleet: true
+    )
     private(set) var account: Account
     private(set) var theme: ThemeMode
     /// How the user wants to read the chats.
@@ -158,9 +162,24 @@ final class AppModel {
             group.addTask { await self.servers.follow() }
             group.addTask { await self.planner.follow() }
             group.addTask { await self.waitForTour() }
+            group.addTask { await self.watchFront() }
         }
         // The window is closed. The next one waits for the tour anew.
         tour = nil
+    }
+
+    /// Knows whether the app is the one that the user works in.
+    private func watchFront() async {
+        let center = NotificationCenter.default
+        let names = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification]
+        let watches = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.isInFront = name == NSApplication.didBecomeActiveNotification }
+            }
+        }
+        // Until the window closes.
+        while (try? await Task.sleep(for: .seconds(3600))) != nil {}
+        for watch in watches { center.removeObserver(watch) }
     }
 
     /// Opens the tour of the first launch once the sessions show and nothing lies
