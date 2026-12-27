@@ -60,3 +60,7 @@ reason = "zbus_names 4 is unmaintained (merged into zbus 6; no known vulnerabili
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
 reason = "zvariant_derive 5 is unmaintained (merged into zbus 6; no known vulnerability), via tauri-plugin-single-instance 2.4.5; its zbus 4 copy in Cargo.lock is keyring upstream"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0724"
+reason = "zbus 5 has no fixed release (fixed in 6.9.0), via tauri-plugin-single-instance 2.4.5: a program on the user's own session bus can keep a second start from reaching the running app; a zbus 6 in Cargo.lock has to be 6.9.0 or later"
