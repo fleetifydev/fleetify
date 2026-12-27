@@ -2930,7 +2930,12 @@ name = "fleetify-gpui"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.13.13",
+ "base64 0.22.1",
+ "chrono",
  "fleetify-backend",
+ "fleetify-client",
+ "fleetify-content",
  "fleetify-core",
  "fleetify-desktop",
  "fleetify-host",
@@ -2941,8 +2946,11 @@ dependencies = [
  "gpui_platform",
  "image",
  "serde_json",
+ "sys-locale",
  "tokio",
  "tracing",
+ "unicode-linebreak",
+ "url",
 ]
 
 [[package]]
@@ -2956,6 +2964,7 @@ dependencies = [
  "fleetify-desktop",
  "fleetify-viewmodel",
  "reqwest 0.12.28",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -3015,6 +3024,7 @@ dependencies = [
  "time",
  "tokio",
  "uniffi",
+ "url",
  "uuid",
 ]
 

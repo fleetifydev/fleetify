@@ -1,17 +1,23 @@
 //! A session's chat.
 
+pub mod asking;
 mod board;
+pub mod branches;
 mod cards;
+pub mod composer;
 mod connection;
 mod context;
+pub mod dictation;
 mod fleet;
 mod glance;
 mod history;
 mod message;
 pub mod notes;
+pub mod orders;
 #[cfg(test)]
 mod parity;
 mod prompts;
+pub mod reading;
 mod send;
 mod state;
 mod transcript;

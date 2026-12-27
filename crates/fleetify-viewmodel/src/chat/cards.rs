@@ -313,6 +313,8 @@ impl Chat {
             self.add_error(cx, &error);
             return;
         }
+        // It was of the longer chat.
+        self.shown.context = None;
         if let Some(compaction) = &mut self.shown.compaction {
             let compaction = Arc::make_mut(compaction);
             compaction.state = CompactionState::Done;

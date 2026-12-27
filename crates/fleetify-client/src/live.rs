@@ -19,6 +19,8 @@ use crate::protocol::{now_ms, Command, CommandFrame, Event, Frame, Send as Messa
 use crate::resume::{Positions, Unconfirmed};
 use crate::transport::{Socket, Transport, TransportError};
 
+/// The socket all sessions share.
+const PATH: &str = "/ws/sessions";
 /// How many events may wait to be read. Past that the socket isn't read
 /// either, and the backend closes one that takes nothing for 10 seconds. The
 /// next goes on from where each session was.
@@ -204,7 +206,7 @@ impl Connection {
                 let ask = self.asked.recv().await.ok_or(Ended)?;
                 self.note(ask);
             }
-            let done = match self.transport.open_socket().await {
+            let done = match self.transport.open_socket(PATH).await {
                 Ok(socket) => {
                     failures = 0;
                     self.tell(LiveEvent::Connected).await?;

@@ -310,13 +310,53 @@ impl SessionListVm {
         self.command(move |core, answer| core.drop_on(dragged, &target, answer))
     }
 
+    /// Gives a session another title.
+    pub fn rename(&self, session_id: &str, title: &str) -> impl Future<Output = Outcome> + Send {
+        let (id, title) = (session_id.to_owned(), title.to_owned());
+        self.command(move |core, answer| core.rename(id, title, answer))
+    }
+
+    /// Changes how a session's agent runs, from its next message on: the
+    /// agent, its model, the effort and what it may do unasked. It shows at
+    /// once, and is taken back if the backend refuses it.
+    pub fn set_up(
+        &self,
+        session_id: &str,
+        change: SessionChange,
+    ) -> impl Future<Output = Outcome> + Send {
+        let id = session_id.to_owned();
+        self.command(move |core, answer| core.set_up(id, change, answer))
+    }
+
     /// Takes a session off the list. The backend keeps it.
     pub fn archive(&self, session_id: &str) -> impl Future<Output = Outcome> + Send {
+        self.take_off(session_id, |client, id| async move {
+            client.archive_session(&id).await
+        })
+    }
+
+    /// Removes a session for good, with its messages and the worktree the app
+    /// made for it. The app asks the user first, and keeps what is uncommitted
+    /// there.
+    pub fn delete(&self, session_id: &str) -> impl Future<Output = Outcome> + Send {
+        self.take_off(session_id, |client, id| async move {
+            client.delete_session(&id).await
+        })
+    }
+
+    fn take_off<F>(
+        &self,
+        session_id: &str,
+        call: impl FnOnce(Client, String) -> F + Send + 'static,
+    ) -> impl Future<Output = Outcome> + Send
+    where
+        F: Future<Output = Result<(), ClientError>> + Send + 'static,
+    {
         let id = session_id.to_owned();
         self.command(move |core, answer| {
             core.remove(&id);
-            let client = core.client.clone();
-            let call = async move { (client.archive_session(&id).await, id) };
+            let call = call(core.client.clone(), id.clone());
+            let call = async move { (call.await, id) };
             core.calls.start(call, |core, (done, id)| {
                 if done.is_err() {
                     // Still there: the next answer lists it again.
@@ -391,6 +431,19 @@ impl SessionListVm {
         let answer = self.asks.ask(step);
         async { answer.await? }
     }
+}
+
+/// Sets what was changed from `before` to `after` back in `session`, but for
+/// what was changed again since.
+fn take_back(session: &mut Session, before: &Session, after: &Session) {
+    macro_rules! back {
+        ($($field:ident),+ $(,)?) => {$(
+            if session.$field == after.$field {
+                session.$field.clone_from(&before.$field);
+            }
+        )+};
+    }
+    back!(tool, model_name, effort, permission_mode, sandbox);
 }
 
 fn put(names: &mut HashSet<String>, name: String, there: bool) {
@@ -569,6 +622,37 @@ impl Core {
         self.calls.start(call, move |core, (done, id)| {
             if done.is_ok() {
                 core.change(&id, |session| session.pinned = pinned);
+            }
+            let _ = answer.send(done.map(|_| ()).map_err(Into::into));
+        });
+    }
+
+    fn rename(&mut self, id: String, title: String, answer: oneshot::Sender<Outcome>) {
+        let client = self.client.clone();
+        let call = async move {
+            let change = SessionChange {
+                title: Some(title.clone()),
+                ..SessionChange::default()
+            };
+            (client.update_session(&id, &change).await, id, title)
+        };
+        self.calls.start(call, |core, (done, id, title)| {
+            if done.is_ok() {
+                core.change(&id, |session| session.title = title);
+            }
+            let _ = answer.send(done.map(|_| ()).map_err(Into::into));
+        });
+    }
+
+    fn set_up(&mut self, id: String, change: SessionChange, answer: oneshot::Sender<Outcome>) {
+        let before = self.sessions.iter().find(|s| s.id == id).cloned();
+        self.change(&id, |session| change.apply(session));
+        let after = self.sessions.iter().find(|s| s.id == id).cloned();
+        let client = self.client.clone();
+        let call = async move { (client.update_session(&id, &change).await, id) };
+        self.calls.start(call, move |core, (done, id)| {
+            if let (Err(_), Some(before), Some(after)) = (&done, before, after) {
+                core.change(&id, |session| take_back(session, &before, &after));
             }
             let _ = answer.send(done.map(|_| ()).map_err(Into::into));
         });

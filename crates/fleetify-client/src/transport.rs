@@ -2,21 +2,22 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 /// A future a [`Transport`] answers with.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The way to one backend: its requests, and its sessions socket. It adds
+/// The way to one backend: its requests, and its sockets. It adds
 /// what the backend asks of a caller (the user's access token, the app's own
 /// token), so nothing above it handles either.
 pub trait Transport: Send + Sync {
     /// Sends `request` and reads the whole answer, whatever its status.
     fn request(&self, request: Request) -> BoxFuture<'_, Result<Response, TransportError>>;
 
-    /// Opens the socket all sessions share.
-    fn open_socket(&self) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>>;
+    /// Opens the socket at `path`.
+    fn open_socket(&self, path: &str) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>>;
 
     /// Opens the stream of server-sent events at `path`.
     fn open_events(&self, path: &str)
@@ -27,7 +28,7 @@ pub trait Transport: Send + Sync {
     fn renew_access(&self) -> BoxFuture<'_, bool>;
 }
 
-/// An open sessions socket. Dropping it closes it.
+/// An open socket. Dropping it closes it.
 pub trait Socket: Send {
     /// Writes one text frame.
     fn send(&mut self, text: String) -> BoxFuture<'_, Result<(), TransportError>>;
@@ -48,6 +49,7 @@ pub trait ByteStream: Send {
 pub enum Method {
     Get,
     Post,
+    Put,
     Patch,
     Delete,
 }
@@ -60,8 +62,18 @@ pub struct Request {
     pub path: String,
     /// The query's names and values, not encoded yet.
     pub query: Vec<(&'static str, String)>,
-    /// The JSON body, if any.
-    pub body: Option<Value>,
+    pub body: Option<Body>,
+    /// The answer can take many minutes: the user is asked something first, or
+    /// a repository is cloned.
+    pub is_slow: bool,
+}
+
+/// What a request carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    Json(Value),
+    /// A file, as it is.
+    File(Arc<[u8]>),
 }
 
 /// What a route answered.

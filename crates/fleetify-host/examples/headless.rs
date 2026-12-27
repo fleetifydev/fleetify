@@ -110,14 +110,16 @@ async fn run(host: &Host, args: Args) -> Result<(), Box<dyn Error>> {
                 project_path: std::env::current_dir()?.display().to_string(),
                 tool,
                 model_name: args.model,
-                use_worktree: false,
+                ..NewSession::default()
             };
             Some(host.client().create_session(&session).await?.id)
         }
         None => None,
     };
 
-    let ViewModels { sessions, chats } = host.view_models("en-US", ListOptions::default());
+    let ViewModels {
+        sessions, chats, ..
+    } = host.view_models("en-US", ListOptions::default());
     let list = loaded(&sessions).await;
     println!("{} sessions", list.len());
     for session in list.iter() {

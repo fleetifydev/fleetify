@@ -64,7 +64,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config libasound2-dev libdbus-1-dev libfontconfig-dev libxkbcommon-x11-dev \
+            build-essential cmake libclang-dev pkg-config libasound2-dev libdbus-1-dev libfontconfig-dev libxkbcommon-x11-dev \
             ca-certificates curl git zstd \
             xvfb x11-utils libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

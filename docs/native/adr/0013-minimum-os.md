@@ -1,7 +1,8 @@
 # ADR-0013: Minimum operating systems
 
 - **Status:** Proposed
-- **Date:** 2026-12-07, amended 2026-12-24 ([the Linux floor](#amendment-2026-12-24-the-linux-floor))
+- **Date:** 2026-12-07, amended 2026-12-24 ([the Linux floor](#amendment-2026-12-24-the-linux-floor),
+  [speech to text](#amendment-2026-12-24-speech-to-text))
 - **Related:** [0001](0001-ui-per-platform.md), [0006](0006-gpui-source.md), [0008](0008-webview-strategy.md), [0010](0010-packaging-signing-updates.md)
 
 ## Context
@@ -88,3 +89,14 @@ newer**. That is what the Tauri app promises today: Ubuntu 22.04, Debian 12 (gli
   libc, libm and libgcc_s as the probe did, and also libxkbcommon,
   libxkbcommon-x11, libxcb and libdbus-1, which a package has to name as
   dependencies. The Wayland and graphics libraries are loaded when it starts.
+
+## Amendment 2026-12-24: speech to text
+
+The app now has the on-device speech engine, whisper.cpp, as the Tauri app does.
+
+- **A build also needs** CMake, a C++ compiler and libclang (`libclang-dev`). The
+  workflow installs them in the container.
+- **The program also links** libstdc++, which a package has to name as a dependency.
+  Which glibc it asks for has to be measured again in the container.
+- **Without it:** `--no-default-features` leaves the engine out. The Voice settings
+  then say so.

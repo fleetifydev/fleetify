@@ -1,12 +1,20 @@
 //! What the native apps show and how it changes, with no UI framework.
 
+pub mod agents;
 pub mod chat;
 mod clock;
 mod collation;
+pub mod draft;
 pub mod fleet;
 mod js;
+pub mod mcp;
+pub mod mentions;
+pub mod navigation;
 pub mod observe;
+pub mod remote;
 pub mod sessions;
+pub mod settings;
+pub mod steps;
 pub mod tool_names;
 mod work;
 

@@ -1,13 +1,22 @@
 //! The REST calls.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 
-use crate::protocol::{AgentMessage, Message, NewSession, Session, SessionChange, Stopped};
-use crate::transport::{Method, Request, Transport, TransportError};
+use crate::protocol::{
+    readable, Account, AccountInUse, AccountKind, Accounts, AgentMessage, AgentSignIn, Attachment,
+    CatalogCheck, Cloned, ConfigHost, Deleted, ElsewhereSwitch, ElsewhereSwitches, Features,
+    FoundFile, FoundOllama, KeptConversation, KeyCheck, KeyChecks, ListedModels, McpAnswer,
+    McpBundle, McpProbe, McpServer, Message, NewAccount, NewSession, OllamaModel, OllamaModels,
+    PluginCommand, ProviderScan, RemoteBranches, RoutingModels, Rules, ScannedAgent, Server,
+    ServerInUse, ServerRemoved, ServerSetup, ServerTest, Session, SessionChange, Stopped, Switched,
+    TestAnswer, TokenCheck,
+};
+use crate::transport::{Body, Method, Request, Transport, TransportError};
 
 /// What a path's part keeps as it is: RFC 3986's unreserved characters.
 const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
@@ -15,6 +24,12 @@ const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
+
+/// The switches for the sessions that are open in other apps.
+const ELSEWHERE: &str = "/api/cli-sessions/settings";
+const FLEET_SEES: &str = "/api/cli-sessions/fleet-aware";
+const SERVERS: &str = "/api/remote/connections";
+const MCP_SERVERS: &str = "/api/mcp/servers";
 
 /// Why a call didn't give its answer.
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +42,9 @@ pub enum ClientError {
     /// The backend refused the call, and said why.
     #[error("the backend answered {status}: {message}")]
     Refused { status: u16, message: String },
+    /// The backend tried, and says why it didn't work out.
+    #[error("{0}")]
+    Failed(String),
     /// The answer isn't what the route promises.
     #[error("the backend's answer can't be read: {0}")]
     Unreadable(#[from] serde_json::Error),
@@ -55,11 +73,54 @@ impl Client {
             .await
     }
 
-    /// Creates a session. No agent starts until something is sent to it.
+    /// Creates a session. No agent starts until something is sent to it. The
+    /// answer waits for its worktree, which a big repository takes minutes for.
     pub async fn create_session(&self, session: &NewSession) -> Result<Session, ClientError> {
         let body = serde_json::to_value(session)?;
-        self.call(Method::Post, "/api/sessions".into(), vec![], Some(body))
+        self.call_slowly("/api/sessions".into(), Some(body)).await
+    }
+
+    /// Clones the repository at `url` to this computer, or brings the clone up
+    /// to date. `branch` is checked out in it.
+    pub async fn clone_repository(
+        &self,
+        url: &str,
+        branch: Option<&str>,
+    ) -> Result<Cloned, ClientError> {
+        let mut body = json!({ "url": url });
+        if let Some(branch) = branch {
+            body["branch"] = branch.into();
+        }
+        self.call_slowly("/api/git/clone".into(), Some(body)).await
+    }
+
+    /// The branches of the repository at `url`. Nothing is cloned.
+    pub async fn remote_branches(&self, url: &str) -> Result<RemoteBranches, ClientError> {
+        let body = json!({ "url": url });
+        self.call(Method::Post, "/api/git/branches".into(), vec![], Some(body))
             .await
+    }
+
+    /// Whether the repository at `url` can be read. The error says why not.
+    pub async fn check_repository(&self, url: &str) -> Result<(), ClientError> {
+        let body = json!({ "url": url });
+        self.call(Method::Post, "/api/git/check".into(), vec![], Some(body))
+            .await
+            .map(done)
+    }
+
+    /// The conversations that Claude Code's own command line kept, newest
+    /// first: those of `folder`, or of every folder.
+    pub async fn kept_conversations(
+        &self,
+        folder: Option<&str>,
+    ) -> Result<Vec<KeptConversation>, ClientError> {
+        let query = folder.map(|folder| ("path", folder.to_owned()));
+        let query = query.into_iter().collect();
+        let rows: Value = self
+            .call(Method::Get, "/api/claude-sessions".into(), query, None)
+            .await?;
+        Ok(readable(rows)?)
     }
 
     /// Changes `session_id`, and gives it as it is now.
@@ -95,6 +156,15 @@ impl Client {
         self.act_on(session_id, "archive").await.map(done)
     }
 
+    /// Removes `session_id` for good: its messages, and the worktree the app
+    /// made for it, with what is uncommitted there.
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), ClientError> {
+        let path = session_path(session_id);
+        self.call(Method::Delete, path, vec![], None)
+            .await
+            .map(done)
+    }
+
     async fn act_on<T: DeserializeOwned>(
         &self,
         session_id: &str,
@@ -124,9 +194,8 @@ impl Client {
     /// Rows that can't be read are left out.
     pub async fn agent_history(&self, session_id: &str) -> Result<Vec<AgentMessage>, ClientError> {
         let path = format!("{}/claude-history", session_path(session_id));
-        let rows: Vec<Value> = self.call(Method::Get, path, vec![], None).await?;
-        let read = |row| serde_json::from_value(row).ok();
-        Ok(rows.into_iter().filter_map(read).collect())
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
     }
 
     /// Empties `session_id`'s conversation. Its agent starts a new one with
@@ -134,6 +203,45 @@ impl Client {
     pub async fn clear_messages(&self, session_id: &str) -> Result<(), ClientError> {
         let path = format!("{}/messages", session_path(session_id));
         self.call(Method::Delete, path, vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// Which optional features the backend carries.
+    pub async fn features(&self) -> Result<Features, ClientError> {
+        let path = "/api/features".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// What the account has used.
+    pub async fn usage(&self) -> Result<Value, ClientError> {
+        let path = "/api/sessions/stats/overview".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// What `session_id` has used, under its ID.
+    pub async fn usage_of(&self, session_id: &str) -> Result<Value, ClientError> {
+        let query = vec![("ids", session_id.to_owned())];
+        let path = "/api/sessions/stats/bulk".to_owned();
+        self.call(Method::Get, path, query, None).await
+    }
+
+    /// The servers attached to `session_id`.
+    pub async fn attached_servers(&self, session_id: &str) -> Result<Vec<Attachment>, ClientError> {
+        let path = format!("{}/remote-attachments", session_path(session_id));
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// Keeps a note in the memory of `session_id`'s project.
+    pub async fn remember(
+        &self,
+        session_id: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<(), ClientError> {
+        let path = format!("{}/memory", session_path(session_id));
+        let body = json!({ "title": title, "content": content, "kind": "note" });
+        self.call(Method::Post, path, vec![], Some(body))
             .await
             .map(done)
     }
@@ -152,6 +260,497 @@ impl Client {
             .await
     }
 
+    /// The models `agent` lists, in the folder `cwd` when given. `cached`
+    /// takes what it said before and doesn't start it.
+    pub async fn agent_models(
+        &self,
+        agent: &str,
+        cwd: &str,
+        cached: bool,
+    ) -> Result<ListedModels, ClientError> {
+        let agent = utf8_percent_encode(agent, PATH_PART);
+        let path = format!("/api/agents/{agent}/models");
+        let mut query = Vec::new();
+        if !cwd.is_empty() {
+            query.push(("cwd", cwd.to_owned()));
+        }
+        if cached {
+            query.push(("cached", "1".to_owned()));
+        }
+        self.call(Method::Get, path, query, None).await
+    }
+
+    /// The models the provider `id` lists. `cached` as for
+    /// [`agent_models`](Self::agent_models).
+    pub async fn provider_models(
+        &self,
+        id: &str,
+        cached: bool,
+    ) -> Result<ListedModels, ClientError> {
+        let id = utf8_percent_encode(id, PATH_PART);
+        let path = format!("/api/providers/{id}/models");
+        let query = cached.then(|| ("cached", "1".to_owned()));
+        self.call(Method::Get, path, query.into_iter().collect(), None)
+            .await
+    }
+
+    /// Has the backend look whether the shared model catalogue has changed.
+    pub async fn check_catalog(&self) -> Result<CatalogCheck, ClientError> {
+        let path = "/api/providers/catalog/revalidate".to_owned();
+        self.call(Method::Post, path, vec![], None).await
+    }
+
+    /// The files and folders under `root` that fit `query`, at most `limit`.
+    /// `session` names the session whose server `root` is on, for one that
+    /// runs on a server.
+    pub async fn find_files(
+        &self,
+        root: &str,
+        query: &str,
+        limit: u32,
+        session: Option<&str>,
+    ) -> Result<Vec<FoundFile>, ClientError> {
+        let mut asked = vec![
+            ("root", root.to_owned()),
+            ("q", query.to_owned()),
+            ("limit", limit.to_string()),
+        ];
+        asked.extend(session.map(|id| ("session", id.to_owned())));
+        self.call(Method::Get, "/api/fs/search".into(), asked, None)
+            .await
+    }
+
+    /// The slash commands that plugins add to `session_id`, which `tool`
+    /// runs in `folder`.
+    pub async fn plugin_commands(
+        &self,
+        session_id: &str,
+        folder: &str,
+        tool: &str,
+    ) -> Result<Vec<PluginCommand>, ClientError> {
+        let mut query = vec![("session_id", session_id.to_owned())];
+        for (name, value) in [("project_path", folder), ("tool", tool)] {
+            if !value.is_empty() {
+                query.push((name, value.to_owned()));
+            }
+        }
+        let path = "/api/runtime/commands".to_owned();
+        let rows: Value = self.call(Method::Get, path, query, None).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// Whether the sessions that are open in other apps show in Fleet.
+    pub async fn shows_elsewhere(&self) -> Result<bool, ClientError> {
+        self.switch(ELSEWHERE, None).await
+    }
+
+    /// Shows them, or no longer. Answers what holds now, as the switches below.
+    pub async fn show_elsewhere(&self, on: bool) -> Result<bool, ClientError> {
+        self.switch(ELSEWHERE, Some(on)).await
+    }
+
+    /// Whether Fleet may read what the sessions in other apps are at.
+    pub async fn fleet_sees_elsewhere(&self) -> Result<bool, ClientError> {
+        self.switch(FLEET_SEES, None).await
+    }
+
+    pub async fn let_fleet_see_elsewhere(&self, on: bool) -> Result<bool, ClientError> {
+        self.switch(FLEET_SEES, Some(on)).await
+    }
+
+    /// The agents whose sessions in other apps the backend finds, in the order
+    /// the settings list them.
+    pub async fn elsewhere_switches(&self) -> Result<Vec<ElsewhereSwitch>, ClientError> {
+        let path = "/api/cli-sessions/providers".to_owned();
+        let switches: ElsewhereSwitches = self.call(Method::Get, path, vec![], None).await?;
+        Ok(switches.providers)
+    }
+
+    /// Shows the sessions of the agent `id` that are open in other apps, or no
+    /// longer.
+    pub async fn show_elsewhere_of(
+        &self,
+        id: &str,
+        on: bool,
+    ) -> Result<ElsewhereSwitch, ClientError> {
+        let id = utf8_percent_encode(id, PATH_PART);
+        let path = format!("/api/cli-sessions/providers/{id}");
+        let body = json!({ "enabled": on });
+        self.call(Method::Put, path, vec![], Some(body)).await
+    }
+
+    /// Fleet's rules, the text of `FLEET.md`. Empty when there are none, and
+    /// `None` when the file is there but the backend can't read it.
+    pub async fn fleet_rules(&self) -> Result<Option<String>, ClientError> {
+        let path = "/api/fleet/rules".to_owned();
+        let rules: Rules = self.call(Method::Get, path, vec![], None).await?;
+        Ok((!rules.unreadable).then_some(rules.content))
+    }
+
+    /// Saves them, and answers what was saved.
+    pub async fn set_fleet_rules(&self, content: &str) -> Result<String, ClientError> {
+        let path = "/api/fleet/rules".to_owned();
+        let body = json!({ "content": content });
+        let rules: Rules = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(rules.content)
+    }
+
+    /// How each provider answers with its saved key.
+    pub async fn check_keys(&self) -> Result<HashMap<String, KeyCheck>, ClientError> {
+        let path = "/api/providers/health".to_owned();
+        let checks: KeyChecks = self.call(Method::Get, path, vec![], None).await?;
+        Ok(checks.providers)
+    }
+
+    /// What there is of the agents on this computer, by their IDs. The backend
+    /// answers what it found a moment ago, unless `anew`.
+    pub async fn scan_agents(
+        &self,
+        anew: bool,
+    ) -> Result<HashMap<String, ScannedAgent>, ClientError> {
+        let path = "/api/agents/scan".to_owned();
+        let found: HashMap<String, Value> =
+            self.call(Method::Get, path, refreshed(anew), None).await?;
+        let read = found.into_iter().filter_map(|(id, agent)| {
+            let agent = serde_json::from_value(agent).ok()?;
+            Some((id, agent))
+        });
+        Ok(read.collect())
+    }
+
+    /// The Ollama of this computer. `anew` as for
+    /// [`scan_agents`](Self::scan_agents).
+    pub async fn find_ollama(&self, anew: bool) -> Result<FoundOllama, ClientError> {
+        let path = "/api/providers/scan".to_owned();
+        let scan: ProviderScan = self.call(Method::Get, path, refreshed(anew), None).await?;
+        Ok(scan.ollama)
+    }
+
+    /// Whether `agent` is signed in to `account`, or to its own login.
+    pub async fn agent_sign_in(
+        &self,
+        agent: &str,
+        account: Option<&str>,
+    ) -> Result<AgentSignIn, ClientError> {
+        let agent = utf8_percent_encode(agent, PATH_PART);
+        let path = format!("/api/agents/{agent}/auth");
+        let query = account.map(|id| ("account_id", id.to_owned()));
+        self.call(Method::Get, path, query.into_iter().collect(), None)
+            .await
+    }
+
+    /// The accounts of the agent or provider `id`, its own login first.
+    pub async fn accounts(&self, id: &str) -> Result<Vec<Account>, ClientError> {
+        let path = accounts_path(id);
+        let accounts: Accounts = self.call(Method::Get, path, vec![], None).await?;
+        Ok(accounts.accounts)
+    }
+
+    /// Adds an account named `label`. Its login or key is still to come.
+    pub async fn add_account(
+        &self,
+        id: &str,
+        label: &str,
+        kind: AccountKind,
+    ) -> Result<Account, ClientError> {
+        let body = json!({ "label": label, "kind": kind });
+        let path = accounts_path(id);
+        let added: NewAccount = self.call(Method::Post, path, vec![], Some(body)).await?;
+        Ok(added.account)
+    }
+
+    /// Has the new sessions of `id` run on `account`.
+    pub async fn set_main_account(&self, id: &str, account: &str) -> Result<(), ClientError> {
+        let path = format!("{}/default", account_path(id, account));
+        self.call(Method::Post, path, vec![], None).await.map(done)
+    }
+
+    /// Deletes `account`. One that sessions still use stays, unless `anyway`:
+    /// they go on with the agent's own login then.
+    pub async fn delete_account(
+        &self,
+        id: &str,
+        account: &str,
+        anyway: bool,
+    ) -> Result<Deleted, ClientError> {
+        let query = anyway.then(|| ("force", "1".to_owned()));
+        let path = account_path(id, account);
+        let query = query.into_iter().collect();
+        let deleted = self.call(Method::Delete, path, query, None).await;
+        match deleted.map(done) {
+            Err(ClientError::Refused {
+                status: 409,
+                message,
+            }) => match serde_json::from_str::<AccountInUse>(&message) {
+                Ok(refusal) if refusal.error == "account_in_use" => {
+                    Ok(Deleted::InUse(refusal.sessions))
+                }
+                _ => Err(ClientError::Refused {
+                    status: 409,
+                    message,
+                }),
+            },
+            deleted => deleted.map(|()| Deleted::Gone),
+        }
+    }
+
+    /// The models worth pulling into Ollama.
+    pub async fn ollama_models(&self) -> Result<Vec<OllamaModel>, ClientError> {
+        let path = "/api/providers/ollama/suggestions".to_owned();
+        let listed: OllamaModels = self.call(Method::Get, path, vec![], None).await?;
+        Ok(listed.models)
+    }
+
+    /// Asks Cloudflare whether `token` runs models on `account`.
+    pub async fn check_cloudflare(
+        &self,
+        token: &str,
+        account: &str,
+    ) -> Result<TokenCheck, ClientError> {
+        let path = "/api/providers/cloudflare/verify".to_owned();
+        let body = json!({ "token": token, "account_id": account });
+        self.call(Method::Post, path, vec![], Some(body)).await
+    }
+
+    /// The model that each router decides with, where the user set one.
+    pub async fn routing_models(&self) -> Result<HashMap<String, String>, ClientError> {
+        let path = "/api/routing/models".to_owned();
+        let set: RoutingModels = self.call(Method::Get, path, vec![], None).await?;
+        Ok(set.models)
+    }
+
+    /// Sets the model that `router` decides with. An empty one is its usual.
+    pub async fn set_routing_model(&self, router: &str, model: &str) -> Result<(), ClientError> {
+        let path = "/api/routing/models".to_owned();
+        let body = json!({ "router": router, "model": model });
+        let _: Value = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(())
+    }
+
+    /// The user's servers, by name.
+    pub async fn servers(&self) -> Result<Vec<Server>, ClientError> {
+        self.call(Method::Get, SERVERS.to_owned(), vec![], None)
+            .await
+    }
+
+    /// Saves a server. That doesn't connect to it.
+    pub async fn add_server(&self, setup: &ServerSetup) -> Result<Server, ClientError> {
+        let body = serde_json::to_value(setup)?;
+        self.call(Method::Post, SERVERS.to_owned(), vec![], Some(body))
+            .await
+    }
+
+    /// Changes the fields of a server that are in `change`, whose names are
+    /// those of [`ServerSetup`].
+    pub async fn change_server(
+        &self,
+        id: &str,
+        change: Map<String, Value>,
+    ) -> Result<Server, ClientError> {
+        let body = Some(change.into());
+        self.call(Method::Patch, server_path(id), vec![], body)
+            .await
+    }
+
+    /// Forgets a server. One that sessions use stays.
+    pub async fn remove_server(&self, id: &str) -> Result<ServerRemoved, ClientError> {
+        let removed = self.call(Method::Delete, server_path(id), vec![], None);
+        match removed.await.map(done) {
+            Err(ClientError::Refused {
+                status: 409,
+                message,
+            }) => match serde_json::from_str::<ServerInUse>(&message) {
+                Ok(refusal) if refusal.error == "in_use" => {
+                    Ok(ServerRemoved::InUse(refusal.sessions))
+                }
+                _ => Err(ClientError::Refused {
+                    status: 409,
+                    message,
+                }),
+            },
+            removed => removed.map(|()| ServerRemoved::Gone),
+        }
+    }
+
+    /// Tries out a server that may not be saved. The backend stops when the
+    /// future is dropped.
+    pub async fn test_server(&self, setup: &ServerSetup) -> Result<ServerTest, ClientError> {
+        let body = serde_json::to_value(setup)?;
+        let answer: TestAnswer = self
+            .call_slowly(format!("{SERVERS}/test"), Some(body))
+            .await?;
+        Ok(answer.into())
+    }
+
+    /// Connects to a server and stays connected. How that went is in its state
+    /// ([`servers`](crate::servers)).
+    pub async fn connect_server(&self, id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/connect", server_path(id));
+        self.call_slowly(path, None).await.map(done)
+    }
+
+    /// Leaves a server, or stops connecting to it.
+    pub async fn disconnect_server(&self, id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/disconnect", server_path(id));
+        self.call(Method::Post, path, vec![], None).await.map(done)
+    }
+
+    /// Looks again what there is on a server, and connects to it first if need
+    /// be. What it finds comes as an event too.
+    pub async fn probe_server(&self, id: &str) -> Result<(), ClientError> {
+        let path = format!("{}/probe", server_path(id));
+        self.call_slowly(path, None).await.map(done)
+    }
+
+    /// The hosts of the user's `~/.ssh/config` that aren't saved yet.
+    pub async fn ssh_config_hosts(&self) -> Result<Vec<ConfigHost>, ClientError> {
+        let path = "/api/remote/ssh-config-hosts".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// The MCP servers that every agent gets, with what came of the last look at
+    /// each. Rows that can't be read are left out.
+    pub async fn mcp_servers(&self) -> Result<Vec<McpServer>, ClientError> {
+        let path = MCP_SERVERS.to_owned();
+        let rows: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(readable(rows)?)
+    }
+
+    /// Saves a new one. Nobody has looked at it then.
+    pub async fn add_mcp_server(
+        &self,
+        name: &str,
+        config: &Map<String, Value>,
+    ) -> Result<McpServer, ClientError> {
+        let body = json!({ "name": name, "config": config });
+        let path = MCP_SERVERS.to_owned();
+        self.call(Method::Post, path, vec![], Some(body)).await
+    }
+
+    /// Replaces what is saved of one.
+    pub async fn set_mcp_server(
+        &self,
+        name: &str,
+        config: &Map<String, Value>,
+    ) -> Result<McpServer, ClientError> {
+        let body = json!({ "config": config });
+        self.call(Method::Put, mcp_path(name), vec![], Some(body))
+            .await
+    }
+
+    /// Removes one, with its sign-in.
+    pub async fn remove_mcp_server(&self, name: &str) -> Result<(), ClientError> {
+        self.call(Method::Delete, mcp_path(name), vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// Looks whether one answers, and what it can do.
+    pub async fn probe_mcp_server(&self, name: &str) -> Result<McpProbe, ClientError> {
+        let path = format!("{}/probe", mcp_path(name));
+        self.call(Method::Post, path, vec![], None).await
+    }
+
+    /// Looks at all of them. What it finds is in the list then.
+    pub async fn probe_mcp_servers(&self) -> Result<(), ClientError> {
+        let path = "/api/mcp/probe-all".to_owned();
+        self.call(Method::Post, path, vec![], None).await.map(done)
+    }
+
+    /// The file they are saved in.
+    pub async fn mcp_file(&self) -> Result<String, ClientError> {
+        let path = "/api/mcp/config-path".to_owned();
+        self.call_mcp(Method::Get, path, None, "path").await
+    }
+
+    /// Opens that file in what the system opens it with.
+    pub async fn open_mcp_file(&self) -> Result<(), ClientError> {
+        let path = "/api/mcp/open-config".to_owned();
+        self.try_mcp(Method::Post, path, None).await.map(|_| ())
+    }
+
+    /// Begins a sign-in to one. Gives the page where the user goes on with it.
+    pub async fn sign_in_to_mcp_server(&self, name: &str) -> Result<String, ClientError> {
+        let path = format!("{}/auth/start", mcp_path(name));
+        self.call_mcp(Method::Post, path, None, "authorize_url")
+            .await
+    }
+
+    pub async fn sign_out_of_mcp_server(&self, name: &str) -> Result<(), ClientError> {
+        let path = format!("{}/auth/signout", mcp_path(name));
+        self.try_mcp(Method::Post, path, None).await.map(|_| ())
+    }
+
+    /// Reads an MCP bundle, and keeps it for [`install_mcp_bundle`].
+    ///
+    /// [`install_mcp_bundle`]: Self::install_mcp_bundle
+    pub async fn read_mcp_bundle(&self, file: Arc<[u8]>) -> Result<McpBundle, ClientError> {
+        let path = "/api/mcp/mcpb/inspect".to_owned();
+        self.call_mcp(Method::Post, path, Some(Body::File(file)), "bundle")
+            .await
+    }
+
+    /// Installs the bundle `id` with what the user set, by key. Gives the name
+    /// of its server.
+    pub async fn install_mcp_bundle(
+        &self,
+        id: &str,
+        settings: &Map<String, Value>,
+    ) -> Result<String, ClientError> {
+        let path = "/api/mcp/mcpb/install".to_owned();
+        let body = Body::Json(json!({ "id": id, "user_config": settings }));
+        self.call_mcp(Method::Post, path, Some(body), "server")
+            .await
+    }
+
+    /// Calls a route that says in its answer whether it worked out, and gives
+    /// what it has under `name`.
+    async fn call_mcp<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Body>,
+        name: &str,
+    ) -> Result<T, ClientError> {
+        let mut answer = self.try_mcp(method, path, body).await?;
+        let given = answer.remove(name).unwrap_or_default();
+        Ok(serde_json::from_value(given)?)
+    }
+
+    async fn try_mcp(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Body>,
+    ) -> Result<Map<String, Value>, ClientError> {
+        let request = Request {
+            method,
+            path,
+            query: vec![],
+            body,
+            is_slow: false,
+        };
+        let answer: McpAnswer = self.ask(request).await?;
+        if answer.ok == Some(false) {
+            let why = answer.error.filter(|why| !why.is_empty());
+            let why = why.unwrap_or_else(|| "It didn't work.".to_owned());
+            return Err(ClientError::Failed(why));
+        }
+        Ok(answer.rest)
+    }
+
+    /// Reads the switch at `path`, or turns it `to` on or off.
+    async fn switch(&self, path: &str, to: Option<bool>) -> Result<bool, ClientError> {
+        let method = if to.is_some() {
+            Method::Put
+        } else {
+            Method::Get
+        };
+        let body = to.map(|on| json!({ "enabled": on }));
+        let switched: Switched = self.call(method, path.to_owned(), vec![], body).await?;
+        Ok(switched.enabled)
+    }
+
     async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -159,12 +758,33 @@ impl Client {
         query: Vec<(&'static str, String)>,
         body: Option<Value>,
     ) -> Result<T, ClientError> {
-        let request = Request {
+        self.ask(Request {
             method,
             path,
             query,
-            body,
-        };
+            body: body.map(Body::Json),
+            is_slow: false,
+        })
+        .await
+    }
+
+    /// Posts to a route whose answer can take many minutes.
+    async fn call_slowly<T: DeserializeOwned>(
+        &self,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<T, ClientError> {
+        self.ask(Request {
+            method: Method::Post,
+            path,
+            query: vec![],
+            body: body.map(Body::Json),
+            is_slow: true,
+        })
+        .await
+    }
+
+    async fn ask<T: DeserializeOwned>(&self, request: Request) -> Result<T, ClientError> {
         let mut response = self.transport.request(request.clone()).await?;
         // The token expired, or was signed out elsewhere: a refused call did
         // nothing, so it can be made again.
@@ -172,6 +792,7 @@ impl Client {
             response = self.transport.request(request).await?;
         }
         match response.status {
+            204 => Ok(serde_json::from_slice(b"null")?),
             200..=299 => Ok(serde_json::from_slice(&response.body)?),
             401 => Err(ClientError::Unauthorized),
             status => Err(ClientError::Refused {
@@ -185,6 +806,32 @@ impl Client {
 fn session_path(session_id: &str) -> String {
     let id = utf8_percent_encode(session_id, PATH_PART);
     format!("/api/sessions/{id}")
+}
+
+fn accounts_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("/api/providers/{id}/accounts")
+}
+
+fn account_path(id: &str, account: &str) -> String {
+    let account = utf8_percent_encode(account, PATH_PART);
+    format!("{}/{account}", accounts_path(id))
+}
+
+fn server_path(id: &str) -> String {
+    let id = utf8_percent_encode(id, PATH_PART);
+    format!("{SERVERS}/{id}")
+}
+
+fn mcp_path(name: &str) -> String {
+    let name = utf8_percent_encode(name, PATH_PART);
+    format!("{MCP_SERVERS}/{name}")
+}
+
+/// Has a scan look again, where its last answer won't do.
+fn refreshed(anew: bool) -> Vec<(&'static str, String)> {
+    let refresh = anew.then(|| ("refresh", "1".to_owned()));
+    refresh.into_iter().collect()
 }
 
 /// Takes an answer that says no more than that it was done.

@@ -13,8 +13,10 @@ use super::connection::{GRACE_MS, IDLE_MS};
 use super::context::{Cx, Effect, EnhanceError, Ids, Known, World};
 use super::history::Messages;
 use super::message::{Attachment, Block, Decision, Page, PageKind};
+use super::orders::Context;
 use super::prompts::Asker;
 use super::state::{Bill, Chat};
+use super::transcript::Transcript;
 
 /// How often the chats nobody looks at are gone through.
 const SWEEP_MS: i64 = 60_000;
@@ -138,6 +140,16 @@ impl Board {
     pub fn open(&mut self, session_id: &str, now: i64) {
         let has_work = self.has_work(session_id);
         self.on(session_id, now, |chat, cx| chat.on_open(cx, has_work));
+    }
+
+    /// Has the chat `id` show `shown`, in place of what it did. Unlike the
+    /// chat of a session it is neither fetched nor followed.
+    pub fn start_draft(&mut self, id: &str, shown: Transcript) {
+        let mut chat = Chat::new(id);
+        chat.open = 1;
+        chat.shown = shown;
+        self.chats.insert(id.to_owned(), chat);
+        self.changed.insert(id.to_owned());
     }
 
     pub fn close(&mut self, session_id: &str, now: i64) {
@@ -415,6 +427,9 @@ fn show(chat: &mut Chat, cx: &mut Cx, event: Event) {
                 usage: Some(usage).filter(|usage| !usage.is_null()),
             };
             chat.on_cost(cx, bill, continues);
+        }
+        Event::Context { used, window } => {
+            chat.shown.context = (window > 0).then_some(Context { used, most: window });
         }
         Event::AvailableModelsUpdate {
             models,

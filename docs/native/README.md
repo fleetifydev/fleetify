@@ -3,9 +3,11 @@
 > **Status (2026-12-24): all eight milestones are written,** each on top of the one
 > before: `refactor/desktop-crate`, `refactor/host-client`,
 > `refactor/viewmodel-content`, `build/design-tokens`, `build/gpui-skeleton`,
-> `build/macos-skeleton`, `ci/native`. None is merged. The macOS app has never been
-> on a Mac ([what to do there first](#running-the-macos-app)), nor the GPUI app on
-> Windows; M7's jobs do both once the branches are pushed.
+> `build/macos-skeleton`, `ci/native`. Each has a draft pull request; none is
+> merged. M7's jobs have built and started the macOS app on a Mac and the GPUI app
+> on Windows. Nobody has used either there yet
+> ([what to do on a Mac first](#running-the-macos-app)).
+> The real screens follow in [Phase 2](SCREENS.md).
 > The plan was written on 2026-12-07 and checked against `main` at `e4a04c0a` on
 > 2026-12-23; [what changed](#changes-since-the-first-version) is listed below.
 
@@ -501,7 +503,8 @@ FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 
 database. Its settings and its log are in that folder too. Linking on Linux needs
 `libxkbcommon-x11`'s development package (`libxkbcommon-x11-dev` on Debian and
 Ubuntu) besides the ones in
-[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). The gates' clippy leaves the crate
+[CONTRIBUTING.md](../../CONTRIBUTING.md#linux). Of those, CMake and libclang are for
+the on-device speech engine, which `--no-default-features` leaves out. The gates' clippy leaves the crate
 out, so run it by hand, as the crate's own CI job does:
 
 ```bash
@@ -700,7 +703,8 @@ on Windows and everything on a Mac.
 5. **macOS needs a Mac.** M5 was written on Linux. Its Rust, its generated Swift
    and its logic were checked there, its windows and its Xcode build weren't
    ([M5 progress](#m5-progress)). `.github/workflows/macos-app.yml` builds and
-   starts it on GitHub's macOS machine once the branch is pushed.
+   starts it on GitHub's macOS machine, which it passed. How it looks and feels
+   there is still to be checked.
 6. **Two copies of the steps around the backend's start.** The start itself is
    shared since M2; the warm-up's order, `identity_changed` and the shutdown are
    not ([M2 progress](#m2-progress)).
@@ -763,9 +767,10 @@ on Windows and everything on a Mac.
   existing keychain items without a prompt ([ADR-0011](adr/0011-identity-and-secrets.md)).
 - Whether file I/O is allowed in `fleetify-viewmodel` (the window size and the
   close policy would need it), or stays in desktop services.
-- Where the UI state the renderer keeps in `localStorage` (about 15 modules:
+- Whether the values the renderer keeps in `localStorage` (about 15 modules:
   routines, Fleet modes, theme and look, sidebar order, voice preferences…)
-  lives natively, and whether existing values migrate.
+  migrate. Where they live natively is settled: in `ui-state.json`, next to the
+  app's settings (`crates/fleetify-host/src/ui_state.rs`), each with its screen.
 - Whether routines keep a scheduler in the UI layer (the renderer runs one
   today) or move to the backend first.
 - Whether the backend's pure helpers that the renderer mirrors in TypeScript
@@ -782,7 +787,7 @@ on Windows and everything on a Mac.
 ## Out of scope
 
 - Real screens, animation and the Fleet scene (they follow the Tauri app's
-  design, [rule 10](#rules-for-this-phase)).
+  design, [rule 10](#rules-for-this-phase), in [Phase 2](SCREENS.md)).
 - Redesigning anything.
 - Moving features beyond M3's reference modules.
 - Deleting, moving or changing the behaviour of `ui/`, `src-tauri/` or `vendor/`:

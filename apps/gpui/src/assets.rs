@@ -1,0 +1,351 @@
+//! The icons, agent logos and fonts the app draws with, compiled into it.
+//! `scripts/native/gpui-icons.mjs` and `geist-fonts.py` write the files.
+
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
+use fleetify_tokens::typography;
+use gpui::{App, AssetSource, SharedString};
+
+/// The app's typeface. Its own name, so an installed Geist isn't used instead.
+pub const FAMILY: &str = "Geist Static";
+
+/// Lucide's stroke width, which the icon files have.
+const FILE_STROKE: &str = "stroke-width=\"2\"";
+
+macro_rules! icons {
+    ($($name:ident = $file:literal),+ $(,)?) => {
+        /// An icon of Lucide's.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Icon {
+            $($name),+
+        }
+
+        impl Icon {
+            fn name(self) -> &'static str {
+                match self {
+                    $(Self::$name => $file),+
+                }
+            }
+
+            fn named(name: &str) -> Option<Self> {
+                match name {
+                    $($file => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+
+            fn source(name: &str) -> Option<&'static str> {
+                match name {
+                    $($file => Some(include_str!(concat!("../assets/icons/", $file, ".svg"))),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+icons! {
+    Activity = "activity",
+    Apple = "apple",
+    ArrowDownWideNarrow = "arrow-down-wide-narrow",
+    ArrowLeft = "arrow-left",
+    ArrowRightLeft = "arrow-right-left",
+    ArrowUp = "arrow-up",
+    ArrowUpRight = "arrow-up-right",
+    AtSign = "at-sign",
+    Beer = "beer",
+    BookOpen = "book-open",
+    Bookmark = "bookmark",
+    BookmarkCheck = "bookmark-check",
+    Bot = "bot",
+    Box = "box",
+    Braces = "braces",
+    Brain = "brain",
+    Bug = "bug",
+    ChartColumn = "chart-column",
+    ChartNoAxesColumn = "chart-no-axes-column",
+    Check = "check",
+    ChevronDown = "chevron-down",
+    ChevronLeft = "chevron-left",
+    ChevronRight = "chevron-right",
+    ChevronsUpDown = "chevrons-up-down",
+    CircleAlert = "circle-exclamation-point",
+    CircleCheck = "circle-check",
+    CircleSlash = "circle-slash",
+    CircleStop = "circle-stop",
+    Clipboard = "clipboard",
+    Clock = "clock-3",
+    Cloud = "cloud",
+    CodeXml = "code-xml",
+    Coffee = "coffee",
+    Cog = "cog",
+    Container = "container",
+    Copy = "copy",
+    CornerDownLeft = "corner-down-left",
+    Cpu = "cpu",
+    Database = "database",
+    Download = "download",
+    Ellipsis = "ellipsis",
+    EllipsisVertical = "ellipsis-vertical",
+    ExternalLink = "external-link",
+    Eye = "eye",
+    EyeOff = "eye-off",
+    File = "file",
+    FileArchive = "file-archive",
+    FileBraces = "file-braces",
+    FileBracesCorner = "file-braces-corner",
+    FileCode = "file-code",
+    FileCodeCorner = "file-code-corner",
+    FileDiff = "file-diff",
+    FilePen = "file-pen",
+    FilePlus = "file-plus",
+    FileQuestionMark = "file-question-mark",
+    FileText = "file-text",
+    Film = "film",
+    FlaskConical = "flask-conical",
+    Folder = "folder",
+    FolderGit = "folder-git-2",
+    FolderInput = "folder-input",
+    FolderOpen = "folder-open",
+    FolderPlus = "folder-plus",
+    FolderSearch = "folder-search",
+    FolderTree = "folder-tree",
+    Gauge = "gauge",
+    Gem = "gem",
+    GitBranch = "git-branch",
+    GitFork = "git-fork",
+    GitPullRequest = "git-pull-request",
+    Github = "github",
+    Globe = "globe",
+    Hammer = "hammer",
+    HardDrive = "hard-drive",
+    Hash = "hash",
+    Help = "circle-question-mark",
+    Hexagon = "hexagon",
+    History = "rotate-ccw-clock",
+    Inbox = "inbox",
+    KeyRound = "key-round",
+    Layers = "layers",
+    Library = "library",
+    Link = "link",
+    List = "list",
+    ListChecks = "list-checks",
+    ListPlus = "list-plus",
+    LoaderCircle = "loader-circle",
+    Locate = "locate",
+    Lock = "lock",
+    LogIn = "log-in",
+    LogOut = "log-out",
+    MessageCircle = "message-circle",
+    MessageSquare = "message-square",
+    MessageSquareText = "message-square-text",
+    MessagesSquare = "messages-square",
+    Mic = "mic",
+    Minus = "minus",
+    Monitor = "monitor",
+    Moon = "moon",
+    Network = "network",
+    NotebookPen = "notebook-pen",
+    OctagonX = "octagon-x",
+    Package = "package",
+    PackageOpen = "package-open",
+    Palette = "palette",
+    PanelLeft = "panel-left",
+    PanelRight = "panel-right",
+    Paperclip = "paperclip",
+    Pencil = "pencil",
+    PencilLine = "pencil-line",
+    Picture = "image",
+    Pin = "pin",
+    PinOff = "pin-off",
+    Play = "play",
+    Plug = "plug",
+    Plus = "plus",
+    Power = "power",
+    Radio = "radio",
+    RefreshCw = "refresh-cw",
+    Repeat = "repeat",
+    Replace = "replace",
+    RotateCw = "rotate-cw",
+    Route = "route",
+    Scissors = "scissors",
+    ScrollText = "scroll-text",
+    Search = "search",
+    SearchCode = "search-code",
+    Server = "server",
+    Settings = "settings",
+    Settings2 = "settings-2",
+    Share2 = "share-2",
+    Shield = "shield",
+    ShieldAlert = "shield-exclamation-point",
+    ShieldCheck = "shield-check",
+    Ship = "ship",
+    Slash = "slash",
+    Sliders = "sliders-horizontal",
+    Smartphone = "smartphone",
+    Sparkles = "sparkles",
+    Square = "square",
+    SquareTerminal = "square-terminal",
+    Store = "store",
+    Sun = "sun",
+    Terminal = "terminal",
+    TextSearch = "text-search",
+    Timer = "timer",
+    Trash2 = "trash",
+    TriangleAlert = "triangle-exclamation-point",
+    Undo = "undo-2",
+    User = "user",
+    UserRound = "user-round",
+    Variable = "variable",
+    Volume2 = "volume-2",
+    Wand = "wand-sparkles",
+    Webhook = "webhook",
+    Workflow = "workflow",
+    Wrench = "wrench",
+    X = "x",
+    Zap = "zap",
+}
+
+impl Icon {
+    /// The icon that a tool call has ([`fleetify_viewmodel::steps::icon`]).
+    pub fn of_step(name: &str) -> Self {
+        Self::named(name).unwrap_or(Self::Wrench)
+    }
+
+    /// The path [`Assets`] gives this icon at, its lines `stroke` wide on
+    /// Lucide's grid of 24.
+    pub fn path(self, stroke: f32) -> SharedString {
+        format!("icons/{}@{stroke}.svg", self.name()).into()
+    }
+}
+
+macro_rules! logos {
+    ($($file:literal),+ $(,)?) => {
+        /// The file of an agent's logo, by its name.
+        pub fn logo_file(file: &str) -> Option<&'static [u8]> {
+            match file {
+                $($file => Some(include_bytes!(concat!("../assets/logos/", $file))),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+logos!(
+    "antigravity.svg",
+    "claude.svg",
+    "cline.svg",
+    "cloudflare.svg",
+    "codex-dark.png",
+    "codex-light.png",
+    "deepseek.svg",
+    "drawn/aider.svg",
+    "drawn/antigravity-small.svg",
+    "drawn/auto.svg",
+    "drawn/copilot.svg",
+    "drawn/custom.svg",
+    "drawn/fleetify.svg",
+    "drawn/groq-mark.svg",
+    "drawn/groq.svg",
+    "drawn/hermes.svg",
+    "drawn/openai.svg",
+    "drawn/openrouter.svg",
+    "gemini.svg",
+    "goose.svg",
+    "grok-dark.png",
+    "grok.svg",
+    "higgsfield.svg",
+    "kilocode.svg",
+    "kimi.svg",
+    "kiro-color.svg",
+    "nvidia.svg",
+    "oh-my-pi-light.svg",
+    "oh-my-pi.svg",
+    "ollama.svg",
+    "openclaw-color.svg",
+    "opencode-light.svg",
+    "opencode.svg",
+    "perplexity.svg",
+    "pi.svg",
+    "qwen-color.svg",
+    "routers/notdiamond.svg",
+    "routers/openrouter.svg",
+    "routers/portkey.png",
+    "routers/requesty.png",
+    "routers/vercel.svg",
+    "routers/weave.png",
+);
+
+/// What GPUI loads by path: the icons, at any stroke width.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        let icon = path
+            .strip_prefix("icons/")
+            .and_then(|path| path.strip_suffix(".svg"))
+            .and_then(|path| path.split_once('@'))
+            .and_then(|(name, stroke)| Some((Icon::source(name)?, stroke)));
+        Ok(icon.map(|(source, stroke)| {
+            let stroke = format!("stroke-width=\"{stroke}\"");
+            source.replacen(FILE_STROKE, &stroke, 1).into_bytes().into()
+        }))
+    }
+
+    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Makes the app's typeface known to GPUI.
+///
+/// # Errors
+///
+/// When the system's text renderer refuses a font.
+pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
+    cx.text_system().add_fonts(vec![
+        include_bytes!("../assets/fonts/Geist-400.ttf").into(),
+        include_bytes!("../assets/fonts/Geist-500.ttf").into(),
+        include_bytes!("../assets/fonts/Geist-600.ttf").into(),
+        include_bytes!("../assets/fonts/Geist-700.ttf").into(),
+    ])
+}
+
+/// The first of these fonts that is installed, or the app's own.
+fn first_installed(names: impl Iterator<Item = &'static str>, cx: &App) -> SharedString {
+    let installed = cx.text_system().all_font_names();
+    let is_there = |name: &&str| installed.iter().any(|other| other == name);
+    let found = names.into_iter().find(is_there);
+    SharedString::new_static(found.unwrap_or(FAMILY))
+}
+
+/// The font of the system's own windows (`system-ui`).
+pub fn system_ui(cx: &App) -> SharedString {
+    static FOUND: OnceLock<SharedString> = OnceLock::new();
+    /// Windows' own, then what the usual Linux systems come with. GPUI shows
+    /// a variable font in its default weight only, so the newer ones of the
+    /// desktops aren't among them.
+    const SYSTEMS: [&str; 4] = ["Segoe UI", "Noto Sans", "Ubuntu", "DejaVu Sans"];
+    let find = || first_installed(SYSTEMS.into_iter(), cx);
+    FOUND.get_or_init(find).clone()
+}
+
+/// The system's monospace, in the design's order of preference; the app ships
+/// none.
+pub fn mono(cx: &App) -> SharedString {
+    static FOUND: OnceLock<SharedString> = OnceLock::new();
+    /// What `monospace` is on Windows and on most Linux systems.
+    const SYSTEMS: [&str; 5] = [
+        "Consolas",
+        "DejaVu Sans Mono",
+        "Noto Sans Mono",
+        "Liberation Mono",
+        "Ubuntu Mono",
+    ];
+    let find = || {
+        let known = typography::family::MONO.iter().chain(&SYSTEMS);
+        first_installed(known.copied(), cx)
+    };
+    FOUND.get_or_init(find).clone()
+}

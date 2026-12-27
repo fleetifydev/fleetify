@@ -10,21 +10,38 @@ publish.workspace = true
 [dependencies]
 fleetify-core.workspace = true
 fleetify-backend.workspace = true
+fleetify-client.workspace = true
+fleetify-content.workspace = true
 fleetify-desktop.workspace = true
 fleetify-host.workspace = true
 fleetify-tokens.workspace = true
 fleetify-viewmodel.workspace = true
 anyhow.workspace = true
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+sys-locale = "0.3.2"
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url = "2"
 # Pinned exactly and moved together, in a pull request of their own
 # (docs/native/adr/0006-gpui-source.md).
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+# Where lines may end, in the version GPUI's own text uses.
+unicode-linebreak = "0.1"
 # Behaviour with no look of its own (fields, popovers, lists): the look is ours.
 gpui-base = "=1.1.0"
+# Draws what GPUI has no call for into images: gradients, and logos at their
+# exact size.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
-[dev-dependencies]
-# `examples/effects.rs` draws the gradients GPUI has none of into images.
-image = { version = "0.25", default-features = false }
+[features]
+default = ["local-whisper"]
+# Speech to text on this computer, as in src-tauri. It builds whisper.cpp, which
+# takes CMake, a C++ compiler and libclang.
+local-whisper = ["fleetify-desktop/local-whisper"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop's settings, in the version GPUI reads them with.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }

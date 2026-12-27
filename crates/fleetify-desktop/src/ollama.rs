@@ -263,6 +263,9 @@ fn drain_ndjson(buf: &mut Vec<u8>) -> Vec<serde_json::Value> {
     out
 }
 
+/// The event each step of a [`pull`] is told with.
+pub const PULL_PROGRESS: &str = "ollama-pull-progress";
+
 // Per-model cancel flags for in-flight `/api/pull` streams, keyed by model
 // name. `pull` registers a fresh flag on entry and removes it
 // on exit; `pull_cancel` flips it. Mirrors the `GH_AUTH_CHILD`
@@ -312,7 +315,7 @@ pub async fn pull(
             Ok(c) => c,
             Err(e) => {
                 host.emit(
-                    "ollama-pull-progress",
+                    PULL_PROGRESS,
                     serde_json::json!({ "model": model, "status": "error", "error": e.to_string() }),
                 );
                 break 'pull;
@@ -328,14 +331,14 @@ pub async fn pull(
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 host.emit(
-                    "ollama-pull-progress",
+                    PULL_PROGRESS,
                     serde_json::json!({ "model": model, "status": "error", "error": format!("HTTP {}", r.status()) }),
                 );
                 break 'pull;
             }
             Err(e) => {
                 host.emit(
-                    "ollama-pull-progress",
+                    PULL_PROGRESS,
                     serde_json::json!({ "model": model, "status": "error", "error": e.to_string() }),
                 );
                 break 'pull;
@@ -358,7 +361,7 @@ pub async fn pull(
                     for line in drain_ndjson(&mut buf) {
                         if let Some(msg) = OllamaPullProgress::is_error(&line) {
                             host.emit(
-                                "ollama-pull-progress",
+                                PULL_PROGRESS,
                                 serde_json::json!({ "model": model, "status": "error", "error": msg }),
                             );
                             break 'pull;
@@ -370,14 +373,14 @@ pub async fn pull(
                         // re-probes twice and never paints the 100% frame.
                         if OllamaPullProgress::is_done(&line) {
                             host.emit(
-                                "ollama-pull-progress",
+                                PULL_PROGRESS,
                                 serde_json::json!({ "model": model, "status": "success", "percent": 100 }),
                             );
                             break 'pull;
                         }
                         let (completed, total, percent) = prog.update(&line);
                         host.emit(
-                            "ollama-pull-progress",
+                            PULL_PROGRESS,
                             serde_json::json!({
                                 "model": model,
                                 "status": line["status"],
@@ -391,7 +394,7 @@ pub async fn pull(
                 Ok(None) => break,
                 Err(e) => {
                     host.emit(
-                        "ollama-pull-progress",
+                        PULL_PROGRESS,
                         serde_json::json!({ "model": model, "status": "error", "error": e.to_string() }),
                     );
                     break;

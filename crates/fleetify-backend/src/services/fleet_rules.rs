@@ -14,10 +14,18 @@ pub fn rules_path(home: &Path) -> PathBuf {
     home.join("FLEET.md")
 }
 
-/// Raw current contents for the editor (GET /api/fleet/rules). Missing or
-/// unreadable file → empty string.
+/// Raw current contents for the editor (GET /api/fleet/rules). Missing file →
+/// empty string; `Err` for one that is there but can't be read.
+pub fn read(home: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(rules_path(home)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read,
+    }
+}
+
+/// [`read`], with an unreadable file as an empty string too.
 pub fn read_raw(home: &Path) -> String {
-    std::fs::read_to_string(rules_path(home)).unwrap_or_default()
+    read(home).unwrap_or_default()
 }
 
 /// Trimmed, capped contents for prompt injection. `None` when the file is

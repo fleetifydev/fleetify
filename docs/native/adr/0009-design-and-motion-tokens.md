@@ -4,7 +4,8 @@
 - **Date:** 2026-12-07, amended 2026-12-23 (the same design) and 2026-12-24
   ([what M4 settled](#amendment-2026-12-24-what-m4-settled),
   [how GPUI draws the effects](#amendment-2026-12-24-how-gpui-draws-the-effects),
-  [how SwiftUI draws them](#amendment-2026-12-24-how-swiftui-draws-the-effects))
+  [how SwiftUI draws them](#amendment-2026-12-24-how-swiftui-draws-the-effects),
+  [what the first screen settled](#amendment-2026-12-24-what-the-first-gpui-screen-settled))
 - **Related:** [0002](0002-crate-boundaries.md), [0006](0006-gpui-source.md), [0007](0007-content-processing.md)
 
 ## Context
@@ -189,6 +190,35 @@ it says what to compare
 The halves are an assumption: that SwiftUI's shadow radius is the Gaussian's
 deviation, as GPUI's is. If one of these can't be matched, stop and ask, as for
 GPUI.
+
+### Amendment 2026-12-24: what the first GPUI screen settled
+
+Found while the [window layout and the sidebar](../SCREENS.md#window-layout-and-sidebar)
+were laid over today's. Each is done once, in `apps/gpui/src/ui` or `theme.rs`.
+
+- **Parts of a pixel.** GPUI rounds every length to whole device pixels before
+  it lays anything out, and a browser only what it draws. Rows of 18.75 px would
+  drift apart, a pixel every few rows. Proportions aren't rounded, so an exact
+  height is a one-pixel sliver with an aspect ratio (`ui::strut`), and text takes
+  its exact width and height the same way.
+- **Halves.** GPUI rounds half a pixel down, Chromium up. Each view's content is
+  moved by a fifty-thousandth of its size (`ui::nudged`), which decides it.
+- **Drop shadows** take **half** of CSS's blur too, as inset ones do
+  (`theme::cast`).
+- **Rings of 0.5 px** (`box-shadow: 0 0 0 .5px`) are a shadow of one device pixel
+  in half the strength at scale 1, as Chromium draws them (`Palette::ring`).
+- **Focus rings.** A control without a style of its own gets the ring Chromium
+  gives it: 2 px of `#101010` inside its edge, 1 px of white outside
+  (`ui::button::own_ring`). It shows only when the keyboard brought the focus, and
+  a control that gets the focus back when a menu closes keeps what it had.
+- **Tab** goes by what is drawn first. A control that is drawn over others but
+  comes before them needs a tab group (`ui::in_turn`).
+- **Text smoothing** follows the desktop's setting, read from the settings portal
+  (`text_edges.rs`).
+- **Scaling** an element isn't possible, so menus and dialogs fade and move in, but
+  don't grow by the 1.5 to 2 % they do today.
+- **Other scales than 1:** at a fractional scale the rounding of each length may
+  still show. Not compared yet.
 
 ## Consequences
 

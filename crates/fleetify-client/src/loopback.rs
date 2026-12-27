@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::transport::{
-    BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
+    Body, BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
 };
 
 /// The header that carries the app's own token.
@@ -23,6 +23,9 @@ const API_TOKEN_HEADER: &str = "X-Fleetify-Token";
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// How long a request may take. A stop waits for the agent to exit.
 const REQUEST_WAIT: Duration = Duration::from_secs(120);
+/// How long one may take that asks the user something or clones a repository.
+/// The backend gives up on it long before.
+const SLOW_WAIT: Duration = Duration::from_secs(60 * 60);
 /// How long an event stream may be silent. The backend writes a comment every
 /// 30 seconds.
 const STREAM_SILENCE: Duration = Duration::from_secs(90);
@@ -86,6 +89,7 @@ impl LoopbackTransport {
         let method = match request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
             Method::Patch => reqwest::Method::PATCH,
             Method::Delete => reqwest::Method::DELETE,
         };
@@ -94,13 +98,18 @@ impl LoopbackTransport {
             .request(method, url)
             .header(API_TOKEN_HEADER, &self.api_token)
             .bearer_auth(token);
+        if request.is_slow {
+            call = call.timeout(SLOW_WAIT);
+        }
         if !request.query.is_empty() {
             call = call.query(&request.query);
         }
         if let Some(body) = &request.body {
-            call = call
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.to_string());
+            let (kind, body) = match body {
+                Body::Json(body) => ("application/json", body.to_string().into_bytes()),
+                Body::File(file) => ("application/octet-stream", file.to_vec()),
+            };
+            call = call.header(reqwest::header::CONTENT_TYPE, kind).body(body);
         }
         let answer = call.send().await.map_err(connection)?;
         let status = answer.status().as_u16();
@@ -125,11 +134,11 @@ impl LoopbackTransport {
         }
     }
 
-    async fn upgrade(&self) -> Result<Box<dyn Socket>, TransportError> {
+    async fn upgrade(&self, path: String) -> Result<Box<dyn Socket>, TransportError> {
         let (port, token) = self.access().await?;
-        // The route reads the access token from the query only.
+        // The routes read the access token from the query only.
         let token = utf8_percent_encode(&token, NON_ALPHANUMERIC);
-        let mut request = format!("ws://127.0.0.1:{port}/ws/sessions?token={token}")
+        let mut request = format!("ws://127.0.0.1:{port}{path}?token={token}")
             .into_client_request()
             .map_err(connection)?;
         let api_token = HeaderValue::from_str(&self.api_token).map_err(connection)?;
@@ -159,8 +168,8 @@ impl Transport for LoopbackTransport {
         Box::pin(self.exchange(request))
     }
 
-    fn open_socket(&self) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>> {
-        Box::pin(self.upgrade())
+    fn open_socket(&self, path: &str) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>> {
+        Box::pin(self.upgrade(path.to_owned()))
     }
 
     fn open_events(

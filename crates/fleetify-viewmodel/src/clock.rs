@@ -41,3 +41,13 @@ pub(crate) fn ago(elapsed: i64) -> String {
         _ => format!("{}d", minutes / 1440),
     }
 }
+
+/// The same, with weeks, months and years: "2w", "5mo", "1y".
+pub(crate) fn ago_long(elapsed: i64) -> String {
+    match elapsed.div_euclid(24 * 60 * 60_000) {
+        ..7 => ago(elapsed),
+        days @ 7..30 => format!("{}w", days / 7),
+        days @ 30..365 => format!("{}mo", days / 30),
+        days => format!("{}y", days / 365),
+    }
+}

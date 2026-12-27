@@ -41,6 +41,7 @@ publish = false
 [workspace.dependencies]
 fleetify-agents = { path = "crates/fleetify-agents" }
 fleetify-client = { path = "crates/fleetify-client" }
+fleetify-content = { path = "crates/fleetify-content" }
 fleetify-core = { path = "crates/fleetify-core" }
 fleetify-backend = { path = "crates/fleetify-backend" }
 fleetify-desktop = { path = "crates/fleetify-desktop" }

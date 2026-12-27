@@ -1,0 +1,668 @@
+//! Text in several styles over as many lines as it needs, which can be
+//! selected and copied, and may hold links.
+
+use std::panic::Location;
+use std::rc::Rc;
+
+use gpui::{
+    fill, point, px, size, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FontStyle,
+    FontWeight, GlobalElementId, GlyphId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
+    StrikethroughStyle, Style, UnderlineStyle, Window,
+};
+
+use crate::ui::selection::{Place, PlacedLine, TextKey, Texts};
+use crate::ui::text::{high, Setting, SLACK};
+
+/// How a part of a text differs from the style around it.
+#[derive(Clone, Default)]
+pub struct Look {
+    pub color: Option<Hsla>,
+    pub weight: Option<FontWeight>,
+    pub family: Option<SharedString>,
+    /// Its size, of the text's.
+    pub scale: Option<f32>,
+    /// Its own `letter-spacing`, in ems.
+    pub spacing: Option<f32>,
+    pub italic: bool,
+    pub struck: bool,
+    /// How far it is above the line, in ems of the text's size.
+    pub raised: f32,
+    /// The box around it.
+    pub framed: Option<Frame>,
+    /// Which of the text's links it is.
+    pub link: Option<usize>,
+}
+
+/// The box around a part of a line, as a browser draws one around an inline
+/// element: it takes room beside the part, none above or below.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub background: Hsla,
+    pub border: Option<Hsla>,
+    pub radius: f32,
+    pub beside: f32,
+    pub above: f32,
+}
+
+impl Frame {
+    fn side(&self) -> Pixels {
+        px(self.beside + if self.border.is_some() { 1.0 } else { 0.0 })
+    }
+}
+
+/// How a text goes on after a full line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wrap {
+    /// After a word, or within one that is too long for a line of its own.
+    Words,
+    /// After any letter.
+    Letters,
+    /// Not at all.
+    Never,
+}
+
+type Follow = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+pub struct Rich {
+    parts: Vec<(SharedString, Look)>,
+    spacing: f32,
+    wrap: Wrap,
+    within: Option<Pixels>,
+    selected: Option<(Texts, TextKey, Hsla)>,
+    follow: Option<Follow>,
+}
+
+/// Text made of `parts`. A line end in one starts a new line.
+pub fn rich(parts: Vec<(SharedString, Look)>) -> Rich {
+    Rich {
+        parts,
+        spacing: 0.0,
+        wrap: Wrap::Words,
+        within: None,
+        selected: None,
+        follow: None,
+    }
+}
+
+impl Rich {
+    /// Sets the letters `ems` further apart.
+    pub fn spacing(mut self, ems: f32) -> Self {
+        self.spacing = ems;
+        self
+    }
+
+    pub fn wrap(mut self, wrap: Wrap) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// Says how wide it is going to be. Its height then keeps the parts of a
+    /// pixel that lines of an uneven height add up to.
+    pub fn within(mut self, width: Pixels) -> Self {
+        self.within = Some(width);
+        self
+    }
+
+    /// Lets it be selected, with `wash` behind what is.
+    pub fn selectable(mut self, texts: &Texts, key: TextKey, wash: Hsla) -> Self {
+        self.selected = Some((texts.clone(), key, wash));
+        self
+    }
+
+    /// What a click on one of its links does.
+    pub fn on_link(mut self, follow: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.follow = Some(Rc::new(follow));
+        self
+    }
+
+    /// How narrow and how wide it can be: as its longest word, and on lines
+    /// that only end where it says so.
+    pub fn widths(&self, window: &Window) -> (Pixels, Pixels) {
+        let letters = self.set(window);
+        let width = |wrap, room| letters.widest(&letters.lines(wrap, room));
+        (width(self.wrap, px(0.0)), width(Wrap::Never, letters.width))
+    }
+
+    /// Every letter in its place, as if it were all one line.
+    fn set(&self, window: &Window) -> Letters {
+        let base = Setting::here(self.spacing, false, window);
+        let mut letters = Letters {
+            all: Vec::new(),
+            fonts: Vec::new(),
+            text: self.parts.iter().map(|(text, _)| &**text).collect(),
+            width: px(0.0),
+            line_height: base.line_height,
+            baseline: base.baseline(&base.set("x", window)),
+        };
+        let mut offset = 0;
+        for (nth, (text, look)) in self.parts.iter().enumerate() {
+            let setting = base.with(look);
+            let side = look.framed.map_or(px(0.0), |frame| frame.side());
+            // An empty line has no height to go by.
+            let probe = setting.set("x", window);
+            letters.fonts.push(Font {
+                size: setting.size,
+                color: setting.color(),
+                above: px(probe.above / window.scale_factor()),
+                below: px(probe.below / window.scale_factor()),
+            });
+            let first = letters.all.len();
+            letters.width += side;
+            for (nth_line, line) in text.split('\n').enumerate() {
+                if nth_line > 0 {
+                    letters.all.push(Letter {
+                        glyph: None,
+                        part: nth,
+                        start: letters.width,
+                        index: offset - 1,
+                        drop: px(0.0),
+                    });
+                }
+                let set = setting.set(line, window);
+                letters.all.extend(set.glyphs.iter().map(|glyph| Letter {
+                    glyph: Some((glyph.font, glyph.id, glyph.emoji)),
+                    part: nth,
+                    start: letters.width + glyph.at.x,
+                    index: offset + glyph.index,
+                    drop: glyph.at.y - base.size * look.raised,
+                }));
+                letters.width += set.width;
+                offset += line.len() + 1;
+            }
+            // The last line has no end of its own.
+            offset -= 1;
+            // The room beside a framed part belongs to its first letter.
+            if let (Some(letter), true) = (letters.all.get_mut(first), side > px(0.0)) {
+                letter.start -= side;
+            }
+            letters.width += side;
+        }
+        letters
+    }
+}
+
+impl Setting {
+    /// This text style with what `look` changes.
+    fn with(&self, look: &Look) -> Self {
+        let mut run = self.run.clone();
+        if let Some(color) = look.color {
+            run.color = color;
+        }
+        if let Some(weight) = look.weight {
+            run.font.weight = weight;
+        }
+        if let Some(family) = &look.family {
+            run.font.family = family.clone();
+        }
+        if look.italic {
+            run.font.style = FontStyle::Italic;
+        }
+        let size = self.size * look.scale.unwrap_or(1.0);
+        Self {
+            run,
+            size,
+            spacing: look.spacing.map_or(self.spacing, |ems| size * ems),
+            ..*self
+        }
+    }
+}
+
+/// The letters of a text.
+pub struct Letters {
+    all: Vec<Letter>,
+    /// What each part is drawn with.
+    fonts: Vec<Font>,
+    text: String,
+    width: Pixels,
+    line_height: Pixels,
+    /// From the top of a line.
+    baseline: Pixels,
+}
+
+struct Font {
+    size: Pixels,
+    color: Hsla,
+    /// How far its letters reach from the baseline.
+    above: Pixels,
+    below: Pixels,
+}
+
+struct Letter {
+    /// `None` for a line's end.
+    glyph: Option<(gpui::FontId, GlyphId, bool)>,
+    part: usize,
+    /// Where it starts, on one line with all the others.
+    start: Pixels,
+    /// Its first byte in the text.
+    index: usize,
+    /// How far it is below the baseline.
+    drop: Pixels,
+}
+
+/// Whether a line of ASCII may end between `one` and `next`, as Chromium has
+/// it: not at a slash, so an address stays whole.
+fn ends_between(before: Option<char>, one: char, next: char) -> bool {
+    match one {
+        ' ' | '\t' => next != ' ' && next != '\t',
+        '-' if next.is_ascii_digit() => before.is_some_and(|c| c.is_ascii_alphanumeric()),
+        '-' => next.is_ascii_alphabetic(),
+        '?' => next.is_ascii_alphanumeric(),
+        _ => false,
+    }
+}
+
+/// Where a line of `text` may end: the bytes a next one may start with.
+fn ends(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut others = if text.is_ascii() {
+        None
+    } else {
+        Some(unicode_linebreak::linebreaks(text).peekable())
+    };
+    let mut before = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((_, one)) = chars.next() {
+        let Some(&(at, next)) = chars.peek() else {
+            break;
+        };
+        let may = if one.is_ascii() && next.is_ascii() {
+            ends_between(before, one, next)
+        } else {
+            others.as_mut().is_some_and(|others| {
+                while others.next_if(|(end, _)| *end < at).is_some() {}
+                others.peek().is_some_and(|(end, _)| *end == at)
+            })
+        };
+        if may {
+            found.push(at);
+        }
+        before = Some(one);
+    }
+    found
+}
+
+impl Letters {
+    fn end_of(&self, nth: usize) -> Pixels {
+        self.all
+            .get(nth + 1)
+            .map_or(self.width, |letter| letter.start)
+    }
+
+    fn is_space(&self, nth: usize) -> bool {
+        self.text[self.all[nth].index..].starts_with([' ', '\t'])
+    }
+
+    /// The letters of each line when they have `width`. A line of no width
+    /// holds a word.
+    fn lines(&self, wrap: Wrap, width: Pixels) -> Vec<std::ops::Range<usize>> {
+        let ends = match wrap {
+            Wrap::Words => ends(&self.text),
+            _ => Vec::new(),
+        };
+        let mut ends = ends.into_iter().peekable();
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut after_word = 0;
+        for (nth, letter) in self.all.iter().enumerate() {
+            if letter.glyph.is_none() {
+                lines.push(start..nth);
+                start = nth + 1;
+                after_word = start;
+                continue;
+            }
+            while let Some(end) = ends.next_if(|end| *end <= letter.index) {
+                if end == letter.index {
+                    after_word = nth;
+                }
+            }
+            if wrap == Wrap::Never || nth == start {
+                continue;
+            }
+            // A space at the end of a line may stick out.
+            let is_full = self.end_of(nth) - self.all[start].start > width + SLACK;
+            if is_full && !(wrap == Wrap::Words && self.is_space(nth)) {
+                let end = if after_word > start { after_word } else { nth };
+                if after_word <= start && wrap == Wrap::Words && width == px(0.0) {
+                    continue;
+                }
+                lines.push(start..end);
+                start = end;
+            }
+        }
+        lines.push(start..self.all.len());
+        lines
+    }
+
+    /// How wide the widest of `lines` is, without the space it ends in.
+    fn widest(&self, lines: &[std::ops::Range<usize>]) -> Pixels {
+        let width = |line: &std::ops::Range<usize>| {
+            let start = self.all.get(line.start).map_or(px(0.0), |l| l.start);
+            let last = line.clone().rev().find(|nth| !self.is_space(*nth));
+            last.map_or(px(0.0), |last| self.end_of(last) - start)
+        };
+        lines.iter().map(width).fold(px(0.0), Pixels::max)
+    }
+}
+
+/// Where the parts of a line that lie together are: those of one frame, or of
+/// one link.
+fn stretches<T: PartialEq + Copy>(
+    letters: &Letters,
+    line: &std::ops::Range<usize>,
+    of: impl Fn(usize) -> Option<T>,
+) -> Vec<(T, std::ops::Range<usize>)> {
+    let mut found: Vec<(T, std::ops::Range<usize>)> = Vec::new();
+    for nth in line.clone() {
+        let Some(what) = of(letters.all[nth].part) else {
+            continue;
+        };
+        match found.last_mut() {
+            Some((last, letters)) if *last == what && letters.end == nth => letters.end += 1,
+            _ => found.push((what, nth..nth + 1)),
+        }
+    }
+    found
+}
+
+pub struct Prepared {
+    lines: Vec<std::ops::Range<usize>>,
+    whole: Hitbox,
+}
+
+impl Element for Rich {
+    type RequestLayoutState = Rc<Letters>;
+    type PrepaintState = Prepared;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Rc<Letters>) {
+        let letters = Rc::new(self.set(window));
+        let wrap = self.wrap;
+        // Lines that don't wrap are as many over any width.
+        let natural = (wrap == Wrap::Never).then(|| letters.width.ceil());
+        if let Some(width) = self.within.or(natural) {
+            let lines = letters.lines(wrap, width).len();
+            let lines = high(letters.line_height * lines as f32, window, cx);
+            let mut style = Style {
+                flex_shrink: 0.0,
+                ..Style::default()
+            };
+            style.size.width = width.into();
+            return (window.request_layout(style, [lines], cx), letters);
+        }
+        let measured = letters.clone();
+        let layout = window.request_measured_layout(Style::default(), move |known, room, _, _| {
+            let width = known.width.or(match room.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let lines = measured.lines(wrap, width.unwrap_or(measured.width));
+            let widest = measured.widest(&lines);
+            size(
+                width.map_or(widest, |width| widest.min(width)),
+                measured.line_height * lines.len() as f32,
+            )
+        });
+        (layout, letters)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        letters: &mut Rc<Letters>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> Prepared {
+        Prepared {
+            lines: letters.lines(self.wrap, bounds.size.width),
+            whole: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        letters: &mut Rc<Letters>,
+        prepared: &mut Prepared,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let shown = window.content_mask().bounds;
+        let line_bounds = |nth: usize| {
+            let top = bounds.origin.y + letters.line_height * nth as f32;
+            Bounds::new(
+                point(bounds.origin.x, top),
+                size(bounds.size.width, letters.line_height),
+            )
+        };
+        if let Some((texts, key, wash)) = &self.selected {
+            texts.place(self.placed(*key, bounds, letters, &prepared.lines));
+            for (start, end) in texts.washed(*key) {
+                window.paint_quad(fill(Bounds::from_corners(start, end), *wash));
+            }
+            window.set_cursor_style(CursorStyle::IBeam, &prepared.whole);
+        }
+        let mut links = Vec::new();
+        for (nth, line) in prepared.lines.iter().enumerate() {
+            let place = line_bounds(nth);
+            if place.bottom() < shown.top() || place.top() > shown.bottom() || line.is_empty() {
+                continue;
+            }
+            self.paint_line(place, letters, line, &mut links, window);
+        }
+        self.listen(links, &prepared.whole, window, cx);
+    }
+}
+
+impl Rich {
+    fn placed(
+        &self,
+        key: TextKey,
+        bounds: Bounds<Pixels>,
+        letters: &Letters,
+        lines: &[std::ops::Range<usize>],
+    ) -> Place {
+        let line = |(nth, line): (usize, &std::ops::Range<usize>)| {
+            let start = letters.all.get(line.start).map_or(px(0.0), |l| l.start);
+            let left = |at: Pixels| bounds.origin.x + at - start;
+            let mut stops: Vec<_> = letters.all[line.clone()]
+                .iter()
+                .map(|letter| (letter.index, left(letter.start)))
+                .collect();
+            let (index, end) = match line.clone().next_back() {
+                Some(last) => (
+                    letters
+                        .all
+                        .get(line.end)
+                        .map_or(letters.text.len(), |letter| letter.index),
+                    left(letters.end_of(last)),
+                ),
+                None => (
+                    letters
+                        .all
+                        .get(line.start)
+                        .map_or(letters.text.len(), |letter| letter.index),
+                    bounds.origin.x,
+                ),
+            };
+            stops.push((index, end));
+            PlacedLine {
+                top: bounds.origin.y + letters.line_height * nth as f32,
+                bottom: bounds.origin.y + letters.line_height * (nth + 1) as f32,
+                stops,
+            }
+        };
+        Place {
+            key,
+            bounds,
+            text: letters.text.clone(),
+            lines: lines.iter().enumerate().map(line).collect(),
+        }
+    }
+
+    fn paint_line(
+        &self,
+        place: Bounds<Pixels>,
+        letters: &Letters,
+        line: &std::ops::Range<usize>,
+        links: &mut Vec<(usize, Bounds<Pixels>)>,
+        window: &mut Window,
+    ) {
+        let start = letters.all[line.start].start;
+        let baseline = place.origin.y + letters.baseline;
+        let left = |at: Pixels| place.origin.x + at - start;
+        let look = |part: usize| &self.parts[part].1;
+
+        for (part, nths) in stretches(letters, line, |part| {
+            look(part).framed.is_some().then_some(part)
+        }) {
+            let Some(frame) = look(part).framed else {
+                continue;
+            };
+            // The box of an inline element is as high as its font.
+            let Font { above, below, .. } = letters.fonts[part];
+            let out = px(frame.above + if frame.border.is_some() { 1.0 } else { 0.0 });
+            let mut quad = fill(
+                Bounds::from_corners(
+                    point(left(letters.all[nths.start].start), baseline - above - out),
+                    point(left(letters.end_of(nths.end - 1)), baseline + below + out),
+                ),
+                frame.background,
+            )
+            .corner_radii(px(frame.radius));
+            if let Some(border) = frame.border {
+                quad = quad.border_widths(px(1.0)).border_color(border);
+            }
+            window.paint_quad(quad);
+        }
+
+        for nth in line.clone() {
+            let letter = &letters.all[nth];
+            let Some((font, id, is_emoji)) = letter.glyph else {
+                continue;
+            };
+            let font_of = &letters.fonts[letter.part];
+            let is_first = nth == 0 || letters.all[nth - 1].part != letter.part;
+            let beside = match look(letter.part).framed {
+                Some(frame) if is_first => frame.side(),
+                _ => px(0.0),
+            };
+            let at = point(left(letter.start) + beside, baseline + letter.drop);
+            let painted = if is_emoji {
+                window.paint_emoji(at, font, id, font_of.size)
+            } else {
+                window.paint_glyph(at, font, id, font_of.size, font_of.color)
+            };
+            if let Err(error) = painted {
+                tracing::debug!(%error, "couldn't draw a letter");
+            }
+        }
+
+        for (part, nths) in stretches(letters, line, |part| look(part).struck.then_some(part)) {
+            let font = &letters.fonts[part];
+            let (from, to) = (
+                left(letters.all[nths.start].start),
+                left(letters.end_of(nths.end - 1)),
+            );
+            window.paint_strikethrough(
+                point(from, baseline - font.size * 0.3),
+                to - from,
+                &StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(font.color),
+                },
+            );
+        }
+        for (link, nths) in stretches(letters, line, |part| look(part).link) {
+            let (from, to) = (
+                left(letters.all[nths.start].start),
+                left(letters.end_of(nths.end - 1)),
+            );
+            let spot = Bounds::from_corners(point(from, place.top()), point(to, place.bottom()));
+            let hovered = spot.contains(&window.mouse_position());
+            links.push((link, spot));
+            if hovered {
+                let font = &letters.fonts[letters.all[nths.start].part];
+                window.paint_underline(
+                    point(from, baseline + font.size * 0.12),
+                    to - from,
+                    &UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(font.color),
+                        wavy: false,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Follows a link that is clicked, and underlines the one the pointer is on.
+    fn listen(
+        &self,
+        links: Vec<(usize, Bounds<Pixels>)>,
+        whole: &Hitbox,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let (Some(follow), false) = (self.follow.clone(), links.is_empty()) else {
+            return;
+        };
+        let links = Rc::new(links);
+        let on = move |links: &[(usize, Bounds<Pixels>)], at: &Point<Pixels>| {
+            links
+                .iter()
+                .find(|(_, spot)| spot.contains(at))
+                .map(|(link, _)| *link)
+        };
+        let was = on(&links, &window.mouse_position());
+        if was.is_some() {
+            window.set_cursor_style(CursorStyle::PointingHand, whole);
+        }
+        let view = window.current_view();
+        let hitbox = whole.clone();
+        let spots = links.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            let is = hitbox
+                .is_hovered(window)
+                .then(|| on(&spots, &event.position))
+                .flatten();
+            if phase.bubble() && is != was {
+                cx.notify(view);
+            }
+        });
+        let texts = self.selected.as_ref().map(|(texts, ..)| texts.clone());
+        let hitbox = whole.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            let is_click = phase.bubble() && event.button == MouseButton::Left;
+            if !is_click || !hitbox.is_hovered(window) {
+                return;
+            }
+            let link = on(&links, &event.position);
+            // Pressed on the same link, and nothing was selected since.
+            let is_pressed = texts.as_ref().is_none_or(|texts| {
+                let pressed = texts.pressed().and_then(|at| on(&links, &at));
+                pressed == link && !texts.is_any_selected()
+            });
+            if let Some(link) = link.filter(|_| is_pressed) {
+                follow(link, window, cx);
+            }
+        });
+    }
+}

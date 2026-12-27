@@ -40,6 +40,7 @@ pub mod routers;
 pub mod routers_link;
 pub mod runtime;
 pub mod single_instance;
+pub mod sound;
 pub mod system;
 pub mod updater;
 pub mod voice;

@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::message::{Block, Image, Message};
+use super::orders::Context;
 use crate::observe::{list, ListChange, Snapshot};
 
 /// A chat at a moment. Times are Unix milliseconds.
@@ -40,6 +41,8 @@ pub struct Transcript {
     /// What the sessions given work do, until each is done.
     pub dispatches: Arc<IndexMap<String, Dispatch>>,
     pub compaction: Option<Arc<Compaction>>,
+    /// How full the agent said the chat's context is, for an agent that does.
+    pub context: Option<Context>,
     pub container: Option<Arc<Container>>,
     /// The models the agent lists as it runs, for one that does.
     pub models: Option<Arc<AgentModels>>,
@@ -274,6 +277,7 @@ pub enum TranscriptChange {
     Subagent(Option<String>),
     Dispatches(Arc<IndexMap<String, Dispatch>>),
     Compaction(Option<Arc<Compaction>>),
+    Context(Option<Context>),
     Container(Option<Arc<Container>>),
     Models(Option<Arc<AgentModels>>),
     Commands(Arc<Vec<SlashCommand>>),
@@ -328,6 +332,7 @@ impl Snapshot for Transcript {
             subagent: Subagent,
             dispatches: Dispatches,
             compaction: Compaction,
+            context: Context,
             container: Container,
             models: Models,
             commands: Commands,
@@ -362,6 +367,7 @@ impl Snapshot for Transcript {
             Change::Subagent(subagent) => self.subagent = subagent,
             Change::Dispatches(dispatches) => self.dispatches = dispatches,
             Change::Compaction(compaction) => self.compaction = compaction,
+            Change::Context(context) => self.context = context,
             Change::Container(container) => self.container = container,
             Change::Models(models) => self.models = models,
             Change::Commands(commands) => self.commands = commands,

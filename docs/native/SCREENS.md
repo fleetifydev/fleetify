@@ -1,0 +1,445 @@
+# Native apps: Phase 2 (screens)
+
+> **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
+> new session and the settings are written for Windows and Linux. Next: Fleet's map
+> and chat, then the rest. The macOS app still has M5's placeholder window.
+
+[Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
+design's values and two apps that start. This phase builds today's screens again
+in GPUI and SwiftUI, [with the same design](adr/0009-design-and-motion-tokens.md#the-same-design).
+
+## Rules
+
+Phase 1's [rules](README.md#rules-for-this-phase) stay, but for rule 3 ("No
+screens"). A screen is done when it matches the Tauri app's side by side: same
+window size, both themes, same scale, with its hover, focus, empty, loading and
+error states and its motion. What a screen leaves out is listed here.
+
+Today's defects aren't copied. Each is listed below, and fixed in the React UI
+on its own.
+
+## Order
+
+| Screen | GPUI | SwiftUI |
+|---|---|---|
+| Window layout and sidebar | [written](#window-layout-and-sidebar) | to do |
+| Chat, with its composer | [written](#chat) | to do |
+| A new session | [written](#a-new-session) | to do |
+| Settings | [written](#settings) | to do |
+| Fleet's map and chat | to do, but for the note of a build without Fleet | to do |
+| Routines, Plugins, Library | to do | to do |
+| Command palette, feedback, first-run tour | to do | to do |
+
+## Window layout and sidebar
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/shell.rs`, `title_bar.rs` | The window: title bar, sidebar, page, edges to resize it by |
+| `apps/gpui/src/sidebar/` | The sidebar: pages, session list, menus, session card, account row |
+| `apps/gpui/src/overlays.rs` | What opens over the window: one menu, the dialogs, the card. Gives the keyboard back afterwards |
+| `apps/gpui/src/ui/` | The parts all screens are drawn with: text, icons, buttons, menus, dialogs, motion, scrolling |
+| `apps/gpui/src/state.rs` | What the views share, and the commands on the core's runtime |
+| `crates/fleetify-viewmodel/src/navigation.rs` | Pages, and the way back and forward |
+| `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
+| `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
+| `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
+
+The sidebar does what today's does: open, rename, pin, archive, delete, stop,
+restart, reset and fork a session, search, sort, group and fold, drag to reorder
+and to pin, change its width, and pick the theme.
+
+### What it leaves out
+
+- **Pages.** The page area names what belongs there. Search (Ctrl+K), Library and
+  feedback say that they aren't here yet.
+- **In the sidebar:** the usage line and bars with their cost, the read-only
+  sections (sessions of other backends, "On other devices"), Export, and the
+  models' display names: the card shows the model's ID.
+- **At the window's bottom right:** the first-run tour, and the notice that an
+  agent waits.
+- **Motion:** the cross-fade between Fleet's map and chat, which comes with those
+  pages, and the slight growing of a menu or dialog as it opens. GPUI can't scale
+  an element.
+
+### What differs on purpose
+
+- **Tooltips** are the app's own; today they are the browser's.
+- **Renaming and resetting** ask in the app's own dialog; today the web view's
+  `prompt` and `confirm` do.
+- **The session menu and the delete dialog show whole.** Today they are cut off at
+  the sidebar's edge on Windows and Linux: `.shell-sidebar` has a
+  `backdrop-filter`, which makes it the frame for what is fixed inside it.
+- **Fleet's three lines** are crisp while an agent works. Chromium blurs them
+  while they are animated.
+- **"Open in" names the system's own app** for folders: File Explorer on Windows
+  and Files on Linux. Today it says Finder everywhere.
+- **Shortcuts wait** while a menu or a dialog is open, and Tab stays in it. Today
+  Tab goes on to the window behind.
+- **On Windows, the Maximize button** doesn't make a window smaller again from the
+  keyboard. GPUI has no call for that; the mouse does it.
+
+### Checked
+
+On Linux, on an X server without a screen, at 1500 × 960 and scale 1, against
+today's UI in Chromium with the same ten sessions from the same backend. Pictures
+of both were compared pixel by pixel.
+
+- **Both themes:** the sidebar at rest, the session menu, the delete dialog, the
+  account menu and its themes, the sort menu.
+- **Dark only:** the list's menu, a hovered and an open session, the session card,
+  search, folded groups, the narrowest sidebar, the sidebar hidden, a session that
+  is dragged.
+- **The keyboard:** Tab stops where it does today, in the same order, with the same
+  rings.
+
+What is left are the edges of letters and icons, and in places a pixel where
+Chromium rounds each box and GPUI each length.
+
+**Processor time,** as a share of one core, in an optimised development build at
+1500 × 960 and scale 1:
+
+| | 10 sessions | 110 sessions |
+|---|---|---|
+| Nothing moves | 1 % | 1 % |
+| Two agents at work: their spinners and Fleet's mark turn | 12 % | 13 % |
+
+That is the app's own thread. The drawing itself took most of another core on top
+while something moved, because the test machine's hidden display has no GPU and
+draws in software; how much a real one takes isn't measured. The core's threads
+don't count here either: with 110 sessions they took 8 to 14 %, whether or not an
+agent worked, because the list is asked for anew every 5 seconds (`REFRESH` in
+`sessions/vm.rs`).
+
+What moves all the time has to be drawn by a view of its own, laid over the one it
+belongs to, as `FleetUnderway` (`ui/mark.rs`) is: GPUI draws a view anew for each
+frame of an animation in it, and with the mark inside the sidebar 110 sessions
+took 40 %. A turning or fading SVG needs none of that: GPUI moves those itself
+(`with_timed_transformation`), as the spinners do.
+
+**Not checked:** Windows, Wayland, a real GPU, other scales than 1, sign-in, and a
+screen reader.
+
+## Chat
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/chat/mod.rs`, `header.rs`, `menu.rs` | The page of an open session: its head, the transcript, the composer over its end |
+| `apps/gpui/src/chat/transcript.rs`, `message.rs` | The list of messages: which show, how it scrolls and follows, and one message |
+| `apps/gpui/src/chat/markdown.rs`, `code.rs`, `ui/rich.rs`, `ui/selection.rs` | Text: markdown, code, tables, and selecting over all of them |
+| `apps/gpui/src/chat/steps.rs`, `details.rs` | What an agent did, in rows that open |
+| `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
+| `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
+| `crates/fleetify-viewmodel/src/chat/`, `agents/`, `steps/`, `mentions.rs` | What all of that says, and what a send, an answer or a command does |
+| `crates/fleetify-content/` | Markdown as a tree |
+
+A chat is read, followed while the agent works, answered (permissions and
+questions) and stopped. A message can queue behind a turn. The composer has slash
+commands, `@` files, pasted and dropped files and images, the model, effort and
+permission line with its panel, earlier messages with the arrow keys, and dictation
+with a menu of microphones.
+
+### What it leaves out
+
+These say that they aren't here yet where the user can reach them.
+
+- **Beside the chat:** the right panel (files, changes, browser, terminal, an
+  agent's run), the details panel, split panes, the transcript's outline.
+- **In the head:** the share menu, the run indicator.
+- **In the sidebar:** the agents that a chat's own agent started, listed below
+  its session. A click opens their run in the right panel.
+- **In the transcript:** Fleet's own chat and its cards, the full cards for a
+  sign-in and a refusing server, images from a host, math, and other views and
+  styles than the default.
+- **Commands:** `/help`, the saved prompts, and the cards that list skills,
+  hooks, commands and MCP servers, a diff or memory files.
+- **In the composer:** sandbox, tools and servers, the limits a server
+  sets on modes, the model that routing picked, the account's limits, the card of
+  the presence mark and its MCP issues (the amber dot), and the dashed line that
+  runs around the field while a draft is written better. This build has nothing
+  that writes it better.
+- **Under the composer:** the branch menus, the counts of changes, and everything
+  about pull requests. The branches' names are there.
+- **The introduction** that an empty session writes itself.
+- **A session run elsewhere** has no line that says so over the composer.
+- **SVG images** in an answer or a message don't show, and a file's chip has its
+  icon. GPUI reads the files that an SVG names, and an agent's text must not make
+  the app open any.
+- **A footnote's number** doesn't scroll to its note.
+- **Code has no colours yet.** ADR-0007 settles how; the crates come with a change
+  of their own.
+- **How full the context is** isn't kept over a restart. It shows again with the
+  next turn.
+- **Motion:** the light that runs over a line's words while an agent is at it, and
+  how a row for an agent comes in.
+
+### What differs on purpose
+
+- **The composer's lines are 22 px high** instead of 21.7, and its text has no
+  letter-spacing: GPUI's text area takes neither.
+- **Menus and the run panel** fade and shift as they open, without growing.
+- **The head** covers the text behind it with a gradient instead of a blur.
+- **Slanted text is upright:** the app's Geist has no italics, and GPUI on Linux
+  doesn't slant letters itself.
+- **A tooltip has one line.**
+- **A tool row's background shows whole.** Today it is cut at the message's edges:
+  `content-visibility` keeps a message from painting outside its box.
+- **The send key stays dark under the pointer** in the light theme. Today its fill
+  goes away and leaves a white arrow on light grey.
+- **Escape closes the composer's menu** and nothing else. Today it also leaves the
+  chat for Fleet.
+- **`/effort` names the levels.** Today it prints `[object Object]`.
+- **The levels of effort** are those of the session's own agent, where another one
+  has a model of the same ID. Today the run panel shows the first agent's.
+- **Dictation ends with its chat:** the microphone closes when another chat opens.
+  Today it stays open, and no other dictation starts until the app does.
+- **The menu of microphones scrolls** when it is higher than the window, as a sound
+  system can list dozens. Today it goes out of the window.
+- **Why a dictation failed** stays in the window. Today the end of the line is cut
+  off where the composer is near the window's edge.
+- **The arrow of the microphone** also shows while the keyboard is on it or on the
+  button, and both have a ring then. Today Tab stops at an arrow that nobody sees.
+
+### Checked
+
+As for the sidebar, with a stand-in for the agent's CLI that asks, fails, streams
+and calls tools on command.
+
+- **Both themes:** the page at rest, cards and tool rows, the command list, the
+  run panel, the plus menu, the permission panel, the answers to `/usage`,
+  `/context` and `/plan`.
+- **Dark only:** opened tool rows, the question panel, a queued message, the file
+  list, tooltips, an answer as it streams, earlier messages, a pasted image.
+- **Dictation,** in both themes, with silence for a microphone and a stand-in for the
+  service that writes it down: the button at rest and with its arrow, the menu,
+  listening, writing down, the words where the caret is, and a used-up quota. Dark
+  only: a microphone that doesn't open, and the engine on this computer without a
+  model.
+- **The keyboard:** sending, a new line, the queue, stopping, allowing, the
+  permission mode, earlier messages.
+
+What is left is at most two pixels up or down in a long message, where the parts of
+a pixel that Chromium keeps for each box add up otherwise.
+
+**Not checked:** what the sidebar's list names, dropping files, agents other than
+Claude Code, and dictation with a real microphone or a real service.
+
+## A new session
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/draft/` | A session that isn't started yet: where it is going to work, its branches, the conversations it can go on with, and the request that starts it |
+| `apps/gpui/src/draft.rs` | The draft in the window's state: it opens, is set up, clones what is to be cloned, and becomes a session with its first message |
+| `apps/gpui/src/chat/landing.rs` | The line over a composer in the middle of the page, and how both move when the first message comes |
+| `apps/gpui/src/chat/composer/setup/` | The row over the composer: the source, the folder, the branch, the worktree and the history, with their menus |
+| `apps/gpui/src/chat/composer/starting.rs` | The first message, and what is said when a folder is missing |
+| `apps/gpui/src/fleet.rs` | What stands in Fleet's place in a build without it |
+
+"New session" in the sidebar and in the list's menu, Ctrl+T and `/new` open it.
+
+### What it leaves out
+
+These say that they aren't here yet.
+
+- **The Remote and Container tabs** of the source's menu.
+- **Connecting GitHub.** With the GitHub CLI signed in, or an account that is
+  connected already, the user's repositories are listed.
+
+Also missing is the row over the composer of a session that was started but holds no
+message. Today it shows there too, and changes the folder of a session.
+
+### What differs on purpose
+
+- **What was typed comes back** when a session can't be started, with its files and
+  before what was typed since, and the reason stands over it. A user who went on to
+  something else is told in a dialog, which opens the session again. Today the
+  message is lost.
+- **One message starts one session.** Sending again while it is being started does
+  nothing. Today it makes a second one.
+- **A user who went on to something else stays there** when the session has
+  started. Today its chat opens over what they look at.
+- **Picking a folder forgets the repository** that was picked before, also one whose
+  address is still being checked. Today the repository is cloned all the same.
+- **The menu under the title says "Show in Files"** or "File Explorer", as "Open in"
+  does.
+- **The line over the composer** has the first of these fonts that is installed:
+  Segoe UI, Noto Sans, Ubuntu, DejaVu Sans. Today it has the desktop's own. That one
+  is often a variable font by now, which GPUI shows in its default weight only.
+- **The head's height** gives way little by little as the composer moves down, not
+  at once.
+
+### Checked
+
+As for the chat, with repositories and conversations made for the purpose.
+
+- **Both themes:** the page without a folder, the Git tab.
+- **Dark only:** the source's menu, the page with a folder, the branches of a folder,
+  the conversations, the run panel.
+- **Light only:** the menu under the title, and the note of a build without Fleet.
+- **Without today's beside it:** starting a session in a folder with a worktree, from
+  a conversation and from a clone, sending without a folder, a repository that isn't
+  there, a clone that fails, also after going on to another session, searching a
+  repository's branches, and switching a folder's branch, also where git refuses.
+
+**Not checked:** the list of repositories, and picking a folder in the system's own
+dialog.
+
+## Settings
+
+| Where | What |
+|---|---|
+| `apps/gpui/src/settings/mod.rs`, `parts.rs` | The page with its own sidebar, and the cards, rows, switches and buttons that the pages are made of |
+| `apps/gpui/src/settings/general.rs`, `bypass.rs` | General, and the warning before Bypass permissions is allowed |
+| `apps/gpui/src/settings/account.rs`, `devices.rs` | Account, with the computers and phones that are signed in |
+| `apps/gpui/src/settings/appearance.rs`, `rules.rs`, `plugins.rs`, `diagnostics.rs` | Theme, Rules, Plugins, Diagnostics |
+| `apps/gpui/src/settings/providers/` | Providers: what new sessions start with and its picker (`default_model.rs`, `picker.rs`), the agents (`agents.rs`, `agent_card.rs`, `sign_in.rs`), the providers with a key (`models.rs`, `provider_card.rs`, `cloudflare.rs`, `checklist.rs`), Ollama (`ollama.rs`, `ollama_models.rs`), and the accounts of both (`accounts.rs`) |
+| `apps/gpui/src/settings/routers/` | Routers: smart routing (`mod.rs`), what routes and what carries the calls (`role.rs`), and the services with their forms (`service.rs`) |
+| `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models with their downloads, which go on while the page is closed (`models.rs`) |
+| `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
+| `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
+| `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`, `menu.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
+| `apps/gpui/src/mcp.rs` | The MCP servers as the whole app knows them |
+| `crates/fleetify-viewmodel/src/mcp/` | How each MCP server stands, what the form makes of what was typed, and the settings of a bundle |
+| `crates/fleetify-client/src/servers.rs` | The socket that says how each server stands and carries the answers to ssh |
+| `crates/fleetify-viewmodel/src/remote/` | What is known of each server, what is said of it, and what the form makes of what was typed |
+| `crates/fleetify-desktop/src/config/switches.rs`, `sound.rs` | The switches in `fleet.config.json`, and the completion sound |
+| `crates/fleetify-host/src/agent_setup.rs`, `provider_health.rs` | The scan of the agents and their sign-ins, which go on while the page is closed, and whether each key and Ollama answer |
+| `crates/fleetify-viewmodel/src/settings/providers.rs`, `sign_in.rs`, `ollama.rs` | What a card says of its agent or provider, how a sign-in goes on, and the models that can be pulled |
+| `crates/fleetify-viewmodel/src/settings/routers.rs` | What is said of each service, which can be picked, and what saving its form comes to |
+| `crates/fleetify-viewmodel/src/settings/voice.rs` | The engines, the languages and the models, and what picking another engine does |
+| `crates/fleetify-host/src/telemetry.rs` | Turning dashboard sync and product analytics on and off |
+| `crates/fleetify-viewmodel/src/settings/devices.rs` | The devices, and what can be done with each |
+
+The settings open from the account menu, with Ctrl+, and from a locked permission
+mode in the run panel, which points at the switch that unlocks it. The back button
+and Escape leave them.
+
+### What they leave out
+
+- **Remote:** the terminal on a server, which comes with the app's own terminals, and
+  the hosts that a much older version kept in the web view and today's app still takes
+  over.
+- **General:** the Window section. What it sets needs an icon in the notification
+  area, which the app doesn't have yet. On Linux today's app hides the section too.
+- **Updates** are off in this build: "Check now" is disabled and says so.
+- **Theme:** the chat styles Reading and Focused, which come with the chat's own.
+- **Rules, Voice and Tools & MCPs:** the fields for `FLEET.md`, for the vocabulary and
+  for a server's arguments can't be made larger by their corner.
+
+### What differs on purpose
+
+- **The keyboard's ring** shows on every button and switch. Today some have
+  `outline: none` and show nothing.
+- **The scroll bar** lies over the page. It takes no room from it.
+- **"Copy diagnostic info"** has the system, its architecture and the language.
+  Today it has the web view's user agent and platform.
+- **The dots of "Online" and "Offline"** are drawn. Today they are characters, and
+  their size depends on which font has them. Arrows and "⋯" come from Geist
+  itself, so they look a little different.
+- **A `FLEET.md` that can't be read** is said to be so, with a Retry. Today it
+  counts as empty, and saving replaces it.
+- **Providers: a key saved since the app started** is tried, and its card says how
+  it stands. Today the card says "Not connected" until the next start, because the
+  backend tries the keys only as it starts.
+- **Providers: "✕ Disconnect"** is on one line. Today the cross is above the word.
+- **Providers: an Ollama that wants a key** is asked again as soon as one is saved.
+  Today the hint sends you to a "Detect again" that isn't there.
+- **Providers: a key that can't be saved,** or an account that can't be added, stays
+  in its field, and the app says why. Today both are gone without a word.
+- **Providers: a download of a model that was cancelled** is gone at once. Today its
+  bar can come back and stay.
+- **Providers: the check boxes, the menus of sizes and the questions** are drawn by
+  the app instead of the browser or the system, and a pull's percentage is rounded.
+- **Routers: a key left blank** while it is being replaced keeps the saved one, as the
+  field says. Today the app then answers that a key is required.
+- **Routers: a new model saved together with a new mode or address** asks for the key.
+  Today only the model is saved, and the rest is gone without a word.
+- **Routers: a service whose first key is refused** is put to use once it accepts
+  another one, as it is when the first one works. Today it isn't.
+- **Routers: a row that is connecting** stays open until it is done.
+- **Voice: a model on its way** still shows how far it is, and can be cancelled, after
+  the settings were closed and opened again. Today it turns red and can't. Several can
+  come at once.
+- **Voice: a key that can't be saved** stays in its field, and the page says why. Today
+  nothing happens.
+- **Voice: "Save" can be read** in the light theme. Today it is black on black.
+- **Voice: the engine or the provider that is already picked** can be pressed without
+  losing the picked model, and Auto doesn't keep the name of a model for this computer,
+  which no provider knows.
+- **Voice: the menu of languages** is drawn by the app instead of the browser.
+- **Remote: the menu of hosts** is drawn by the app instead of the browser. It opens
+  over the dialog, and Escape closes the one on top.
+- **Tools & MCPs: the questions and what went wrong** are drawn by the app instead of
+  the browser. It also says why the raw JSON doesn't open. Today nothing happens.
+- **Tools & MCPs: "Refresh"** also reads the list again. Today a server that was written
+  into the raw JSON doesn't show until the page is opened again.
+- **Tools & MCPs: a bundle's settings** are looked at before it is installed: one that is
+  required and missing, or a number that is none. Today the backend refuses them, and the
+  bundle has to be picked again.
+- **Tools & MCPs: a server whose name doesn't fit** can still be changed. Today its form
+  refuses to save it.
+- **Tools & MCPs: the form** starts anew each time, and stays open while it saves. Today
+  what was typed into one that was left can still be there.
+- **Tools & MCPs: a list that can't be read** isn't also said to be empty.
+- **Tools & MCPs: a sign-in** shows as "Checking…" from the press on. Today it does once
+  the browser was opened.
+- **Tools & MCPs: the system's dialog for a bundle** shows every file. Today it shows
+  bundles only.
+- **Tools & MCPs: a server that was changed** keeps what the app found out about its
+  sign-in for as long as its address stays, and loses it with the address. Today a new
+  address is signed in to at the old server's page. Arguments that nobody touched stay as
+  they are, also one with a line break in it. Today that one is cut in two.
+- **Tools & MCPs and Remote: a server's menu** opens over its button where the window has
+  no room under it. Today its end is cut off.
+- **The dialog that saves the logs** has no title of its own: GPUI's takes none.
+
+### Settings that nothing reads
+
+Today's app saves these and never looks at them, and so does this one, so that both
+show the same: "Launch on system startup", "Restore last session", the notification
+switches and "Completion sound".
+
+### Checked
+
+As for the sidebar. The devices came from a sample list, because nobody is signed in
+there.
+
+- **Both themes:** General, Account with its devices, Theme, Rules, Diagnostics,
+  the warning before Bypass permissions, and Providers: its two lists, an open agent,
+  an open provider, Ollama with its models, and the picker. Routers: the list, and the
+  form of a service that is connected. Voice: a provider with its key, and the models
+  for this computer. Remote: the list, a server that refused, its menu, and the form.
+  Tools & MCPs: the list, a server's menu, and the form of one that runs here.
+- **Dark only:** Plugins, a device's menu, renaming a device, the question before one
+  is signed out, the editor of `FLEET.md`, a small window; of Providers a saved key,
+  one that is refused, replacing one, the search in a long list of models, Cloudflare's
+  form, an Ollama that is missing or wants a key, a pull and one that fails, an
+  account that is added, fails to sign in and is deleted, and an agent turned off; of
+  Routers the forms before a service is connected, and a missing key; of Voice a
+  download, one that hangs and is cancelled, and one that fails; of Remote the page
+  without a server, one that is connecting, connected and looked at again, ssh's
+  questions about a key and a password, a test that works, fails and is cancelled, what
+  the form refuses, and the question before a server is removed; of Tools & MCPs the
+  page without a server, a refresh that goes on, the form of a server with an address,
+  a bundle's settings, and the questions before a server is deleted or signed out of.
+- **What they do:** the switches save, and the run panel follows them; the theme
+  changes at once; `FLEET.md` is written and read; the diagnostics are copied.
+  Keys went to a keychain of their own, and Ollama's side was a stand-in. A router was
+  connected to a stand-in that refuses its key and then accepts another one, put to
+  use, given another model and left. For Voice a key was saved, replaced and removed, and the
+  engine, the language and the vocabulary were kept. For Remote an `ssh` that answers
+  from a script stood in for real servers: some were added, changed, tested, connected,
+  disconnected and removed, and one that sessions use was kept. For Tools & MCPs servers
+  made for it, here and behind an address, were added, tried, signed in to, signed out of
+  and deleted, a name that is taken was refused, and a bundle was installed.
+- **The keyboard:** Tab, the arrow keys in a menu, renaming, the warning's buttons,
+  Escape.
+
+What is left is at most two pixels, and a line of the `FLEET.md` editor is 19 px high
+instead of 19.4.
+
+**Not checked:** a real account's devices, the sound, the system's dialogs for a
+folder and for saving the logs, and opening the log folder. Of Providers: installing
+an agent or Ollama, a sign-in that succeeds in the browser, a key that is accepted,
+and Cloudflare's connection. Of Routers: a real service. Of Voice: a model that is
+downloaded to the end. Of Remote: a real server, and one that is lost and tried again.
+Of Tools & MCPs: a real service, and a client of the user's own.
