@@ -1,6 +1,7 @@
 //! What Swift sees of a composer.
 
 use fleetify_viewmodel::agents::modes::{Lock as ModeLock, Tone};
+use fleetify_viewmodel::agents::reach::{Sandbox, ToolRules};
 use fleetify_viewmodel::chat::branches::Side;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
@@ -453,6 +454,10 @@ pub struct ComposerChoices {
     pub modes: Vec<ModeChoice>,
     /// What is said under the modes.
     pub modes_note: String,
+    /// What the agent's commands can reach, and the rules for its tools, for one
+    /// that can be told that.
+    pub sandbox: Option<Sandbox>,
+    pub tool_rules: Option<ToolRules>,
     pub efforts: Vec<EffortChoice>,
     /// Drafts can be written better in this build.
     pub has_enhancer: bool,
