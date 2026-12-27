@@ -883,6 +883,16 @@ picture formulas 3
 hand scroll 640 400 -500
 picture formulas-up
 
+# A session that has no folder yet, with the row to pick one over its composer. The
+# list reads anew only once in a while.
+unset_id=$(curl -fsS "$sessions" -H "Content-Type: application/json" \
+  -d '{"title":"No folder yet","project_path":"","tool":"claude-code","use_worktree":false}' | sed 's/^{"id":"\([^"]*\)".*/\1/')
+sleep 12
+hand key 4 cmd
+hand over 640 400
+picture no-folder 3
+curl -fsS -X DELETE "$sessions/$unset_id" > /dev/null
+
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
 messages "Staff Agent"
