@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use fleetify_client::protocol::ElsewhereSwitch;
 use fleetify_desktop::config::{self, Switch};
 use fleetify_desktop::sound;
+use fleetify_host::updates::{CHECK, RESTART};
 use fleetify_host::{load_agents, telemetry};
 use gpui::{
     canvas, div, prelude::*, px, AnyElement, App, Bounds, Context, Div, Entity, FontWeight,
@@ -18,7 +19,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 
 use super::bypass::Warning;
 use super::parts::{
-    button, card, heading, line, loading, medium, row, small_text, switch, Row, Tones,
+    button, card, heading, line, loading, medium, row, small_text, switch, Row, Tone, Tones,
 };
 use crate::assets::Icon;
 use crate::state::AppState;
@@ -220,6 +221,8 @@ impl General {
             }
         })
         .detach();
+        let launch = state.read(cx).launch.clone();
+        cx.observe(&launch, |_, _, cx| cx.notify()).detach();
         let (dashboard, analytics) = telemetry::is_sending();
         let mut page = Self {
             state,
@@ -752,24 +755,53 @@ impl General {
             window,
             cx,
         );
-        let check = medium(button(
-            "Check now",
-            Tones::primary(palette),
-            7.0,
-            false,
-            window,
-            cx,
-        ))
-        .px(px(14.0))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .opacity(0.55)
-        .child(label("Check now"));
+        let launch = self.state.read(cx).launch.clone();
+        let (standing, updates) = {
+            let launch = launch.read(cx);
+            (launch.updates.clone(), launch.updater())
+        };
+        let mut act = |name: &'static str, tones, is_enabled| {
+            medium(button(name, tones, 7.0, is_enabled, window, cx))
+                .px(px(14.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label(name))
+        };
+        let is_ready = standing.ready().is_some();
+        let restart = is_ready.then(|| {
+            let updates = updates.clone();
+            act(RESTART, Tones::primary(palette), true).on_click(move |_, _, _| updates.restart())
+        });
+        let tones = if is_ready {
+            Tones::steady(Tone {
+                text: palette.high(),
+                fill: gpui::transparent_black(),
+                edge: line(palette),
+            })
+        } else {
+            Tones::primary(palette)
+        };
+        let check = act(CHECK, tones, standing.can_check()).map(|check| {
+            if standing.can_check() {
+                check.on_click(move |_, _, _| updates.check())
+            } else {
+                check.opacity(0.55)
+            }
+        });
+        let error = standing.error.clone().filter(|_| is_ready);
         card(palette).child(automatic).child(
             row("Check for updates")
-                .about("Updates are off in development builds.")
+                .about(standing.line())
+                .error(error.map(Into::into))
                 .last()
-                .control(check),
+                .control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .children(restart)
+                        .child(check),
+                ),
         )
     }
 

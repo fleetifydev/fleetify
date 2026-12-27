@@ -80,6 +80,7 @@ icons! {
     ChevronsUpDown = "chevrons-up-down",
     Circle = "circle",
     CircleAlert = "circle-exclamation-point",
+    CircleArrowDown = "circle-arrow-down",
     CircleCheck = "circle-check",
     CircleCheckBig = "circle-check-big",
     CircleDot = "circle-dot",

@@ -50,6 +50,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::account::SignInEvent;
 use fleetify_host::backend::AppParts;
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::updates::UpdatesFrom;
 use fleetify_host::{environment, BootError, Host, HostOptions};
 use gpui::{App, AppContext as _, Application};
 use serde_json::Value;
@@ -59,7 +60,8 @@ use crate::assets::Assets;
 use crate::launch::{Launch, Parts};
 use crate::theme::Picked;
 
-/// Runs the app with what the binary picked, until its last window closes.
+/// Runs the app with what the binary picked, until its last window closes or an
+/// update is in.
 /// Call it from `main`, before anything starts a thread.
 ///
 /// # Errors
@@ -67,7 +69,7 @@ use crate::theme::Picked;
 /// When `FLEETIFY_HOME` isn't set, there is no display, or the core can't boot:
 /// another app runs on that home, or the home can't be used. A backend that
 /// fails to start is no error here: the window says so.
-pub fn run(parts: AppParts) -> anyhow::Result<()> {
+pub fn run(parts: AppParts, updates: UpdatesFrom) -> anyhow::Result<()> {
     environment::prepare();
     ensure!(
         std::env::var_os("FLEETIFY_HOME").is_some_and(|home| !home.is_empty()),
@@ -85,6 +87,7 @@ pub fn run(parts: AppParts) -> anyhow::Result<()> {
     let data_dir = home.join("app-data");
     options.data_dir = Some(data_dir.clone());
     options.log_dir = Some(home.join("logs"));
+    options.updates = updates;
     // First, since it panics without the display that the environment names.
     let app = application()?.with_assets(Assets);
     let mut host = match Host::boot(options) {
