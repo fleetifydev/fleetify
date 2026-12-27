@@ -15,7 +15,7 @@ struct FleetMapPage: View {
         ZStack {
             if let map {
                 // Its view hands this very map its frames and its size.
-                FleetMapView(map: map).id(ObjectIdentifier(map))
+                FleetMapView(app: app, map: map).id(ObjectIdentifier(map))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -24,7 +24,7 @@ struct FleetMapPage: View {
             let map = FleetMapModel(core: app.core, isReduced: reduceMotion)
             map.setUnderneath(isUnderneath)
             self.map = map
-            app.fleetMap = map
+            app.show(map)
             await map.follow()
             if app.fleetMap === map { app.fleetMap = nil }
         }
@@ -69,6 +69,7 @@ struct FleetHeader: View {
 }
 
 private struct FleetMapView: View {
+    let app: AppModel
     let map: FleetMapModel
 
     var body: some View {
@@ -77,12 +78,13 @@ private struct FleetMapView: View {
             OnMap(map: map) { FleetNodes(map: map) }
             FleetSurface(map: map)
                 .accessibilityHidden(true)
+            OnMap(map: map) { FleetBodies(app: app, map: map) }
             OnMap(map: map) { FleetNotes(map: map) }
             FleetPills(map: map)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { map.setField($0) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { map.setPlace($0) }
     }
 }
 

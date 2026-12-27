@@ -565,6 +565,11 @@ fn is_said_by(ask: &str, title: &str) -> bool {
 /// Of the height that a closed card has for its face, what its text may count on.
 pub const ROOM: f64 = 86.0;
 
+/// The size of the text on the face of an open card, px of the map.
+pub const OPEN_TEXT: f64 = 14.0;
+/// The space over and under what a face says, px of the map.
+pub const FACE_PADDING: f64 = 12.0;
+
 /// What a card says of its session at a moment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
@@ -645,6 +650,13 @@ pub struct Told<'a> {
 }
 
 impl Face {
+    /// How high the face of an open card is, px of the map: its title, a line
+    /// of what it does, and its foot.
+    pub fn open_height(&self) -> f64 {
+        let doing = self.doing.as_ref().map_or(0.0, |_| 0.12 + 1.118);
+        2.0 * FACE_PADDING + (1.3 + doing + 0.3 + 1.053) * OPEN_TEXT
+    }
+
     /// The face at `now`, in Unix milliseconds.
     pub fn of(told: Told<'_>, now: i64) -> Self {
         let Told {

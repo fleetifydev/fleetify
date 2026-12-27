@@ -26,6 +26,8 @@ use super::opened::Opened;
 use super::selection::{numbered, up_from, Selection, SideSummary};
 use super::unfold::Unfold;
 
+/// What is said of the hub while the pointer is on it.
+pub const HUB_HINT: &str = "Click: back to the middle · double-click: close every card";
 /// A closed card's height, px of the map.
 pub const CARD_H: f64 = 112.0;
 /// The hub's lockup, and the node around it.
@@ -182,8 +184,6 @@ pub struct Stage<R> {
     found: Option<HashSet<String>>,
     pub meanwhile: Option<Meanwhile>,
     pub(super) opened: Opened,
-    /// Its cards don't open: the UI has no more of them to show.
-    pub(super) stays_closed: bool,
     pub(super) unfolds: HashMap<String, Unfold>,
     /// The card that is brought into view once it is known how high it gets.
     pub(super) brings: Option<String>,
@@ -233,7 +233,6 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
             found: None,
             meanwhile: None,
             opened: Opened::default(),
-            stays_closed: false,
             unfolds: HashMap::new(),
             brings: None,
             fits: None,
@@ -284,7 +283,7 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
     }
 
     /// Says something for a moment.
-    pub(super) fn say(&mut self, what: impl Into<String>) {
+    pub fn say(&mut self, what: impl Into<String>) {
         self.stirred.says = Some(what.into());
     }
 

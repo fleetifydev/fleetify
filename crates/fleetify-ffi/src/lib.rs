@@ -53,11 +53,17 @@ pub use fleet::{
         FleetRowTone, FleetServer, FleetTick, FleetTurn, FleetTurnEnd,
     },
     fleet_pace,
+    open::{FleetCardFacts, FleetDeed},
     state::{
         FleetBox, FleetCamera, FleetCardSpot, FleetChip, FleetCursor, FleetDrawing, FleetEdge,
         FleetFold, FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile,
-        FleetNode, FleetPiece, FleetPoint, FleetProject, FleetRing, FleetSide, FleetSpot,
-        FleetStanding, FleetStation, FleetStir, FleetStroke, FleetWayUp, FleetWiring,
+        FleetNode, FleetOpening, FleetPiece, FleetPoint, FleetProject, FleetRing, FleetSide,
+        FleetSpot, FleetStanding, FleetStation, FleetStir, FleetStroke, FleetWayUp, FleetWiring,
+    },
+    work::{
+        FleetAsks, FleetBroke, FleetCame, FleetFile, FleetForm, FleetHelped, FleetHelpedCall,
+        FleetHelper, FleetHunk, FleetItem, FleetOption, FleetQuestion, FleetQuickReply, FleetReply,
+        FleetStep, FleetStepKind, FleetStepStanding, FleetTodo, FleetWork, FleetWorkTurn,
     },
     FleetMap, FleetPace, FleetRuler,
 };

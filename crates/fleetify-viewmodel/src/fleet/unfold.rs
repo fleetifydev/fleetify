@@ -79,6 +79,11 @@ impl Unfold {
         now - self.since < if self.is_open { OPENS } else { CLOSES }
     }
 
+    /// Whether it is open and all of its body shows.
+    pub fn is_whole(&self, now: f64) -> bool {
+        self.is_open && self.measured.is_some() && !self.is_moving(now)
+    }
+
     /// How high the card's face is.
     pub fn face(&self) -> f64 {
         match self.measured {
@@ -106,15 +111,7 @@ impl Unfold {
 }
 
 impl<R: Fn(&str, bool) -> f64> Stage<R> {
-    /// Keeps every card closed.
-    pub fn stay_closed(&mut self) {
-        self.stays_closed = true;
-    }
-
     pub fn is_open(&self, id: &str) -> bool {
-        if self.stays_closed {
-            return false;
-        }
         let state = self.state_of(id);
         self.opened.is_open(id, state, self.selection.session())
     }
@@ -244,9 +241,6 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
     /// Opens a card or closes it. One that `opens` is selected, and comes into
     /// view with all it shows.
     pub(super) fn turn(&mut self, id: &str, opens: bool) {
-        if self.stays_closed {
-            return;
-        }
         if !opens {
             self.opened.close(id);
             self.brings = None;
@@ -281,9 +275,6 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
 
     /// Closes every card, or opens those that wait for the user.
     pub fn toggle_all(&mut self) {
-        if self.stays_closed {
-            return;
-        }
         self.map.pick(None);
         let cards = self.carded();
         if self.has_open_card() {
@@ -306,9 +297,6 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
 
     /// Opens these cards or closes them.
     pub fn turn_all<'a>(&mut self, ids: impl Iterator<Item = &'a str>, opens: bool) {
-        if self.stays_closed {
-            return;
-        }
         self.opened.set(ids, opens);
         self.turned();
     }
@@ -325,7 +313,7 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
 
     /// Closes the cards of a project if any is open, or else opens them all.
     pub fn toggle_project(&mut self, key: &str) {
-        let Some(column) = self.column(key).filter(|_| !self.stays_closed) else {
+        let Some(column) = self.column(key) else {
             return;
         };
         let columns = self.map.columns().iter();

@@ -81,7 +81,7 @@ final class MainWindowView: NSView {
     private func listen(in window: NSWindow) {
         guard events == nil else { return }
         let seen: NSEvent.EventTypeMask = [
-            .keyDown, .leftMouseDown, .rightMouseDown, .leftMouseUp, .scrollWheel,
+            .keyDown, .leftMouseDown, .rightMouseDown, .leftMouseUp, .scrollWheel, .magnify,
         ]
         events = NSEvent.addLocalMonitorForEvents(matching: seen) { [weak self, weak window] event in
             guard let self, let window, event.window === window else { return event }
@@ -91,6 +91,7 @@ final class MainWindowView: NSView {
 
     private func takes(_ event: NSEvent, in window: NSWindow) -> Bool {
         if event.type == .keyDown { return model.takes(key: event) }
+        if event.type == .magnify { return model.pinched(event) }
         if event.type == .leftMouseUp {
             // The gesture hears of it after this. One that the system broke off
             // never does.
@@ -100,7 +101,7 @@ final class MainWindowView: NSView {
         let height = window.contentView?.bounds.height ?? window.frame.height
         let point = CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
         if event.type == .scrollWheel { return model.scrolled(event, at: point) }
-        model.pressed(at: point)
+        model.pressed(at: point, count: event.clickCount)
         // macOS leaves it to the app that a press with Control held is a right one.
         let isRight = event.type == .rightMouseDown || event.modifierFlags.contains(.control)
         return isRight && model.openMenu(at: point)

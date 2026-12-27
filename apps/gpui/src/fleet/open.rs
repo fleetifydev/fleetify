@@ -1,56 +1,23 @@
 //! The cards that are open on the map: how far they are, what the user answers
 //! in them, and what goes on to the next one that waits.
 
-use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
 
 use fleetify_client::protocol::{Answer, Question};
 use fleetify_viewmodel::chat::asking::{choice, one_choice, Form};
-use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, QuestionRequest, Transcript};
-use fleetify_viewmodel::fleet::map::Node;
-use fleetify_viewmodel::fleet::work::{Asks, Work};
+use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, QuestionRequest};
+use fleetify_viewmodel::fleet::answer::{answered, permitted, Keyed};
+use fleetify_viewmodel::fleet::pace::AFTER_ANSWER;
+use fleetify_viewmodel::fleet::work::Work;
 use gpui::{Context, Window};
 
 use super::scene::{Scene, Stage};
 
-/// How long after an answer the next one is gone to.
-const AFTER_ANSWER: Duration = Duration::from_millis(1200);
-/// An answer that was picked by its number.
-pub struct Keyed {
-    session: String,
-    /// The question's.
-    request: String,
-    option: String,
-}
-
-/// What a chat tells an open card.
-#[derive(Default)]
-pub struct Told {
-    pub work: Rc<Work>,
-    /// The answers to its questions so far.
-    pub form: Option<Form>,
-}
-
-impl Told {
-    pub fn read(&mut self, chat: &Transcript) {
-        self.work = Rc::new(Work::of(chat));
-        match &self.work.asks {
-            Asks::Questions(request) => {
-                let is_same = |form: &Form| form.id() == request.id;
-                if !self.form.as_ref().is_some_and(is_same) {
-                    self.form = Some(Form::new(request.clone()));
-                }
-            }
-            _ => self.form = None,
-        }
-    }
-}
-
 impl Scene {
     /// What an open card tells of its session.
-    pub fn work(&self, id: &str) -> Rc<Work> {
+    pub fn work(&self, id: &str) -> Arc<Work> {
         let told = self.chats.get(id).map(|chat| chat.told.work.clone());
-        told.unwrap_or_else(|| Rc::new(Work::loading()))
+        told.unwrap_or_else(|| Arc::new(Work::loading()))
     }
 
     pub fn form(&self, id: &str) -> Option<&Form> {
@@ -112,8 +79,8 @@ impl Scene {
 
     /// The questions that a session's card shows, if they are still asked.
     fn asked(&self, id: &str) -> Option<&Form> {
-        let asked = self.chats.get(id)?.shown.snapshot.questions.as_ref()?;
-        self.form(id).filter(|form| form.id() == asked.id)
+        let chat = self.chats.get(id)?;
+        chat.told.asked(&chat.shown.snapshot)
     }
 
     /// Answers the questions of a session, or skips them.
@@ -158,12 +125,7 @@ impl Scene {
             return;
         };
         if let Some(tool) = self.permit(&id, &request, allow, always) {
-            let did = match (allow, always) {
-                (true, true) => "Always allowed",
-                (true, false) => "Allowed",
-                (false, _) => "Denied",
-            };
-            self.say(format!("{did} {tool}"), cx);
+            self.say(permitted(&tool, allow, always), cx);
             self.advance_from(id, window, cx);
         }
     }
@@ -173,10 +135,7 @@ impl Scene {
     fn permission_of(&self, id: &str) -> Option<String> {
         let chat = self.chats.get(id)?;
         if self.stage.is_open(id) {
-            return match &chat.told.work.asks {
-                Asks::Permission { request, .. } => Some(request.id.clone()),
-                _ => None,
-            };
+            return chat.told.permission().map(str::to_owned);
         }
         let asked = chat.shown.snapshot.permission.as_ref();
         let asked = asked.filter(|_| self.asks_as_told(id));
@@ -190,9 +149,7 @@ impl Scene {
             .selection
             .session()
             .filter(|id| self.stage.is_open(id))?;
-        let asks = &self.chats.get(id)?.told.work.asks;
-        let form = self.asked(id)?;
-        matches!(asks, Asks::Questions(_)).then_some((id, form))
+        self.asked(id).map(|form| (id, form))
     }
 
     /// Picks an answer of the selected card by its number. False when it
@@ -257,13 +214,8 @@ impl Scene {
     fn keyed_question(&self) -> Option<(&Keyed, &Question)> {
         let keyed = self.keyed.as_ref()?;
         let (id, request) = self.asked_here()?;
-        let is_picked = || {
-            let form = self.form(id).filter(|_| self.stage.is_open(id));
-            form.is_none_or(|form| form.is_picked(0, &keyed.option))
-        };
-        let is_it = id == keyed.session && request.id == keyed.request && is_picked();
-        let question = one_choice(request).filter(|_| is_it)?;
-        Some((keyed, question))
+        let form = self.form(id).filter(|_| self.stage.is_open(id));
+        Some((keyed, keyed.question(id, request, form)?))
     }
 
     /// The answer that is picked and not sent yet.
@@ -282,7 +234,7 @@ impl Scene {
         if let Some(chat) = self.chat(&keyed.session) {
             chat.answer_questions(&keyed.request, Some(vec![answer]));
         }
-        self.say(format!("Answered: {}", keyed.option), cx);
+        self.say(answered(&keyed.option), cx);
         self.advance_from(keyed.session, window, cx);
         true
     }
@@ -294,30 +246,10 @@ impl Scene {
             cx.background_executor().timer(AFTER_ANSWER).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.stage.selection.session() == Some(&id) && !this.is_busy_inside(window, cx) {
-                    this.go_on_from(&id, window, cx);
+                    this.with_stage(window, cx, |stage| stage.go_on_from(&id));
                 }
             });
         })
         .detach();
-    }
-
-    fn go_on_from(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // It asks for the next thing already.
-        if self.stage.map.asking().any(|asks| asks == id) {
-            return;
-        }
-        let mut waiting = self.stage.map.asking().chain(self.stage.map.waiting());
-        let next = waiting.find(|next| *next != id).map(str::to_owned);
-        drop(waiting);
-        if let Some(next) = next {
-            let title = self.title_of(&next);
-            self.go_to(Node::Card(next), window, cx);
-            self.say(format!("Next: {title}"), cx);
-        } else {
-            self.deselect(window, cx);
-            self.stage.map.show_work(self.stage.now());
-            self.wake(window, cx);
-            self.say("All clear · nothing is waiting on you", cx);
-        }
     }
 }

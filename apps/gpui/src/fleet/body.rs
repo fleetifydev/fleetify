@@ -8,8 +8,10 @@ use std::time::Duration;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::Color;
 use fleetify_viewmodel::chat::{Outgoing, StepStatus};
+use fleetify_viewmodel::fleet::answer::quick_replies;
 use fleetify_viewmodel::fleet::face::{Kind, Lines};
 use fleetify_viewmodel::fleet::layout::NodeState;
+use fleetify_viewmodel::fleet::pace::SENT_FOR;
 use fleetify_viewmodel::fleet::unfold::{CLOSES, EASE, FADES, OPENS};
 use fleetify_viewmodel::fleet::work::{
     counted, since, Asks, Broke, Came, File, Helped, Helper, Hunk, Item, Reply, Step, Todo, Turn,
@@ -41,7 +43,6 @@ use crate::ui::tooltip::titled;
 /// The space beside and under the body.
 const SIDE: f32 = 10.0;
 const HOVERS: Duration = Duration::from_millis(150);
-const SENT_FOR: Duration = Duration::from_millis(1500);
 /// How long the mark of a turn that goes on takes to fade and come back.
 const BREATHES: Duration = Duration::from_millis(1600);
 const TURNS: Duration = Duration::from_millis(800);
@@ -1481,19 +1482,6 @@ impl Cards {
         ink: &Ink,
         cx: &mut Context<Self>,
     ) -> Div {
-        const FAILED: [(&str, &str); 3] = [
-            ("Try again", "Try again."),
-            ("Explain the error", "Explain briefly what went wrong."),
-            ("Fix it", "Fix the error, then run the checks again."),
-        ];
-        const DONE: [(&str, &str); 3] = [
-            ("Continue", "Continue."),
-            (
-                "Summarize",
-                "Summarize briefly what you did and what is left.",
-            ),
-            ("Run the tests", "Run the tests and tell me the result."),
-        ];
         let palette = ink.palette;
         let sent = self.look(id).sent;
         let quick = |name: &'static str, on_click: OnClick| {
@@ -1517,19 +1505,23 @@ impl Cards {
                         .bg(crate::settings::parts::filled(palette))
                         .text_color(palette.high())
                 })
-                .on_click(on_click)
+                .on_click(move |event, window, cx| {
+                    // The second of a double click would be on what took its
+                    // place.
+                    if event.click_count() == 1 {
+                        on_click(event, window, cx);
+                    }
+                })
                 .child(label(if is_sent { "Sent" } else { name }))
         };
-        let replies = match state {
-            _ if state == NodeState::Working || is_writing => {
-                let stops = self.does(id, |scene, id, cx| scene.state.read(cx).stop(id));
-                vec![quick("Stop and redirect", stops)]
-            }
-            NodeState::Failed => FAILED
-                .map(|(n, t)| quick(n, self.sends(id, n, t, cx)))
-                .into(),
-            NodeState::Done => DONE.map(|(n, t)| quick(n, self.sends(id, n, t, cx))).into(),
-            NodeState::Needs | NodeState::Working => Vec::new(),
+        let replies = if state == NodeState::Working || is_writing {
+            let stops = self.does(id, |scene, id, cx| scene.state.read(cx).stop(id));
+            vec![quick("Stop and redirect", stops)]
+        } else {
+            let replies = quick_replies(state).iter();
+            replies
+                .map(|(name, text)| quick(name, self.sends(id, name, text, cx)))
+                .collect()
         };
         let (scene, inside) = (self.scene.clone(), Inside::Agent(id.to_owned()));
         let dives = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {

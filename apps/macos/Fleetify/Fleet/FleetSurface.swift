@@ -24,6 +24,8 @@ final class FleetSurfaceView: NSView, NSViewToolTipOwner {
     /// Lays out the hints anew, once the map rests.
     private var laying: Task<Void, Never>?
     private var hints: [CGRect] = []
+    /// What the fingers began to scroll is in a card, not the map.
+    private var scrollsCard = false
 
     private enum Held {
         case left, middle
@@ -32,6 +34,7 @@ final class FleetSurfaceView: NSView, NSViewToolTipOwner {
     init(map: FleetMapModel) {
         self.map = map
         super.init(frame: .zero)
+        map.surface = self
     }
 
     @available(*, unavailable)
@@ -135,10 +138,23 @@ final class FleetSurfaceView: NSView, NSViewToolTipOwner {
 
     private func place(of event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
 
-    /// Nothing lies over the map at a point of the window.
+    /// The view at a point of the window.
+    private func view(at point: NSPoint?) -> NSView? {
+        guard let point, let content = window?.contentView else { return nil }
+        return content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+    }
+
+    /// Nothing that hears the pointer itself lies over the map at a point of the
+    /// window.
     private func isOnTop(_ point: NSPoint?) -> Bool {
-        guard let point, let content = window?.contentView else { return false }
-        return content.hitTest(content.superview?.convert(point, from: nil) ?? point) === self
+        let view = view(at: point)
+        return view === self || view is FleetGroundView
+    }
+
+    /// The pointer is over an open card's body, with nothing in front of that.
+    private func isOnBody(_ event: NSEvent) -> Bool {
+        let point = place(of: event)
+        return bounds.contains(point) && !map.isUnderneath && !map.isCovered() && map.isOnBody(point)
     }
 
     private var cursor: NSCursor {
@@ -155,9 +171,11 @@ final class FleetSurfaceView: NSView, NSViewToolTipOwner {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard isOnTop(event.locationInWindow) else { return map.left() }
+        let isOnTop = isOnTop(event.locationInWindow)
+        guard isOnTop || isOnBody(event) else { return map.left() }
         map.moved(to: place(of: event), isHeld: false)
-        cursor.set()
+        // What can be pressed in a card has a pointer of its own.
+        if isOnTop { cursor.set() }
     }
 
     override func cursorUpdate(with event: NSEvent) {
@@ -205,6 +223,30 @@ final class FleetSurfaceView: NSView, NSViewToolTipOwner {
         map.released(at: place(of: event), isMiddle: button == .middle, count: event.clickCount, picks: picks)
         // A pointer that left with the button down isn't heard of again.
         if !isOnTop(event.locationInWindow) { map.left() }
+    }
+
+    /// Hears the wheel and the trackpad over an open card, before what is in the
+    /// card does. True where the map took it.
+    func hears(_ event: NSEvent) -> Bool {
+        let view = view(at: event.locationInWindow)
+        let isOver = view !== self && isOnBody(event)
+        if event.type == .magnify {
+            if isOver { magnify(with: event) }
+            return isOver
+        }
+        // One movement of the fingers goes on where it began.
+        if event.phase.contains(.began) || event.phase.isEmpty && event.momentumPhase.isEmpty {
+            let scroll = isOver ? view?.enclosingScrollView : nil
+            let height = scroll?.documentView?.frame.height ?? 0
+            scrollsCard = height > (scroll?.contentView.bounds.height ?? 0) + 1
+        }
+        guard isOver else { return false }
+        if scrollsCard, event.modifierFlags.isDisjoint(with: [.command, .control]) {
+            map.cardScrolled()
+            return false
+        }
+        scrollWheel(with: event)
+        return true
     }
 
     override func scrollWheel(with event: NSEvent) {

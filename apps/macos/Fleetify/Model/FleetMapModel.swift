@@ -34,6 +34,13 @@ final class FleetMapModel {
     private(set) var folds: [FleetFold] = []
     private(set) var cards: [FleetCardSpot] = []
     private(set) var faces: [String: FleetCard] = [:]
+    /// What is under the faces of those that are open.
+    private(set) var works: [String: FleetWork] = [:]
+    /// What the user wrote in their fields since the core drew them last. One
+    /// that lags behind would lose letters.
+    var written: [FleetOwnWords.Place: String] = [:]
+    /// The one of those fields that has the keyboard.
+    @ObservationIgnored var typedAt: FleetOwnWords.Place?
     private(set) var cursor = FleetCursor(at: nil, isOn: false, hasArrived: false)
     private(set) var chips: [FleetChip] = []
     private(set) var up: FleetWayUp?
@@ -48,6 +55,17 @@ final class FleetMapModel {
     /// Asks that view for frames, whenever another number of them is needed.
     @ObservationIgnored var pace: (Frames) -> Void = { _ in }
     @ObservationIgnored private(set) var frames = Frames.none
+    /// That view, which hears the pointer.
+    @ObservationIgnored weak var surface: FleetSurfaceView?
+    /// Whether a menu or a dialog is open over the map.
+    @ObservationIgnored var isCovered: () -> Bool = { false }
+    /// The window became the one that has the keyboard, or no longer is.
+    @ObservationIgnored var focusChanged: (Bool) -> Void = { _ in }
+    /// Where that view is in the window.
+    @ObservationIgnored private(set) var place = CGRect.zero
+    @ObservationIgnored private var looks: [String: FleetCardLook] = [:]
+    /// How high the bodies of the open cards are, px of the map.
+    @ObservationIgnored var heights: [String: CGFloat] = [:]
 
     /// Something moves, so the core has to be given each frame.
     @ObservationIgnored private var isMoving = false
@@ -57,6 +75,7 @@ final class FleetMapModel {
     @ObservationIgnored private(set) var isUnderneath = false
     @ObservationIgnored private var welcoming: Task<Void, Never>?
     @ObservationIgnored private var saying: Task<Void, Never>?
+    @ObservationIgnored private var goingOn: Task<Void, Never>?
 
     init(core: Core, isReduced: Bool) {
         self.core = core.fleetMap(ruler: SystemRuler(), isReduced: isReduced)
@@ -73,6 +92,7 @@ final class FleetMapModel {
         }
         welcoming?.cancel()
         saying?.cancel()
+        goingOn?.cancel()
     }
 
     private func followCore() async {
@@ -95,7 +115,7 @@ final class FleetMapModel {
 
     /// Does something to the map, and sees to what that leaves to do.
     @discardableResult
-    private func act<Result>(_ what: (FleetMap) -> Result) -> Result {
+    func act<Result>(_ what: (FleetMap) -> Result) -> Result {
         let result = what(core)
         stir()
         return result
@@ -106,6 +126,7 @@ final class FleetMapModel {
         if stirred.moves { isMoving = true }
         if stirred.redraws { isStale = true }
         if let says = stirred.says { say(says) }
+        if let answered = stirred.answered { goOn(from: answered) }
         run()
     }
 
@@ -130,9 +151,31 @@ final class FleetMapModel {
         stir()
         let isNew = isStale || wasMoving
         isStale = false
-        if isNew { take(core.drawing()) }
+        if isNew {
+            take(core.drawing())
+            // A small difference counts only once the camera rests.
+            for (id, height) in heights { core.measured(sessionId: id, body: height) }
+            stir()
+        }
         if isNew || wiring.isMoving || wiring.breathes { change(\.wiring, to: core.wiring()) }
         run()
+    }
+
+    /// Goes on to the next that waits, a moment after a key answered one.
+    private func goOn(from id: String) {
+        goingOn?.cancel()
+        goingOn = Task { [weak self] in
+            guard await rest(fleetPace().afterAnswer) else { return }
+            self?.act { $0.goOnFrom(sessionId: id) }
+        }
+    }
+
+    /// What the user opened in an open card.
+    func look(of id: String) -> FleetCardLook {
+        if let look = looks[id] { return look }
+        let look = FleetCardLook()
+        looks[id] = look
+        return look
     }
 
     private func take(_ drawing: FleetDrawing) {
@@ -141,6 +184,12 @@ final class FleetMapModel {
         change(\.heads, to: drawing.heads)
         change(\.folds, to: drawing.folds)
         for face in drawing.faces { faces[face.id] = face }
+        for work in drawing.works { works[work.id] = work }
+        if !written.isEmpty { written = [:] }
+        let isGone = { (id: String) in !drawing.unfolded.contains(id) }
+        for id in works.keys.filter(isGone) { works[id] = nil }
+        for id in looks.keys.filter(isGone) { looks[id] = nil }
+        for id in heights.keys.filter(isGone) { heights[id] = nil }
         change(\.cards, to: drawing.cards)
         change(\.cursor, to: drawing.cursor)
         change(\.chips, to: drawing.chips)
@@ -174,6 +223,12 @@ final class FleetMapModel {
         act { $0.setField(width: size.width, height: size.height) }
     }
 
+    /// Where the map's view is in the window, which also says how large.
+    func setPlace(_ place: CGRect) {
+        self.place = place
+        setField(place.size)
+    }
+
     func setReduced(_ isReduced: Bool) {
         act { $0.setReduced(isReduced: isReduced) }
     }
@@ -187,6 +242,7 @@ final class FleetMapModel {
 
     func setFocused(_ isFocused: Bool) {
         act { $0.setFocused(isFocused: isFocused) }
+        focusChanged(isFocused)
     }
 
     /// The window came into sight or went out of it. After a while away, the
@@ -249,8 +305,8 @@ final class FleetMapModel {
 
     // MARK: The keyboard
 
-    func key(typed: String, name: String, withCommand: Bool) -> FleetKey {
-        act { $0.key(typed: typed, name: name, withCommand: withCommand) }
+    func key(typed: String, name: String, withCommand: Bool, repeats: Bool) -> FleetKey {
+        act { $0.key(typed: typed, name: name, withCommand: withCommand, repeats: repeats) }
     }
 
     /// False when there is nothing to let go of.
@@ -287,7 +343,9 @@ struct FleetTips {
         if let hub, let hint { places.append((hub.place(under: camera), hint)) }
         for card in map.cards {
             guard let face = map.faces[card.id] else { continue }
-            let place = card.spot.place(under: camera)
+            var place = card.spot.place(under: camera)
+            // What is under an open card's face says something of its own.
+            if let open = card.open { place.size.height = min(place.height, open.face) }
             places.append((place, face.hint))
             for (part, at) in parts[card.id] ?? [:] {
                 guard let says = Self.words(of: part, on: face) else { continue }

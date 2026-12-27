@@ -19,3 +19,7 @@ pub const WELCOME_AFTER: Duration = Duration::from_millis(350);
 pub const WELCOME_FOR: Duration = Duration::from_secs(6);
 /// How long something that was said stands.
 pub const SAID_FOR: Duration = Duration::from_millis(2600);
+/// How long after an answer the next session that waits is gone to.
+pub const AFTER_ANSWER: Duration = Duration::from_millis(1200);
+/// How long the button of a message that was sent says so.
+pub const SENT_FOR: Duration = Duration::from_millis(1500);

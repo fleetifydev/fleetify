@@ -11,6 +11,7 @@ use fleetify_viewmodel::fleet::stage::{Drawn, Ring, WayUp};
 use fleetify_viewmodel::fleet::wires::{Station, Stroke};
 
 use super::card::FleetCard;
+use super::work::FleetWork;
 
 /// How a session stands, or the one of a project that needs the user most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -93,6 +94,11 @@ pub struct FleetDrawing {
     pub cards: Vec<FleetCardSpot>,
     /// What the cards say, of those that say something new.
     pub faces: Vec<FleetCard>,
+    /// The same of what is under the faces of those that are open.
+    pub works: Vec<FleetWork>,
+    /// The sessions whose cards are open or on their way there or back, also out
+    /// of sight. What was opened in another card is forgotten.
+    pub unfolded: Vec<String>,
     pub cursor: FleetCursor,
     pub chips: Vec<FleetChip>,
     pub up: Option<FleetWayUp>,
@@ -136,13 +142,33 @@ pub struct FleetFold {
 pub struct FleetCardSpot {
     pub id: String,
     pub spot: FleetSpot,
+    /// Once it is open, or on its way there or back.
+    pub open: Option<FleetOpening>,
     pub is_hovered: bool,
+    /// The pointer is on its face, which opens or closes it.
+    pub is_face_hovered: bool,
     pub is_selected: bool,
     pub is_picked: bool,
     /// The key that jumps to it, while the keyboard is used.
     pub number: Option<u32>,
     /// The light around it, just after its state changed.
     pub ring: Option<FleetRing>,
+}
+
+/// How far a card is open. Its body lies under its face, and as much of it
+/// shows as there is room for.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FleetOpening {
+    /// It stays open, or gets there.
+    pub is_open: bool,
+    /// All of its body shows, so what is in there can be pressed.
+    pub is_whole: bool,
+    /// How large the text of its face is on the map.
+    pub text: f64,
+    /// How high its face is, and how much of its body shows, px of the screen.
+    pub face: f64,
+    pub body: f64,
+    pub opacity: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
@@ -409,6 +435,9 @@ pub struct FleetStir {
     pub moves: bool,
     /// Words to show for a moment.
     pub says: Option<String>,
+    /// The session that a key answered. A moment later the map goes on from
+    /// there, with `go_on_from`.
+    pub answered: Option<String>,
 }
 
 /// Something on the map to press.

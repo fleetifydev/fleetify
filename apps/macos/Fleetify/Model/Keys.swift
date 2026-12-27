@@ -68,6 +68,11 @@ extension AppModel {
         }
         if let composer = chat?.composer, composer.takes(event, key, held, typedIn: field) { return true }
         if showsMap, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
+        if isEscape, held.isEmpty, showsMap, field != nil, let surface = fleetMap?.surface {
+            // The keyboard goes back to the map from a field on it.
+            event.window?.makeFirstResponder(surface)
+            return true
+        }
         if isEscape, held.isEmpty { return leaveChat() }
         return shortcut(key, held, isRepeat: event.isARepeat)
     }
@@ -82,6 +87,7 @@ extension AppModel {
         if case .choices(let open, _) = menu { return takes(key, held, in: open.choices) }
         if case .server(let id, _) = menu { return takes(key, held, onServer: id) }
         if case .tool(let name, _) = menu { return takes(key, held, onTool: name) }
+        if case .card(let id, _) = menu { return takes(key, held, onCard: id) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
@@ -128,6 +134,21 @@ extension AppModel {
         return true
     }
 
+    /// The keys that the rows of a card's menu name.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onCard id: String) -> Bool {
+        guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case 32:
+            closeMenu()
+            fleetMap?.toggle(id)
+        case 13, 3:
+            closeMenu()
+            open(id)
+        default: return false
+        }
+        return true
+    }
+
     /// The keys that lead through a list of values, and pick one.
     private func takes(_ key: String, _ held: NSEvent.ModifierFlags, in choices: Choices) -> Bool {
         guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
@@ -155,6 +176,7 @@ extension AppModel {
             case 51: "backspace"
             case 36, 76: "enter"
             case 48: held == .shift ? "backtab" : "tab"
+            case 49: "space"
             case 53: "escape"
             default: ""
             }
@@ -163,16 +185,16 @@ extension AppModel {
         // Whoever goes through the buttons with Tab still can: `N` does the same.
         let goesThroughButtons = NSApplication.shared.isFullKeyboardAccessEnabled
         if goesThroughButtons, event.keyCode == 48 { return false }
-        if name == "enter" {
+        if name == "enter" || name == "space" {
             // It presses the button that has the keyboard.
             let isElsewhere = goesThroughButtons
                 && !(event.window?.firstResponder is FleetSurfaceView)
             if isElsewhere, held.isEmpty { return false }
-            // Held, it would go on in what it led to.
+            // Held, it would go on in what it led to, or open and close a card.
             if event.isARepeat { return true }
         }
         let typed = name.isEmpty ? event.characters ?? "" : ""
-        switch map.key(typed: typed, name: name, withCommand: held == .command) {
+        switch map.key(typed: typed, name: name, withCommand: held == .command, repeats: event.isARepeat) {
         case .unused: return false
         case .used: return true
         case .opens(let id):
@@ -220,7 +242,8 @@ extension AppModel {
     }
 
     /// A press somewhere in the window, before it reaches what is there.
-    func pressed(at point: CGPoint) {
+    func pressed(at point: CGPoint, count: Int = 1) {
+        if showsMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
         if settings == nil {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
@@ -238,8 +261,17 @@ extension AppModel {
     func scrolled(_ event: NSEvent, at point: CGPoint) -> Bool {
         // It would stay behind while its button moves.
         if menu?.button != nil, !menuFrame.contains(point) { closeMenu() }
-        guard !isCovered, let chat else { return false }
+        if case .card = menu { closeMenu() }
+        guard !isCovered else { return false }
+        if showsMap, let fleetMap { return fleetMap.surface?.hears(event) ?? false }
+        guard let chat else { return false }
         return chat.composer.scrolled(event, at: point)
+    }
+
+    /// Two fingers were moved apart or together somewhere in the window.
+    func pinched(_ event: NSEvent) -> Bool {
+        guard !isCovered, showsMap, let fleetMap else { return false }
+        return fleetMap.surface?.hears(event) ?? false
     }
 
     /// Opens the menu of what is under the pointer. False where there is none.
@@ -251,6 +283,10 @@ extension AppModel {
         }
         if rows.isHeading(at: point) {
             open(.list(at: point))
+            return true
+        }
+        if showsMap, let id = fleetMap?.card(at: point) {
+            open(.card(id, at: point))
             return true
         }
         if let texts = chat?.texts, texts.isOnPage(point), let selected = texts.selected {

@@ -586,6 +586,8 @@ enum Menu: Equatable {
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
+    /// What can be done with the session whose card on Fleet's map is there.
+    case card(String, at: CGPoint)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
@@ -593,7 +595,7 @@ enum Menu: Equatable {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
             .tool(_, let button):
             button
-        case .session, .draft, .list, .selection, .account: nil
+        case .session, .draft, .list, .selection, .account, .card: nil
         }
     }
 }

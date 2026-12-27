@@ -4,7 +4,7 @@
 
 use fleetify_viewmodel::fleet::face::{
     short, Face, FaceServer, Graphic, Lines, Note, Room, Row, RowTone, Segment, Tick, TickKind,
-    TurnBar, TurnEnd, ROOM,
+    TurnBar, TurnEnd, FACE_PADDING, ROOM,
 };
 use fleetify_viewmodel::fleet::layout::NodeState;
 use fleetify_viewmodel::settings::providers::Tone;
@@ -22,7 +22,7 @@ use crate::ui::text::{closed_up, label, paragraph};
 use crate::ui::tooltip::titled;
 
 /// The space around the face, px of the map.
-const PADDING: [f32; 2] = [13.0, 12.0];
+const PADDING: [f32; 2] = [13.0, FACE_PADDING as f32];
 /// The letter spacing, in parts of the face's text size, for all of it but
 /// the title.
 const SPACING: f32 = -0.006;
@@ -45,16 +45,6 @@ pub struct Scale {
 /// A text as large as `size` parts of the face's.
 fn sized(size: f32, text: f32) -> Div {
     div().text_size(px(size * text))
-}
-
-/// The size of the text on the face of an open card, px of the map.
-pub const OPEN_TEXT: f64 = 14.0;
-
-/// How high the face of an open card is, px of the map: its title, a line of
-/// what it does, and its foot.
-pub fn open_height(face: &Face, text: f64) -> f64 {
-    let doing = face.doing.as_ref().map_or(0.0, |_| 0.12 + 1.118);
-    2.0 * f64::from(PADDING[1]) + (1.3 + doing + 0.3 + 1.053) * text
 }
 
 /// The face of a card that is `width` px wide on screen. `text` is the size of
