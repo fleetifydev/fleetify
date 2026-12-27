@@ -339,6 +339,14 @@ sleep 1
 hand click 805 590
 hand key escape
 
+# The outline: the list of what the user said, and the page at the first of it.
+hand over 286 100
+picture outline 2
+hand click 380 128
+hand over 640 500
+picture outline-first 2
+hand scroll 640 400 8000
+
 # The composer, whose field is at the end of the page.
 hand click 600 633
 hand type "Look at the outbox once more, and at what closes it"
