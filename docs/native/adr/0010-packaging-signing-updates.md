@@ -95,3 +95,33 @@ so the skeletons are shaped for it.
 - **The legacy app** does the same in release builds, before it opens its log, and goes on
   without the lock where the home can't be locked at all, as it does today. A Tauri release
   with this has to be out before a native app ships.
+
+## The updater for Windows and Linux
+
+It is in `fleetify_desktop::updater`, and has the Tauri app's rules: a check 10 seconds after
+the start and then every six hours, unless the settings say otherwise; a download in the
+background; and nothing put in before the user picks Restart to update.
+
+- **Where updates come from** is behind the trait `Source`. A build names its channel, the
+  endpoints and the release key, as it starts the app (`fleetify_gpui::run`). A build from
+  this repository names none, and has no updates.
+- **What is taken:** a file that the release key signed, under the version that was
+  announced, and that matches the one line for it in the `SHA256SUMS` beside it. Today's app
+  doesn't look at the checksums. All three are checked before the update is offered.
+- **How the app knows its package:** each package puts a file `package-format` beside the
+  program, with `deb`, `rpm`, `appimage` or `nsis` in it. Without that file there are no
+  updates, so nothing that was built on one's own computer replaces itself.
+- **How an update gets in:** `pkexec` with `dpkg -i` or `rpm -U`; a new AppImage in the place
+  of the old one, in one step; or the NSIS installer, which starts after the app has ended.
+  Where `pkexec` doesn't work, today's app asks for the password in a window of its own and
+  hands it to `sudo`. This one doesn't: Fleetify is not to see that password. The update stays
+  ready then, and the install scripts still work.
+- **Then** the app ends as it does otherwise, and starts the new version as the last thing.
+  That one waits for the home ([above](#one-app-per-home)).
+
+The names in `latest.json` are today's (`linux-x86_64-deb` and so on), so whichever app a
+release has under them is what users get. Pointing them at the native packages is the switch
+of the release workflows, which is a later step.
+
+On macOS nothing of this runs. Sparkle does its part there, once there is a key for it.
+
