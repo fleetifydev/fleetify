@@ -15,6 +15,7 @@ use fleetify_host::plugins::PluginStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::{Routines, Running};
+use fleetify_host::spawn_cards::SpawnCards;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_host::{Link, ViewModels};
@@ -99,10 +100,18 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         runtime.spawn(remember_usage(chats.clone(), remembered.clone())),
         runtime.spawn(follow_github(github.clone(), plugins.clone(), mcp.clone())),
     ];
+    let servers = RemoteServers::new(client.clone(), runtime.clone());
+    let spawns = SpawnCards::new(
+        client.clone(),
+        servers.clone(),
+        sessions.clone(),
+        runtime.clone(),
+    );
     let core = Core {
         planning: Arc::new(Planning::new(&link, sessions.clone())),
         fleets_own: Arc::new(Own::new(&link, sessions, chats)),
-        servers: RemoteServers::new(client.clone(), runtime.clone()),
+        servers,
+        spawns,
         plugins,
         github,
         routines,
@@ -185,6 +194,8 @@ pub struct Core {
     pub(crate) routing: RouterServices,
     /// The user's servers, and ssh's questions.
     pub(crate) servers: RemoteServers,
+    /// The cards on which Fleet asks where a new agent is to work.
+    pub(crate) spawns: SpawnCards,
     /// The MCP servers that every agent gets.
     pub(crate) mcp: McpStore,
     /// The sessions on the account's other devices.

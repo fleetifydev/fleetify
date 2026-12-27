@@ -61,6 +61,10 @@ pub enum ChatCard {
         mark: String,
         message: String,
     },
+    /// Fleet asks where a new agent is to work (`Chat::spawn_card`).
+    Spawn {
+        message: String,
+    },
     /// A turn on a server that didn't start.
     Refusal {
         refusal: TurnRefusal,
@@ -220,6 +224,9 @@ impl ChatCard {
                     summary: summary.clone(),
                 }
             }
+            Block::SpawnForm(_) => Self::Spawn {
+                message: message.to_owned(),
+            },
             Block::AgentReport {
                 agent_id,
                 agent_name,

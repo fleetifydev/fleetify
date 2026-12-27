@@ -13,6 +13,7 @@ use fleetify_host::github::GitHubSetup;
 use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::session_removal::is_terminal_linked;
+use fleetify_host::spawn_cards::SpawnCards;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::AgentsVm;
@@ -47,6 +48,7 @@ pub(crate) mod markdown;
 pub(crate) mod messages;
 pub(crate) mod reads;
 pub(crate) mod server;
+pub(crate) mod spawn;
 
 /// A window on the chat of a session, and what the user does in it. A command
 /// returns at once, and what it did comes with the updates.
@@ -63,6 +65,7 @@ pub struct Chat {
     servers: watch::Sender<Vec<Attachment>>,
     /// The user's servers.
     remote: RemoteServers,
+    spawns: SpawnCards,
     reads: watch::Receiver<Reads>,
     chats: ChatsVm,
     client: Client,
@@ -134,6 +137,7 @@ impl Chat {
             agents: models.agents.clone(),
             servers,
             remote: core.servers.clone(),
+            spawns: core.spawns.clone(),
             reads: core.reads.subscribe(),
             chats: models.chats.clone(),
             client: core.link.client().clone(),
