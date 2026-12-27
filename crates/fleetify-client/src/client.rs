@@ -22,8 +22,8 @@ use crate::protocol::{
     PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote,
     RemoteBranches, RoutingModels, RoutingSummary, Rules, SavedPrompt, ScannedAgent, Server,
     ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState,
-    ServerTest, Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched,
-    TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck, UserMemory,
+    ServerTest, Session, SessionChange, SessionDetail, SideAnswered, SideEvent, SpawnDraft,
+    Stopped, Switched, TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -92,6 +92,14 @@ impl Client {
     pub async fn create_session(&self, session: &NewSession) -> Result<Session, ClientError> {
         let body = serde_json::to_value(session)?;
         self.call_slowly("/api/sessions".into(), Some(body)).await
+    }
+
+    /// Makes the agent that a card of Fleet's asked about. It starts with its
+    /// first task.
+    pub async fn spawn_session(&self, draft: &SpawnDraft) -> Result<Session, ClientError> {
+        let body = serde_json::to_value(draft)?;
+        self.call_slowly("/api/sessions/spawn".into(), Some(body))
+            .await
     }
 
     /// Clones the repository at `url` to this computer, or brings the clone up

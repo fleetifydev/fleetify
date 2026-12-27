@@ -45,6 +45,7 @@ pub mod session_memories;
 pub mod session_removal;
 pub mod session_tasks;
 pub mod side_chat;
+pub mod spawn_cards;
 pub mod telemetry;
 pub mod terminal;
 pub mod ui_state;
