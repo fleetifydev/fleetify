@@ -120,6 +120,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "voice_list_devices",
     "voice_start_recording",
     "voice_stop_recording",
+    "voice_discard_recording",
     "voice_transcribe",
     "voice_set_byok_key",
     "voice_has_byok_key",

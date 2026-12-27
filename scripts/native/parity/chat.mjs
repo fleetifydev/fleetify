@@ -166,7 +166,8 @@ export async function record(renderer, scripts = chatScripts()) {
     }
     // Stamped as the text is drawn, up to a frame after it came.
     const drawn = at => at - (at - START) % 100;
-    const dispatches = Object.entries(chat.dispatchPreviews).map(([id, d]) => [id, { ...d, startedAt: drawn(d.startedAt), updatedAt: drawn(d.updatedAt) }]);
+    // The Rust side of this check leaves the phase and who woke the agent out.
+    const dispatches = Object.entries(chat.dispatchPreviews).map(([id, { phase: _, autoWoken: __, ...d }]) => [id, { ...d, startedAt: drawn(d.startedAt), updatedAt: drawn(d.updatedAt) }]);
     seen[""] = clean({ asks: world.asks(), dispatches, enhanced: [...enhanced] });
     return seen;
   };

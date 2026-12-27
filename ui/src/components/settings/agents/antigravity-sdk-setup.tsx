@@ -13,7 +13,7 @@ const primaryBtn: React.CSSProperties = {
   padding: "8px 12px",
   borderRadius: 6,
   background: "var(--c-fg)",
-  color: "var(--c-bg)",
+  color: "var(--card)",
   border: "none",
   fontSize: 12,
   fontWeight: 500,
