@@ -2998,6 +2998,7 @@ dependencies = [
  "ashpd 0.13.13",
  "base64 0.22.1",
  "chrono",
+ "embed-resource",
  "fleetify-backend",
  "fleetify-client",
  "fleetify-content",

@@ -1,0 +1,3 @@
+// The icon of the program, its windows and its taskbar button. GPUI looks for
+// number 1.
+1 ICON "../../../../src-tauri/icons/icon.ico"

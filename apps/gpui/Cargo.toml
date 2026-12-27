@@ -36,6 +36,10 @@ gpui-base = "=1.1.0"
 # exact size. Looks through a GIF or a WebP before GPUI unpacks it.
 image = { version = "0.25", default-features = false, features = ["gif", "png", "webp"] }
 
+[build-dependencies]
+# The icon of the Windows program, as tauri-build does it.
+embed-resource = "3"
+
 [features]
 default = ["local-whisper"]
 # Speech to text on this computer, as in src-tauri. It builds whisper.cpp, which
