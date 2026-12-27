@@ -32,6 +32,7 @@ use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
 use fleetify_viewmodel::panes::{Panes, Zone};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
+use fleetify_viewmodel::sessions::used::Used;
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
 use fleetify_viewmodel::usage::Usage;
@@ -474,6 +475,14 @@ impl AppState {
         cx.notify();
     }
 
+    /// What a session has used. `is_whole`: with its replies.
+    pub fn used(&self, id: &str, is_whole: bool) -> Option<Used> {
+        let session = self.session(id)?;
+        let chat = is_whole.then(|| self.chats().known(id)).flatten();
+        let now = chrono::Utc::now().timestamp_millis();
+        Some(Used::of(session, chat.as_ref(), self.usage(), now))
+    }
+
     /// The servers attached to a session, as far as they were asked for.
     pub fn attached(&self, id: &str) -> &[Attachment] {
         self.servers.get(id).map_or(&[], |servers| &**servers)
@@ -651,6 +660,18 @@ impl AppState {
         match self.draft() {
             Some(draft) => Some(draft.session()),
             None => self.session(self.history.here().session.as_deref()?),
+        }
+    }
+
+    /// The sessions whose chats show.
+    pub fn shown_sessions(&self) -> Vec<String> {
+        let Some(open) = self.open().filter(|_| self.draft().is_none()) else {
+            return Vec::new();
+        };
+        if self.panes.is_split() {
+            self.panes.sessions.clone()
+        } else {
+            vec![open.id.clone()]
         }
     }
 

@@ -144,6 +144,7 @@ icons! {
     Hash = "hash",
     Help = "circle-question-mark",
     Hexagon = "hexagon",
+    Hourglass = "hourglass",
     History = "rotate-ccw-clock",
     Inbox = "inbox",
     Info = "info",
