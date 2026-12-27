@@ -1,259 +1,107 @@
 //! The sign-ins of the plugins' MCP servers (`detail/PluginConnections.tsx`).
 
-use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
-
-use fleetify_client::protocol::{McpProbe, McpServer, McpStatus};
-use fleetify_viewmodel::plugins::{is_offered, is_remote, uses_github, Connection};
+use fleetify_host::mcp_servers;
+use fleetify_host::plugin_sign_ins::{list_error, PluginSignIns};
+use fleetify_viewmodel::plugins::{Connection, RowSignIn, SignInRow, SignIns, Wanted};
 use fleetify_viewmodel::settings::providers::{Standing, Tone as Mood};
 use gpui::{
-    div, prelude::*, px, AnyElement, App, AsyncApp, ClickEvent, Context, Div, Entity, FontWeight,
-    Hsla, SharedString, Stateful, Task, WeakEntity, Window,
+    div, prelude::*, px, AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
+    SharedString, Stateful, Task, Window,
 };
+use tokio::runtime::Handle;
+use tokio::sync::watch;
 
 use super::kit::{button, ground, surface, words, Skin};
 use crate::github;
-use crate::mcp::McpStore;
 use crate::settings::parts::{line, small_text, RED};
 use crate::settings::providers::kit::pill;
 use crate::state::{open_page, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::tooltip::titled;
 
-/// How often a server is looked at while the user signs in to it, and for how
-/// long.
-const LOOKS: Duration = Duration::from_secs(2);
-const LONGEST: Duration = Duration::from_secs(5 * 60);
-
-/// Which of its servers a part of the page wants to have looked at.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Wanted {
-    All,
-    /// Those that nobody has looked at since the backend started.
-    Unknown,
-}
-
 /// The sign-ins, for as long as the page shows.
 pub struct Connections {
-    mcp: Entity<McpStore>,
-    /// How each server stood when it was last known: that shows until it is
-    /// known again.
-    settled: HashMap<String, McpProbe>,
-    /// The servers to look at once they are listed.
-    wanted: HashMap<String, Wanted>,
-    /// The servers that the user signs in to in the browser.
-    signing: HashMap<String, Task<()>>,
-    busy: HashSet<String>,
-    errors: HashMap<String, SharedString>,
-}
-
-/// A server that a plugin's page shows.
-struct Row {
-    name: String,
-    is_github: bool,
-    connection: Connection,
-    /// What was wrong with it.
-    why: Option<SharedString>,
+    sign_ins: PluginSignIns,
+    changes: watch::Receiver<SignIns>,
+    servers: watch::Receiver<mcp_servers::Known>,
+    /// How they were when they last changed.
+    now: SignIns,
+    known: mcp_servers::Known,
+    _follows: Task<()>,
 }
 
 impl Connections {
-    pub fn new(mcp: Entity<McpStore>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&mcp, |this, _, cx| this.follow(cx)).detach();
-        let mut this = Self {
-            mcp,
-            settled: HashMap::new(),
-            wanted: HashMap::new(),
-            signing: HashMap::new(),
-            busy: HashSet::new(),
-            errors: HashMap::new(),
-        };
-        this.retry(cx);
-        this
+    pub fn new(mcp: mcp_servers::McpStore, runtime: Handle, cx: &mut Context<Self>) -> Self {
+        let servers = mcp.watch();
+        let sign_ins = PluginSignIns::new(mcp, runtime);
+        let changes = sign_ins.watch();
+        let (mut changed, mut listed) = (changes.clone(), servers.clone());
+        let follows = cx.spawn(async move |this, cx| loop {
+            let is_there = tokio::select! {
+                changed = changed.changed() => changed.is_ok(),
+                listed = listed.changed() => listed.is_ok(),
+            };
+            if !is_there || this.update(cx, Self::catch_up).is_err() {
+                return;
+            }
+        });
+        let known = servers.borrow().clone();
+        Self {
+            sign_ins,
+            changes,
+            servers,
+            now: SignIns::default(),
+            known,
+            _follows: follows,
+        }
+    }
+
+    /// Shows how they are now. What is changed here shows at once.
+    fn catch_up(&mut self, cx: &mut Context<Self>) {
+        self.now.clone_from(&self.changes.borrow());
+        self.known.clone_from(&self.servers.borrow());
+        cx.notify();
     }
 
     /// Lists the servers again.
     fn retry(&mut self, cx: &mut Context<Self>) {
-        self.mcp.update(cx, McpStore::read);
+        self.sign_ins.retry();
+        self.catch_up(cx);
     }
 
     /// Has these servers looked at.
     pub fn look(&mut self, servers: &[String], wanted: Wanted, cx: &mut Context<Self>) {
-        for name in servers {
-            let known = self.wanted.entry(name.clone()).or_insert(wanted);
-            if wanted == Wanted::All {
-                *known = wanted;
-            }
-        }
-        self.follow(cx);
+        self.sign_ins.look(servers, wanted);
+        self.catch_up(cx);
     }
 
-    /// Takes note of how the servers stand now, and has those looked at that
-    /// are listed by now.
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        let store = self.mcp.read(cx);
-        let mut looked_at = Vec::new();
-        for server in store.known().all() {
-            let is_settled = Connection::of(&server.status) != Connection::Checking;
-            if is_settled {
-                self.settled
-                    .insert(server.name.clone(), server.status.clone());
-            }
-            // One that is being looked at already needs no more.
-            if server.status.status == McpStatus::Checking {
-                continue;
-            }
-            let wanted = self.wanted.remove(&server.name);
-            let is_wanted = wanted.is_some_and(|wanted| wanted == Wanted::All || !is_settled);
-            if is_wanted && is_remote(server) {
-                looked_at.push(server.name.clone());
-            }
-        }
-        self.mcp.update(cx, |store, cx| {
-            for name in looked_at {
-                // It goes on by itself.
-                drop(store.probe(&name, cx));
-            }
-        });
-        cx.notify();
-    }
-
-    fn standing<'a>(&'a self, server: &'a McpServer) -> &'a McpProbe {
-        if Connection::of(&server.status) == Connection::Checking {
-            self.settled.get(&server.name).unwrap_or(&server.status)
-        } else {
-            &server.status
-        }
-    }
-
-    /// Those of the `servers` that are somewhere else.
-    fn rows(&self, servers: &[String], cx: &App) -> Vec<Row> {
-        let known = self.mcp.read(cx).known();
-        let servers = known
-            .all()
-            .iter()
-            .filter(|server| servers.contains(&server.name) && is_remote(server));
-        let row = |server: &McpServer| {
-            let probe = self.standing(server);
-            let connection = Connection::of(probe);
-            (
-                is_offered(server, connection),
-                Row {
-                    name: server.name.clone(),
-                    is_github: uses_github(server),
-                    connection,
-                    why: probe.error.clone().map(Into::into),
-                },
-            )
-        };
-        let rows = servers.map(row).filter(|(is_offered, _)| *is_offered);
-        rows.map(|(_, row)| row).collect()
-    }
-
-    /// Why nothing is known of any server.
-    fn list_error(&self, cx: &App) -> Option<SharedString> {
-        let store = self.mcp.read(cx);
-        store
-            .error()
-            .filter(|_| !store.known().is_listed() && !store.is_reading())
+    fn rows(&self, servers: &[String]) -> Vec<SignInRow> {
+        self.now.rows(&self.known.servers, servers)
     }
 
     /// Has the user sign in to a server in the browser, and waits for it.
     fn sign_in(&mut self, name: &str, cx: &mut Context<Self>) {
-        const NO_PAGE: &str = "The server names no page that can be opened.";
-        if self.signing.contains_key(name) || !self.busy.insert(name.to_owned()) {
-            return;
-        }
-        self.errors.remove(name);
-        let page = self.mcp.read(cx).sign_in(name);
-        let of = name.to_owned();
-        let signing = cx.spawn(async move |this, cx| {
-            let page = page.await;
-            let opened = this.update(cx, |this, cx| {
-                this.busy.remove(&of);
-                let opened = page.and_then(|page| {
-                    let is_open = open_page(&page, cx);
-                    is_open.then_some(()).ok_or_else(|| NO_PAGE.to_owned())
-                });
-                let is_open = opened.is_ok();
-                if let Err(why) = opened {
-                    this.errors.insert(of.clone(), why.into());
-                } else {
-                    // What was found out about its sign-in is saved with it.
-                    this.mcp.update(cx, McpStore::read_quietly);
-                }
-                cx.notify();
-                is_open
-            });
-            if opened.unwrap_or(false) {
-                Self::wait_for(&this, &of, cx).await;
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.signing.remove(&of);
-                cx.notify();
-            });
-        });
-        self.signing.insert(name.to_owned(), signing);
-        cx.notify();
-    }
-
-    /// Looks at a server until the user is signed in to it.
-    async fn wait_for(this: &WeakEntity<Self>, name: &str, cx: &mut AsyncApp) {
-        let started = Instant::now();
-        while started.elapsed() < LONGEST {
-            cx.background_executor().timer(LOOKS).await;
-            let looked = this.update(cx, |this, cx| {
-                this.mcp.update(cx, |store, cx| store.probe(name, cx))
-            });
-            let Ok(looked) = looked else { return };
-            looked.await;
-            let is_over = this.update(cx, |this, cx| {
-                let store = this.mcp.read(cx);
-                let server = store.known().get(name);
-                let is_over = server
-                    .is_none_or(|server| Connection::of(&server.status) == Connection::Connected);
-                if is_over {
-                    // Its settings may have changed with the sign-in.
-                    this.mcp.update(cx, McpStore::read_quietly);
-                }
-                is_over
-            });
-            if is_over.unwrap_or(true) {
-                return;
-            }
-        }
-    }
-
-    fn cancel(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.signing.remove(name);
-        cx.notify();
-    }
-
-    fn sign_out(&mut self, name: &str, cx: &mut Context<Self>) {
-        if !self.busy.insert(name.to_owned()) {
-            return;
-        }
-        self.errors.remove(name);
-        let answer = self.mcp.read(cx).sign_out(name);
+        let page = self.sign_ins.sign_in(name);
+        self.catch_up(cx);
         let name = name.to_owned();
         cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let looked = this.update(cx, |this, cx| {
-                if let Err(why) = answer {
-                    this.errors.insert(name.clone(), why.into());
-                    return None;
-                }
-                Some(this.mcp.update(cx, |store, cx| store.probe(&name, cx)))
-            });
-            if let Ok(Some(looked)) = looked {
-                looked.await;
-            }
+            let Ok(Some(page)) = page.await else { return };
             let _ = this.update(cx, |this, cx| {
-                this.busy.remove(&name);
-                cx.notify();
+                this.sign_ins.opened(&name, open_page(&page, cx));
+                this.catch_up(cx);
             });
         })
         .detach();
-        cx.notify();
+    }
+
+    fn cancel(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.sign_ins.cancel(name);
+        self.catch_up(cx);
+    }
+
+    fn sign_out(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.sign_ins.sign_out(name);
+        self.catch_up(cx);
     }
 }
 
@@ -268,7 +116,7 @@ pub fn controls(
     const WIDEST_ERROR: f32 = 260.0;
     let palette = palette(window, cx);
     let this = connections.read(cx);
-    if let Some(why) = this.list_error(cx) {
+    if let Some(why) = list_error(&this.known).map(str::to_owned) {
         let says = pill(
             &Standing::new(Mood::Bad, "Couldn't check its connections"),
             palette,
@@ -281,9 +129,9 @@ pub fn controls(
             .child(retry)
             .into_any_element()];
     }
-    let rows = this.rows(servers, cx);
-    let errors = rows.iter().filter_map(|row| this.errors.get(&row.name));
-    let errors: Vec<SharedString> = errors.cloned().collect();
+    let rows = this.rows(servers);
+    let errors = rows.iter().filter_map(|row| this.now.errors.get(&row.name));
+    let errors: Vec<String> = errors.cloned().collect();
     let has_many = rows.len() > 1;
     let mut shown: Vec<AnyElement> = Vec::new();
     for row in rows {
@@ -310,7 +158,7 @@ fn line_of() -> Div {
 /// How a server stands, and what the user can do about it.
 fn control(
     connections: &Entity<Connections>,
-    row: &Row,
+    row: &SignInRow,
     has_many: bool,
     state: &Entity<AppState>,
     palette: Palette,
@@ -318,8 +166,7 @@ fn control(
     cx: &mut App,
 ) -> AnyElement {
     let name = &row.name;
-    let this = connections.read(cx);
-    let (is_signing, is_busy) = (this.signing.contains_key(name), this.busy.contains(name));
+    let is_busy = row.is_busy;
     let says = |tone: Mood, one: &str, of_many: String| {
         let text = if has_many { of_many } else { one.to_owned() };
         pill(&Standing::new(tone, text), palette)
@@ -355,7 +202,7 @@ fn control(
             .child(does.on_click(connect_github(state, name)))
             .into_any_element();
     }
-    if is_signing && !is_busy {
+    if row.is_waiting {
         let cancel = quiet_button("Cancel", true, palette, window, cx);
         return line_of()
             .child(waits("Waiting for the sign-in", palette))
@@ -433,41 +280,43 @@ pub fn row_button(
 ) -> Option<AnyElement> {
     let palette = palette(window, cx);
     let this = connections.read(cx);
-    let is_at_it = |name: &String| this.signing.contains_key(name) && !this.busy.contains(name);
-    if servers.iter().any(is_at_it) {
-        return Some(waits("Waiting…", palette).into_any_element());
-    }
+    let error = list_error(&this.known);
+    let of_row = this.now.of_row(&this.known.servers, servers, error)?;
     let skin = Skin::still(palette.high(), None, Some(line(palette)), 5.0);
     let mut show = |text: &'static str, title: SharedString, cx: &mut App| {
         let button = button(text, skin, true, window, cx).px(px(9.0)).py(px(3.0));
         words(titled(button, title), text, 11.0, FontWeight::SEMIBOLD)
     };
-    if let Some(why) = this.list_error(cx).filter(|_| !servers.is_empty()) {
-        let connections = connections.clone();
-        let title = format!("Couldn't check its connections: {why}");
-        let retry = show("Retry", title.into(), cx).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            connections.update(cx, Connections::retry);
-        });
-        return Some(retry.into_any_element());
+    match of_row {
+        RowSignIn::Waiting => Some(waits("Waiting…", palette).into_any_element()),
+        RowSignIn::Unknown(why) => {
+            let connections = connections.clone();
+            let title = format!("Couldn't check its connections: {why}");
+            let retry = show("Retry", title.into(), cx).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                connections.update(cx, Connections::retry);
+            });
+            Some(retry.into_any_element())
+        }
+        RowSignIn::Connect {
+            server,
+            is_github,
+            error,
+        } => {
+            let title = error.unwrap_or_else(|| format!("Connect {server}"));
+            let connect = show("Connect", title.into(), cx);
+            if is_github {
+                let connect = connect.on_click(connect_github(state, &server));
+                return Some(connect.into_any_element());
+            }
+            let connections = connections.clone();
+            let connect = connect.on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                connections.update(cx, |this, cx| this.sign_in(&server, cx));
+            });
+            Some(connect.into_any_element())
+        }
     }
-    let rows = this.rows(servers, cx);
-    let mut rows = rows.into_iter();
-    let first = rows.find(|row| row.connection == Connection::SignedOut)?;
-    let name = first.name;
-    let error = this.errors.get(&name).cloned();
-    let title = error.unwrap_or_else(|| format!("Connect {name}").into());
-    let connect = show("Connect", title, cx);
-    if first.is_github {
-        let connect = connect.on_click(connect_github(state, &name));
-        return Some(connect.into_any_element());
-    }
-    let connections = connections.clone();
-    let connect = connect.on_click(move |_, _, cx| {
-        cx.stop_propagation();
-        connections.update(cx, |this, cx| this.sign_in(&name, cx));
-    });
-    Some(connect.into_any_element())
 }
 
 /// The button that a plugin's page has the user press first.

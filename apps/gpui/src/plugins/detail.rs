@@ -2,14 +2,14 @@
 
 use fleetify_client::protocol::{PluginDetail, PluginInstall, PluginScopeKind};
 use fleetify_content::markdown::Content;
-use fleetify_viewmodel::plugins::{self, provider_rows, Address, ProviderRow, Update};
+use fleetify_viewmodel::plugins::{self, provider_rows, Address, ProviderRow, Update, Wanted};
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, Div, Entity, EventEmitter,
     FocusHandle, FontWeight, Role, SharedString, Toggled, Window,
 };
 
 use super::changelog::{on_card, Changelog};
-use super::connections::{controls, primary, quiet_frame, Connections, Wanted};
+use super::connections::{controls, primary, quiet_frame, Connections};
 use super::info::{info, WIDTH};
 use super::install_dialog::Offer;
 use super::kit::{button, card, words, wrong_line, Skin, TURNS};

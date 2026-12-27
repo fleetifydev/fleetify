@@ -11,33 +11,31 @@ struct PluginsPage: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                Color.clear.frame(height: 44)
-                ThinScroll {
-                    VStack(alignment: .leading, spacing: 0) {
-                        head
-                        switch plugins.view {
-                        case .discover: PluginDiscover(app: app, plugins: plugins)
-                        case .installed: PluginInstalledList(app: app, plugins: plugins)
-                        case .sources: PluginSources(app: app, plugins: plugins)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 56)
-                    .frame(maxWidth: 1080)
-                    .frame(maxWidth: .infinity)
+            Group {
+                if let page = plugins.page {
+                    PluginPageView(app: app, plugins: plugins, page: page).id(ObjectIdentifier(page))
+                } else {
+                    lists
                 }
-                // Each view starts at its top.
-                .id(plugins.view)
             }
-            .comesIn(Motion.Easing.arrive.animation(0.26), from: CGSize(width: 0, height: 8))
             // The keyboard stays in the dialog.
             .disabled(plugins.form != nil || plugins.review != nil)
             PluginDialogs(plugins: plugins)
         }
         .task { await plugins.follow() }
+    }
+
+    private var lists: some View {
+        PluginColumn(widest: 1080, beside: 32, below: 56, comesFrom: 8) {
+            head
+            switch plugins.view {
+            case .discover: PluginDiscover(plugins: plugins)
+            case .installed: PluginInstalledList(app: app, plugins: plugins)
+            case .sources: PluginSources(app: app, plugins: plugins)
+            }
+        }
+        // Each view starts at its top.
+        .id(plugins.view)
     }
 
     private var head: some View {
@@ -70,6 +68,33 @@ struct PluginsPage: View {
     }
 }
 
+/// The column in the middle of the page, which scrolls and comes up from a little
+/// below.
+struct PluginColumn<Content: View>: View {
+    let widest: CGFloat
+    let beside: CGFloat
+    let below: CGFloat
+    let comesFrom: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // The window is moved by it.
+            Color.clear.frame(height: 44)
+            ThinScroll {
+                VStack(alignment: .leading, spacing: 0) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                    .padding(.horizontal, beside)
+                    .padding(.bottom, below)
+                    .frame(maxWidth: widest)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .comesIn(Motion.Easing.arrive.animation(0.26), from: CGSize(width: 0, height: comesFrom))
+    }
+}
+
 // MARK: What is installed
 
 private struct PluginInstalledList: View {
@@ -83,7 +108,7 @@ private struct PluginInstalledList: View {
         if !known.hasInstalls, known.installsError == nil {
             PluginHint(text: "Loading installed plugins…", isLoading: true)
         } else {
-            notices
+            PluginNotices(plugins: plugins).padding(.bottom, 10)
             backups
             if let error = known.installsError { PluginWrong(why: error).padding(.bottom, 10) }
             if !known.installs.isEmpty {
@@ -123,28 +148,6 @@ private struct PluginInstalledList: View {
         }
     }
 
-    /// Where the user's changes to a plugin's files were moved just now.
-    @ViewBuilder private var notices: some View {
-        if !plugins.look.notices.isEmpty {
-            VStack(spacing: 6) {
-                ForEach(plugins.look.notices, id: \.plugin) { notice in
-                    HStack(spacing: 8) {
-                        Paragraph("Your changes to \(notice.plugin) were moved to \(notice.path)", 12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Press("Dismiss", radius: 2, ring: .own) {
-                            plugins.dismiss(notice)
-                        } content: { _ in
-                            Line("×", 12).foregroundStyle(look.dim)
-                        }
-                    }
-                    .foregroundStyle(look.high)
-                    .modifier(PluginCautionBox(above: 8))
-                }
-            }
-            .padding(.bottom, 10)
-        }
-    }
-
     /// The folders with them that are still kept.
     @ViewBuilder private var backups: some View {
         if !plugins.look.backups.isEmpty {
@@ -169,6 +172,33 @@ private struct PluginInstalledList: View {
     }
 }
 
+/// Where the user's changes to a plugin's files were moved just now.
+struct PluginNotices: View {
+    let plugins: PluginsModel
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        if !plugins.look.notices.isEmpty {
+            VStack(spacing: 6) {
+                ForEach(plugins.look.notices, id: \.plugin) { notice in
+                    HStack(spacing: 8) {
+                        Paragraph("Your changes to \(notice.plugin) were moved to \(notice.path)", 12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Press("Dismiss", radius: 2, ring: .own) {
+                            plugins.dismiss(notice)
+                        } content: { _ in
+                            Line("×", 12).foregroundStyle(look.dim)
+                        }
+                    }
+                    .foregroundStyle(look.high)
+                    .modifier(PluginCautionBox(above: 8))
+                }
+            }
+        }
+    }
+}
+
 /// An installed plugin, and what can be done without going to its page.
 private struct PluginRowView: View {
     let app: AppModel
@@ -188,7 +218,7 @@ private struct PluginRowView: View {
         .padding(.horizontal, 16)
         .background {
             Press(row.title, radius: 9, ring: .own) {
-                app.openPlugin(row.address)
+                plugins.open(row.address)
             } content: { _ in
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -244,20 +274,52 @@ private struct PluginRowView: View {
                     : "Plugin disabled — click to re-materialise",
                 isOn: row.isOn, isBusy: row.isSwitching
             ) { plugins.turn(row) }
+            if let signIn = row.signIn { SignInMark(app: app, plugins: plugins, signIn: signIn) }
             if row.update != nil {
                 PluginButton(
                     name: "Update", skin: .outline(pluginFresh, pluginFresh.opacity(0.45), radius: 5), above: 3,
                     beside: 9, hint: row.wantsALook ? "Review & update" : "Update"
                 ) {
-                    plugins.update(row)
+                    plugins.update(row.id)
                 } content: {
                     Line("Update", 11, .semibold)
                 }
             }
-            PluginMark(title: "Open detail", icon: .settings, color: look.dim) { app.openPlugin(row.address) }
+            PluginMark(title: "Open detail", icon: .settings, color: look.dim) { plugins.open(row.address) }
             if !row.isKept {
-                PluginMark(title: "Uninstall…", icon: .trash, color: settingsRed) { plugins.askToUninstall(row) }
+                PluginMark(title: "Uninstall…", icon: .trash, color: settingsRed) {
+                    plugins.askToUninstall(row.id, row.title)
+                }
             }
+        }
+    }
+}
+
+/// What connects a plugin's servers, in its row: only where one needs it.
+private struct SignInMark: View {
+    let app: AppModel
+    let plugins: PluginsModel
+    let signIn: PluginRowSignIn
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        switch signIn {
+        case .waiting: StandingPill(standing: .waits("Waiting…"))
+        case .unknown(let why):
+            button("Retry", hint: "Couldn't check its connections: \(why)") { plugins.core.retryServers() }
+        case .connect(let server, let isGithub, let error):
+            button("Connect", hint: error ?? "Connect \(server)") {
+                if isGithub { app.connectGitHub() } else { plugins.connect(server) }
+            }
+        }
+    }
+
+    private func button(_ name: String, hint: String, _ press: @escaping @MainActor () -> Void) -> some View {
+        PluginButton(
+            name: name, skin: .outline(look.high, look.line, radius: 5), above: 3, beside: 9, hint: hint, action: press
+        ) {
+            Line(name, 11, .semibold)
         }
     }
 }

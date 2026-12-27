@@ -19,8 +19,9 @@ struct Marked {
 
 /// Reads markdown, each text once: a page is drawn more often than it changes.
 @MainActor
-private enum ReadMarkdown {
+enum ReadMarkdown {
     private static var known: [String: [Marked]] = [:]
+    private static var ofPlugins: [String: [Marked]] = [:]
 
     static func kept(_ text: String) -> [Marked] {
         if let known = known[text] { return known }
@@ -33,6 +34,15 @@ private enum ReadMarkdown {
     static func read(_ text: String) -> [Marked] {
         let nodes = readMarkdown(text: text)
         return tree(nodes[...])
+    }
+
+    /// What the maker of a plugin wrote.
+    static func ofPlugin(_ text: String) -> [Marked] {
+        if let known = ofPlugins[text] { return known }
+        if ofPlugins.count >= 500 { ofPlugins.removeAll() }
+        let read = tree(readPluginMarkdown(text: text)[...])
+        ofPlugins[text] = read
+        return read
     }
 
     /// The core gives the nodes in reading order, each with how many of those
@@ -277,7 +287,7 @@ private struct Writer {
 
 extension MarkdownKind {
     /// It is part of a line of text.
-    fileprivate var isInline: Bool {
+    var isInline: Bool {
         switch self {
         case .text, .emphasis, .strong, .strikethrough, .superscript, .code, .break, .link, .image: true
         case .math(_, let isBlock): !isBlock

@@ -286,9 +286,15 @@ func readPicture(_ address: String) -> NSImage? {
     let head = address.prefix(20).lowercased()
     guard
         kinds.contains(where: { head.hasPrefix("data:image/\($0);") }),
-        let data = dataIn(address),
-        let image = NSBitmapImageRep(data: data)
+        let data = dataIn(address)
     else { return nil }
+    return readPicture(data)
+}
+
+/// The same from its bytes. None if it has more than so many pixels.
+func readPicture(_ data: Data, most: Int = .max) -> NSImage? {
+    guard let image = NSBitmapImageRep(data: data) else { return nil }
+    guard image.pixelsWide * image.pixelsHigh <= most else { return nil }
     // As a browser shows it: a point for each pixel, whatever it says of itself.
     let size = NSSize(width: image.pixelsWide, height: image.pixelsHigh)
     guard size.width > 0, size.height > 0 else { return nil }

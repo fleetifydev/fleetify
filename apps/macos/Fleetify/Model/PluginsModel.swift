@@ -33,10 +33,12 @@ final class PluginsModel {
     private(set) var form: PluginForm?
     /// How often the keyboard was asked for in the field to look for plugins.
     private(set) var searches = 0
+    /// The page of one plugin, which is open over the view.
+    private(set) var page: PluginPageModel?
 
     @ObservationIgnored private let app: Core
-    @ObservationIgnored private(set) var core: PluginBrowser
-    /// `core` was followed until the window closed.
+    @ObservationIgnored let core: PluginBrowser
+    /// It was followed until the window closed.
     @ObservationIgnored private var isOver = false
     /// Tells the user what didn't work, and why, wherever they are.
     @ObservationIgnored let tell: (String, String) -> Void
@@ -52,14 +54,14 @@ final class PluginsModel {
     /// Goes on until the task that calls this is cancelled, as when the window
     /// closes. It can be called again.
     func follow() async {
-        if isOver { core = app.pluginBrowser() }
+        if isOver { core.read() }
         isOver = true
-        let core = core
+        let updates = core.updates()
         await withTaskCancellationHandler {
-            repeat { catchUp() } while await core.next()
+            repeat { catchUp() } while await updates.next()
         } onCancel: {
             // Rust doesn't hear of the cancellation: this ends the wait.
-            core.close()
+            updates.close()
         }
     }
 
@@ -67,6 +69,14 @@ final class PluginsModel {
         let next = core.look()
         if next != look { look = next }
         find()
+        page?.catchUp()
+        lookAtServers()
+    }
+
+    /// Has the servers looked at that nobody has looked at yet, where the rows
+    /// have a button to connect them.
+    private func lookAtServers() {
+        if view == .installed, page == nil { core.lookAtServers() }
     }
 
     private func find() {
@@ -78,6 +88,7 @@ final class PluginsModel {
     /// a dialog began goes on, and tells them over the window.
     func left() {
         form = nil
+        leavePage()
         core.forgetFailures()
     }
 
@@ -92,9 +103,28 @@ final class PluginsModel {
         catchUp()
     }
 
+    /// Opens the page of a plugin.
+    func open(_ address: PluginAddress) {
+        leavePage()
+        core.forgetFailures()
+        page = PluginPageModel(core: core.page(address: address), app: app, tell: tell)
+    }
+
+    /// Goes back from it to the view.
+    func goBack() {
+        leavePage()
+        core.forgetFailures()
+        catchUp()
+    }
+
+    private func leavePage() {
+        page?.left()
+        page = nil
+    }
+
     /// Goes to the field to look for plugins. False where there is none.
     func search() -> Bool {
-        guard view == .discover, !look.sources.isEmpty, form == nil else { return false }
+        guard view == .discover, page == nil, !look.sources.isEmpty, form == nil else { return false }
         searches += 1
         return true
     }
@@ -107,17 +137,23 @@ final class PluginsModel {
 
     /// An update that brings more than it says, where updates show and no other
     /// dialog is open. Several show one after another.
-    var review: PluginUpdateReview? { view == .installed && form == nil ? look.review : nil }
+    var review: PluginUpdateReview? { (view == .installed || page != nil) && form == nil ? look.review : nil }
 
     // MARK: What is done
 
     /// Asks whether to install a plugin.
     func offer(_ address: PluginAddress) {
-        guard let offer = core.offer(address: address) else { return }
-        form = PluginInstallForm(offer: offer, page: self)
+        if let offer = core.offer(address: address) { form = PluginInstallForm(offer: offer, page: self) }
     }
 
-    func askToUninstall(_ row: PluginRow) { form = PluginUninstallForm(row: row, page: self) }
+    /// The same of the one whose page is open.
+    func offerPage() {
+        if let offer = page?.core.offer() { form = PluginInstallForm(offer: offer, page: self) }
+    }
+
+    func askToUninstall(_ id: String, _ title: String) {
+        form = PluginUninstallForm(id: id, title: title, page: self)
+    }
 
     func addSource() { form = PluginSourceForm(page: self) }
 
@@ -125,7 +161,7 @@ final class PluginsModel {
         if self.form === form { self.form = nil }
     }
 
-    func update(_ row: PluginRow) { core.update(id: row.id) }
+    func update(_ id: String) { core.update(id: id) }
 
     func updateAll() { core.updateAll() }
 
@@ -158,6 +194,18 @@ final class PluginsModel {
 
     func remove(_ source: PluginSourceRow) {
         run("Couldn't remove “\(source.name)”") { await $0.removeSource(id: source.id) }
+    }
+
+    // MARK: The sign-ins of their servers
+
+    /// Has the user sign in to a server in the browser. What fails shows beside
+    /// it.
+    func connect(_ server: String) {
+        Task { [weak self, core] in
+            // Nobody waits for it any more once the page is gone.
+            guard let page = await core.signIn(server: server), self != nil else { return }
+            core.opened(server: server, isOpen: openPage(page))
+        }
     }
 
     /// Tells the user if it fails, also once the page is gone.
@@ -264,9 +312,9 @@ final class PluginUninstallForm: PluginForm {
     let title: String
     @ObservationIgnored private let id: String
 
-    fileprivate init(row: PluginRow, page: PluginsModel) {
-        title = row.title
-        id = row.id
+    fileprivate init(id: String, title: String, page: PluginsModel) {
+        self.title = title
+        self.id = id
         super.init(page: page)
     }
 

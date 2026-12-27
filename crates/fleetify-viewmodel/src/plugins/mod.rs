@@ -20,7 +20,9 @@ use url::Url;
 
 pub use self::catalog::{is_built_in, Provides, Search, Shelves};
 pub use self::changelog::{releases, Release, ReleasePart};
-pub use self::connection::{is_offered, is_remote, uses_github, Connection};
+pub use self::connection::{
+    is_offered, is_remote, uses_github, Connection, RowSignIn, SignInRow, SignIns, Wanted,
+};
 pub use self::contents::{
     amount, components, excess_name, inventory, promises, provider_rows, ProviderRow, ServerRow,
 };

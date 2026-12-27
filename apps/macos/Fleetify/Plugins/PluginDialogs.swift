@@ -185,49 +185,6 @@ private struct OnlyChoice: View {
     }
 }
 
-/// A field of these dialogs, whose edge is stronger while it has the keyboard.
-private struct SheetField: View {
-    let name: String
-    var hint = ""
-    var isCode = false
-    var isSecret = false
-    var size: CGFloat = 12.5
-    var above: CGFloat = 8
-    var beside: CGFloat = 12
-    var radius: CGFloat = 7
-    var startsFocused = false
-    @Binding var text: String
-    let submit: @MainActor () -> Void
-
-    @FocusState private var isFocused: Bool
-    @Environment(\.look) private var look
-
-    var body: some View {
-        let prompt = Text(verbatim: hint).foregroundStyle(look.high.opacity(0.5))
-        Group {
-            if isSecret {
-                SecureField("", text: $text, prompt: prompt)
-            } else {
-                TextField("", text: $text, prompt: prompt)
-            }
-        }
-        .textFieldStyle(.plain)
-        .font(isCode ? .code(size) : .geist(size))
-        .foregroundStyle(look.high)
-        .tint(look.high)
-        .focused($isFocused)
-        .onSubmit { submit() }
-        .accessibilityLabel(name)
-        .frame(height: size * Typography.Body.leading)
-        .padding(.vertical, above)
-        .padding(.horizontal, beside)
-        .onCard(radius: radius, look.srf, line: isFocused ? look.line : look.theme.color.border.sidebar)
-        .contentShape(Rectangle())
-        .onTapGesture { isFocused = true }
-        .onAppear { if startsFocused { isFocused = true } }
-    }
-}
-
 // MARK: Installing
 
 private struct InstallParts: View {
@@ -261,7 +218,11 @@ private struct InstallParts: View {
         if let found = form.found { FoundBox(found: found) }
         if !about.secrets.isEmpty {
             part("Required secrets") {
-                VStack(alignment: .leading, spacing: 10) { ForEach(about.secrets, id: \.key) { secret($0) } }
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(about.secrets, id: \.key) { secret in
+                        PluginSecretInput(secret: secret, text: $form[secret: secret.key]) { form.install() }
+                    }
+                }
             }
         }
         part("Activate for") {
@@ -281,40 +242,6 @@ private struct InstallParts: View {
             PluginCaption(name)
             content()
         }
-    }
-
-    private func secret(_ secret: PluginSecretField) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Line(secret.label, 12).foregroundStyle(look.med)
-                if let link = secret.link { GetLink(name: secret.label, to: link) }
-            }
-            SheetField(
-                name: secret.label, hint: secret.key, isCode: true, isSecret: true, size: 12, above: 7, beside: 11,
-                radius: 6,
-                text: $form[secret: secret.key], submit: form.install
-            )
-        }
-    }
-}
-
-/// Leads to where the user gets a secret.
-private struct GetLink: View {
-    let name: String
-    let to: String
-
-    @State private var isHovered = false
-    @Environment(\.look) private var look
-
-    var body: some View {
-        PluginLink(name: "Get \(name)", to: to) {
-            HStack(spacing: 3) {
-                Line("Get", 11)
-                Icon(.externalLink, 9)
-            }
-            .foregroundStyle(isHovered ? look.high : look.dim)
-        }
-        .hovers($isHovered)
     }
 }
 
@@ -411,13 +338,13 @@ private struct SourceParts: View {
         )
         .foregroundStyle(look.dim)
         field("GitHub repo URL") {
-            SheetField(
+            PluginField(
                 name: "GitHub repo URL", hint: "https://github.com/owner/repo", isCode: true, startsFocused: true,
                 text: $form.repository, submit: form.add
             )
         }
         field("Display name (optional)") {
-            SheetField(
+            PluginField(
                 name: "Display name (optional)", hint: "Defaults to the repository's name", text: $form.name,
                 submit: form.add
             )

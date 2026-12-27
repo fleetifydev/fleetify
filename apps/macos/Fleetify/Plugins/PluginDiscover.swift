@@ -3,7 +3,6 @@ import SwiftUI
 
 /// What there is to discover (`browse/BrowseTab.tsx`).
 struct PluginDiscover: View {
-    let app: AppModel
     let plugins: PluginsModel
 
     @Environment(\.look) private var look
@@ -95,14 +94,14 @@ struct PluginDiscover: View {
             }
         }
         if let hero = shelves.hero {
-            PluginHero(app: app, plugins: plugins, card: hero).padding(.bottom, 28)
+            PluginHero(plugins: plugins, card: hero).padding(.bottom, 28)
         }
         if !shelves.picks.isEmpty {
             part("Editor's picks", "Hand-picked plugins worth trying.") {
                 SidewaysScroll {
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(shelves.picks, id: \.id) { card in
-                            PluginCardView(app: app, plugins: plugins, card: card, shape: .narrow).frame(width: 230)
+                            PluginCardView(plugins: plugins, card: card, shape: .narrow).frame(width: 230)
                         }
                     }
                     // All are as high as the highest.
@@ -115,7 +114,7 @@ struct PluginDiscover: View {
             part("Build with code", "Streamline your development workflow.") {
                 CardColumns(count: 3, gap: 10) {
                     ForEach(shelves.code, id: \.id) { card in
-                        PluginCardView(app: app, plugins: plugins, card: card, shape: .wide)
+                        PluginCardView(plugins: plugins, card: card, shape: .wide)
                     }
                 }
             }
@@ -127,7 +126,7 @@ struct PluginDiscover: View {
 
     private func list(_ cards: [PluginCard]) -> some View {
         CardColumns(count: 2, gap: 10) {
-            ForEach(cards, id: \.id) { PluginCardView(app: app, plugins: plugins, card: $0, shape: .list) }
+            ForEach(cards, id: \.id) { PluginCardView(plugins: plugins, card: $0, shape: .list) }
         }
     }
 
@@ -235,18 +234,20 @@ private struct KindPill: View {
 // MARK: The cards
 
 extension AppModel {
-    /// Goes to the page of one plugin.
-    func openPlugin(_: PluginAddress) { notHereYet("A plugin's own page") }
+    /// Has the user sign in to GitHub.
+    func connectGitHub() { notHereYet("Connecting GitHub") }
+}
 
+extension PluginsModel {
     /// What the button on a plugin's card does.
-    fileprivate func follow(_ card: PluginCard, in plugins: PluginsModel) {
-        if card.lead == .get { plugins.offer(card.address) } else { openPlugin(card.address) }
+    fileprivate func follow(_ card: PluginCard) {
+        if card.lead == .get { offer(card.address) } else { open(card.address) }
     }
 }
 
 /// What makes a card: its surface, which opens the plugin's page.
 private struct CardFrame: ViewModifier {
-    let app: AppModel
+    let plugins: PluginsModel
     let card: PluginCard
     let radius: CGFloat
     /// It also fills in under the pointer, and not only at its edge.
@@ -261,7 +262,7 @@ private struct CardFrame: ViewModifier {
             .padding(1)
             .background {
                 Press(card.title, radius: radius, ring: .own) {
-                    app.openPlugin(card.address)
+                    plugins.open(card.address)
                 } content: { _ in
                     ZStack {
                         if fills {
@@ -282,7 +283,6 @@ private struct CardFrame: ViewModifier {
 
 /// The button of a card.
 private struct CardLead: View {
-    let app: AppModel
     let plugins: PluginsModel
     let card: PluginCard
     let beside: CGFloat
@@ -299,7 +299,7 @@ private struct CardLead: View {
         PluginButton(
             name: "\(says): \(card.title)", skin: .solid(5, look), above: 3, beside: card.isInstalled ? 9 : beside
         ) {
-            app.follow(card, in: plugins)
+            plugins.follow(card)
         } content: {
             Line(says, 11, .semibold)
         }
@@ -317,7 +317,6 @@ private enum CardShape {
 }
 
 private struct PluginCardView: View {
-    let app: AppModel
     let plugins: PluginsModel
     let card: PluginCard
     let shape: CardShape
@@ -338,7 +337,7 @@ private struct PluginCardView: View {
     }
 
     private func lead(_ beside: CGFloat) -> some View {
-        CardLead(app: app, plugins: plugins, card: card, beside: beside)
+        CardLead(plugins: plugins, card: card, beside: beside)
     }
 
     private var list: some View {
@@ -354,7 +353,7 @@ private struct PluginCardView: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 12)
-        .modifier(CardFrame(app: app, card: card, radius: 9))
+        .modifier(CardFrame(plugins: plugins, card: card, radius: 9))
     }
 
     private var narrow: some View {
@@ -375,7 +374,7 @@ private struct PluginCardView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 130, maxHeight: .infinity, alignment: .topLeading)
-        .modifier(CardFrame(app: app, card: card, radius: 10))
+        .modifier(CardFrame(plugins: plugins, card: card, radius: 10))
     }
 
     private var wide: some View {
@@ -395,7 +394,7 @@ private struct PluginCardView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 138, maxHeight: .infinity, alignment: .topLeading)
-        .modifier(CardFrame(app: app, card: card, radius: 10))
+        .modifier(CardFrame(plugins: plugins, card: card, radius: 10))
     }
 
     private var about: some View {
@@ -423,7 +422,6 @@ private struct PluginCardView: View {
 
 /// The one card over the others.
 private struct PluginHero: View {
-    let app: AppModel
     let plugins: PluginsModel
     let card: PluginCard
 
@@ -460,7 +458,7 @@ private struct PluginHero: View {
         }
         .padding(.vertical, 28)
         .padding(.horizontal, 30)
-        .modifier(CardFrame(app: app, card: card, radius: 14, fills: false))
+        .modifier(CardFrame(plugins: plugins, card: card, radius: 14, fills: false))
     }
 
     private var buttons: some View {
@@ -472,12 +470,12 @@ private struct PluginHero: View {
             }
         return HStack(spacing: 8) {
             PluginButton(name: says, skin: .glassy(look.high, look.theme.color.surface.card), above: 8, beside: 16) {
-                app.follow(card, in: plugins)
+                plugins.follow(card)
             } content: {
                 Line(says, 12, .semibold, leading: 16 / 12)
             }
             PluginButton(name: "View details", skin: .quiet(look.med, look), above: 7, beside: 14) {
-                app.openPlugin(card.address)
+                plugins.open(card.address)
             } content: {
                 Line("View details →", 12, .medium, leading: 16 / 12)
             }
