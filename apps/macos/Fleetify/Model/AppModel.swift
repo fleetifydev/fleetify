@@ -9,6 +9,8 @@ import SwiftUI
 @Observable
 final class AppModel {
     @ObservationIgnored let core: Core
+    /// Signs the user out.
+    @ObservationIgnored weak var launch: LaunchModel?
     @ObservationIgnored let sessions: SessionList
     @ObservationIgnored private let navigation: Navigation
 
@@ -310,18 +312,7 @@ final class AppModel {
     func setTheme(_ mode: ThemeMode) {
         core.setTheme(mode: mode)
         theme = mode
-        applyTheme()
-    }
-
-    /// Gives every window the theme. Without one of its own, the app looks as
-    /// the system does.
-    func applyTheme() {
-        NSApplication.shared.appearance =
-            switch theme {
-            case .system: nil
-            case .light: NSAppearance(named: .aqua)
-            case .dark: NSAppearance(named: .darkAqua)
-            }
+        launch?.show(theme: mode)
     }
 
     // MARK: What opens over the window

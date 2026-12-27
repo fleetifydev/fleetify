@@ -12,7 +12,6 @@ pub mod voice;
 
 use std::future::Future;
 
-use fleetify_desktop::config::{self, Switch};
 use tokio::task::JoinError;
 
 use fleetify_host::account::Standing;
@@ -96,13 +95,6 @@ impl From<&vm::Account> for Account {
 
 #[uniffi::export]
 impl Core {
-    /// Whether the app stays when its window is closed: it does until the
-    /// settings say otherwise. Ask at each close.
-    pub fn keeps_running(&self) -> bool {
-        let settings = config::load_config_from(&self.data_dir);
-        config::switch_from(&settings, Switch::KeepRunning)
-    }
-
     pub fn theme(&self) -> ThemeMode {
         self.remembered.get().theme.into()
     }
@@ -131,12 +123,11 @@ impl Core {
         let link = self.link.clone();
         match self.done(async move { link.standing().await }).await {
             Ok(Standing::SignedIn(account)) => {
-                self.remembered.update(|state| state.account = account);
+                self.remember(account);
                 self.follow_servers();
             }
             Ok(Standing::SignedOut) => {
-                self.remembered
-                    .update(|state| state.account = vm::Account::default());
+                self.remember(vm::Account::default());
                 self.follow_servers();
             }
             Ok(Standing::Unreachable) | Err(_) => {}

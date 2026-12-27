@@ -77,7 +77,6 @@ struct Shell: View {
             }
             .coordinateSpace(.named(Self.space))
         }
-        .background(MainWindow(model: model))
         .ignoresSafeArea()
         .task { await model.follow() }
         .onChange(of: model.list.entries) { model.sessionsChanged() }
@@ -150,7 +149,10 @@ private struct PageArea: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        FleetBeside(app: model, window: window) { page }
+        VStack(spacing: 0) {
+            if let launch = model.launch, launch.isNotKept { NotKeptBar(launch: launch) }
+            FleetBeside(app: model, window: window) { page }
+        }
     }
 
     private var page: some View {

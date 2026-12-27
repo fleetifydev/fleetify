@@ -1,12 +1,11 @@
 //! The running core.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use fleetify_desktop::events::EventSink;
-use fleetify_desktop::ollama;
 use fleetify_host::agent_setup::AgentSetup;
-use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::library::LibraryStore;
@@ -17,11 +16,14 @@ use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::{Routines, Running};
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
-use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
+use fleetify_host::{Link, ViewModels};
+use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
 use tokio::sync::broadcast;
+use tokio::task::AbortHandle;
+use tokio::time::timeout;
 
 use crate::chat::Chat;
 use crate::draft::LastDraft;
@@ -30,6 +32,7 @@ use crate::fleet::following::AccountsRead;
 use crate::fleet::own::Own;
 use crate::fleet::planner::Planning;
 use crate::fleet::{FleetMap, FleetRuler};
+use crate::launch::Boot;
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
 
@@ -44,134 +47,81 @@ pub enum CoreError {
     NoBackend { reason: String },
 }
 
-/// Readies the process for the core. Call it first in `main`, before anything
-/// starts a thread: it sets environment variables. It also has the process
-/// ignore `SIGPIPE`, which would end the app when an agent ends too early.
-///
-/// A number is the exit code to end with at once: ssh had started the program
-/// to ask for a password, and the running app has answered.
-#[uniffi::export]
-pub fn prepare_process() -> Option<i32> {
-    fleetify_core::process::survive_broken_pipes();
-    let answered = fleetify_backend::services::remote::askpass::run_if_requested();
-    if answered.is_none() {
-        #[cfg(debug_assertions)]
-        use_development_home();
-        environment::prepare();
-    }
-    answered
+/// What ends with the user's [`Core`].
+#[derive(Default)]
+struct Work {
+    /// Runs the routines until it is dropped.
+    _runs: Option<Running>,
+    followers: Vec<AbortHandle>,
 }
 
-/// Gives a debug build that was started without a home, as Xcode starts it, the
-/// one of development slot 0, that slot's port and no sign-in
-/// (docs/native/adr/0003-process-model.md). What is set stays as it is.
-#[cfg(debug_assertions)]
-fn use_development_home() {
-    if home_is_set() {
-        return;
-    }
-    let home = fleetify_core::user_home().join(".fleetify-native-0");
-    std::env::set_var("FLEETIFY_HOME", home);
-    for (name, value) in [("FLEETIFY_BACKEND_PORT", "8865"), ("FLEETIFY_NOAUTH", "1")] {
-        if std::env::var_os(name).is_none() {
-            std::env::set_var(name, value);
+impl Drop for Work {
+    fn drop(&mut self) {
+        for follower in &self.followers {
+            follower.abort();
         }
     }
 }
 
-fn home_is_set() -> bool {
-    std::env::var_os("FLEETIFY_HOME").is_some_and(|home| !home.is_empty())
-}
-
-/// Boots the core with what the binary picked. `locale` (`tr-TR`) is the one
-/// names are sorted for. It returns without waiting for the backend, which
-/// [`Core::ready`] does.
-///
-/// Swift doesn't see this one: the crate it links has a `boot` of its own that
-/// passes the parts.
-///
-/// # Errors
-///
-/// When `FLEETIFY_HOME` isn't set, or the core can't boot: another app runs on
-/// that home, or the home can't be used.
-pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
-    let not_booted = |reason| CoreError::NotBooted { reason };
-    // Until this app takes over from the Tauri one, it must not open the
-    // installed app's database.
-    if !home_is_set() {
-        return Err(not_booted(
-            "set FLEETIFY_HOME to a folder of its own".into(),
-        ));
-    }
-    let pulls = broadcast::Sender::new(PULL_EVENTS);
-    let events = AppEvents {
-        pulls: pulls.clone(),
-    };
-    let mut options = HostOptions::new(parts, Arc::new(events));
-    // The settings and the log too: by default they are the installed app's.
-    let home = fleetify_core::fleetify_home();
-    let data_dir = home.join("app-data");
-    options.data_dir = Some(data_dir.clone());
-    options.log_dir = Some(home.join("logs"));
-    let host = Host::boot(options).map_err(|error| not_booted(error.to_string()))?;
-    let link = host.link().clone();
-    let remembered = UiStateStore::open(&data_dir, link.handle().clone());
+/// Makes what the app shows of the user who is signed in now. All of it ends once
+/// it is let go of.
+pub(crate) fn enter(boot: &Boot) -> Core {
+    let (link, remembered) = (boot.link.clone(), boot.remembered.clone());
     let kept = remembered.get();
-    let view_models = link.view_models(locale, kept.list_options());
+    let view_models = link.view_models(&boot.locale, kept.list_options());
     view_models.chats.restore_usage(kept.plans, kept.runs);
-    link.handle().spawn(remember_list(
-        view_models.sessions.clone(),
-        remembered.clone(),
-    ));
-    link.handle().spawn(remember_usage(
-        view_models.chats.clone(),
-        remembered.clone(),
-    ));
     let (client, services) = (link.client().clone(), link.services());
+    let runtime = link.handle().clone();
     let (sessions, chats) = (view_models.sessions.clone(), view_models.chats.clone());
-    let mcp = McpStore::new(client.clone(), link.handle().clone());
-    let plugins = PluginStore::new(client.clone(), link.handle().clone(), mcp.clone());
+    let mcp = McpStore::new(client.clone(), runtime.clone());
+    let plugins = PluginStore::new(client.clone(), runtime.clone(), mcp.clone());
     let github = GitHubSetup::new(
         client.clone(),
         services.clone(),
         remembered.clone(),
-        link.handle().clone(),
+        runtime.clone(),
     );
     let routines = Routines::new(
         client.clone(),
         &view_models,
         remembered.clone(),
-        link.handle().clone(),
+        runtime.clone(),
     );
     let runs = routines.start(link.started());
-    let followed = follow_github(github.clone(), plugins.clone(), mcp.clone());
-    link.handle().spawn(followed);
+    let followers = [
+        runtime.spawn(remember_list(sessions.clone(), remembered.clone())),
+        runtime.spawn(remember_usage(chats.clone(), remembered.clone())),
+        runtime.spawn(follow_github(github.clone(), plugins.clone(), mcp.clone())),
+    ];
     let core = Core {
         planning: Arc::new(Planning::new(&link, sessions.clone())),
         fleets_own: Arc::new(Own::new(&link, sessions, chats)),
-        servers: RemoteServers::new(client.clone(), link.handle().clone()),
+        servers: RemoteServers::new(client.clone(), runtime.clone()),
         plugins,
         github,
         routines,
-        runs: Mutex::new(Some(runs)),
+        work: Mutex::new(Work {
+            _runs: Some(runs),
+            followers: followers.map(|task| task.abort_handle()).into(),
+        }),
+        is_over: AtomicBool::new(false),
         mcp,
-        library: LibraryStore::new(client.clone(), link.handle().clone()),
-        agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
-        routing: RouterServices::new(client, services, link.handle().clone()),
-        whisper: WhisperModels::new(link.handle().clone()),
-        pulls,
+        library: LibraryStore::new(client.clone(), runtime.clone()),
+        agent_setup: AgentSetup::new(client.clone(), services.clone(), runtime.clone()),
+        routing: RouterServices::new(client, services, runtime.clone()),
+        whisper: WhisperModels::new(runtime),
+        pulls: boot.pulls.clone(),
         link,
         view_models,
         remembered,
         accounts_read: AccountsRead::default(),
         last_draft: LastDraft::default(),
         rules_draft: RulesDraft::default(),
-        data_dir,
-        locale: locale.to_owned(),
-        host: Mutex::new(Some(host)),
+        data_dir: boot.data_dir.clone(),
+        locale: boot.locale.clone(),
     };
     core.follow_servers();
-    Ok(Arc::new(core))
+    core
 }
 
 /// Fleetify brings the plugin for GitHub as soon as the user signs in. Its server
@@ -204,12 +154,10 @@ async fn remember_usage(chats: ChatsVm, remembered: UiStateStore) {
     }
 }
 
-/// The running core. A process has one. End it with `shutdown`: a process that
-/// ends without it counts as crashed.
+/// What the app shows of the user who is signed in. [`Launch`](crate::Launch)
+/// makes it as they sign in, and lets go of it once they are signed out.
 #[derive(uniffi::Object)]
 pub struct Core {
-    /// `None` once it was shut down.
-    host: Mutex<Option<Host>>,
     pub(crate) link: Link,
     pub(crate) view_models: ViewModels,
     pub(crate) remembered: UiStateStore,
@@ -235,8 +183,9 @@ pub struct Core {
     pub(crate) github: GitHubSetup,
     /// The user's routines.
     pub(crate) routines: Routines,
-    /// Runs them. `None` once the core was shut down.
-    runs: Mutex<Option<Running>>,
+    work: Mutex<Work>,
+    /// The user is signed out, or the app quits.
+    is_over: AtomicBool,
     /// What the user wrote for the agents.
     pub(crate) library: LibraryStore,
     /// The models that write down speech on this computer.
@@ -304,43 +253,42 @@ impl Core {
         Arc::new(Navigation::new(self.view_models.sessions.clone()))
     }
 
-    /// Ends the core as the app quits. It blocks, for 10 s at most, so it
-    /// doesn't belong on the main thread. A second call does nothing.
-    pub fn shutdown(&self) {
-        // No routine begins while the backend ends.
-        drop(
-            self.runs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
-        let host = self
-            .host
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(host) = host {
-            host.shutdown();
-        }
+    /// Returns once the agents and their models are here, the backend didn't
+    /// start, or so many seconds went by.
+    pub async fn prepared(&self, seconds: u32) {
+        let mut prepared = self.view_models.prepared.clone();
+        let mut started = self.link.started();
+        let comes = async move {
+            tokio::select! {
+                _ = prepared.wait_for(|is_prepared| *is_prepared) => {}
+                // Then the app says why.
+                _ = started.wait_for(|start| matches!(start, BackendStart::Failed(_))) => {}
+            }
+        };
+        let limit = Duration::from_secs(seconds.into());
+        // Swift can't end the wait, and has no clock of tokio's.
+        let waits = self
+            .link
+            .handle()
+            .spawn(async move { timeout(limit, comes).await });
+        let _ = waits.await;
     }
 }
 
-/// How many things the pulls of models can say before they are heard.
-const PULL_EVENTS: usize = 1024;
+impl Core {
+    /// Ends what goes on by itself. No routine begins any more.
+    pub(crate) fn rest(&self) {
+        self.is_over.store(true, Ordering::Relaxed);
+        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(std::mem::take(&mut *work));
+    }
 
-/// Takes what the desktop services tell the app, and notes it. Only the names:
-/// what comes with an event may be the user's own.
-struct AppEvents {
-    pulls: broadcast::Sender<Value>,
-}
-
-impl EventSink for AppEvents {
-    fn emit(&self, event: &str, payload: Value) {
-        if event == ollama::PULL_PROGRESS {
-            // Nobody listens while no window shows them.
-            let _ = self.pulls.send(payload);
-            return;
-        }
-        tracing::debug!(event, "app event");
+    /// Keeps who is signed in, unless they were signed out meanwhile.
+    pub(crate) fn remember(&self, account: Account) {
+        self.remembered.update(|state| {
+            if !self.is_over.load(Ordering::Relaxed) {
+                state.account = account;
+            }
+        });
     }
 }

@@ -2,12 +2,13 @@
 # Takes pictures of the running macOS app: most who change it have no Mac. CI
 # runs this (.github/workflows/macos-app.yml).
 #
-#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty <folder for the pictures>
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty|welcome <folder for the pictures>
 #
 # `dark` fills the app's home with sample sessions, so give it a throwaway one;
 # `light` takes a few of the same pictures of a later start in the light theme;
 # `map` those of Fleet's map, of one with FLEETIFY_FLEET_PREVIEW=1, and `empty`
-# one of the same page in a home without any session.
+# one of the same page in a home without any session. `welcome` takes one of the
+# sign-in screen, of a start without FLEETIFY_NOAUTH.
 # The places it presses are those in a window on a display of 1024 × 768 points.
 set -euo pipefail
 
@@ -22,6 +23,13 @@ picture() {
   sleep "${2:-1}"
   screencapture -x "$out/$1.png" || echo "::warning::No picture of $1."
 }
+
+if [ "$theme" = welcome ]; then
+  hand window Fleetify || echo "::warning::The app has no window ($theme)."
+  picture welcome 6
+  rm "$out/hand"
+  exit
+fi
 
 # An app that a shell starts isn't in front, and keys go to the one that is. The
 # press is on an empty part of the sidebar. One that comes while the app still

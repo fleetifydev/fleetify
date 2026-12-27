@@ -112,7 +112,7 @@ struct AccountMenu: View {
         }
         run("Account", .userRound) { model.openSettings(.account) }
         MenuLine(kind: .icons)
-        run("Log out", .logOut) { model.notHereYet("Log out") }
+        run("Log out", .logOut) { model.launch?.signOut() }
     }
 
     @ViewBuilder private var appearance: some View {

@@ -134,6 +134,17 @@ jobs:
           scripts/native/macos-pictures/pictures.sh empty "$RUNNER_TEMP/pictures"
           kill -0 "$app"
           kill "$app"
+          wait "$app" || true
+          # The sign-in screen. Nobody signs in, and no server is asked.
+          unset FLEETIFY_NOAUTH
+          export FLEETIFY_ISSUER=http://127.0.0.1:9
+          export FLEETIFY_HOME="$RUNNER_TEMP/welcome-home"
+          mkdir -p "$FLEETIFY_HOME/app-data"
+          echo '{"theme":"dark"}' > "$FLEETIFY_HOME/app-data/ui-state.json"
+          start
+          scripts/native/macos-pictures/pictures.sh welcome "$RUNNER_TEMP/pictures"
+          kill -0 "$app"
+          kill "$app"
       # To look at: most who change the app have no Mac.
       - name: Pictures of the window
         if: ${{ !cancelled() }}

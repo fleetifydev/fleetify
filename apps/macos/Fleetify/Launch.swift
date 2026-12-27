@@ -2,7 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 @main
-enum Launch {
+enum Main {
     @MainActor
     static func main() {
         // First of all: it sets environment variables, which is only safe while
