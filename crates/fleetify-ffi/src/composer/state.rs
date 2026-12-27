@@ -286,6 +286,18 @@ pub struct WorkPulls {
     pub merged: Option<MergedPull>,
     /// The branch's own, once it was closed, if there is no other.
     pub closed: Option<u64>,
+    /// One can be made for the branch.
+    pub making: Option<MakingPull>,
+}
+
+/// What making a pull request does.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MakingPull {
+    pub button: PullButton,
+    pub branches: String,
+    /// The user can write it, or make a draft.
+    pub has_more: bool,
+    pub says: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
