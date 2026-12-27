@@ -189,7 +189,7 @@ private struct Pages: View {
 
     var body: some View {
         PageRow("New session") { model.newSession() } icon: { _, _ in Icon(.plus, 16, stroke: 2.2) }
-        PageRow("Search", hint: "⌘K") { model.notHereYet("Search") } icon: { _, _ in Icon(.search, 16) }
+        PageRow("Search", hint: "⌘K") { model.turnPalette() } icon: { _, _ in Icon(.search, 16) }
         PageRow("Fleet", isActive: page == .fleet, count: model.activity.agents) {
             model.show(.fleet)
         } icon: { isHovered, color in

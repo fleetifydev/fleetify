@@ -11,11 +11,13 @@ mod composer;
 mod core;
 mod draft;
 mod facts;
+mod feedback;
 mod fleet;
 mod github;
 mod library;
 mod machine;
 mod navigation;
+mod palette;
 mod plugins;
 mod routines;
 mod running;
@@ -55,6 +57,9 @@ pub use draft::{
     DraftUpdates, SessionDraft,
 };
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
+pub use feedback::{
+    feedback_most_pictures, feedback_subjects, FeedbackAbout, FeedbackPicture, FeedbackSubject,
+};
 pub use fleet::{
     below::{
         FleetBar, FleetBarAct, FleetBarContext, FleetBarDeed, FleetBarFacts, FleetBarHead,
@@ -123,6 +128,7 @@ pub use library::{
 };
 pub use machine::{Editor, FolderChanges};
 pub use navigation::{Navigation, Page, Whereabouts};
+pub use palette::{Palette, PaletteDoes, PaletteLook, PaletteRow, PaletteSection};
 pub use plugins::{
     plugin_source_name, PluginAbout, PluginAddress, PluginAgent, PluginAgentRow, PluginAmount,
     PluginBackupRow, PluginBrowser, PluginCard, PluginCatalog, PluginChangelog, PluginChanges,

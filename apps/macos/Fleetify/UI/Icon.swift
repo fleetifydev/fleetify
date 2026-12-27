@@ -63,10 +63,12 @@ enum Glyph: String {
     case keyboard
     case keyRound = "key-round"
     case layoutDashboard = "layout-dashboard"
+    case layoutGrid = "layout-grid"
     case layoutTemplate = "layout-template"
     case library
     case link
     case listChecks = "list-checks"
+    case loaderCircle = "loader-circle"
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
@@ -83,6 +85,7 @@ enum Glyph: String {
     case palette
     case panelLeft = "panel-left"
     case panelRight = "panel-right"
+    case paperclip
     case pencil
     case pencilLine = "pencil-line"
     case pin

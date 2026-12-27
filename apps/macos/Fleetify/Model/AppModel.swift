@@ -66,6 +66,12 @@ final class AppModel {
     private(set) var library: LibraryModel?
     /// Where the user signs in to GitHub, over all of it.
     private(set) var gitHub: GitHubModel?
+    /// The command palette, over all of it.
+    private(set) var palette: PaletteModel?
+    /// Where the user writes to the people behind Fleetify, over all of it.
+    private(set) var feedback: FeedbackModel?
+    /// One of these has the keyboard.
+    var isUnderForm: Bool { gitHub != nil || palette != nil || feedback != nil }
     /// One of them does: what is under it doesn't hear of the user.
     var isAway: Bool { settings != nil || library != nil }
 
@@ -195,7 +201,9 @@ final class AppModel {
             }
         }
         composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
-        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.gitHub != nil || self?.isAway == true }
+        composer.isUnderDialog = { [weak self] in
+            self?.dialog != nil || self?.isUnderForm == true || self?.isAway == true
+        }
     }
 
     func show(_ page: Page) {
@@ -321,7 +329,7 @@ final class AppModel {
     }
 
     /// Something is open over the page and the sidebar.
-    var isCovered: Bool { menu != nil || dialog != nil || gitHub != nil || isAway }
+    var isCovered: Bool { menu != nil || dialog != nil || isUnderForm || isAway }
 
     func open(_ menu: Menu) {
         rows.closeCard()
@@ -456,6 +464,77 @@ final class AppModel {
         }
     }
 
+    // MARK: The palette, and feedback
+
+    /// Opens the palette, or closes it.
+    func turnPalette() {
+        if palette != nil { return closePalette() }
+        guard start != .pending, !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        palette = PaletteModel(core: core) { [weak self] in self?.run($0) }
+    }
+
+    func closePalette() {
+        guard palette != nil else { return }
+        palette = nil
+        dialogClosed()
+    }
+
+    /// Does what was picked in the palette. What leads somewhere leaves the
+    /// settings and the library first.
+    private func run(_ does: PaletteDoes) {
+        let palette = palette
+        closePalette()
+        switch does {
+        // The palette asks for it itself.
+        case .task: break
+        case .open(let id):
+            comeBack()
+            open(id)
+        case .stop(let ids): for id in ids { sessions.stop(sessionId: id) }
+        case .go(let page): leave(for: page)
+        case .library:
+            closeSettings()
+            openLibrary()
+        case .settings: openSettings()
+        case .new:
+            comeBack()
+            newSession()
+        case .fleet(let asMap):
+            comeBack()
+            showFleet(asMap ? .map : .chat)
+        case .sidebar:
+            comeBack()
+            toggleSidebar()
+        case .theme:
+            let next: ThemeMode =
+                switch theme {
+                case .system: .light
+                case .light: .dark
+                case .dark: .system
+                }
+            setTheme(next)
+        case .auto(let isOn):
+            palette?.core.setAuto(isOn: isOn)
+            // Fleet's composer shows it.
+            fleetMap?.talk.composer.act { $0.setFleetMode(mode: isOn ? .auto : .manual) }
+        }
+    }
+
+    /// Opens the dialog that sends feedback.
+    func giveFeedback() {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        feedback = FeedbackModel(core: core, tell: { [weak self] in self?.tell($0, $1) }) { [weak self] in
+            self?.feedback = nil
+            self?.dialogClosed()
+        }
+    }
+
     // MARK: The library
 
     func openLibrary() {
@@ -586,7 +665,7 @@ final class AppModel {
         // Another chat may have opened behind the menu.
         case .rename where session.isInChat && chat?.session == id: startRenaming()
         case .rename: rename(id)
-        case .sendFeedback: notHereYet("Feedback")
+        case .sendFeedback: giveFeedback()
         case .clear: if let chat, chat.session == id { chat.core.clear() }
         case .openChat: openChat(id)
         case .fork: fork(id)
@@ -814,7 +893,7 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+        feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }
 }
 

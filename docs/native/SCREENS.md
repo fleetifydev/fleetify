@@ -7,7 +7,8 @@
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, the Library, and Fleet's
 > map and chat with its cards, the control centre, the page of an agent, the panel and
-> the planner, the plugins with a page for each, connecting GitHub, and the routines.
+> the planner, the plugins with a page for each, connecting GitHub, the routines, and
+the command palette with the feedback dialog.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -39,7 +40,7 @@ on its own.
 | Plugins | [written](#plugins) | [written](#plugins-on-macos) |
 | Connecting GitHub | [written](#connecting-github) | [written](#connecting-github-on-macos) |
 | Routines | [written](#routines) | [written](#routines-on-macos) |
-| Command palette, feedback | [written](#command-palette-and-feedback) | to do |
+| Command palette, feedback | [written](#command-palette-and-feedback) | [written](#command-palette-and-feedback-on-macos) |
 | The first launch's tour | [written](#the-first-launchs-tour) | to do |
 | Splash and signing in | [written](#splash-and-signing-in) | to do |
 | The first set-up | [written](#the-first-set-up) | to do |
@@ -148,8 +149,7 @@ account menu are see-through. The sidebar does what it does in
 opens on macOS today either. The icons, logos and fonts are the files in
 `apps/gpui/assets`.
 
-Pages that aren't here yet say so, and so does what leads to one: Search, Send feedback
-and Log out.
+What isn't here yet says so: Log out, for one.
 
 ### What it leaves out
 
@@ -1225,10 +1225,6 @@ lacks and what is saved come from the shared core. The page of what is under it 
 is until the library is closed. The settings open over the library, also from "Manage in
 Settings", and lead back to it.
 
-### What it leaves out
-
-- **Feedback,** which says that it isn't here yet.
-
 ### What differs on purpose
 
 What differs in [the GPUI app](#library) differs here too.
@@ -1690,6 +1686,43 @@ which was signed out; the thanks came from a stand-in for the answer.
 
 **Not checked:** feedback that reaches the server; the system's window to pick a picture;
 "Stop all agents"; reduced motion; Windows, Wayland, a real GPU.
+
+## Command palette and feedback on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/palette.rs`, `feedback.rs` | What Swift sees of the palette, and sending feedback |
+| `crates/fleetify-host/src/feedback.rs` | Reads the pictures and sends all of it, for both apps |
+| `apps/macos/Fleetify/Model/PaletteModel.swift`, `FeedbackModel.swift` | Each of them while it is open |
+| `apps/macos/Fleetify/Palette/PaletteView.swift`, `FeedbackDialog.swift` | The palette with the field for a task, and the dialog |
+
+They are as in [the GPUI app](#command-palette-and-feedback): ⌘K and "Search" in the sidebar
+open the palette, also over the settings and the Library, and ⌘K on Fleet's map goes to the
+search of Fleet's own panel. On the page of the plugins ⌘K goes to their search, as today.
+
+### What it leaves out
+
+- **"Clear chat"** and **the blur,** as in [the GPUI app](#command-palette-and-feedback).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#command-palette-and-feedback) differs here too. The keys that
+the palette shows are ⌘, for the settings, ⌘N for a new session and ⇧⌘S for the sidebar.
+
+### Checked
+
+The Swift code against stand-ins, and the models over the real core without a window, as for
+[the map](#fleets-map-on-macos): the list at first, with something typed and without a match,
+the arrows, going to each page and session, also from the settings and the Library, the
+theme, the sidebar, Fleet's chat, Auto mode on and off, a task for an agent, and stopping it;
+feedback that is refused, also after the dialog was closed, a picture, and a file that is
+none. At rest nothing is drawn again. The GPUI app was tried again, as the picked row and
+sending feedback moved to the shared core: the arrows in the list, the field for a task, and
+feedback that is refused.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: feedback that reaches the
+server, the thanks, the system's window to pick a picture, the pointer over the rows, a
+dialog that comes up over the palette, and VoiceOver.
 
 ## Splash and signing in
 

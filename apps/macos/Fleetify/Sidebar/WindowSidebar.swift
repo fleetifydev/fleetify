@@ -39,7 +39,7 @@ struct WindowSidebar<Rows: View>: View {
                     PageRow("Get Help") { app.core.openLink(url: AccountMenu.docs) } icon: { _, _ in
                         Icon(.circleHelp, 16)
                     }
-                    PageRow("Give Feedback") { app.notHereYet("Feedback") } icon: { _, _ in
+                    PageRow("Give Feedback") { app.giveFeedback() } icon: { _, _ in
                         Icon(.messageCircle, 16)
                     }
                 }

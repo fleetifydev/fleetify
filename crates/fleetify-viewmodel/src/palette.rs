@@ -33,6 +33,17 @@ pub enum Does {
     StopAll(Vec<String>),
 }
 
+impl Does {
+    /// What only the row that does this has, whatever else is listed.
+    pub fn key(&self) -> String {
+        match self {
+            // Which ones run changes.
+            Self::StopAll(_) => "stop all".to_owned(),
+            does => format!("{does:?}"),
+        }
+    }
+}
+
 /// A row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -168,6 +179,51 @@ pub fn commands(standing: &Standing) -> Vec<Command> {
         });
     }
     all
+}
+
+/// The row that the keyboard is on. It stays on its command while the list
+/// changes. Once that is gone, there is none until the user picks again.
+#[derive(Debug, Clone, Default)]
+pub struct Picked {
+    at: usize,
+    lit: Option<Does>,
+}
+
+impl Picked {
+    /// Where the picked row is. At first it is the first one.
+    pub fn place(&self, rows: &[Command]) -> Option<usize> {
+        let Some(lit) = &self.lit else {
+            return (!rows.is_empty()).then_some(0);
+        };
+        let lit = lit.key();
+        rows.iter().position(|row| row.does.key() == lit)
+    }
+
+    /// Keeps to the row that it is on, now that these are listed. Returns where
+    /// that is.
+    pub fn settle(&mut self, rows: &[Command]) -> Option<usize> {
+        let at = self.place(rows)?;
+        self.pick(at, rows);
+        Some(at)
+    }
+
+    pub fn pick(&mut self, at: usize, rows: &[Command]) {
+        self.at = at;
+        self.lit = rows.get(at).map(|row| row.does.clone());
+    }
+
+    /// Goes to the next row, or to the one before.
+    pub fn step(&mut self, down: bool, rows: &[Command]) {
+        let last = rows.len().saturating_sub(1);
+        let at = match (self.place(rows), down) {
+            (Some(at), true) => (at + 1).min(last),
+            (Some(at), false) => at.saturating_sub(1),
+            // The row that took its place is the next one.
+            (None, true) => self.at.min(last),
+            (None, false) => self.at.saturating_sub(1).min(last),
+        };
+        self.pick(at, rows);
+    }
 }
 
 /// Whether `text` has all of `query`, or at least its letters in order.

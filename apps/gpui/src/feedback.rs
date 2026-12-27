@@ -4,11 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::prelude::{Engine as _, BASE64_STANDARD};
-use fleetify_desktop::feedback::{send_feedback, AttachmentBody, FeedbackBody};
+use fleetify_host::feedback::{self, Picture as Sent};
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::chat::composer::media_type;
-use fleetify_viewmodel::feedback::{trouble, About, LARGEST_PICTURE, MOST_PICTURES};
+use fleetify_viewmodel::feedback::{About, MOST_PICTURES};
 use gpui::{
     div, img, prelude::*, px, relative, rgb, Animation, AnimationExt as _, App, Context,
     DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, Image,
@@ -48,8 +46,7 @@ const NO_PICTURE: &str = "Only pictures of up to 5 MB can go with it.";
 
 /// A picture that goes with it.
 struct Picture {
-    name: String,
-    data_url: String,
+    sent: Arc<Sent>,
     shown: Option<Arc<Image>>,
 }
 
@@ -98,22 +95,15 @@ pub fn open(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     overlays.update(cx, |over, cx| over.open_dialog(&dialog, window, cx));
 }
 
-/// Reads a picture. None if it isn't one that can be sent.
+/// Reads a picture. Nothing where the file is none, or too large.
 async fn read(path: PathBuf) -> Option<Picture> {
-    let name = path.file_name()?.to_string_lossy().into_owned();
-    let kind = media_type(&name).filter(|kind| kind.starts_with("image/"))?;
-    let about = tokio::fs::metadata(&path).await.ok()?;
-    if !about.is_file() || about.len() > LARGEST_PICTURE {
-        return None;
-    }
-    let bytes = tokio::fs::read(&path).await.ok()?;
-    let data_url = format!("data:{kind};base64,{}", BASE64_STANDARD.encode(&bytes));
+    let sent = Sent::read(&path).await?;
     // Not an SVG: GPUI would read the files that one names.
-    let format = ImageFormat::from_mime_type(kind).filter(|format| *format != ImageFormat::Svg);
+    let format = ImageFormat::from_mime_type(&sent.kind);
+    let format = format.filter(|format| *format != ImageFormat::Svg);
     Some(Picture {
-        name,
-        data_url,
-        shown: format.and_then(|format| image(format, bytes)),
+        shown: format.and_then(|format| image(format, sent.bytes.clone())),
+        sent: Arc::new(sent),
     })
 }
 
@@ -168,24 +158,20 @@ impl Feedback {
         if !self.can_send(cx) {
             return;
         }
-        let email = self.email.read(cx).value().trim().to_owned();
-        let pictures = self.pictures.iter().map(|picture| AttachmentBody {
-            name: Some(picture.name.clone()),
-            data_url: Some(picture.data_url.clone()),
-        });
-        let feedback = FeedbackBody {
-            comment: self.about.comment(&self.body.read(cx).text(cx)),
-            email: Some(email).filter(|email| !email.is_empty()),
-            attachments: Some(pictures.collect()),
-        };
+        let (about, text) = (self.about, self.body.read(cx).text(cx));
+        let email = self.email.read(cx).value().to_string();
+        let pictures: Vec<_> = self.pictures.iter().map(|one| one.sent.clone()).collect();
         self.stands = Stands::Sending;
         cx.notify();
         let state = self.state.read(cx);
         let overlays = state.overlays.clone();
-        let sent = state.runtime.spawn(send_feedback(feedback));
+        let sent = state.runtime.spawn(async move {
+            let pictures = pictures.iter().map(|one| &**one);
+            feedback::send(about, &text, &email, pictures).await
+        });
         cx.spawn_in(window, async move |this, cx| {
             let why = match sent.await {
-                Ok(answer) => trouble(&answer),
+                Ok(why) => why,
                 Err(error) => Some(error.to_string()),
             };
             let Some(this) = this.upgrade() else {
@@ -512,7 +498,7 @@ impl Feedback {
         const ACROSS: f32 = 52.0;
         let skin = Skin::still(gpui::black().opacity(0.65), Some(gpui::white()), None, 8.0);
         let pictures = self.pictures.iter().enumerate().map(|(nth, picture)| {
-            let name = SharedString::from(&picture.name);
+            let name = SharedString::from(&picture.sent.name);
             let shown = match &picture.shown {
                 Some(shown) => img(shown.clone())
                     .size_full()

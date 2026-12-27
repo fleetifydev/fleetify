@@ -101,7 +101,7 @@ struct AccountMenu: View {
         if model.settings == nil {
             run("Settings", .settings, ends: [.key("⌘,")]) { model.openSettings() }
             run("Help", .circleHelp, ends: [.out]) { model.core.openLink(url: Self.docs) }
-            run("Send feedback", .messageCircle) { model.notHereYet("Send feedback") }
+            run("Send feedback", .messageCircle) { model.giveFeedback() }
         }
         let theme = Self.themes.first { $0.mode == model.theme } ?? Self.themes[0]
         MenuRow("Appearance", .icons, icon: theme.icon, ends: [.key(theme.name), .more]) {

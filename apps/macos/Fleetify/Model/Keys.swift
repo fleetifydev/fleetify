@@ -44,7 +44,12 @@ extension AppModel {
             let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.isEmpty
             return held.contains(.command) && !isEditing && key != "q"
         }
+        if let palette { return takes(event, key, held, isEscape: isEscape, in: palette) }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if let feedback, held == .command, event.keyCode == 36 || event.keyCode == 76 {
+            if !event.isARepeat { feedback.send() }
+            return true
+        }
         if let form = pageForm {
             if isEscape, held.isEmpty {
                 form.close()
@@ -57,6 +62,8 @@ extension AppModel {
             // What is under them doesn't hear of the keyboard.
             if isEscape, held.isEmpty { closeSettings() } else if key == ",", held == .command {
                 openSettings()
+            } else if key == "k", held == .command {
+                if !event.isARepeat { turnPalette() }
             } else {
                 return false
             }
@@ -65,6 +72,8 @@ extension AppModel {
         if library != nil {
             if isEscape, held.isEmpty { closeLibrary() } else if key == ",", held == .command {
                 openSettings()
+            } else if key == "k", held == .command {
+                if !event.isARepeat { turnPalette() }
             } else {
                 return false
             }
@@ -130,6 +139,33 @@ extension AppModel {
         }
         if isEscape, held.isEmpty { return leaveChat() }
         return shortcut(key, held, isRepeat: event.isARepeat)
+    }
+
+    /// The palette's keys. The rest is its field's.
+    private func takes(
+        _ event: NSEvent, _ key: String, _ held: NSEvent.ModifierFlags, isEscape: Bool, in palette: PaletteModel
+    ) -> Bool {
+        if key == "k", held == .command {
+            if !event.isARepeat { closePalette() }
+            return true
+        }
+        if held.contains(.command) {
+            // So are the arrows, and what deletes.
+            let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.first?.isLetter == false
+            return !isEditing && key != "q"
+        }
+        guard held.isEmpty || held == .shift else { return false }
+        switch event.keyCode {
+        case 36, 76: if !event.isARepeat { palette.enter() }
+        case 126: palette.step(down: false)
+        case 125: palette.step(down: true)
+        // The keyboard stays in the field.
+        case 48: break
+        default:
+            guard isEscape else { return false }
+            if !palette.leaveTask() { closePalette() }
+        }
+        return true
     }
 
     /// Escape leads back from a page of a menu, then closes it. A letter does
@@ -357,7 +393,11 @@ extension AppModel {
             if showsMap, let fleetMap {
                 fleetMap.comeOut()
                 fleetMap.dock.search()
-            } else if showsPlugins, plugins?.search() == true { return true } else { notHereYet("Search") }
+            } else if showsPlugins, plugins?.search() == true {
+                return true
+            } else if !isRepeat {
+                turnPalette()
+            }
         case ",": openSettings()
         case "w":
             // Held, it must not go on to close the window.
@@ -377,7 +417,7 @@ extension AppModel {
         if !isAway {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
-            if dialog == nil, gitHub == nil { composer?.pressed(at: point) }
+            if dialog == nil, !isUnderForm { composer?.pressed(at: point) }
         }
         guard let menu, !menuFrame.contains(point) else { return }
         // The account's row closes its menu itself, and so does a button.

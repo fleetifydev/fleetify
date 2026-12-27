@@ -14,6 +14,7 @@ pub mod backend;
 pub mod backend_ready;
 pub mod branches;
 pub mod environment;
+pub mod feedback;
 pub mod first_setup;
 pub mod github;
 mod host;

@@ -21,11 +21,11 @@ struct Shell: View {
                     .environment(\.isUnderneath, model.isAway)
                     .modifier(Kept(isUnder: model.isAway))
                     // The keyboard stays in what is over it.
-                    .disabled(model.gitHub != nil)
+                    .disabled(model.isUnderForm)
                 if let library = model.library {
                     LibraryPage(app: model, library: library)
                         // The keyboard stays in the form.
-                        .disabled(library.form != nil)
+                        .disabled(library.form != nil || model.isUnderForm)
                         .modifier(Kept(isUnder: model.settings != nil))
                     if let form = library.form {
                         ItemFormView(app: model, form: form, window: window.size.height)
@@ -36,7 +36,7 @@ struct Shell: View {
                 if let settings = model.settings {
                     SettingsPage(app: model, settings: settings)
                         // The keyboard stays in the form.
-                        .disabled(model.pageForm != nil)
+                        .disabled(model.pageForm != nil || model.palette != nil)
                 }
                 if let form = model.remote?.form {
                     ServerFormView(app: model, form: form, window: window.size.height)
@@ -56,8 +56,16 @@ struct Shell: View {
                     GitHubDialog(gitHub: gitHub, window: window.size.height)
                         .id(ObjectIdentifier(gitHub))
                 }
+                if let feedback = model.feedback {
+                    FeedbackDialog(feedback: feedback, window: window.size.height)
+                        .id(ObjectIdentifier(feedback))
+                }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
+                }
+                if let palette = model.palette {
+                    PaletteView(app: model, palette: palette, window: window.size)
+                        .id(ObjectIdentifier(palette))
                 }
                 if let dialog = model.dialog {
                     DialogView(dialog: dialog, agreed: model.agree, cancelled: model.cancelDialog)
