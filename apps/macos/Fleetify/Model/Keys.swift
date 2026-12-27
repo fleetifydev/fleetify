@@ -12,6 +12,11 @@ extension AppModel {
         // While a word is being composed, its keys are the input method's.
         let field = event.window?.firstResponder as? NSTextView
         if field?.hasMarkedText() == true { return false }
+        // Whatever lies over the page.
+        if held == [.command, .shift], key == "a" {
+            if !event.isARepeat { stopEverything() }
+            return true
+        }
 
         if let dialog {
             // Return, or Enter on a number pad.
@@ -480,6 +485,11 @@ extension AppModel {
             if !isRepeat { toggleSidebar() }
             return true
         }
+        if held == [.command, .shift], let chat, chat.draft == nil, let does = gitKey(letter: key) {
+            closeMenu()
+            if !isRepeat { press(does, in: chat.composer) }
+            return true
+        }
         guard held == .command else { return false }
         if let digit = UInt8(key), (1...9).contains(digit) {
             guard let id = sessions.byShortcut(digit: digit) else { return false }
@@ -508,6 +518,23 @@ extension AppModel {
         default: return false
         }
         return true
+    }
+
+    /// Does what a key of git means for the folder of the open session.
+    private func press(_ key: GitKey, in composer: ComposerModel) {
+        switch key {
+        case .pull: composer.core.pullBase()
+        case .openPull: composer.core.openPullPage()
+        case .merge: if let number = composer.core.merges() { composer.show(.merging(number)) }
+        case .push:
+            guard let asked = composer.core.pushQuestion() else { return }
+            composer.givesKeyboardAway()
+            ask(
+                Dialog(title: asked.title, message: asked.says, agree: asked.agrees) { [core = composer.core] _ in
+                    core.commitAndPush()
+                }
+            )
+        }
     }
 
     /// A press somewhere in the window, before it reaches what is there.

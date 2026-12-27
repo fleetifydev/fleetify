@@ -867,6 +867,9 @@ final class AppModel {
         )
     }
 
+    /// Stops all agents that work on this computer, but for Fleet's own. At once.
+    func stopEverything() { sessions.stopEverything() }
+
     /// Archives these, which nobody touched for a day, once the user agrees.
     func archiveIdle(_ ids: [String]) {
         guard !ids.isEmpty else { return }
