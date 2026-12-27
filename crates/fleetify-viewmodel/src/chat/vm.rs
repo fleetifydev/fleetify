@@ -663,6 +663,13 @@ impl Core {
                         self.usage.add_turn(id, turn);
                         self.told.publish(self.usage.clone());
                     }
+                    Event::Routed(turn) => {
+                        self.usage.route(id, turn);
+                        self.told.publish(self.usage.clone());
+                        // How full the chat was is of the model before.
+                        self.board
+                            .on(id, now(), |chat, _| chat.shown.context = None);
+                    }
                     event => self.board.event(id, event, now()),
                 }
             }

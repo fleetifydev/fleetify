@@ -84,6 +84,19 @@ pub struct AccountPlan {
     pub org: Option<String>,
 }
 
+/// What a session that leaves its model open ran its last turn with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutedTurn {
+    pub agent: String,
+    pub model: String,
+    /// What the agent got. Without one it takes its own.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// What the session asked for, of which the model may have less.
+    #[serde(default)]
+    pub requested_effort: Option<String>,
+}
+
 /// What an agent runs with, as it said when it started.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

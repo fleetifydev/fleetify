@@ -11,7 +11,7 @@ use super::chat::{
     DispatchStream, ExternalOpen, LoginKind, PermissionPrompt, QuestionPrompt, RemoteRefusal,
     SlashCommand, SpawnForm,
 };
-use super::usage::{AgentSetup, Billing, PlanWindow, TurnReport};
+use super::usage::{AgentSetup, Billing, PlanWindow, RoutedTurn, TurnReport};
 
 /// The time as the wire has it: Unix milliseconds.
 pub fn now_ms() -> u64 {
@@ -363,6 +363,8 @@ pub enum Event {
     },
     /// How a turn that is over went.
     TurnStats(TurnReport),
+    /// What a session on "Auto" runs its turn with.
+    Routed(RoutedTurn),
     /// What the agent goes through right now: a retry, a shortening of the
     /// chat, another model, a long thought.
     Live {
