@@ -71,7 +71,7 @@ struct DeskSign: View {
         case .camera: Icon(.crosshair, 13)
         case .rules: Icon(.fileText, 13)
         case .effort: Icon(.gauge, 13)
-        case .defaultModel, .model: Icon(.sparkles, 13)
+        case .mode, .defaultModel, .model: Icon(.sparkles, 13)
         case .settings: Icon(.settings2, 13)
         case .project: Icon(.folderGit, 13)
         case .server: Icon(.plug, 13)

@@ -221,6 +221,7 @@ extension AppModel {
         case .archive(let ids):
             for id in ids { archive(id) }
         case .carryOut(let id, let deed): act(deed, onCard: id)
+        case .tellMode(let mode): map.talk.composer.act { $0.setFleetMode(mode: mode) }
         case .copyBranch(let name):
             copyToPasteboard(name)
             map.say(what: "Branch copied")
