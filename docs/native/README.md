@@ -978,7 +978,8 @@ on Windows and everything on a Mac.
   move into a shared crate the view models can link, instead of being ported.
 - The parity standard for highlighting (tokens and colours rather than HTML).
 - Whether the native apps need the Fleet "looks", the demo fleet and Studio
-  (flagged off today).
+  (flagged off today). For now the map has one look, today's default "Metro". Today's
+  other five, and the command that switches between them, can be added later.
 - From when the Tauri app gets fixes only, and what a native app must cover on a
   platform before it replaces the Tauri app there. This is the plan's largest
   risk: the renderer grew from about 105k to 118k lines between 2026-12-07 and
