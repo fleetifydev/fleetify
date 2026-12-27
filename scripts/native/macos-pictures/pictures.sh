@@ -144,7 +144,7 @@ if [ "$theme" = map ]; then
   hand key 49
   sleep 2
   # "H" leads to the hub.
-  hand key 4
+  hand key h
   picture map-hub 2
   # The island's button for the activity. Elsewhere the island opens.
   hand over 820 60
@@ -212,7 +212,7 @@ if [ "$theme" = map ]; then
   # session's page, its menu, what Fleet knows of the user and a question.
   hand click 206 53
   sleep 2
-  hand key 4
+  hand key h
   sleep 2
   hand click 390 634
   hand click 410 267
