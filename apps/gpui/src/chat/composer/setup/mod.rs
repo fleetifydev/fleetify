@@ -11,6 +11,7 @@ mod source;
 use std::cell::Cell;
 use std::rc::Rc;
 
+use fleetify_client::protocol::{Session, ToAttach};
 use fleetify_host::containers::DockerContainers;
 use fleetify_viewmodel::draft::{self, Draft, Source};
 use fleetify_viewmodel::sessions::list::folder_name;
@@ -44,8 +45,25 @@ enum Open {
     History,
 }
 
+/// What the user picked for a session that is there already.
+pub(super) enum Picked {
+    /// Another place to work.
+    Place(Box<Draft>),
+    /// The tools of a server, from this folder there.
+    Tools(ToAttach),
+}
+
+/// A session that is there already, whose place is picked anew.
+struct Moving {
+    /// Where it works, with what was picked so far.
+    draft: Draft,
+    picked: Option<Picked>,
+}
+
 pub struct Setup {
     state: Entity<AppState>,
+    /// Without it, it is about the session that isn't started yet.
+    moving: Option<Moving>,
     /// The draft when this last looked at it.
     draft: Option<Draft>,
     open: Option<Open>,
@@ -62,6 +80,58 @@ pub struct Setup {
 
 impl Setup {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::of(state, None, window, cx);
+        let source = this.state.update(cx, |state, _| state.take_source());
+        if let Some(source) = source {
+            this.tab = source;
+            this.open_sources(cx);
+        }
+        this
+    }
+
+    /// The row of `session`, which is there already, for as long as the user
+    /// picks another place for it.
+    pub fn moving(
+        state: Entity<AppState>,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let moving = Moving {
+            draft: Draft::of_session(session),
+            picked: None,
+        };
+        let mut this = Self::of(state, Some(moving), window, cx);
+        this.tab = Source::Remote;
+        this.open_sources(cx);
+        this
+    }
+
+    /// What was picked for a session that is there already.
+    pub fn take_picked(&mut self) -> Option<Picked> {
+        self.moving.as_mut()?.picked.take()
+    }
+
+    /// Whether the user is done with a session that is there already: only where
+    /// it works can be picked anew.
+    pub fn is_over(&self) -> bool {
+        self.moving.is_some() && self.open != Some(Open::Source)
+    }
+
+    /// The draft has its place now.
+    fn settle(&mut self) {
+        if let Some(moving) = &mut self.moving {
+            moving.picked = Some(Picked::Place(Box::new(moving.draft.clone())));
+            self.open = None;
+        }
+    }
+
+    fn of(
+        state: Entity<AppState>,
+        moving: Option<Moving>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&state, |this, _, cx| this.look_at_draft(cx))
             .detach();
         // What lies over the page then goes under them.
@@ -98,14 +168,10 @@ impl Setup {
             branches: BranchPart::new(window, cx),
             history: HistoryPart::new(window, cx),
             state,
+            moving,
         };
         this.look_for_git(cx);
         this.look_at_draft(cx);
-        let source = this.state.update(cx, |state, _| state.take_source());
-        if let Some(source) = source {
-            this.tab = source;
-            this.open_sources(cx);
-        }
         this
     }
 
@@ -134,7 +200,11 @@ impl Setup {
     }
 
     /// Changes what the session is going to be.
-    fn set(&self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
+    fn set(&mut self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
+        if let Some(moving) = &mut self.moving {
+            change(&mut moving.draft);
+            return self.look_at_draft(cx);
+        }
         self.state
             .update(cx, |state, cx| state.set_draft(change, cx));
     }
@@ -143,7 +213,11 @@ impl Setup {
     fn look_at_draft(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         // The page goes along with it.
-        let Some(now) = state.draft().cloned() else {
+        let now = match &self.moving {
+            Some(moving) => Some(&moving.draft),
+            None => state.draft(),
+        };
+        let Some(now) = now.cloned() else {
             return;
         };
         if self.draft.as_ref() == Some(&now) {
@@ -190,6 +264,7 @@ impl Setup {
         self.open = None;
         self.drop_check(cx);
         self.set(|draft| draft.pick_folder(folder), cx);
+        self.settle();
         cx.notify();
     }
 

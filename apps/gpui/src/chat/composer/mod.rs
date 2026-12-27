@@ -11,6 +11,7 @@ mod files;
 mod help;
 mod hub;
 mod menus;
+mod moving;
 mod picking;
 mod presence;
 mod prompts;
@@ -215,6 +216,13 @@ impl Composer {
             let words = state.update(cx, |state, _| state.for_composer.take_if(mine));
             if let Some((_, words)) = words {
                 this.put_in_heard(&words, window, cx);
+            }
+            let mine = |session: &mut String| *session == this.session;
+            if state
+                .update(cx, |state, _| state.to_move.take_if(mine))
+                .is_some()
+            {
+                this.pick_place(window, cx);
             }
             // The settings take the window's place, and what is open here goes.
             if state.read(cx).is_covered() {

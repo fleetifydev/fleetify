@@ -72,7 +72,7 @@ impl Composer {
     }
 
     /// Changes the servers of the session.
-    fn change_servers(&mut self, change: Change, cx: &mut Context<Self>) {
+    pub(super) fn change_servers(&mut self, change: Change, cx: &mut Context<Self>) {
         if self.attaching.is_busy {
             return;
         }

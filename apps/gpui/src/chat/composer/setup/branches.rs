@@ -123,7 +123,10 @@ impl Setup {
             // That ends with reading them.
             return;
         }
-        let folder = self.draft.as_ref().and_then(Draft::folder);
+        // This makes the folder a repository. One that is only thought of for a
+        // session that is there already stays as it is.
+        let draft = self.draft.as_ref().filter(|_| self.moving.is_none());
+        let folder = draft.and_then(Draft::folder);
         let Some(folder) = folder.filter(|folder| is_on_this_machine(folder)) else {
             self.branches.is_reading = false;
             self.branches.is_setting_up = false;
