@@ -13,6 +13,7 @@ mod shell;
 #[cfg(test)]
 mod app_commands;
 
+use shell::home_lock::Taken;
 use tauri::webview::WebviewWindowBuilder;
 #[cfg(target_os = "macos")]
 use tauri::TitleBarStyle;
@@ -364,6 +365,16 @@ pub fn run_with(parts: AppParts) {
             // the first window reveal so the boot path stops being untimed
             // (measure-first). Cheap — just an Instant.
             let boot_start = std::time::Instant::now();
+            // Before the log: its crash flag, the database and the settings
+            // belong to the app that has the home.
+            match shell::home_lock::take(app.handle()) {
+                Taken::GoesOn => {}
+                Taken::HandedOver => std::process::exit(0),
+                Taken::Held => {
+                    shell::home_lock::report_held(app.handle());
+                    return Ok(());
+                }
+            }
             // Bring tracing online FIRST so any setup-phase warnings
             // (auth handle, embedded backend boot, webview build) land
             // in the log file. The returned WorkerGuard is parked on
