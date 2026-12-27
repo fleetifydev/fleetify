@@ -501,6 +501,10 @@ sleep 1
 hand click 900 612
 picture pull-dialog 2
 hand key escape
+# There is no agent here to review the changes, which the dialog says.
+hand click 922 673
+picture pull-review 4
+hand key escape
 rm -rf "$remote" /tmp/.git /tmp/gh-signed-in
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)
