@@ -2182,8 +2182,6 @@ and Escape leave them.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.
-- **Rules, Voice and Tools & MCPs:** the fields for `FLEET.md`, for the vocabulary and
-  for a server's arguments can't be made larger by their corner.
 
 ### What differs on purpose
 
@@ -2323,6 +2321,7 @@ Of Tools & MCPs: a real service, and a client of the user's own.
 | `apps/macos/Fleetify/Model/ServersModel.swift` | The servers as the whole app knows them, and ssh's questions, which come over any screen (`UI/DialogView.swift` draws them) |
 | `apps/macos/Fleetify/Settings/Tools/`, `Model/ToolsModel.swift` | Tools & MCPs: the list of servers and the buttons over it (`ToolsPage.swift`), a server with its menu (`ToolCard.swift`), the form that adds or changes one (`ToolFormView.swift`), what a bundle asks for before it is installed (`ToolBundleView.swift`), both with `Model/ToolFormModel.swift`, and what they are made of (`ToolParts.swift`) |
 | `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, the one for the vocabulary and the one for a server's arguments, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
+| `apps/macos/Fleetify/UI/HeightCorner.swift` | The corner that makes a field of several lines higher or lower |
 | `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
 | `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
 
@@ -2337,8 +2336,7 @@ back, and the row says why.
 
 - **Remote:** the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
-- **Updates and the corner of the fields for `FLEET.md`, the vocabulary and a server's
-  arguments,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
+- **Updates,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
   section, which that one doesn't.
 
 ### What differs on purpose
