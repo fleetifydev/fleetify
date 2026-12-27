@@ -235,9 +235,12 @@ branch, and does what was picked. Git itself refuses what would lose work.
 **With GitHub connected, the pull requests are there too:** a chip with the one that shows
 and the list of all that are open, a ring with its checks, which can be read and run again,
 and what can be done with it: open it, merge it, have the session's agent resolve its
-conflicts first, or start the next round once a worktree's was merged.
+conflicts first, or start the next round once a worktree's was merged. Without one,
+"Create PR" makes it, with a title and a description that the session's agent writes, or the
+user in a dialog.
 `chat/pulls.rs` in the view models says what shows and when it can be merged, by the same
-rules as today, and `branches/pulls.rs` in `fleetify-host` asks GitHub every ten seconds.
+rules as today, and `branches/pulls.rs` in `fleetify-host` asks GitHub every ten seconds. `making.rs`
+beside it makes them.
 
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
@@ -267,8 +270,9 @@ These say that they aren't here yet where the user can reach them.
   issues of the presence mark (the amber dot), and the dashed line that
   runs around the field while a draft is written better. This build has nothing
   that writes it better.
-- **Under the composer:** making a pull request, and "Review", which has an agent read the
-  branch's changes.
+- **Under the composer:** "Review", which has an agent read the branch's changes, and the
+  dialog in which an agent says what to do when a pull request couldn't be made. That one
+  never works in today's app either. Why it couldn't is in the chat.
 - **The introduction** that an empty session writes itself.
 - **A session run elsewhere** has no line that says so over the composer.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
@@ -326,6 +330,13 @@ These say that they aren't here yet where the user can reach them.
 - **In a narrow chat the row under the composer fits:** the buttons are only icons then, and
   at its narrowest only the session's branch, its pull request, the checks and merging are
   there. Today the row runs out of the composer.
+- **No pull request is made unasked.** Today one is made in the background for any branch
+  with changes, with everything in the folder, and pushed.
+- **"Create PR" says what it commits.** Somebody else's pull request is no reason to hide it:
+  the buttons of that one give way until it is picked. It doesn't start from a base with
+  commits and no remote, where today's app replaces the history of `main`, nor from one
+  where everything is committed, where today's fails and leaves the folder on a new branch.
+  And it takes a new name where the branch is there already.
 - **"Resolve & merge" merges the pull request it was pressed for,** and only one of the
   session's own branch. Today it merges whichever shows by then.
 - **The arrow of the microphone** also shows while the keyboard is on it or on the
@@ -356,7 +367,8 @@ and calls tools on command.
   a worktree, and the menu while the agent works.
 - **The pull requests,** the same way, with a stand-in for GitHub's CLI: the list, the
   checks, running one again, merging, one with conflicts that the agent resolves, one of
-  another branch, and the next round, also where a file or a commit is only here.
+  another branch, and the next round, also where a file or a commit is only here. Making
+  one, from a branch and from the base, with the dialog and without.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.
