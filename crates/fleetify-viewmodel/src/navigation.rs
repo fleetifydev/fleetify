@@ -61,6 +61,11 @@ impl History {
         self.at = self.places.len() - 1;
     }
 
+    /// The user turned to another session at the same place.
+    pub fn turn_to(&mut self, session: &str) {
+        self.places[self.at].session = Some(session.to_owned());
+    }
+
     /// Goes one place back, and gives it. `exists` says whether a session is
     /// still there: one that is gone gives the page it was opened from.
     pub fn back(&mut self, exists: impl Fn(&str) -> bool) -> Option<Location> {
