@@ -297,14 +297,21 @@ impl UiStateStore {
         lock(&self.kept.state).begun.iter().any(|id| id == session)
     }
 
-    pub fn note_begun(&self, session: &str) {
+    /// Notes that. False if it was noted already.
+    pub fn note_begun(&self, session: &str) -> bool {
+        // Without a copy of all the rest, as nearly always.
         if self.has_begun(session) {
-            return;
+            return false;
         }
+        let mut is_new = false;
         self.update(|state| {
-            state.begun.insert(0, session.to_owned());
-            state.begun.truncate(MOST_BEGUN);
+            is_new = !state.begun.iter().any(|id| id == session);
+            if is_new {
+                state.begun.insert(0, session.to_owned());
+                state.begun.truncate(MOST_BEGUN);
+            }
         });
+        is_new
     }
 
     /// Keeps what is used of the agents' plans, and how they ran, for the next

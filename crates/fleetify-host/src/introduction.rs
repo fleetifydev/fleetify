@@ -10,7 +10,7 @@ use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, Outgoing, Role, Transc
 use fleetify_viewmodel::sessions::SessionListVm;
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
-use tokio::time::{sleep, sleep_until, Instant};
+use tokio::time::{sleep, sleep_until, timeout, Instant};
 
 use crate::session_removal::is_terminal_linked;
 use crate::ui_state::UiStateStore;
@@ -20,6 +20,8 @@ use crate::ui_state::UiStateStore;
 const LOOKS_AFTER: Duration = Duration::from_millis(700);
 const ASKS_AFTER: Duration = Duration::from_secs(2);
 const READY_AFTER: Duration = Duration::from_millis(350);
+/// How long nothing may happen in the chat while no turn runs.
+const IDLE_LIMIT: Duration = Duration::from_secs(30);
 /// How long a letter takes.
 const LETTER: Duration = Duration::from_millis(15);
 
@@ -62,7 +64,10 @@ pub fn show(
 
 /// Whether where `session` works can still be picked over its composer.
 pub fn is_unset(session: &Session, chat: &Transcript, remembered: &UiStateStore) -> bool {
-    words::is_unused(chat) && !is_terminal_linked(session) && !remembered.has_begun(&session.id)
+    words::is_unused(chat)
+        && !words::is_on(chat)
+        && !is_terminal_linked(session)
+        && !remembered.has_begun(&session.id)
 }
 
 struct Introduction {
@@ -111,11 +116,6 @@ impl Introduction {
     /// quicker.
     async fn asks(&self, session: &Session) -> bool {
         let begins = Instant::now();
-        let title = words::title(session);
-        if title != session.title {
-            // The agent names it better soon.
-            drop(self.sessions.rename(&self.id, &title).await);
-        }
         let (setting_id, setting) = (words::setting_id(&self.id), words::setting(session));
         tokio::join!(
             self.writes(&setting_id, &setting),
@@ -126,9 +126,15 @@ impl Introduction {
             sleep_until(begins + ASKS_AFTER),
         );
         let shown = self.shown();
-        self.remembered.note_begun(&self.id);
-        if words::has_begun(&shown) || words::has_users(&shown) || shown.turn.running {
+        let is_free = words::is_unused(&shown) && !words::has_users(&shown);
+        // Two pages may show it, and one of them asks.
+        if !self.remembered.note_begun(&self.id) || !is_free {
             return false;
+        }
+        let title = words::title(session);
+        if title != session.title {
+            // The agent names it better soon.
+            drop(self.sessions.rename(&self.id, &title));
         }
         self.chat.send(Outgoing {
             text: words::PROMPT.to_owned(),
@@ -143,12 +149,20 @@ impl Introduction {
         let mut updates = self.chat.transcript().subscribe();
         let answer = loop {
             let shown = self.shown();
-            let answer = words::answer(&shown).filter(|_| !shown.turn.running);
-            if let Some(answer) = answer {
+            let runs = shown.turn.running;
+            if let Some(answer) = words::answer(&shown).filter(|_| !runs) {
                 break answer;
             }
             // The user went on without it.
-            if words::has_users(&shown) || updates.next().await.is_none() {
+            if words::has_users(&shown) {
+                return;
+            }
+            // One that doesn't start, or ends without an answer, won't give any.
+            let next = match timeout(IDLE_LIMIT, updates.next()).await {
+                Ok(next) => next.is_some(),
+                Err(_) => runs,
+            };
+            if !next {
                 return;
             }
         };

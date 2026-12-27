@@ -4,7 +4,7 @@
 use fleetify_client::protocol::Session;
 use fleetify_content::directives::neutralize;
 
-use super::{History, Role, Transcript};
+use super::{Role, Transcript};
 use crate::fleet::face::agent_name;
 use crate::sessions::list::folder_name;
 
@@ -55,20 +55,16 @@ pub fn has_users(chat: &Transcript) -> bool {
     messages.any(|message| message.role == Role::User && !message.id.starts_with("attempt-"))
 }
 
-/// Whether nothing was said in `chat` yet and no turn runs: where its session
-/// works can still be picked over the composer.
+/// Whether nothing was said in `chat` yet and no turn runs.
 pub fn is_unused(chat: &Transcript) -> bool {
-    let is_on = |id: &str| id.starts_with(SETTING);
-    let History {
-        loaded,
-        ref trouble,
-        ..
-    } = chat.history;
-    loaded
-        && trouble.is_none()
-        && !chat.turn.running
-        && !has_begun(chat)
-        && !chat.messages.iter().any(|message| is_on(&message.id))
+    let is_known = chat.history.loaded && chat.history.trouble.is_none();
+    is_known && !chat.turn.running && !has_begun(chat)
+}
+
+/// Whether the app has begun to introduce the session in `chat`.
+pub fn is_on(chat: &Transcript) -> bool {
+    let mut messages = chat.messages.iter();
+    messages.any(|message| message.id.starts_with(SETTING))
 }
 
 /// The title that a session has until its agent named the project.
