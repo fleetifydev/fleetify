@@ -147,6 +147,8 @@ impl Writer<'_> {
                 continue;
             }
             let block = self.block(first, width, around, window, cx);
+            // Only what an item starts with is beside its marker.
+            self.beside.take();
             flows.extend(block.map(|flow| self.noted(first, flow)));
             rest = others;
         }
@@ -417,6 +419,7 @@ impl Writer<'_> {
             self.inline(*at, &look, &mut inline, window, cx);
         }
         pieces.push(Piece::Text(inline));
+        let mut beside = self.beside.take();
         let mut body = div()
             .flex()
             .flex_col()
@@ -425,11 +428,12 @@ impl Writer<'_> {
             .text_size(px(self.ink.sized(self.ink.measure.size)))
             .line_height(relative(self.ink.measure.leading));
         for piece in pieces {
+            let beside = beside.take();
             body = match piece {
                 Piece::Text(inline) if inline.parts.is_empty() => body,
                 Piece::Text(inline) => {
                     let text = self.text(inline, false).within(px(width));
-                    body.child(text.lowering(self.beside.take()))
+                    body.child(text.lowering(beside))
                 }
                 Piece::Image {
                     source,
