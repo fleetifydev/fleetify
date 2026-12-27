@@ -10,6 +10,7 @@ enum Glyph: String {
     case bookmark
     case bookmarkCheck = "bookmark-check"
     case bot
+    case box
     case chartColumn = "chart-column"
     case chartNoAxesColumn = "chart-no-axes-column"
     case check
@@ -28,9 +29,12 @@ enum Glyph: String {
     case fileText = "file-text"
     case folder
     case folderGit = "folder-git-2"
+    case folderOpen = "folder-open"
     case gauge
     case gitBranch = "git-branch"
+    case github
     case globe
+    case history = "rotate-ccw-clock"
     case library
     case link
     case listChecks = "list-checks"

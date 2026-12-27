@@ -1,7 +1,5 @@
 //! The first message of a session that isn't started yet.
 
-use std::time::Duration;
-
 use fleetify_client::protocol::SessionChange;
 use fleetify_viewmodel::chat::{Block, Outgoing, Role};
 use fleetify_viewmodel::draft::{self, Draft};
@@ -11,9 +9,6 @@ use super::files::Added;
 use super::{Composer, Unsent};
 use crate::state::AppState;
 use crate::ui::dialog::Question;
-
-/// How long a letter of the warning takes.
-const LETTER: Duration = Duration::from_millis(18);
 
 impl Composer {
     /// Starts the session with `message`, set up as `change` says. False when
@@ -79,7 +74,7 @@ impl Composer {
             for (at, letter) in draft::NO_FOLDER.char_indices() {
                 let so_far = &draft::NO_FOLDER[..at + letter.len_utf8()];
                 chat.put(&id, Role::Assistant, so_far);
-                cx.background_executor().timer(LETTER).await;
+                cx.background_executor().timer(draft::LETTER).await;
             }
         });
         // One that is still being written is written to its end.

@@ -18,7 +18,6 @@ use gpui::{
 use tokio::runtime::Handle;
 
 use crate::assets::Icon;
-use crate::draft::said;
 use crate::overlays::Overlays;
 use crate::settings::parts::{filled, line, strong_line};
 use crate::state::AppState;
@@ -29,6 +28,7 @@ use crate::ui::mark::loader;
 use crate::ui::rich::{rich, Look};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::{label, paragraph, written};
+use fleetify_host::new_session::said;
 
 const NOT_GIVEN: &str = "Couldn't give out the tasks";
 /// How often the agents are asked how far they are.

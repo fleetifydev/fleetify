@@ -4,8 +4,8 @@
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
-> The macOS app has the window's layout, the sidebar and the chat with its composer,
-> dictation included.
+> The macOS app has the window's layout, the sidebar, the chat with its composer,
+> dictation included, and the page of a new session.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -27,7 +27,7 @@ on its own.
 |---|---|---|
 | Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
-| A new session | [written](#a-new-session) | to do |
+| A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
 | Settings | [written](#settings) | to do |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
@@ -146,8 +146,8 @@ account menu are see-through. The sidebar does what it does in
 opens on macOS today either. The icons, logos and fonts are the files in
 `apps/gpui/assets`.
 
-Pages that aren't here yet say so, and so does what leads to one: New session, Search,
-Library, Settings, Send feedback, Account and Log out.
+Pages that aren't here yet say so, and so does what leads to one: Search, Library,
+Settings, Send feedback, Account and Log out.
 
 ### What it leaves out
 
@@ -323,8 +323,6 @@ with Core Text, and one object knows them all, in their order.
 
 - **In the transcript, beside the chat and in its head:** what
   [the GPUI app's](#what-it-leaves-out-2) leaves out.
-- **An empty chat** has no greeting, and its composer isn't in its middle. That comes
-  with the page of a new session.
 
 ### What differs on purpose
 
@@ -471,6 +469,53 @@ As for the chat, with repositories and conversations made for the purpose.
 
 **Not checked:** a long list of repositories, and picking a folder in the system's own
 dialog.
+
+## A new session on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Chat/LandingPage.swift` | The line over a composer in the middle of the page, and how both move when the first message comes |
+| `apps/macos/Fleetify/NewSession/SetupRow.swift`, `SetupParts.swift` | The row over the composer: the source, the folder, the branch, the worktree and the history; and what the row and its menus are made of |
+| `apps/macos/Fleetify/NewSession/SourceMenu.swift`, `BranchMenu.swift`, `HistoryMenu.swift` | Its menus: where the session works, the branch it starts from, the conversation it goes on with |
+| `apps/macos/Fleetify/Model/DraftModel.swift` | What they show: a copy of the core's, and what is typed in them |
+| `crates/fleetify-ffi/src/draft/` | What Swift sees of a session that isn't started yet, its lists and its start |
+
+"New session" in the sidebar and in the list's menu, ⌘N and `/new` open it. Escape
+leads back to Fleet, and ⌘W does nothing there, as today.
+
+The core sets the session up, reads what there is to pick from and starts it. A start
+goes on whatever the window shows meanwhile. Its chat and its composer are the ones a
+session has, so commands, files, dictation and the run panel work the same.
+
+### What it leaves out
+
+- **The Remote and Container tabs,** as in [the GPUI app](#a-new-session), and the row
+  over the composer of a session that holds no message.
+- **Connecting GitHub** from the Git tab. It says that it isn't here yet. Someone who
+  connected it before sees their repositories.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#a-new-session) does here too, but for the fonts of the
+line over the composer, which has the system's own as today, and for the menu under
+the title, which says "Show in Finder".
+
+The menus over the row end below the window's top row, and their lists get shorter for
+that. Today a long one reaches above the window while the composer is in the middle.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window,
+with a stand-in for the agent's CLI and without a network. There: sending without a
+folder, renaming, a second new session that takes over what was typed, a folder's
+branches, switching to one and to one that git refuses, the worktree, the conversations
+and going on with one, an address that can't be reached, starting a session in a
+folder, and a clone that fails, also after going on to Fleet, from where it opens
+again with its message.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how the composer
+moves down with the first message, the system's window to pick a folder, repositories
+of a connected GitHub, and the keyboard's way through the menus.
 
 ## Fleet's map
 

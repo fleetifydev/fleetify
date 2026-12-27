@@ -10,7 +10,7 @@ use super::{Came, Now};
 
 /// A file that was added.
 #[derive(Clone)]
-pub(super) struct Added {
+pub(crate) struct Added {
     /// Its own, for as long as the composer is there.
     pub number: u64,
     pub file: File,

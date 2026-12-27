@@ -9,9 +9,11 @@
 mod chat;
 mod composer;
 mod core;
+mod draft;
 mod facts;
 mod machine;
 mod navigation;
+mod running;
 mod sessions;
 mod settings;
 mod updates;
@@ -35,6 +37,14 @@ pub use composer::{
     Composer, ComposerUpdates,
 };
 pub use core::{boot, prepare_process, Core, CoreError};
+pub use draft::{
+    state::{
+        AddressCheck, BranchList, BranchRow, ConversationAccount, ConversationList,
+        ConversationRow, DraftChip, DraftFolder, DraftNotice, DraftStart, DraftState, Repository,
+        RepositoryList,
+    },
+    DraftUpdates, SessionDraft,
+};
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
 pub use machine::{Editor, FolderChanges};
 pub use navigation::{Navigation, Page, Whereabouts};

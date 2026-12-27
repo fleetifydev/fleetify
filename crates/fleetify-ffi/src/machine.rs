@@ -54,6 +54,13 @@ impl Core {
             .spawn(async { tell(&system::open_path(folder).await) });
     }
 
+    /// Shows a folder in Finder, in the one that it is in.
+    pub fn show_folder(&self, folder: String) {
+        self.link
+            .handle()
+            .spawn(async { tell(&system::show_item_in_folder(folder).await) });
+    }
+
     /// Opens a page on the web, or a mail to write. Nothing else.
     pub fn open_link(&self, url: String) {
         self.link

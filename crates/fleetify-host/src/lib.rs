@@ -18,6 +18,7 @@ pub mod first_setup;
 pub mod github;
 mod host;
 mod models;
+pub mod new_session;
 pub mod paths;
 pub mod provider_health;
 pub mod providers_setup;

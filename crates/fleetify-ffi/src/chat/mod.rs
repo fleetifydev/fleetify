@@ -13,6 +13,7 @@ use fleetify_host::ui_state::UiStateStore;
 use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
+use fleetify_viewmodel::draft;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -20,6 +21,7 @@ use tokio::sync::watch;
 use crate::composer::dictating::KnownModels;
 use crate::composer::{Composer, Links};
 use crate::core::Core;
+use crate::draft::Drafting;
 use crate::updates::Updates;
 use details::StepDetail;
 use known::Known;
@@ -36,6 +38,8 @@ pub(crate) mod messages;
 #[derive(uniffi::Object)]
 pub struct Chat {
     vm: ChatTranscriptVm,
+    /// The session it is of, if that isn't started yet.
+    draft: Option<Arc<Drafting>>,
     sessions: SessionListVm,
     agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
@@ -48,26 +52,43 @@ pub struct Chat {
 
 impl Chat {
     pub(crate) fn open(core: &Core, session_id: &str) -> Self {
-        let models = &core.view_models;
-        let (client, runtime) = (core.link.client().clone(), core.link.handle().clone());
+        let chats = core.view_models.chats.clone();
+        let vm = chats.open(session_id);
         let (tell, servers) = watch::channel(Vec::new());
-        let (asked, chats, id) = (client.clone(), models.chats.clone(), session_id.to_owned());
-        runtime.spawn(async move {
+        let (asked, id) = (core.link.client().clone(), session_id.to_owned());
+        core.link.handle().spawn(async move {
             // Without an answer their tools are named by the servers' slugs.
             if let Ok(attached) = asked.attached_servers(&id).await {
                 chats.set_servers(&id, attached.clone());
                 tell.send_replace(attached);
             }
         });
+        Self::new(core, vm, None, servers)
+    }
+
+    /// The chat of a session that isn't started yet.
+    pub(crate) fn of_draft(core: &Core, draft: Arc<Drafting>) -> Self {
+        let (_, servers) = watch::channel(Vec::new());
+        Self::new(core, draft.chat.clone(), Some(draft), servers)
+    }
+
+    fn new(
+        core: &Core,
+        vm: ChatTranscriptVm,
+        draft: Option<Arc<Drafting>>,
+        servers: watch::Receiver<Vec<Attachment>>,
+    ) -> Self {
+        let models = &core.view_models;
         Self {
-            vm: models.chats.open(session_id),
+            vm,
+            draft,
             sessions: models.sessions.clone(),
             agents: models.agents.clone(),
             servers,
-            client,
+            client: core.link.client().clone(),
             remembered: core.remembered.clone(),
             voice_models: core.voice_models.clone(),
-            runtime,
+            runtime: core.link.handle().clone(),
         }
     }
 
@@ -121,6 +142,7 @@ impl Chat {
     pub fn composer(&self) -> Arc<Composer> {
         Arc::new(Composer::new(Links {
             chat: self.vm.clone(),
+            draft: self.draft.clone(),
             sessions: self.sessions.clone(),
             agents: self.agents.clone(),
             servers: self.servers.clone(),
@@ -237,21 +259,11 @@ impl ChatUpdates {
                             has_changed = told.is_ok();
                         }
                     }
-                    loop {
-                        match self.chat.poll_next(cx) {
-                            Poll::Ready(None) => return Poll::Ready(false),
-                            Poll::Ready(Some(_)) => has_changed = true,
-                            Poll::Pending => break,
-                        }
+                    let polled = [self.chat.drain(cx), self.sessions.drain(cx)];
+                    if polled.contains(&None) {
+                        return Poll::Ready(false);
                     }
-                    loop {
-                        match self.sessions.poll_next(cx) {
-                            Poll::Ready(None) => return Poll::Ready(false),
-                            Poll::Ready(Some(_)) => has_changed = true,
-                            Poll::Pending => break,
-                        }
-                    }
-                    if has_changed {
+                    if has_changed || polled.contains(&Some(true)) {
                         Poll::Ready(true)
                     } else {
                         Poll::Pending
@@ -291,7 +303,9 @@ impl ChatUpdates {
         let is_same_known = known == told.known;
         let messages = read_all(&transcript.messages, &had, &known, is_same_known);
         let live = messages::live(&transcript, &known);
-        let status = ChatStatus::of(&transcript, session.map(|session| &**session), &messages);
+        let session = session.map(|session| &**session);
+        let is_draft = self.session_id == draft::ID;
+        let status = ChatStatus::of(&transcript, session, is_draft, &messages);
         let is_first = told.status.is_none();
         let mut changes = Vec::new();
         if !is_first {
@@ -438,6 +452,9 @@ pub struct ChatStatus {
     /// There may be older messages than those here (`Chat::load_older`).
     pub has_older: bool,
     pub loading_older: bool,
+    /// It is of a session that isn't started yet, and nothing was said so far:
+    /// the composer is in the middle of the page.
+    pub is_landing: bool,
     /// The user can empty it.
     pub can_clear: bool,
     /// What goes on below the messages.
@@ -456,7 +473,12 @@ pub struct ChatProgress {
 }
 
 impl ChatStatus {
-    fn of(transcript: &Transcript, session: Option<&Session>, messages: &[Read]) -> Self {
+    fn of(
+        transcript: &Transcript,
+        session: Option<&Session>,
+        is_draft: bool,
+        messages: &[Read],
+    ) -> Self {
         let history = &transcript.history;
         let container = transcript.container.as_ref().map(|container| ChatProgress {
             says: if container.detail.is_empty() {
@@ -482,7 +504,10 @@ impl ChatStatus {
             has_older: history.older,
             loading_older: history.loading_older,
             // The backend keeps the messages of a terminal's session.
-            can_clear: !messages.is_empty() && !session.is_some_and(is_terminal_linked),
+            can_clear: !messages.is_empty()
+                && !is_draft
+                && !session.is_some_and(is_terminal_linked),
+            is_landing: is_draft && draft::is_landing(transcript),
             progress: container.into_iter().chain(compaction).collect(),
         }
     }

@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::chat::Chat;
 use crate::composer::dictating::KnownModels;
+use crate::draft::LastDraft;
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
 
@@ -105,6 +106,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         view_models,
         remembered,
         voice_models: KnownModels::default(),
+        last_draft: LastDraft::default(),
         data_dir,
         host: Mutex::new(Some(host)),
     }))
@@ -132,6 +134,7 @@ pub struct Core {
     pub(crate) remembered: UiStateStore,
     /// What dictation can work with on this computer, for every chat.
     pub(crate) voice_models: KnownModels,
+    pub(crate) last_draft: LastDraft,
     /// Where the settings are.
     pub(crate) data_dir: PathBuf,
 }

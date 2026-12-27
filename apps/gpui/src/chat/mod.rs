@@ -22,7 +22,7 @@ use std::rc::Rc;
 use chrono::{DateTime, Local};
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_viewmodel::chat::ChatTranscriptVm;
-use fleetify_viewmodel::draft::Draft;
+use fleetify_viewmodel::draft::{self, Draft};
 use gpui::{
     canvas, div, prelude::*, px, App, Context, Entity, Focusable as _, Pixels, StyleRefinement,
     Window,
@@ -196,10 +196,7 @@ impl ChatPage {
     /// page then (`landing-layout.ts`).
     fn is_landing(&self, cx: &App) -> bool {
         let transcript = self.transcript.read(cx).transcript();
-        let mut messages = transcript.messages.iter();
-        self.draft.is_some()
-            && !transcript.turn.running
-            && messages.all(|message| message.id.starts_with("welcome-"))
+        self.draft.is_some() && draft::is_landing(transcript)
     }
 
     /// Escape was pressed. False when it means nothing to the chat.

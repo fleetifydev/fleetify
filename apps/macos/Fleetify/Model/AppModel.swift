@@ -16,7 +16,7 @@ final class AppModel {
 
     /// Where the user is.
     private(set) var here: Whereabouts
-    /// The chat of the session that is open.
+    /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
     /// Follows that chat's composer, also while the window is closed.
     @ObservationIgnored private var composing: Task<Void, Never>?
@@ -111,17 +111,33 @@ final class AppModel {
 
     // MARK: Where the user is
 
+    /// A session that isn't started yet stays open, unless this leads elsewhere.
     private func lookAround() {
-        let now = navigation.here()
-        if now != here { here = now }
+        let (before, now) = (here, navigation.here())
+        if now != before { here = now }
+        if now.session != before.session || now.page != before.page { showChat() }
+    }
+
+    /// Goes somewhere, also from a session that isn't started yet.
+    private func go(_ way: (Navigation) -> Void) {
+        way(navigation)
+        here = navigation.here()
         showChat()
     }
 
     private func showChat() {
-        guard chat?.session != here.session else { return }
+        guard chat?.draft != nil || chat?.session != here.session else { return }
+        enter(here.session.map { ChatModel(core: core, session: $0) })
+    }
+
+    private func enter(_ next: ChatModel?) {
+        // One that stays open would take what is typed into the next chat.
+        closeMenu()
         keepName()
         chat?.composer.stopListening()
-        chat = here.session.map { ChatModel(core: core, session: $0) }
+        let draft = chat?.draft
+        chat = next
+        draft?.leave()
         chat?.composer.tells = { [weak self, weak chat] effect in
             switch effect {
             case .sent: chat?.scroll.goToEnd()
@@ -137,23 +153,19 @@ final class AppModel {
     }
 
     func show(_ page: Page) {
-        navigation.show(page: page)
-        lookAround()
+        go { $0.show(page: page) }
     }
 
     func open(_ sessionId: String) {
-        navigation.open(sessionId: sessionId)
-        lookAround()
+        go { $0.open(sessionId: sessionId) }
     }
 
     func goBack() {
-        navigation.back()
-        lookAround()
+        go { $0.back() }
     }
 
     func goForward() {
-        navigation.forward()
-        lookAround()
+        go { $0.forward() }
     }
 
     private func leave(_ sessionId: String) {
@@ -211,6 +223,7 @@ final class AppModel {
 
     /// Opens the menu of the session whose chat is open, below its name.
     func openChatMenu(at point: CGPoint) {
+        guard chat?.draft == nil else { return open(.draft(at: point)) }
         guard let id = chat?.session, let facts = sessions.facts(sessionId: id) else { return }
         open(.session(SessionMenuOf(facts, row: list.row(id)), at: point))
     }
@@ -252,8 +265,46 @@ final class AppModel {
 
     // MARK: What is done with sessions
 
+    /// Opens a session that starts with its first message.
     func newSession() {
-        notHereYet("New session")
+        open(core.newSession())
+    }
+
+    private func open(_ draft: SessionDraft) {
+        navigation.show(page: .fleet)
+        here = navigation.here()
+        let before = chat?.draft == nil ? nil : chat?.composer.core
+        let next = ChatModel(draft: draft)
+        enter(next)
+        // What was written for one goes along to the next.
+        if let before { next.composer.act { $0.takeOver(before: before) } }
+        guard let model = next.draft else { return }
+        model.ended = { [weak self, weak model] start in
+            if let model { self?.ended(start, of: model) }
+        }
+        // This goes on until its start is done, whatever shows meanwhile.
+        Task { await model.follow() }
+    }
+
+    /// A session was started, or couldn't be. The user may be elsewhere by now.
+    private func ended(_ start: DraftStart, of draft: DraftModel) {
+        let isOpen = chat?.draft === draft
+        switch start {
+        case .started(let id):
+            if isOpen { open(id) }
+        case .failed(let why):
+            if isOpen {
+                draft.takeBack()
+            } else {
+                ask(
+                    Dialog(title: "Couldn't start the session", message: why, agree: "Open it again") {
+                        [weak self] _ in
+                        if let self { open(core.reopen(draft: draft.core)) }
+                    }
+                )
+            }
+        case .no, .underway: break
+        }
     }
 
     /// Makes a copy of the session, and opens it.
@@ -302,15 +353,15 @@ final class AppModel {
         }
     }
 
-    /// What a session is called, wherever its name shows.
-    func name(of id: String) -> String {
-        let title = sessions.facts(sessionId: id)?.title ?? ""
+    /// What the session of a chat is called.
+    func name(of chat: ChatModel) -> String {
+        let title = chat.draft?.state.title ?? sessions.facts(sessionId: chat.session)?.title ?? ""
         return title.isEmpty ? "Untitled session" : title
     }
 
     /// Has the name of the open chat's session typed in its place.
     func startRenaming() {
-        if let chat, !chat.isRenaming { chat.newName = name(of: chat.session) }
+        if let chat, !chat.isRenaming { chat.newName = name(of: chat) }
     }
 
     /// Gives the session of the open chat the name that was typed, if one was.
@@ -318,8 +369,10 @@ final class AppModel {
         guard let chat, let typed = chat.newName else { return }
         chat.newName = nil
         let new = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !new.isEmpty, new != name(of: chat) else { return }
+        if let draft = chat.draft { return draft.act { $0.rename(title: new) } }
         // It may be gone by now.
-        guard !new.isEmpty, new != name(of: chat.session), sessions.facts(sessionId: chat.session) != nil else { return }
+        guard sessions.facts(sessionId: chat.session) != nil else { return }
         sessions.rename(sessionId: chat.session, title: new)
     }
 
@@ -439,6 +492,8 @@ final class AppModel {
 enum Menu: Equatable {
     /// What can be done with one session, at a point of the window.
     case session(SessionMenuOf, at: CGPoint)
+    /// What can be done with the open session that isn't started yet.
+    case draft(at: CGPoint)
     /// How the list is set up, and what is done to all of it.
     case list(at: CGPoint)
     /// What can be done with the text that is selected in the chat.

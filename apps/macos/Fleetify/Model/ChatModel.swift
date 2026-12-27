@@ -14,6 +14,8 @@ final class ChatModel {
     static let more = 80
 
     let session: String
+    /// What the session is going to be, while it isn't started yet.
+    @ObservationIgnored let draft: DraftModel?
     @ObservationIgnored let core: Chat
     @ObservationIgnored let scroll = PageScroll()
     @ObservationIgnored let texts = PageTexts()
@@ -21,9 +23,7 @@ final class ChatModel {
 
     private(set) var messages: [ChatMessage] = []
     private(set) var live: LiveAnswer?
-    private(set) var status = ChatStatus(
-        running: false, loaded: false, hasOlder: false, loadingOlder: false, canClear: false, progress: []
-    )
+    private(set) var status: ChatStatus
     /// How many of the messages show, from the end.
     private var window = few
     /// What of the text that grows shows so far.
@@ -58,10 +58,25 @@ final class ChatModel {
         fileprivate init(isOpen: Bool) { self.isOpen = isOpen }
     }
 
-    init(core: Core, session: String) {
+    convenience init(core: Core, session: String) {
+        self.init(core.chat(sessionId: session), session: session, draft: nil)
+    }
+
+    /// The chat of a session that isn't started yet. All of those have one ID.
+    convenience init(draft: SessionDraft) {
+        self.init(draft.chat(), session: "__composer__", draft: DraftModel(core: draft))
+    }
+
+    private init(_ core: Chat, session: String, draft: DraftModel?) {
         self.session = session
-        self.core = core.chat(sessionId: session)
-        composer = ComposerModel(core: self.core.composer())
+        self.draft = draft
+        self.core = core
+        status = ChatStatus(
+            running: false, loaded: false, hasOlder: false, loadingOlder: false, isLanding: draft != nil,
+            canClear: false, progress: []
+        )
+        composer = ComposerModel(core: core.composer())
+        draft?.composer = composer
         scroll.nearStart = { [weak self] in self?.loadOlder() }
         texts.scroll = { [weak self] in self?.scroll.move(by: $0) }
         texts.order = { [weak self] in self?.order() ?? [:] }

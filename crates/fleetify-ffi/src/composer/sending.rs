@@ -9,7 +9,8 @@ use fleetify_viewmodel::chat::composer::{
     MOST_FILES,
 };
 use fleetify_viewmodel::chat::orders::{self, Order};
-use fleetify_viewmodel::chat::{Block, EnhanceError, Outgoing, Role};
+use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
+use fleetify_viewmodel::draft;
 
 use super::files::Added;
 use super::state::{ComposerEffect, ComposerEnhanced, QueuedMessage};
@@ -19,13 +20,28 @@ use super::{units, Came, Now};
 const SAYS_ENHANCED: Duration = Duration::from_secs(6);
 
 /// A message that didn't go out yet.
-pub(super) struct Unsent {
+pub(crate) struct Unsent {
     text: String,
     files: Vec<Added>,
 }
 
 impl Unsent {
-    pub fn shown(&self) -> QueuedMessage {
+    /// The message that the backend didn't take.
+    pub(super) fn refused(draft: &Draft) -> Self {
+        let files = draft.images.iter().map(|image| Added {
+            number: 0,
+            file: File {
+                name: image.name.clone().unwrap_or_else(|| "image".to_owned()),
+                content: image.clone(),
+            },
+        });
+        Self {
+            text: draft.text.clone(),
+            files: files.collect(),
+        }
+    }
+
+    pub(super) fn shown(&self) -> QueuedMessage {
         let words = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let words = if words.is_empty() {
             let count = self.files.len();
@@ -193,7 +209,12 @@ impl Now {
             self.sent_it(keeps);
             return true;
         }
-        if let Some(order) = orders::order(text) {
+        // The others are about a session that is there.
+        let is_draft = self.links.draft.is_some();
+        let is_known = |order: &Order| {
+            !is_draft || matches!(order, Order::Models | Order::Help | Order::Prompts(_))
+        };
+        if let Some(order) = orders::order(text).filter(is_known) {
             self.carry_out(text, &order);
             self.sent_it(keeps);
             return true;
@@ -218,19 +239,16 @@ impl Now {
         }
         // What goes out after a change waits for it.
         let is_ultra = text.to_lowercase().contains("ultracode");
-        self.change(SessionChange {
+        let change = SessionChange {
             model_name: gone,
             effort: is_ultra.then(|| "ultra_code".to_owned()),
             ..SessionChange::default()
-        });
-        if !compacts {
-            self.name_after(text);
-        }
+        };
         let content = |added: &Added| {
             let File { content, .. } = &added.file;
             content.clone()
         };
-        self.links.chat.send(Outgoing {
+        let message = Outgoing {
             text: if compacts {
                 format!("[fleet:compaction]{text}")
             } else {
@@ -238,10 +256,59 @@ impl Now {
             },
             images: files.iter().map(content).collect(),
             ..Outgoing::default()
-        });
+        };
+        if self.links.draft.is_some() {
+            if !self.start(message, files, change) {
+                return false;
+            }
+        } else {
+            self.change(change);
+            if !compacts {
+                self.name_after(text);
+            }
+            self.links.chat.send(message);
+        }
         self.sent_it(keeps);
         self.effects.push(ComposerEffect::Sent);
         true
+    }
+
+    /// Starts the chat's session with `message`, set up as `change` says. False
+    /// when it is being started already.
+    fn start(&mut self, message: Outgoing, files: &[Added], change: SessionChange) -> bool {
+        let Some(draft) = self.links.draft.clone().filter(|own| !own.is_starting()) else {
+            return false;
+        };
+        if draft.is_ready() {
+            self.change(change);
+            let unsent = Unsent {
+                text: message.text.clone(),
+                files: files.to_vec(),
+            };
+            draft.start(message, unsent);
+        } else {
+            draft.ask_for_folder(&message.text);
+        }
+        true
+    }
+
+    pub(super) fn take_back(&mut self) {
+        let failed = self.links.draft.as_ref().and_then(|own| own.take_failed());
+        if let Some((why, unsent)) = failed {
+            let text = draft::not_started(&why);
+            self.links.chat.note(Role::Assistant, Block::Text { text });
+            self.put_back(unsent);
+        }
+    }
+
+    /// Hands over what is written here.
+    pub(super) fn leave(&mut self) -> Unsent {
+        let unsent = Unsent {
+            text: std::mem::take(&mut self.text),
+            files: std::mem::take(&mut self.files),
+        };
+        self.set_text("");
+        unsent
     }
 
     fn sent_it(&mut self, keeps: bool) {
@@ -346,6 +413,12 @@ impl Now {
         if !self.choices.lineup().features.prompt_enhancer || !self.can_enhance() {
             return;
         }
+        if self.links.draft.is_some() {
+            let until = Instant::now() + SAYS_ENHANCED;
+            self.enhanced = Enhanced::Says("No active session", until);
+            self.door.knock_after(SAYS_ENHANCED, &self.links.runtime);
+            return;
+        }
         let draft = self.text.trim().to_owned();
         let written = self.links.chat.enhance(&draft);
         self.enhanced = Enhanced::Underway;
@@ -378,10 +451,17 @@ impl Now {
         }
     }
 
-    /// Adds what goes with a message before what is there already.
-    pub(super) fn put_files_first(&mut self, files: Vec<File>) {
-        let files: Vec<_> = files.into_iter().map(|file| self.added(file)).collect();
+    /// Puts what didn't go out before what is in the field.
+    pub(super) fn put_back(&mut self, Unsent { text, files }: Unsent) {
+        // They may be another composer's: here they get numbers of their own.
+        let files: Vec<_> = files.into_iter().map(|had| self.added(had.file)).collect();
         self.files.splice(0..0, files);
         self.files.truncate(MOST_FILES);
+        let text = match (&*text, &*self.text) {
+            (text, "") => text.to_owned(),
+            ("", typed) => typed.to_owned(),
+            (text, typed) => format!("{text}\n{typed}"),
+        };
+        self.set_text(&text);
     }
 }

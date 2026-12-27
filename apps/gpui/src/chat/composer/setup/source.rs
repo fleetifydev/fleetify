@@ -3,14 +3,14 @@
 
 use std::time::Duration;
 
-use fleetify_desktop::github_link;
-use fleetify_viewmodel::draft::{repository, Source};
+use fleetify_host::new_session;
+use fleetify_viewmodel::draft::repository::{self, Repo, Repos};
+use fleetify_viewmodel::draft::Source;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Task,
     Window,
 };
 use gpui_base::input::{InputEvent, InputState};
-use serde_json::Value;
 
 use super::parts::{bare, heading, quiet, row, words, TEXT};
 use super::{typed, Setup};
@@ -33,37 +33,6 @@ const TABS: [(Source, &str); 4] = [
 ];
 /// How wide the menu is within its border.
 const WIDTH: f32 = 338.0;
-
-/// A repository of the user's.
-struct Repo {
-    name: SharedString,
-    about: Option<SharedString>,
-    url: String,
-    is_private: bool,
-}
-
-impl Repo {
-    /// As GitHub lists it.
-    fn read(of: &Value) -> Option<Self> {
-        let text = |field: &str| of[field].as_str().filter(|text| !text.is_empty());
-        Some(Self {
-            name: text("nameWithOwner")?.to_owned().into(),
-            about: text("description").map(|about| about.to_owned().into()),
-            url: text("url")?.to_owned(),
-            is_private: of["isPrivate"] == true,
-        })
-    }
-}
-
-/// What GitHub said about them.
-#[derive(Default)]
-enum Repos {
-    #[default]
-    Loading,
-    Listed(Vec<Repo>),
-    NotConnected,
-    Failed(SharedString),
-}
 
 /// The part of the menu for repositories.
 pub(super) struct GitPart {
@@ -118,17 +87,9 @@ impl Setup {
         let services = state.services.clone();
         let asked = state
             .runtime
-            .spawn(async move { github_link::list_repos(&*services).await });
+            .spawn(async move { new_session::repositories(&*services).await });
         self.git._reads = cx.spawn(async move |this, cx| {
-            let Ok(answer) = asked.await else { return };
-            let repos = if answer["ok"] == true {
-                let all = answer["repos"].as_array();
-                Repos::Listed(all.into_iter().flatten().filter_map(Repo::read).collect())
-            } else if let Some(error) = answer["error"].as_str() {
-                Repos::Failed(error.to_owned().into())
-            } else {
-                Repos::NotConnected
-            };
+            let Ok(repos) = asked.await else { return };
             let _ = this.update(cx, |this, cx| {
                 this.git.repos = repos;
                 cx.notify();
@@ -159,7 +120,7 @@ impl Setup {
                         url_field.update(cx, |field, cx| field.set_value("", window, cx));
                         this.clone_from(&url, cx);
                     }
-                    Ok(Err(error)) => this.git.refused = Some(crate::draft::said(error).into()),
+                    Ok(Err(error)) => this.git.refused = Some(new_session::said(error).into()),
                     Err(_) => {
                         this.git.refused = Some("Couldn't reach this repository.".into());
                     }
@@ -476,16 +437,11 @@ impl Setup {
                 .text_size(px(11.0))
                 .font_family(mono(cx))
                 .text_color(gpui::rgb(0xef_44_44))
-                .child(paragraph(why.clone()).within(px(WIDTH - 28.0)))
+                .child(paragraph(why.to_owned()).within(px(WIDTH - 28.0)))
                 .into_any_element()],
             Repos::Listed(all) => {
-                let typed = typed(&self.git.filter, cx).to_lowercase();
-                let is_wanted = |repo: &&Repo| {
-                    typed.trim().is_empty() || repo.name.to_lowercase().contains(&typed)
-                };
-                let rows: Vec<_> = all
-                    .iter()
-                    .filter(is_wanted)
+                let rows: Vec<_> = repository::matching(all, &typed(&self.git.filter, cx))
+                    .into_iter()
                     .map(|repo| repository_row(repo, palette, window, cx))
                     .collect();
                 if rows.is_empty() {
@@ -512,7 +468,8 @@ fn repository_row(
     window: &mut Window,
     cx: &mut Context<Setup>,
 ) -> AnyElement {
-    let (name, about) = (repo.name.clone(), repo.about.clone());
+    let name = SharedString::from(repo.name.clone());
+    let about = repo.about.clone().map(SharedString::from);
     let dot = if repo.is_private {
         palette.dim()
     } else {

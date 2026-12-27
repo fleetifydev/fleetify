@@ -5,13 +5,13 @@ use std::ops::Range;
 use std::time::Duration;
 
 use fleetify_client::protocol::FoundFile;
-use fleetify_viewmodel::agents::commands::{of_session, Command};
+use fleetify_viewmodel::agents::commands::{of_draft, of_session, Command};
 use fleetify_viewmodel::chat::composer::{command_at, mention_at, put};
-use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
 use super::state::{CommandRow, ComposerPicking, FileRow, PickingRows};
 use super::{Came, Now};
+use crate::running::Running;
 
 /// How long after a letter the files are looked for.
 const WAITS: Duration = Duration::from_millis(120);
@@ -33,17 +33,8 @@ enum From {
     Commands(Vec<Command>),
     Files {
         found: Vec<FoundFile>,
-        search: Option<Search>,
+        search: Option<Running>,
     },
-}
-
-/// Looks for files until it is dropped.
-struct Search(AbortHandle);
-
-impl Drop for Search {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 impl Picking {
@@ -112,7 +103,11 @@ impl Now {
         let before = self.picking.take();
         let before = before.filter(|p| matches!(p.from, From::Commands(_)) && p.typed == typed);
         let agent = self.session().map_or("", |session| &*session.tool);
-        let mut commands = of_session(agent, &self.plugins, &self.seen.commands);
+        let mut commands = if self.links.draft.is_some() {
+            of_draft()
+        } else {
+            of_session(agent, &self.plugins, &self.seen.commands)
+        };
         commands.retain(|command| command.name.starts_with(&typed));
         Picking {
             on: before.map_or(0, |before| before.on),
@@ -165,7 +160,7 @@ impl Now {
         })
     }
 
-    fn search(&self, root: String, typed: String, session: Option<String>) -> Search {
+    fn search(&self, root: String, typed: String, session: Option<String>) -> Running {
         let (client, door) = (self.links.client.clone(), self.door.clone());
         let search = self.links.runtime.spawn(async move {
             sleep(WAITS).await;
@@ -173,7 +168,7 @@ impl Now {
             let files = found.await.unwrap_or_default();
             door.leave(Came::Found { typed, files });
         });
-        Search(search.abort_handle())
+        search.into()
     }
 
     pub(super) fn take_found(&mut self, of: &str, files: Vec<FoundFile>) {
