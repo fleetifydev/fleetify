@@ -8,7 +8,6 @@ use fleetify_viewmodel::settings::voice::{Engine, Model, Models, Provider, Voice
 use gpui::{
     div, prelude::*, px, relative, AnyElement, Context, Div, Entity, FontWeight, Role, Window,
 };
-use gpui_base::input::{InputEditorStyle, InputEvent, TextareaState};
 
 use self::key::VoiceKey;
 use self::kit::{choice, delete, ghost, radio, section, Shape, RED};
@@ -19,8 +18,8 @@ use crate::settings::providers::kit::words;
 use crate::settings::providers::select::{self, Select};
 use crate::state::AppState;
 use crate::theme::{palette, Palette};
+use crate::ui::body::{BodyField, Look, Written};
 use crate::ui::button::{pressable, ringed};
-use crate::ui::field::{area, show_area};
 use crate::ui::icon::icon;
 use crate::ui::logo::logo;
 use crate::ui::mark::loader;
@@ -34,7 +33,7 @@ pub struct Voice {
     language: Entity<Select>,
     /// One for each provider, in their order.
     keys: [Entity<VoiceKey>; 2],
-    hint: Entity<TextareaState>,
+    hint: Entity<BodyField>,
 }
 
 impl Voice {
@@ -75,13 +74,32 @@ impl Voice {
         })
         .detach();
 
-        let hint = cx.new(|cx| area(window, cx).rows(2).placeholder(HINT));
-        hint.update(cx, |hint, cx| hint.set_value(prefs.prompt, window, cx));
-        cx.subscribe(&hint, |this, hint, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                let words = hint.read(cx).value().to_string();
-                this.change(cx, |prefs| prefs.prompt = words);
-            }
+        let look = Look {
+            frame: |palette, _| {
+                div()
+                    .w_full()
+                    // GPUI's baseline is a pixel under a browser's.
+                    .pt(px(7.0))
+                    .pb(px(9.0))
+                    .px(px(10.0))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(line(palette))
+                    .bg(palette.srf())
+                    .text_size(px(12.5))
+                    .line_height(relative(1.5))
+                    .text_color(palette.high())
+            },
+            hint: Some(HINT),
+            lines: 2,
+            line: 18.75,
+            least: 18.75,
+        };
+        let hint = cx.new(|cx| BodyField::new(look, window, cx));
+        hint.update(cx, |hint, cx| hint.write(prefs.prompt, window, cx));
+        cx.subscribe(&hint, |this, hint, _: &Written, cx| {
+            let words = hint.read(cx).text(cx);
+            this.change(cx, |prefs| prefs.prompt = words);
         })
         .detach();
 
@@ -403,33 +421,6 @@ impl Voice {
             .children(rest)
             .into_any_element()
     }
-
-    fn hint(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        self.hint.update(cx, |hint, _| {
-            hint.set_editor_style(InputEditorStyle {
-                foreground: palette.high(),
-                muted_foreground: palette.dim(),
-                caret: palette.high(),
-                selection: palette.fg(0.2),
-                ..InputEditorStyle::default()
-            });
-        });
-        let field = div()
-            .w_full()
-            // GPUI's baseline is a pixel under a browser's.
-            .pt(px(7.0))
-            .pb(px(9.0))
-            .px(px(10.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(line(palette))
-            .bg(palette.srf())
-            .text_size(px(12.5))
-            .line_height(relative(1.5))
-            .text_color(palette.high())
-            .child(show_area(&self.hint));
-        section("Vocabulary hint", field, palette)
-    }
 }
 
 fn check(size: f32, palette: Palette) -> AnyElement {
@@ -479,7 +470,7 @@ impl Render for Voice {
             Engine::Local => parts.push(self.own_models(&prefs, palette, window, cx)),
             Engine::Auto | Engine::Broker => {}
         }
-        parts.push(self.hint(palette, cx));
+        parts.push(section("Vocabulary hint", self.hint.clone(), palette));
         parts.push(note(prefs.note(), palette));
         div()
             .flex()

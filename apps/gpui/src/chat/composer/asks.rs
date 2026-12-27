@@ -14,14 +14,14 @@ use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, Div, Entity, FocusHandle,
     Focusable as _, FontWeight, Keystroke, MouseButton, SharedString, Window,
 };
-use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState, TextareaState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_base::motion::{transition, MotionReveal};
 
 use super::{same_arc, Composer};
 use crate::assets::{mono, Icon};
 use crate::theme::{hsla, Palette};
+use crate::ui::body::{BodyField, Look};
 use crate::ui::button::{faded, pressable};
-use crate::ui::field::{area, show_area};
 use crate::ui::icon::icon;
 use crate::ui::motion::{over, Hover};
 use crate::ui::text::{label, paragraph};
@@ -30,12 +30,15 @@ use crate::ui::tooltip::titled;
 const OPENS: Duration = Duration::from_millis(240);
 const QUICK: Duration = Duration::from_millis(120);
 /// How many lines a field has for an answer of more than one.
-const LINES: usize = 4;
+const LINES: u8 = 4;
+
+/// The colour that a browser gives a hint without one of its own.
+const UNWRITTEN: u32 = 0x75_75_75;
 
 /// The field for an answer in the user's own words.
 pub(super) enum Own {
     Line(Entity<InputState>),
-    Lines(Entity<TextareaState>),
+    Lines(Entity<BodyField>),
 }
 
 impl Own {
@@ -56,13 +59,31 @@ impl Own {
         let prefill = question.prefill.as_deref().unwrap_or_default();
         let text = text.to_owned();
         if prefill.contains('\n') {
+            const LINE: f32 = sizes::S12_5 * 1.5;
+            let look = Look {
+                frame: |palette, _| {
+                    div()
+                        .px(px(11.0))
+                        .py(px(8.0))
+                        .text_size(px(sizes::S12_5))
+                        .line_height(px(LINE))
+                        .text_color(palette.high())
+                },
+                hint: None,
+                lines: LINES,
+                line: LINE,
+                least: LINE,
+            };
             let field = cx.new(|cx| {
-                let mut field = area(window, cx).auto_grow(LINES, LINES).placeholder(hint);
-                field.set_value(text, window, cx);
+                let mut field =
+                    BodyField::new(look, window, cx).hinted(|_| gpui::rgb(UNWRITTEN).into());
+                field.ask(hint, cx);
+                field.write(text, window, cx);
                 field
             });
+            let area = field.read(cx).area().clone();
             cx.subscribe_in(
-                &field,
+                &area,
                 window,
                 |this, field, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
@@ -111,28 +132,32 @@ impl Own {
     fn empty(&self, window: &mut Window, cx: &mut Context<Composer>) {
         match self {
             Self::Line(field) => field.update(cx, |field, cx| field.set_value("", window, cx)),
-            Self::Lines(field) => field.update(cx, |field, cx| field.set_value("", window, cx)),
+            Self::Lines(field) => {
+                field.update(cx, |field, cx| field.write(String::new(), window, cx));
+            }
         }
     }
 
     fn show(&self, palette: Palette, cx: &mut Context<Composer>) -> AnyElement {
-        let style = InputEditorStyle {
-            foreground: palette.high(),
-            // What a browser gives a hint without a colour of its own.
-            muted_foreground: gpui::rgb(0x75_75_75).into(),
-            caret: palette.high(),
-            selection: palette.fg(0.2),
-            ..InputEditorStyle::default()
-        };
         match self {
             Self::Line(field) => {
+                let style = InputEditorStyle {
+                    foreground: palette.high(),
+                    muted_foreground: gpui::rgb(UNWRITTEN).into(),
+                    caret: palette.high(),
+                    selection: palette.fg(0.2),
+                    ..InputEditorStyle::default()
+                };
                 field.update(cx, |field, _| field.set_editor_style(style));
-                Input::new(field).into_any_element()
+                let field = Input::new(field);
+                div()
+                    .px(px(11.0))
+                    .py(px(8.0))
+                    .child(field)
+                    .into_any_element()
             }
-            Self::Lines(field) => {
-                field.update(cx, |field, _| field.set_editor_style(style));
-                show_area(field).into_any_element()
-            }
+            // It has its room around it itself, and the corner on that.
+            Self::Lines(field) => field.clone().into_any_element(),
         }
     }
 }
@@ -383,8 +408,6 @@ impl Composer {
             let border = option_border(on, palette);
             div()
                 .w_full()
-                .px(px(11.0))
-                .py(px(8.0))
                 .rounded(px(7.0))
                 .border_1()
                 .border_color(border)
