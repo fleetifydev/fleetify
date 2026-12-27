@@ -76,6 +76,8 @@ final class AppModel {
     private(set) var palette: PaletteModel?
     /// Where the user writes to the people behind Fleetify, over all of it.
     private(set) var feedback: FeedbackModel?
+    /// The pull request that the user writes.
+    private(set) var pullForm: PullFormModel?
     /// Who can see a session, over all of it.
     private(set) var sharing: ShareModel?
     /// A terminal on a server, over all of it.
@@ -87,7 +89,7 @@ final class AppModel {
     private(set) var syncQuestion: SetUpSyncQuestion?
     /// One of these has the keyboard.
     var isUnderForm: Bool {
-        gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil
+        gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil || pullForm != nil
             || tour != nil || syncQuestion != nil
     }
     /// The way from the first set-up into the app, while it takes.
@@ -605,6 +607,17 @@ final class AppModel {
         }
     }
 
+    /// Opens the dialog in which the user writes a pull request.
+    func open(_ form: PullForm, isDraft: Bool) {
+        closeMenu()
+        rows.closeCard()
+        pullForm = PullFormModel(core: form, isDraft: isDraft, tell: { [weak self] in self?.tell($0, $1) }) {
+            [weak self] in
+            self?.pullForm = nil
+            self?.dialogClosed()
+        }
+    }
+
     /// Shows who can see a session, and copies of it.
     func share(_ session: String) {
         guard !isUnderForm else { return }
@@ -1033,7 +1046,9 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        terminal ?? sharing ?? feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+        let overAll: [(any PageForm)?] = [terminal, sharing, feedback, pullForm, gitHub]
+        if let form = overAll.compactMap({ $0 }).first { return form }
+        return remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }
 }
 

@@ -108,7 +108,7 @@ struct ComposerView: View {
                     .offset(x: names.minX - unit.minX, y: names.minY - unit.maxY - 6)
             }
         }
-        .modifier(OverPulls(composer: composer, pulls: composer.state.place?.pulls))
+        .modifier(OverPulls(app: app, composer: composer, pulls: composer.state.place?.pulls))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
             composer.place = $0
             height = $0.height

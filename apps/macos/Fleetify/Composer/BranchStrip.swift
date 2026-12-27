@@ -55,6 +55,9 @@ struct BranchStrip: View {
             }
             Spacer(minLength: 0)
             if let sync = place.sync, !isTighter { button(sync).padding(.trailing, 2) }
+            if let making = place.pulls.making {
+                MakingButton(composer: composer, making: making, hasCounts: place.counts != nil, isTight: isTight)
+            }
             PullActions(
                 composer: composer, pulls: place.pulls, isTight: isTight, hasOpen: !isTighter || place.isWorktree
             )

@@ -250,6 +250,7 @@ private struct RowLink<Before: View, After: View>: View {
 
 /// The list, the checks or the question, whichever is open.
 struct OverPulls: ViewModifier {
+    let app: AppModel
     let composer: ComposerModel
     let pulls: WorkPulls?
 
@@ -260,6 +261,18 @@ struct OverPulls: ViewModifier {
                 if composer.open == .pulls, let pulls, !pulls.rows.isEmpty {
                     PullList(composer: composer, rows: pulls.rows)
                         .offset(x: composer.pullFrame.minX - unit.minX, y: composer.pullFrame.minY - unit.maxY - 6)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if composer.open == .making || composer.open == .moreMaking, let making = pulls?.making {
+                    Group {
+                        if composer.open == .making {
+                            MakingCard(composer: composer, making: making)
+                        } else {
+                            MakingMenu(app: app, composer: composer)
+                        }
+                    }
+                    .offset(x: composer.makingFrame.maxX - unit.maxX, y: composer.makingFrame.minY - unit.maxY - 6)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -480,6 +493,109 @@ private struct ChecksList: View {
     }
 }
 
+// MARK: Making one
+
+/// Makes a pull request of the session's branch. Once there are changes to be
+/// seen beside it, it is the row's one button that has a ground.
+struct MakingButton: View {
+    let composer: ComposerModel
+    let making: MakingPull
+    let hasCounts: Bool
+    let isTight: Bool
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let (button, isEnabled) = (making.button, making.button.canPress)
+        HStack(spacing: 0) {
+            Press(button.says, radius: 7, hint: composer.open == .making ? "" : button.hint) {
+                composer.turn(.making)
+            } content: { isHovered in
+                HStack(spacing: 5) {
+                    if button.isBusy { Loader(size: 10, stroke: 2, color: look.low).fixedSize() }
+                    if isTight, !button.isBusy { Icon(.gitPullRequest, 12) }
+                    if !isTight { Line(button.says, Typography.Size.s11_5, hasCounts ? .medium : .regular) }
+                }
+                .foregroundStyle(isHovered || hasCounts ? look.high : look.low)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(box(7).fill(look.ink(isHovered ? 0.06 : 0)))
+            }
+            if making.hasMore {
+                let isOpen = composer.open == .moreMaking
+                Press("More create options", radius: 7, hint: isOpen ? "" : "More create options") {
+                    composer.turn(.moreMaking)
+                } content: { isHovered in
+                    Icon(.chevronDown, 11, stroke: 2.25)
+                        .rotationEffect(.degrees(isOpen ? 180 : 0))
+                        .foregroundStyle(isHovered ? look.high : hasCounts ? look.low : look.dim)
+                        .padding(.horizontal, 4)
+                        .frame(height: 24)
+                        .background(box(7).fill(look.ink(isHovered ? 0.06 : 0)))
+                        .overlay(alignment: .leading) {
+                            if hasCounts { look.ink(0.08).frame(width: 1) }
+                        }
+                }
+            }
+        }
+        .background(box(7).fill(look.ink(hasCounts ? 0.08 : 0)))
+        .disabled(!isEnabled)
+        .opacity(button.isBusy ? 0.7 : isEnabled ? 1 : 0.5)
+        .fixedSize()
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { composer.makingFrame = $0 }
+        .opens(composer.open == .moreMaking ? .moreMaking : .making, in: composer)
+        .modifier(ComesFromRight())
+    }
+}
+
+/// Asks before one is made.
+private struct MakingCard: View {
+    let composer: ComposerModel
+    let making: MakingPull
+
+    var body: some View {
+        AskingCard(
+            composer: composer, title: "Create a pull request?", name: nil, branches: making.branches,
+            says: making.says, agrees: "Create PR", color: rgb(0x6ea2e4), ink: rgb(0x0b0b0b)
+        ) {
+            composer.act { $0.makePull() }
+        }
+    }
+}
+
+private struct MakingMenu: View {
+    let app: AppModel
+    let composer: ComposerModel
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Sheet(composer: composer, width: 220) {
+            VStack(spacing: 0) {
+                row("Create with custom title…") { app.writePull(isDraft: false) }
+                row("Create draft PR") { app.writePull(isDraft: true) }
+            }
+            .padding(4)
+        }
+    }
+
+    private func row(_ name: String, action: @escaping @MainActor () -> Void) -> some View {
+        Press(name, radius: 5) {
+            composer.pick(action)
+        } content: { isHovered in
+            HStack(spacing: 9) {
+                Icon(.gitPullRequest, 12)
+                Line(name, Typography.Size.s12_5)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(look.high)
+            .padding(.horizontal, 10)
+            .frame(height: 31)
+            .background(box(5).fill(look.ink(isHovered ? 0.06 : 0)))
+        }
+    }
+}
+
 /// Asks before it is merged.
 private struct MergeCard: View {
     let composer: ComposerModel
@@ -489,16 +605,44 @@ private struct MergeCard: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        AskingCard(
+            composer: composer, title: asking.title, name: asking.name, branches: asking.branches,
+            says: asking.says, agrees: asking.agrees, color: PullActions.purple(look),
+            ink: look.isDark ? rgb(0x0b0b0b) : .white
+        ) {
+            composer.act {
+                if cluster.resolves { $0.resolvePull() } else { $0.mergePull(number: cluster.number) }
+            }
+        }
+    }
+}
+
+/// A question over the row, and what is done on a yes.
+private struct AskingCard: View {
+    let composer: ComposerModel
+    let title: String
+    let name: String?
+    let branches: String
+    let says: String
+    let agrees: String
+    let color: Color
+    let ink: Color
+    let action: @MainActor () -> Void
+
+    @Environment(\.look) private var look
+
+    var body: some View {
         Sheet(composer: composer, width: 300) {
             VStack(alignment: .leading, spacing: 8) {
-                Line(asking.title, Typography.Size.s12, .medium).foregroundStyle(look.high)
+                Line(title, Typography.Size.s12, .medium).foregroundStyle(look.high)
                 VStack(alignment: .leading, spacing: 2) {
-                    Paragraph(asking.name, Typography.Size.s11_5).foregroundStyle(look.med)
-                    Text(verbatim: asking.branches)
+                    if let name { Paragraph(name, Typography.Size.s11_5).foregroundStyle(look.med) }
+                    Text(verbatim: branches)
                         .font(.code(Typography.Size.s11_5))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Paragraph(asking.says, Typography.Size.s11_5)
+                        .help(branches)
+                    Paragraph(says, Typography.Size.s11_5)
                 }
                 .foregroundStyle(look.low)
                 HStack(spacing: 6) {
@@ -512,18 +656,14 @@ private struct MergeCard: View {
                             .frame(height: 26)
                             .overlay(box(6).strokeBorder(look.line, lineWidth: 1))
                     }
-                    Press(asking.agrees, radius: 6) {
-                        composer.pick {
-                            composer.act {
-                                if cluster.resolves { $0.resolvePull() } else { $0.mergePull(number: cluster.number) }
-                            }
-                        }
+                    Press(agrees, radius: 6) {
+                        composer.pick(action)
                     } content: { _ in
-                        Line(asking.agrees, Typography.Size.s12, .medium)
-                            .foregroundStyle(look.isDark ? rgb(0x0b0b0b) : .white)
+                        Line(agrees, Typography.Size.s12, .medium)
+                            .foregroundStyle(ink)
                             .padding(.horizontal, 10)
                             .frame(height: 26)
-                            .background(box(6).fill(PullActions.purple(look)))
+                            .background(box(6).fill(color))
                     }
                 }
             }

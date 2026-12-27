@@ -74,6 +74,7 @@ final class ComposerModel {
     @ObservationIgnored var pullFrame = CGRect.zero
     @ObservationIgnored var checksFrame = CGRect.zero
     @ObservationIgnored var mergeFrame = CGRect.zero
+    @ObservationIgnored var makingFrame = CGRect.zero
     @ObservationIgnored var place = CGRect.zero
     /// How far the wheel turned since it last changed the effort.
     @ObservationIgnored private var turned: CGFloat = 0
@@ -96,6 +97,8 @@ final class ComposerModel {
         /// The open pull requests, the checks of the one that shows, and whether
         /// that is to be merged.
         case pulls, checks, merging(UInt64)
+        /// Whether one is to be made, and how else that can be done.
+        case making, moreMaking
     }
 
     enum Stands {
@@ -155,6 +158,7 @@ final class ComposerModel {
             let cluster = pulls?.cluster
             if cluster?.number != number || cluster?.button.canPress != true { close() }
         }
+        if open == .making || open == .moreMaking, pulls?.making?.button.canPress != true { close() }
         // The agents that are written to have their own models, and Fleet's mode
         // isn't theirs.
         if next.onMap?.hasTarget == true, open == .run || open == .mode { open = nil }
