@@ -228,15 +228,20 @@ pub struct RefusalCard {
     pub ready: bool,
 }
 
+/// How the ID starts of what the app answers a command with, and of the command
+/// itself as the chat shows it.
+pub(super) const NOTE: &str = "note-";
+
 /// How the ID of a message only the app has starts: an error, a sign-in, a
 /// welcome, a warning and the attempt it answers. The backend stores none.
-const OWN_IDS: [&str; 6] = [
+const OWN_IDS: [&str; 7] = [
     "error-",
     "auth-required-",
     "cli-login-",
     "welcome-",
     "warn-",
     "attempt-",
+    NOTE,
 ];
 
 impl Message {
@@ -244,6 +249,11 @@ impl Message {
     /// it.
     pub fn is_own(&self) -> bool {
         OWN_IDS.iter().any(|start| self.id.starts_with(start))
+    }
+
+    /// Whether the app says it in answer to one of its own commands.
+    pub(super) fn is_note(&self) -> bool {
+        self.id.starts_with(NOTE)
     }
 
     /// Its first text, empty without one.

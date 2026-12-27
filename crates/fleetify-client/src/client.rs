@@ -10,20 +10,20 @@ use serde_json::{json, Map, Value};
 use crate::events::{Event, Lines};
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
-    AgentInside, AgentMemory, AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment,
-    Attempted, CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder,
-    Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
-    ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetBatch,
-    FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama, FoundProviders, GitDiff,
-    GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem,
-    ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
-    NextRound, OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand,
-    PluginConflict, PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret,
-    PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote, RemoteBranches, RoutingModels,
-    RoutingSummary, Rules, ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace,
-    ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest, Session, SessionChange,
-    SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TaskOutput, TestAnswer, TextHit,
-    ToAttach, TokenCheck, UserMemory,
+    AgentInside, AgentItem, AgentMemory, AgentMessage, AgentMode, AgentSignIn, AgentTemplate,
+    Attachment, Attempted, CatalogCheck, CatalogPlugin, ClaudeFile, Cloned, ComposeFile,
+    ConfigHost, ContainerFolder, Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage,
+    DockerImages, DockerStatus, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features,
+    FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama,
+    FoundProviders, GitDiff, GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks,
+    LibraryDraft, LibraryItem, ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics,
+    NewAccount, NewSession, NextRound, OllamaModel, OllamaModels, Persona, PluginBackup,
+    PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall,
+    PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote,
+    RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerFolder,
+    ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest,
+    Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TaskOutput,
+    TestAnswer, TextHit, ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -393,6 +393,34 @@ impl Client {
         self.call(Method::Delete, path, vec![], None)
             .await
             .map(done)
+    }
+
+    /// What the agent of a session finds in its folders: its `skills`, `hooks` or
+    /// `commands`.
+    pub async fn agent_items(
+        &self,
+        session_id: &str,
+        what: &str,
+    ) -> Result<Vec<AgentItem>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Found {
+            #[serde(deserialize_with = "readable")]
+            items: Vec<AgentItem>,
+        }
+        let path = format!("{}/{what}", session_path(session_id));
+        let found: Found = self.call(Method::Get, path, vec![], None).await?;
+        Ok(found.items)
+    }
+
+    /// The CLAUDE.md files on this computer that the agent of a session reads.
+    pub async fn memory_files(&self, session_id: &str) -> Result<Vec<ClaudeFile>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Found {
+            files: Vec<ClaudeFile>,
+        }
+        let path = format!("{}/memory-files", session_path(session_id));
+        let found: Found = self.call(Method::Get, path, vec![], None).await?;
+        Ok(found.files)
     }
 
     /// What the agent of a session remembers by itself, and what it is told.

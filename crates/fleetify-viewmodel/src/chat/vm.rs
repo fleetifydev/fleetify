@@ -17,7 +17,7 @@ use tokio::time::{sleep, sleep_until, Instant};
 use super::board::Board;
 use super::context::{Effect, EnhanceError, Known, Rows, PAGE};
 use super::history::Messages;
-use super::message::{Attachment, Block, Message, Role};
+use super::message::{Attachment, Block, Message, Role, NOTE};
 use super::orders::{self, Context, Order};
 use super::send::Outgoing;
 use super::state::Chat;
@@ -428,6 +428,18 @@ impl ChatTranscriptVm {
             });
             return;
         }
+        if let Order::List(what) = *order {
+            self.note(Role::User, echo);
+            let session = session.clone();
+            self.window.asks.tell(move |core| {
+                let client = core.client.clone();
+                let asked = async move { (orders::list(&client, &session, what).await, id) };
+                core.calls.start(asked, |core, (card, id)| {
+                    core.note(&id, Role::Assistant, card);
+                });
+            });
+            return;
+        }
         let Some(reply) = orders::reply(order, session, lineup, context) else {
             return;
         };
@@ -601,7 +613,7 @@ impl Core {
 
     fn note(&mut self, id: &str, role: Role, block: Block) {
         self.board.on(id, now(), |chat, cx| {
-            let id = cx.id();
+            let id = format!("{NOTE}{}", cx.id());
             chat.add(id, role, vec![block], clock::text(cx.now));
         });
     }
