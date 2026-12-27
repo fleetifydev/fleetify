@@ -238,6 +238,10 @@ moved on. `chat/branches.rs` in the view models says what shows, and `branches.r
 `fleetify-host` asks git every five seconds, and at once when the folder gets another
 branch, and does what was picked. Git itself refuses what would lose work.
 
+**On a server, only the modes that it allows can be picked,** from the run panel and with
+Shift+Tab. The panel says why the others are off. `remote/run.rs` in the view models knows
+what a server allows; the backend decides it again.
+
 **With GitHub connected, the pull requests are there too:** a chip with the one that shows
 and the list of all that are open, a ring with its checks, which can be read and run again,
 and what can be done with it: open it, merge it, have the session's agent resolve its
@@ -298,14 +302,15 @@ These say that they aren't here yet where the user can reach them.
 
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **In the composer:** sandbox and tools, the limits a server
-  sets on modes, the model that routing picked, the account's limits, and the
-  dashed line that runs around the field while a draft is written better. This
+- **In the composer:** sandbox and tools, the model that routing picked, the
+  account's limits, and the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
   couldn't be made. That one never works in today's app either. Why it couldn't is in the
   chat.
-- **The introduction** that an empty session writes itself.
+- **The introduction** that an empty session writes itself. Today's app keeps in its web
+  view which sessions are past that, also those whose chat was cleared. Without this, a
+  cleared session would start its agent by itself.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
@@ -602,7 +607,8 @@ first is in
 
 ### What it leaves out
 
-- **The row over the composer** of a session that was started but holds no message. Today
+- **The row over the composer** of a session that was started but holds no message. It hangs
+  on what [the introduction](#what-it-leaves-out-2) does. Today
   it shows there too, and changes the folder of a session.
 
 ### What differs on purpose
