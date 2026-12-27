@@ -288,6 +288,8 @@ pub struct WorkPulls {
     pub closed: Option<u64>,
     /// One can be made for the branch.
     pub making: Option<MakingPull>,
+    /// Who would review what the branch changes, if there is something.
+    pub reviewer: Option<String>,
 }
 
 /// What making a pull request does.
