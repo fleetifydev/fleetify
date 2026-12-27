@@ -1,15 +1,17 @@
 //! The running core.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fleetify_desktop::events::EventSink;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
-use fleetify_host::{environment, Host, HostOptions, ViewModels};
-use fleetify_viewmodel::sessions::list::ListOptions;
+use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
+use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
-use tokio::sync::watch;
 
+use crate::navigation::Navigation;
 use crate::sessions::SessionList;
 
 /// Why there is no running core. `reason` is for people.
@@ -24,12 +26,14 @@ pub enum CoreError {
 }
 
 /// Readies the process for the core. Call it first in `main`, before anything
-/// starts a thread: it sets environment variables.
+/// starts a thread: it sets environment variables. It also has the process
+/// ignore `SIGPIPE`, which would end the app when an agent ends too early.
 ///
 /// A number is the exit code to end with at once: ssh had started the program
 /// to ask for a password, and the running app has answered.
 #[uniffi::export]
 pub fn prepare_process() -> Option<i32> {
+    fleetify_core::process::survive_broken_pipes();
     let answered = fleetify_backend::services::remote::askpass::run_if_requested();
     if answered.is_none() {
         #[cfg(debug_assertions)]
@@ -83,14 +87,35 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     let mut options = HostOptions::new(parts, Arc::new(LoggedEvents));
     // The settings and the log too: by default they are the installed app's.
     let home = fleetify_core::fleetify_home();
-    options.data_dir = Some(home.join("app-data"));
+    let data_dir = home.join("app-data");
+    options.data_dir = Some(data_dir.clone());
     options.log_dir = Some(home.join("logs"));
     let host = Host::boot(options).map_err(|error| not_booted(error.to_string()))?;
+    let link = host.link().clone();
+    let remembered = UiStateStore::open(&data_dir, link.handle().clone());
+    let view_models = link.view_models(locale, remembered.get().list_options());
+    link.handle().spawn(remember_list(
+        view_models.sessions.clone(),
+        remembered.clone(),
+    ));
     Ok(Arc::new(Core {
-        started: host.started(),
-        view_models: host.view_models(locale, ListOptions::default()),
+        link,
+        view_models,
+        remembered,
+        data_dir,
         host: Mutex::new(Some(host)),
     }))
+}
+
+/// Keeps how the user sets the session list up, for the next launch.
+async fn remember_list(sessions: SessionListVm, remembered: UiStateStore) {
+    let mut updates = sessions.list().subscribe();
+    while updates.next().await.is_some() {
+        let list = sessions.list().snapshot();
+        if list.loaded {
+            remembered.update(|state| state.set_list_options(&list.options));
+        }
+    }
 }
 
 /// The running core. A process has one. End it with `shutdown`: a process that
@@ -99,8 +124,11 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
 pub struct Core {
     /// `None` once it was shut down.
     host: Mutex<Option<Host>>,
-    started: watch::Receiver<BackendStart>,
+    pub(crate) link: Link,
     view_models: ViewModels,
+    pub(crate) remembered: UiStateStore,
+    /// Where the settings are.
+    pub(crate) data_dir: PathBuf,
 }
 
 #[uniffi::export]
@@ -111,7 +139,7 @@ impl Core {
     ///
     /// When it didn't start, and won't.
     pub async fn ready(&self) -> Result<(), CoreError> {
-        let mut started = self.started.clone();
+        let mut started = self.link.started();
         let start = started
             .wait_for(|start| *start != BackendStart::Pending)
             .await;
@@ -126,7 +154,13 @@ impl Core {
 
     /// The list of sessions, which every window shares.
     pub fn sessions(&self) -> Arc<SessionList> {
-        Arc::new(SessionList::new(self.view_models.sessions.clone()))
+        let sessions = self.view_models.sessions.clone();
+        Arc::new(SessionList::new(sessions, self.link.handle().clone()))
+    }
+
+    /// Where the user is in a window, from Fleet on. Each window has its own.
+    pub fn navigation(&self) -> Arc<Navigation> {
+        Arc::new(Navigation::new(self.view_models.sessions.clone()))
     }
 
     /// Ends the core as the app quits. It blocks, for 10 s at most, so it

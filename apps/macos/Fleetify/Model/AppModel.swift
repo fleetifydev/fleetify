@@ -1,0 +1,467 @@
+import AppKit
+import FleetifyCore
+import Observation
+import SwiftUI
+
+/// What the window shows and what the user does in it. What the app knows is
+/// the core's; this holds a copy of it, and what is open over it.
+@MainActor
+@Observable
+final class AppModel {
+    @ObservationIgnored let core: Core
+    @ObservationIgnored let sessions: SessionList
+    @ObservationIgnored private let navigation: Navigation
+
+    let list = SessionListModel()
+
+    /// Where the user is.
+    private(set) var here: Whereabouts
+    private(set) var activity = FleetActivity(agents: 0, isWorking: false)
+    private(set) var account: Account
+    private(set) var theme: ThemeMode
+    private(set) var fleetView: FleetView
+    private(set) var start = Start.pending
+
+    private(set) var isSidebarOpen = true
+    var sidebarWidth: CGFloat = 256
+
+    /// At most one of these is open, over everything else but a dialog.
+    private(set) var menu: Menu?
+    /// Which of its pages the menu shows.
+    var menuPage = MenuPage.main
+    /// Where the menu and the account's row are in the window.
+    @ObservationIgnored var menuFrame = CGRect.zero
+    @ObservationIgnored var accountRow = CGRect.zero
+    /// The dialogs that are open, each over the one before it. The last shows.
+    private var dialogs: [Dialog] = []
+    var dialog: Dialog? { dialogs.last }
+
+    /// The rows of the sidebar, and what is done with them by the pointer.
+    let rows = RowsModel()
+
+    /// Sessions that are being deleted.
+    @ObservationIgnored private var deleting: Set<String> = []
+
+    /// Whether the backend is up.
+    enum Start: Equatable {
+        case pending, up
+        case failed(String)
+    }
+
+    init(core: Core) {
+        self.core = core
+        sessions = core.sessions()
+        navigation = core.navigation()
+        here = navigation.here()
+        account = core.account()
+        theme = core.theme()
+        fleetView = core.fleetView()
+    }
+
+    // MARK: What the core tells
+
+    /// Follows the core until the task that calls this is cancelled.
+    func follow() async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.list.follow(self.sessions) }
+            group.addTask { await self.followActivity() }
+            group.addTask { await self.watchStart() }
+            group.addTask { await self.askWhoIsHere() }
+        }
+    }
+
+    private func followActivity() async {
+        let updates = sessions.subscribeActivity()
+        await withTaskCancellationHandler {
+            while let now = await updates.next() {
+                activity = now
+                sessionsChanged()
+            }
+        } onCancel: {
+            // Rust doesn't hear of the cancellation: this ends the wait.
+            updates.close()
+        }
+    }
+
+    private func watchStart() async {
+        do {
+            try await core.ready()
+            start = .up
+        } catch {
+            start = .failed(reason(of: error))
+        }
+    }
+
+    private func askWhoIsHere() async {
+        account = await core.currentAccount()
+    }
+
+    /// The session that is open may be gone, or have come back.
+    func sessionsChanged() {
+        lookAround()
+        if let card = rows.card, sessions.facts(sessionId: card) == nil {
+            rows.closeCard()
+        }
+    }
+
+    // MARK: Where the user is
+
+    private func lookAround() {
+        let now = navigation.here()
+        if now != here { here = now }
+    }
+
+    func show(_ page: Page) {
+        navigation.show(page: page)
+        lookAround()
+    }
+
+    func open(_ sessionId: String) {
+        navigation.open(sessionId: sessionId)
+        lookAround()
+    }
+
+    func goBack() {
+        navigation.back()
+        lookAround()
+    }
+
+    func goForward() {
+        navigation.forward()
+        lookAround()
+    }
+
+    private func leave(_ sessionId: String) {
+        navigation.leave(sessionId: sessionId)
+        lookAround()
+    }
+
+    /// Shows Fleet, as its map or as its chat.
+    func showFleet(_ view: FleetView) {
+        if view != fleetView {
+            core.setFleetView(view: view)
+            fleetView = view
+        }
+        show(.fleet)
+    }
+
+    // MARK: How it looks
+
+    func setTheme(_ mode: ThemeMode) {
+        core.setTheme(mode: mode)
+        theme = mode
+        applyTheme()
+    }
+
+    /// Gives every window the theme. Without one of its own, the app looks as
+    /// the system does.
+    func applyTheme() {
+        NSApplication.shared.appearance =
+            switch theme {
+            case .system: nil
+            case .light: NSAppearance(named: .aqua)
+            case .dark: NSAppearance(named: .darkAqua)
+            }
+    }
+
+    // MARK: What opens over the window
+
+    /// Hides the sidebar, and what belongs to it, or shows it.
+    func toggleSidebar() {
+        isSidebarOpen.toggle()
+        // A row that is gone doesn't say that the pointer left it.
+        rows.closeCard()
+        closeMenu()
+    }
+
+    /// Something is open over the page and the sidebar.
+    var isCovered: Bool { menu != nil || dialog != nil }
+
+    func open(_ menu: Menu) {
+        rows.closeCard()
+        menuPage = .main
+        menuFrame = .zero
+        self.menu = menu
+    }
+
+    func closeMenu() {
+        menu = nil
+    }
+
+    func ask(_ dialog: Dialog) {
+        rows.closeCard()
+        menu = nil
+        dialogs.append(dialog)
+    }
+
+    /// Closes the dialog and does what it asked about.
+    func agree() {
+        guard let dialog = dialogs.popLast() else { return }
+        dialog.answer(dialog.typed)
+    }
+
+    func cancelDialog() {
+        _ = dialogs.popLast()
+    }
+
+    func tell(_ title: String, _ message: String) {
+        ask(Dialog(title: title, message: message, agree: "OK", isNotice: true))
+    }
+
+    /// Says that a part of the app comes later.
+    func notHereYet(_ what: String) {
+        tell("\(what) isn't here yet", "This part of Fleetify hasn't moved to the native app so far.")
+    }
+
+    // MARK: What is done with sessions
+
+    func newSession() {
+        notHereYet("New session")
+    }
+
+    /// Makes a copy of the session, and opens it.
+    func fork(_ id: String) {
+        Task {
+            guard let copy = await sessions.fork(sessionId: id) else { return }
+            open(copy)
+        }
+    }
+
+    func archive(_ id: String) {
+        sessions.archive(sessionId: id)
+        leave(id)
+    }
+
+    func archiveAll() {
+        for id in list.listed { archive(id) }
+    }
+
+    /// Closes the menu and does what was picked in it.
+    func act(_ action: SessionAction, on session: SessionMenuOf) {
+        closeMenu()
+        let id = session.id
+        // It may be gone since the menu opened.
+        guard let facts = sessions.facts(sessionId: id) else { return }
+        switch action {
+        // What the row said, whatever changed since.
+        case .pin: sessions.pin(sessionId: id, pinned: !session.pinned)
+        case .rename: rename(id)
+        case .fork: fork(id)
+        case .foldNest: sessions.foldNest(sessionId: id, folded: !session.nestFolded)
+        case .export: notHereYet("Export")
+        case .stop: sessions.stop(sessionId: id)
+        case .restart: sessions.restart(sessionId: id)
+        case .reset: reset(id)
+        case .archive: archive(id)
+        case .delete: delete(id)
+        case .showFolder:
+            if let folder = facts.folder { core.openFolder(folder: folder) }
+        case .openIn(let editor):
+            if let folder = facts.folder { core.openInEditor(editorId: editor, folder: folder) }
+        }
+    }
+
+    /// Asks for the session's new name.
+    func rename(_ id: String) {
+        guard let facts = sessions.facts(sessionId: id) else { return }
+        ask(
+            Dialog(title: "Rename:", agree: "OK", field: facts.title) { [sessions] name in
+                if !name.isEmpty { sessions.rename(sessionId: id, title: name) }
+            }
+        )
+    }
+
+    /// Has the agent start over with its next message, once the user agrees.
+    func reset(_ id: String) {
+        guard let facts = sessions.facts(sessionId: id) else { return }
+        ask(
+            Dialog(
+                title: "Reset \"\(facts.title)\"?",
+                message: """
+                    This wipes the Claude conversation cursor and starts the next message in a \
+                    brand-new Claude session. Your chat history here is preserved — only the upstream \
+                    resume id is dropped. Use this if the agent is stuck on "No conversation found".
+                    """,
+                agree: "OK"
+            ) { [sessions] _ in
+                sessions.reset(sessionId: id)
+            }
+        )
+    }
+
+    /// Deletes the session once the user agrees.
+    func delete(_ id: String) {
+        guard let facts = sessions.facts(sessionId: id) else { return }
+        let message =
+            switch facts.deletion {
+            case .worktree:
+                """
+                This permanently removes the session, its messages and its worktree. Uncommitted \
+                changes in the worktree are kept in a git stash first; ignored files and nested \
+                repositories in it are not. If the stash can't be made, nothing is deleted. This can't \
+                be undone.
+                """
+            case .keepsWorktree:
+                """
+                This permanently removes the session and its messages. Its worktree is kept: a \
+                terminal may be using it. This can't be undone.
+                """
+            case .session:
+                "This permanently removes the session and its messages. This can't be undone."
+            }
+        ask(
+            Dialog(title: "Delete \"\(facts.title)\"?", message: message, agree: "Delete", isDestructive: true) {
+                [weak self] _ in self?.deleteNow(facts)
+            }
+        )
+    }
+
+    private func deleteNow(_ facts: SessionFacts) {
+        guard deleting.insert(facts.id).inserted else { return }
+        Task {
+            let removal = await sessions.delete(sessionId: facts.id)
+            deleting.remove(facts.id)
+            tell(removal, of: facts)
+        }
+    }
+
+    private func tell(_ removal: SessionRemoval?, of facts: SessionFacts) {
+        switch removal {
+        case .removed, nil:
+            leave(facts.id)
+        case .stashed(let stash, let message):
+            leave(facts.id)
+            tell(
+                "Uncommitted work kept in a git stash",
+                """
+                What "\(facts.title)" left uncommitted is in a git stash in \(facts.projectPath). There, \
+                `git stash list` shows it as "\(message)". Restore it with `git stash apply \(stash)`.
+                """
+            )
+        case .kept(let why):
+            open(facts.id)
+            tell(
+                "Nothing was deleted",
+                """
+                "\(facts.title)" wasn't deleted: what it left uncommitted in its worktree couldn't be \
+                saved in a git stash (\(why)). The session and its worktree are as they were.
+                """
+            )
+        }
+    }
+
+    /// Deletes every session in the list once the user agrees.
+    func deleteAll() {
+        // Those the user is asked about, not those that come in the meantime.
+        let listed = list.listed
+        ask(
+            Dialog(
+                title: "Delete all \(listed.count) sessions?",
+                message: """
+                    This permanently removes every session in the list and its messages. Worktrees \
+                    Fleetify made are removed too; what they left uncommitted is not saved. This can't \
+                    be undone.
+                    """,
+                agree: "Delete all",
+                isDestructive: true
+            ) { [weak self] _ in
+                guard let self else { return }
+                sessions.deleteAll(sessionIds: listed)
+                for id in listed { leave(id) }
+            }
+        )
+    }
+}
+
+/// What opens at a place in the window until something is picked.
+enum Menu: Equatable {
+    /// What can be done with one session, at a point of the window.
+    case session(SessionMenuOf, at: CGPoint)
+    /// How the list is set up, and what is done to all of it.
+    case list(at: CGPoint)
+    /// Who is signed in, and the way to the settings.
+    case account
+}
+
+/// A page of a menu, which turns to it in place.
+enum MenuPage {
+    case main, openIn, export, groupBy, sortBy, appearance
+}
+
+/// What a session's menu does.
+enum SessionAction: Equatable {
+    case pin, rename, fork, foldNest, export, stop, restart, reset, archive, delete
+    /// Shows its folder in Finder.
+    case showFolder
+    case openIn(editor: String)
+}
+
+/// The session a menu is of, as its row was when it opened.
+struct SessionMenuOf: Equatable {
+    let id: String
+    let pinned: Bool
+    /// How many the list nests below it, and whether they are folded away.
+    let nest: Int
+    let nestFolded: Bool
+
+    init(_ row: SessionRow) {
+        id = row.id
+        pinned = row.pinned
+        nest = row.nest
+        nestFolded = row.nestFolded
+    }
+}
+
+/// A question over the window, or something it tells.
+@MainActor
+@Observable
+final class Dialog {
+    let title: String
+    let message: String?
+    /// The button that agrees.
+    let agree: String
+    let isDestructive: Bool
+    /// Nothing is asked: it can only be closed.
+    let isNotice: Bool
+    let hasField: Bool
+    /// What the keyboard is on. The button that cancels then takes Return.
+    var focus: Part?
+    /// What its field holds.
+    var typed: String
+    @ObservationIgnored let answer: (String) -> Void
+
+    init(
+        title: String,
+        message: String? = nil,
+        agree: String,
+        isDestructive: Bool = false,
+        isNotice: Bool = false,
+        field: String? = nil,
+        answer: @escaping (String) -> Void = { _ in }
+    ) {
+        self.title = title
+        self.message = message
+        self.agree = agree
+        self.isDestructive = isDestructive
+        self.isNotice = isNotice
+        hasField = field != nil
+        typed = field ?? ""
+        self.answer = answer
+        focus = firstFocus
+    }
+
+    enum Part {
+        case field, cancel, agree
+    }
+
+    /// What the keyboard is on as it opens.
+    var firstFocus: Part { hasField ? .field : .agree }
+
+    /// Moves the keyboard to the next of its parts, or `back` to the one before.
+    func turnFocus(back: Bool) {
+        let parts: [Part] = (hasField ? [.field] : []) + (isNotice ? [.agree] : [.cancel, .agree])
+        let now = focus.flatMap(parts.firstIndex)
+        let next = now.map { $0 + (back ? parts.count - 1 : 1) } ?? 0
+        focus = parts[next % parts.count]
+    }
+}

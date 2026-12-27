@@ -10,6 +10,7 @@ publish.workspace = true
 # apps/macos/core, which picks the parts this one boots with.
 [dependencies]
 fleetify-backend.workspace = true
+fleetify-client.workspace = true
 fleetify-core.workspace = true
 fleetify-desktop.workspace = true
 fleetify-host.workspace = true

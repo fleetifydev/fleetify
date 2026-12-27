@@ -1,0 +1,191 @@
+import FleetifyCore
+import SwiftUI
+
+/// The whole window (`layout/app-shell.tsx`): the sidebar, the page beside it,
+/// and what opens over both.
+struct Shell: View {
+    let model: AppModel
+
+    /// The space that places in the window are in.
+    nonisolated static let space = "window"
+
+    @Environment(\.look) private var look
+    @Environment(\.accessibilityReduceTransparency) private var isOpaque
+
+    private var sidebarWidth: CGFloat { model.isSidebarOpen ? model.sidebarWidth : 0 }
+
+    var body: some View {
+        GeometryReader { window in
+            ZStack(alignment: .topLeading) {
+                look.theme.color.surface.card
+                    .padding(.leading, sidebarWidth)
+                Light(window: window.size)
+                HStack(spacing: 0) {
+                    if model.isSidebarOpen {
+                        Sidebar(model: model)
+                            .frame(width: model.sidebarWidth)
+                    }
+                    PageArea(model: model)
+                }
+                if let row = model.rows.dragged {
+                    DraggedTitle(row: row, rows: model.rows)
+                }
+                if let id = model.rows.card {
+                    SessionCard(model: model, id: id, window: window.size)
+                        .id(id)
+                }
+                if let menu = model.menu {
+                    OpenMenu(model: model, menu: menu, window: window.size)
+                }
+                if let dialog = model.dialog {
+                    DialogView(model: model, dialog: dialog)
+                        .id(ObjectIdentifier(dialog))
+                }
+            }
+            .coordinateSpace(.named(Self.space))
+        }
+        .background(MainWindow(model: model))
+        .ignoresSafeArea()
+        .task { await model.follow() }
+        .onChange(of: model.list.entries) { model.sessionsChanged() }
+    }
+}
+
+/// The faint light at the window's bottom right corner.
+private struct Light: View {
+    let window: CGSize
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let light = look.theme.color.glow
+        // CSS: `radial-gradient(circle 34vmax at 106% 110%, light, transparent 70%)`.
+        RadialGradient(
+            stops: [.init(color: light, location: 0), .init(color: light.opacity(0), location: 1)],
+            center: UnitPoint(x: 1.06, y: 1.1),
+            startRadius: 0,
+            endRadius: 0.34 * max(window.width, window.height) * 0.7
+        )
+        .allowsHitTesting(false)
+    }
+}
+
+/// What the sidebar leads to. None of the pages is here yet: each says so, and
+/// has its header's place, by which the window moves.
+private struct PageArea: View {
+    let model: AppModel
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.trailing, 8)
+            DragArea()
+                .frame(height: 44)
+            if !model.isSidebarOpen {
+                Press("Show sidebar", radius: 5, hint: "Show sidebar") {
+                    model.toggleSidebar()
+                } content: { _ in
+                    Icon(.panelLeft, 14)
+                        .foregroundStyle(look.dim)
+                        .frame(width: 22, height: 22)
+                }
+                .padding(.leading, 84)
+                .frame(height: 44)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.start {
+        case .pending:
+            Notice(title: "Starting…")
+        case .failed(let why):
+            Notice(title: "Fleetify's core didn't start", message: why)
+        case .up:
+            if let id = model.here.session {
+                let title = model.sessions.facts(sessionId: id)?.title ?? ""
+                Notice(notHere: "The chat of \"\(title)\"")
+            } else {
+                switch model.here.page {
+                case .routines: Notice(notHere: "The Routines page")
+                case .plugins: Notice(notHere: "The Plugins page")
+                case .fleet: FleetPage(view: model.fleetView)
+                }
+            }
+        }
+    }
+}
+
+/// Fleet as its map or as its chat. One fades into the other: it leaves a
+/// little smaller and softer, the other comes from a touch larger.
+private struct FleetPage: View {
+    let view: FleetView
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Notice(notHere: view == .map ? "Fleet's map" : "Fleet's chat")
+                .id(view)
+                .transition(reduceMotion ? .identity : .swap)
+        }
+        .moves(.default, with: view)
+    }
+}
+
+extension AnyTransition {
+    @MainActor fileprivate static var swap: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(active: Swap(scale: 1.012), identity: Swap())
+                .animation(Motion.Easing.emphasized.animation(0.42).delay(0.05)),
+            removal: .modifier(active: Swap(scale: 0.985), identity: Swap())
+                .animation(Motion.Easing.leave.animation(0.2))
+        )
+    }
+}
+
+private struct Swap: ViewModifier {
+    var scale: CGFloat = 1
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale)
+            .blur(radius: scale == 1 ? 0 : 5)
+            .opacity(scale == 1 ? 1 : 0)
+    }
+}
+
+/// Words in the middle of a page.
+private struct Notice: View {
+    let title: String
+    let message: String?
+
+    @Environment(\.look) private var look
+
+    init(title: String, message: String? = nil) {
+        self.title = title
+        self.message = message
+    }
+
+    /// For a page that comes later.
+    init(notHere what: String) {
+        title = "\(what) isn't here yet"
+        message = "This part of Fleetify hasn't moved to the native app so far."
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Words(title, Typography.Body.size).foregroundStyle(look.med)
+            if let message {
+                Paragraph(message, Typography.Body.size)
+                    .foregroundStyle(look.dim)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
+        }
+    }
+}

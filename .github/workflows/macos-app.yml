@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - "apps/macos/**"
+      - "apps/gpui/assets/**"
       - "crates/**"
       - "scripts/build-sidecars.mjs"
       - "scripts/dev-tauri-env.mjs"
@@ -21,6 +22,7 @@ on:
     branches: [main]
     paths:
       - "apps/macos/**"
+      - "apps/gpui/assets/**"
       - "crates/**"
       - "scripts/build-sidecars.mjs"
       - "scripts/dev-tauri-env.mjs"
@@ -96,4 +98,21 @@ jobs:
           apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS/Fleetify &
           app=$!
           curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
+          # A few sessions, so that the picture below has something in its list.
+          for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
+            curl -fsS "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions" -H "Content-Type: application/json" \
+              -d "{\"title\":\"$title\",\"project_path\":\"/tmp\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
+          done
+          sleep 8
+          # It must not end by itself.
+          kill -0 "$app"
+          screencapture -x "$RUNNER_TEMP/window.png" || echo "::warning::No picture of the window."
           kill "$app"
+      # To look at: most who change the app have no Mac.
+      - name: A picture of the window
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-window
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: ignore
+          retention-days: 7

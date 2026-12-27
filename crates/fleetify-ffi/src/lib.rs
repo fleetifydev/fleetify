@@ -7,13 +7,22 @@
 //! everything it missed.
 
 mod core;
+mod facts;
+mod machine;
+mod navigation;
 mod sessions;
+mod settings;
 mod updates;
 
 pub use core::{boot, prepare_process, Core, CoreError};
+pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
+pub use machine::{Editor, FolderChanges};
+pub use navigation::{Navigation, Page, Whereabouts};
 pub use sessions::{
-    SessionList, SessionListChange, SessionListState, SessionListUpdate, SessionListUpdates,
+    SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,
+    SessionListUpdates, SessionRemoval,
 };
+pub use settings::{Account, FleetView, ThemeMode};
 
 uniffi::setup_scaffolding!();
 // Counts and places in a list, as the view models have them.
