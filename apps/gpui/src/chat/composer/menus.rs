@@ -49,6 +49,9 @@ pub(super) enum Menu {
     Checks,
     /// Whether this one is to be merged.
     Merging(u64),
+    /// Whether one is to be made, and how else that can be done.
+    Making,
+    MoreMaking,
 }
 
 impl Composer {
