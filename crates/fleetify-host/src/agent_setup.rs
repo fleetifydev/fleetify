@@ -3,7 +3,7 @@
 //! it again joins it (`stores/agent-scan-store.ts`,
 //! `stores/cli-login-store.ts`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::{pending, Future};
 use std::pin::{pin, Pin};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -13,6 +13,7 @@ use fleetify_client::Client;
 use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::providers;
 use fleetify_desktop::pty::{self, Output};
+use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::settings::providers::Scan;
 use fleetify_viewmodel::settings::sign_in::{failure, Asked, Phase, SignIn, SignInKey};
 use tokio::runtime::Handle;
@@ -50,6 +51,8 @@ struct Kept {
     asking: Mutex<Asking>,
     sign_ins: watch::Sender<SignIns>,
     runs: Mutex<Runs>,
+    /// The cards in chats that had one start by themselves.
+    cards: Mutex<HashSet<String>>,
 }
 
 /// The scan that runs.
@@ -100,6 +103,7 @@ impl AgentSetup {
                 asking: Mutex::default(),
                 sign_ins: watch::Sender::default(),
                 runs: Mutex::default(),
+                cards: Mutex::default(),
             }),
         }
     }
@@ -181,6 +185,26 @@ impl AgentSetup {
             process,
             move |key, id| async move { this.run(&key, id, &its).await },
         );
+    }
+
+    /// Starts the sign-in that `card` in a chat is there for. A card does so once:
+    /// what the user cancelled doesn't start again by itself.
+    pub fn sign_in_for(&self, card: &str, key: SignInKey) {
+        if lock(&self.kept.cards).insert(card.to_owned()) {
+            self.sign_in(key);
+        }
+    }
+
+    /// Whether the user signed an agent in by themselves, in a terminal. Where the
+    /// agent can't say it counts as so: its next turn tells.
+    pub async fn look_at(&self, key: SignInKey) -> bool {
+        let account = key.account.as_deref();
+        let answer = self.kept.client.agent_sign_in(&key.agent, account).await;
+        if answer.is_ok_and(|now| !now.authenticated) {
+            return false;
+        }
+        self.signed_in(key);
+        true
     }
 
     /// Notes that an agent was signed in in another way: a key was saved.
@@ -427,5 +451,27 @@ async fn answered(asked: &mut Option<Pin<Box<dyn Future<Output = bool> + Send + 
     match asked {
         Some(asked) => asked.await,
         None => pending().await,
+    }
+}
+
+/// Has the messages go out again that waited for one of the `sign_ins`, until
+/// these end.
+pub async fn resume_chats(mut sign_ins: watch::Receiver<SignIns>, chats: ChatsVm) {
+    let mut before = HashSet::new();
+    loop {
+        let done: HashSet<_> = {
+            let now = sign_ins.borrow_and_update();
+            let done = now
+                .iter()
+                .filter(|(_, sign_in)| sign_in.phase == Phase::Done);
+            done.map(|(key, _)| key.clone()).collect()
+        };
+        for key in done.difference(&before) {
+            chats.signed_in(&key.agent, key.account.as_deref());
+        }
+        before = done;
+        if sign_ins.changed().await.is_err() {
+            return;
+        }
     }
 }
