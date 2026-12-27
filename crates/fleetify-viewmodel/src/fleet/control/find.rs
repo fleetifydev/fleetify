@@ -192,6 +192,13 @@ pub const CAMERAS: [(CameraMode, &str, &str); 3] = [
     ),
 ];
 
+/// What is said once the camera has another mode.
+pub fn camera_says(mode: CameraMode) -> String {
+    let name = CAMERAS.iter().find(|(of, ..)| *of == mode);
+    let name = name.map_or("", |(_, name, _)| name);
+    format!("Camera: {name}")
+}
+
 /// Everything that the map can do now.
 pub fn commands(standing: &Standing) -> Vec<Command> {
     let command = |label: String, keywords, key, order| Command {

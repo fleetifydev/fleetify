@@ -49,6 +49,8 @@ pub(super) struct Facts {
     pub metrics: Arc<Metrics>,
     /// When they were read, in Unix milliseconds, or 0 until they are.
     pub metrics_at: i64,
+    /// The time that they are of.
+    pub since: Since,
     /// The chat of each session, as far as they are read.
     pub talks: HashMap<String, Talk>,
     /// How the agents are paid for, and what is used of their plans.
@@ -103,7 +105,7 @@ impl Board {
 pub(super) struct Follower {
     pub board: Arc<Board>,
     pub servers: watch::Receiver<Known>,
-    client: Client,
+    pub client: Client,
     pub vm: SessionListVm,
     pub runtime: Handle,
     follows: [AbortHandle; 4],
@@ -172,6 +174,12 @@ impl Follower {
         std::mem::replace(&mut *self.metering(), measures).abort();
     }
 
+    /// Reads the figures of another time, from now on.
+    pub fn measure_since(&self, since: Since) {
+        self.board.facts().since = since;
+        self.measure(true);
+    }
+
     fn metering(&self) -> MutexGuard<'_, AbortHandle> {
         self.metering.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -181,8 +189,9 @@ async fn measure(client: Client, board: Arc<Board>, wait: Duration) {
     tokio::time::sleep(wait).await;
     loop {
         if !board.is_hidden.load(Ordering::Relaxed) {
+            let since = board.facts().since;
             // Without them the cards leave out their figures.
-            if let Ok(metrics) = client.metrics(Since::default().id()).await {
+            if let Ok(metrics) = client.metrics(since.id()).await {
                 board.change(|facts| {
                     facts.metrics = Arc::new(metrics);
                     facts.metrics_at = unix_now();

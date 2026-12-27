@@ -14,12 +14,14 @@ use std::time::Instant;
 use fleetify_client::protocol::Session;
 use fleetify_tokens::CubicBezier;
 
+use super::branch;
+use super::control::find::{Order, Selected, Standing};
 use super::edges::{chips, EdgeChip, Waiting};
 use super::layout::{
     card_width, merged, NodeState, Placed, Side, Size, TreeColumn, TreeRow, TreeSession,
 };
 use super::lines::{lines, Lines, Lit, Point};
-use super::map::{FleetMapVm, Node, Sizes, StackStyle, ZOOM_STEP};
+use super::map::{CameraMode, FleetMapVm, Node, Sizes, StackStyle, ZOOM_STEP};
 use super::motion::{Cursor, Motion, RING};
 use super::nav::{Step, Walk};
 use super::opened::Opened;
@@ -1205,6 +1207,93 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
         let ids: Vec<_> = self.all_in(state).map(|of| of.id.clone()).collect();
         self.map.fit_sessions(&ids, self.now());
         self.wake();
+    }
+
+    /// Has the camera do as much on its own as `mode` says.
+    pub fn set_camera_mode(&mut self, mode: CameraMode) {
+        self.map.set_camera_mode(mode);
+        if mode == CameraMode::Still {
+            self.redraw();
+        } else {
+            self.recenter();
+        }
+    }
+
+    /// Carries out a command as far as it is about the map alone. Returns it
+    /// where it is about more: the app does those.
+    pub fn run(&mut self, order: Order) -> Option<Order> {
+        let now = self.now();
+        match order {
+            Order::Next => self.step_waiting(true),
+            Order::Previous => self.step_waiting(false),
+            Order::Back => self.back(),
+            Order::NextFailed => {
+                let failed = self.all_in(NodeState::Failed);
+                let failed: Vec<_> = failed.map(|session| session.id.clone()).collect();
+                self.next_of(&failed);
+            }
+            Order::AtWork => self.map.show_work(now),
+            Order::Hub => {
+                self.deselect();
+                self.map.center_hub(now);
+            }
+            Order::ToggleCard => {
+                if let Some(id) = self.selection.session().map(str::to_owned) {
+                    self.toggle(&id);
+                }
+            }
+            Order::ToggleCards => self.toggle_all(),
+            Order::Only(state) => self.show_only(state),
+            Order::Fit => self.map.fit(now),
+            Order::ToggleZoom => self.toggle_zoom(),
+            Order::FullSize => self.map.zoom_full(now),
+            Order::ZoomIn => self.map.zoom_by(ZOOM_STEP, now),
+            Order::ZoomOut => self.map.zoom_by(1.0 / ZOOM_STEP, now),
+            Order::Recenter => self.recenter(),
+            Order::Allow { .. }
+            | Order::Deny
+            | Order::Dive
+            | Order::OpenPage
+            | Order::Talk
+            | Order::Session(_)
+            | Order::CopyBranch
+            | Order::ToggleFeed
+            | Order::Keys
+            | Order::Camera(_)
+            | Order::New
+            | Order::MessageAll
+            | Order::StopAll => return Some(order),
+        }
+        self.wake();
+        None
+    }
+
+    /// What the commands depend on. `asks_for` gives the tool that a session
+    /// asks to use.
+    pub fn standing(
+        &self,
+        asks_for: impl FnOnce(&str) -> Option<String>,
+        is_feed_open: bool,
+    ) -> Standing {
+        let selected = self.selection.session().and_then(|id| {
+            let session = self.session(id)?;
+            Some(Selected {
+                title: self.title_of(id).to_owned(),
+                asks_for: asks_for(id),
+                is_open: self.is_open(id),
+                is_working: self.works(id),
+                is_pinned: session.pinned,
+                has_branch: branch(session).is_some(),
+            })
+        });
+        Standing {
+            selected,
+            has_open_card: self.has_open_card(),
+            filter: self.filter,
+            is_feed_open,
+            camera: self.map.camera_mode(),
+            working: self.all_in(NodeState::Working).count(),
+        }
     }
 
     /// Whether there is a search.

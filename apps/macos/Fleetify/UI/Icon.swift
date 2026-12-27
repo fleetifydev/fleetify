@@ -4,6 +4,7 @@ import SwiftUI
 /// The icons in use, by the names of their files in `apps/gpui/assets/icons`.
 enum Glyph: String {
     case activity
+    case archive
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
@@ -22,6 +23,7 @@ enum Glyph: String {
     case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
     case circleAlert = "circle-exclamation-point"
+    case circleDot = "circle-dot"
     case circleCheckBig = "circle-check-big"
     case circleHelp = "circle-question-mark"
     case circleX = "circle-x"
@@ -52,16 +54,19 @@ enum Glyph: String {
     case hardDrive = "hard-drive"
     case keyboard
     case keyRound = "key-round"
+    case layoutDashboard = "layout-dashboard"
     case library
     case link
     case listChecks = "list-checks"
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
+    case maximize = "maximize-2"
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
     case messagesSquare = "messages-square"
     case mic
+    case minus
     case monitor
     case moon
     case network
@@ -85,9 +90,11 @@ enum Glyph: String {
     case search
     case server
     case settings
+    case settings2 = "settings-2"
     case shieldAlert = "shield-exclamation-point"
     case shieldCheck = "shield-check"
     case sparkles
+    case square
     case store
     case sun
     case terminal
@@ -97,6 +104,7 @@ enum Glyph: String {
     case undo = "undo-2"
     case user
     case userRound = "user-round"
+    case users
     case volume = "volume-2"
     case wand = "wand-sparkles"
     case webhook

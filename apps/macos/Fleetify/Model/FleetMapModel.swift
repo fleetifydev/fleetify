@@ -46,6 +46,8 @@ final class FleetMapModel {
     private(set) var island: FleetIsland?
     private(set) var feed: [FleetFeedLine]?
     private(set) var keys: [FleetKeyRow]?
+    /// The island may be open.
+    @ObservationIgnored let dock: FleetDock
     /// Where those are in the window.
     @ObservationIgnored var covers: [FleetCover: CGRect] = [:]
 
@@ -61,6 +63,8 @@ final class FleetMapModel {
     @ObservationIgnored var isCovered: () -> Bool = { false }
     /// The window became the one that has the keyboard, or no longer is.
     @ObservationIgnored var focusChanged: (Bool) -> Void = { _ in }
+    /// Does what the control centre leaves to the app.
+    @ObservationIgnored var run: (FleetDeskErrand) -> Void = { _ in }
     /// Where that view is in the window.
     @ObservationIgnored private(set) var place = CGRect.zero
     @ObservationIgnored private var looks: [String: FleetCardLook] = [:]
@@ -78,6 +82,8 @@ final class FleetMapModel {
 
     init(core: Core, isReduced: Bool) {
         self.core = core.fleetMap(ruler: SystemRuler(), isReduced: isReduced)
+        dock = FleetDock(core: core)
+        dock.map = self
     }
 
     // MARK: Time
@@ -91,6 +97,7 @@ final class FleetMapModel {
         }
         welcoming?.cancel()
         goingOn?.cancel()
+        dock.close()
     }
 
     private func followCore() async {
@@ -129,10 +136,11 @@ final class FleetMapModel {
             change(\.keys, to: top.keys)
         }
         if let answered = stirred.answered { goOn(from: answered) }
-        run()
+        if stirred.moves || stirred.redraws || stirred.top != nil { dock.control?.mapChanged() }
+        keepPace()
     }
 
-    private func run() {
+    private func keepPace() {
         let needed: Frames =
             if isUnderneath {
                 .none
@@ -160,7 +168,7 @@ final class FleetMapModel {
             stir()
         }
         if isNew || wiring.isMoving || wiring.breathes { change(\.wiring, to: core.wiring()) }
-        run()
+        keepPace()
     }
 
     /// Goes on to the next that waits, a moment after a key answered one.
@@ -228,7 +236,7 @@ final class FleetMapModel {
     func setUnderneath(_ isUnderneath: Bool) {
         self.isUnderneath = isUnderneath
         isStale = true
-        run()
+        keepPace()
     }
 
     func setFocused(_ isFocused: Bool) {

@@ -316,6 +316,8 @@ final class AppModel {
         keepName()
         chat?.composer.close()
         chat?.composer.givesKeyboardAway()
+        // It has some of the same, which may be changed there meanwhile.
+        fleetMap?.dock.leave()
         settings = SettingsModel(core: core, servers: servers, tab: tab, pointsAtBypass: pointsAtBypass)
     }
 

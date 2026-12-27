@@ -21,6 +21,7 @@ use tokio::sync::broadcast;
 
 use crate::chat::Chat;
 use crate::draft::LastDraft;
+use crate::fleet::control::RulesDraft;
 use crate::fleet::following::AccountsRead;
 use crate::fleet::{FleetMap, FleetRuler};
 use crate::navigation::Navigation;
@@ -133,6 +134,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         remembered,
         accounts_read: AccountsRead::default(),
         last_draft: LastDraft::default(),
+        rules_draft: RulesDraft::default(),
         data_dir,
         locale: locale.to_owned(),
         host: Mutex::new(Some(host)),
@@ -172,6 +174,8 @@ pub struct Core {
     pub(crate) remembered: UiStateStore,
     pub(crate) accounts_read: AccountsRead,
     pub(crate) last_draft: LastDraft,
+    /// What was written of `FLEET.md` in the control centre, but not saved.
+    pub(crate) rules_draft: RulesDraft,
     /// What was found of the agents on this computer, and their sign-ins.
     pub(crate) agent_setup: AgentSetup,
     /// The services that route.

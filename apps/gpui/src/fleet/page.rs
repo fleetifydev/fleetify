@@ -142,7 +142,11 @@ impl FleetPage {
             this.write(window, cx);
         })
         .detach();
-        cx.observe_in(&state, window, |this, _, window, cx| {
+        cx.observe_in(&state, window, |this, state, window, cx| {
+            // The settings have some of what the control centre has.
+            if state.read(cx).is_covered() {
+                this.dock.update(cx, |dock, cx| dock.leave(cx));
+            }
             this.look_at_fleet(window, cx);
             this.look_at_kind(window, cx);
         })

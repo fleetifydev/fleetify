@@ -6,7 +6,7 @@
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, and Fleet's map with
-> its cards.
+> its cards and the control centre.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -30,7 +30,7 @@ on its own.
 | Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
 | A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
 | Settings | [written](#settings) | [written](#settings-on-macos) |
-| Fleet's map, with the composer under it | [written](#fleets-map) | [the map and its cards](#fleets-map-on-macos) |
+| Fleet's map, with the composer under it | [written](#fleets-map) | [the map, its cards and the control centre](#fleets-map-on-macos) |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
 | Fleet's planner | [written](#fleets-planner) | to do |
@@ -528,7 +528,7 @@ of a connected GitHub, and the keyboard's way through the menus.
 | `crates/fleetify-viewmodel/src/fleet/selection.rs`, `nav.rs` | What is selected, and the ways there by key |
 | `crates/fleetify-viewmodel/src/fleet/lines.rs`, `motion.rs`, `edges.rs` | The lines, how everything comes, moves and goes, and what waits out of sight |
 | `crates/fleetify-viewmodel/src/fleet/island.rs`, `feed.rs` | What the island says in turn, and what happened across the fleet |
-| `crates/fleetify-viewmodel/src/fleet/control/` | What the control centre lists and says, its search and commands, and what can be done from it |
+| `crates/fleetify-viewmodel/src/fleet/control/` | What the control centre lists and says, its search and commands, what can be done from it, and how it is gone through |
 | `crates/fleetify-viewmodel/src/usage.rs`, `chat/live.rs` | How much of each plan is used, how each agent ran, and what one goes through at the moment |
 | `apps/gpui/src/fleet/scene.rs` | The map in the window: it follows the chats and the figures, and takes the pointer and the keys |
 | `apps/gpui/src/fleet/open.rs` | Opening and closing cards, and what is done in them: answering, sending, going on to the next |
@@ -621,6 +621,11 @@ and four ways to start.
 - **Once a field in the control centre has the keyboard,** it stays open when the pointer
   leaves. Today it closes, and a budget that is typed is lost. It is also lost today while
   another change is still on its way.
+- **While something is typed among the control centre's details,** the pointer over its
+  list picks nothing. Today another row takes the field away, and what is typed next goes
+  to the map as its keys.
+- **A budget that couldn't be set** goes back to the one that applies. Today it stays in
+  its field.
 - **Fleet's rules** say when they couldn't be read or saved. Today a failed read looks
   like an empty file, which saving would then put in its place.
 - **The providers' keys** stand in the order of their names.
@@ -714,6 +719,9 @@ permission that Fleet asks for.
 | `apps/macos/Fleetify/Fleet/FleetCardMenu.swift` | The menu on a card |
 | `apps/macos/Fleetify/Fleet/FleetWires.swift` | The lines, the stations and the hub |
 | `apps/macos/Fleetify/Fleet/FleetIsland.swift` | The island at the top, with its rings and what it says in turn |
+| `apps/macos/Fleetify/Fleet/FleetDockView.swift`, `Model/FleetDock.swift` | The island's frame, which grows into the control centre, and when it opens and closes |
+| `apps/macos/Fleetify/Fleet/FleetControlView.swift`, `FleetControlBlocks.swift`, `FleetControlParts.swift` | The control centre: its sections, its list, the details of a row with what can be done there, and its foot |
+| `apps/macos/Fleetify/Model/FleetControlModel.swift` | What it shows, taken from the core, its fields and its keys |
 | `apps/macos/Fleetify/Fleet/FleetPanels.swift` | The activity and the sheet of keys |
 | `apps/macos/Fleetify/Fleet/FleetOverlay.swift` | What lies over the map, and the note of a build without Fleet |
 | `apps/macos/Fleetify/Model/FleetMapModel.swift`, `FleetCards.swift` | What they show, taken from the core frame by frame, and what is done in the cards |
@@ -744,10 +752,14 @@ sessions stay in sight. Under the pointer its end shows what can be done at once
 agent, stopping every agent, the activity and the search. `L` opens the activity and `?`
 the sheet of keys, which leaves out what does nothing here so far.
 
+Under the pointer, at a press, with `/`, ⌘F or ⌘K the island opens into
+[the control centre](#fleets-map), which the core goes through for both apps: Swift
+tells it which row, action or key was meant, and draws what it answers.
+
 ### What it leaves out
 
-- **The control centre.** A press on the island says that it isn't here yet, and `/`, ⌘F
-  and the button for the search say so of the search.
+- **In the control centre:** what the GPUI app leaves out there. "Dive in" opens the
+  agent's own page, and writing to an agent says that it isn't here yet.
 - **The composer under the map** and the page before there is an agent.
 - **Answering a closed card by key.** That goes with the composer's bar, which says what is
   answered. Until it is there, `A`, `D` and Enter only answer in a card that is open.
@@ -756,11 +768,11 @@ the sheet of keys, which leaves out what does nothing here so far.
 
 ### What differs on purpose
 
-A flick, a double click, what is done in open cards, and what the island says of an
-agent that tries again, as in [the GPUI app](#fleets-map); a card's menu grows as
-today's does. The hints are macOS's own. With Keyboard navigation on in the system's
-settings, Tab goes from button to button as in every window, and `N` alone steps through
-what waits.
+A flick, a double click, what is done in open cards, what the island says of an
+agent that tries again, and the control centre's keys, fields and rules, as in
+[the GPUI app](#fleets-map); a card's menu grows as today's does. The hints are macOS's
+own. With Keyboard navigation on in the system's settings, Tab goes from button to button
+as in every window, and `N` alone steps through what waits.
 
 ### Checked
 
@@ -775,14 +787,21 @@ Space, how they make room, allowing with `A`, two questions with an answer picke
 typed, what came of a step, "Continue", and from the menu "Pin" and "Fork". In the island: a
 plan near its limit, the longest wait, what finished, the notes, showing only what waits,
 "Re-center", stopping every agent, what is new, going to an agent from the activity, and the
-keys of the activity and of the sheet.
+keys of the activity and of the sheet. In the control centre: opening it with the
+pointer, a press and keys, and each way to close it, every section with its details,
+going through rows and actions by key, the search and what the map dims for it, allowing,
+an agent's permissions, effort and budget, one that couldn't be set, a budget that is
+typed when the settings open, saving the rules many times in a row, a new session in a
+project, going to the accounts and to an agent's page.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show: how it moves, a trackpad,
 the pointer's shapes and the hints, how much of a core the breathing lines take, a card that
 says much, with servers, a plan or changed lines, and VoiceOver. In open cards also an
 answer as it is written, sub-agents, a changed file, the wheel over a long command, typing
 an answer, "Stop", and copying from the menu. In the island how its rings, digits and facts
-move, and an agent that tries again or whose context is nearly full.
+move, and an agent that tries again or whose context is nearly full. In the control centre
+how it grows out of the island, the pointer over its rows and actions, typing in its
+fields, the wheel, and rules that couldn't be saved.
 
 ## Fleet's chat, and going into an agent
 
