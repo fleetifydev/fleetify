@@ -471,7 +471,24 @@ hand key escape
 hand key escape
 hand click 600 673
 picture branch-changes 3
-rm -rf "$remote" /tmp/.git
+hand key . cmd shift
+# Its pull request, once the user is signed in to GitHub's CLI and comes back.
+touch /tmp/gh-signed-in
+hand front Finder
+sleep 1
+hand front Fleetify
+sleep 12
+picture pull
+hand click 470 673
+picture pull-list
+hand key escape
+hand click 959 673
+picture pull-checks
+hand key escape
+hand click 983 673
+picture pull-merge
+hand key escape
+rm -rf "$remote" /tmp/.git /tmp/gh-signed-in
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)
 cat > "$site/index.html" <<'HTML'
