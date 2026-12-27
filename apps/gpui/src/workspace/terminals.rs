@@ -108,9 +108,13 @@ impl Terminals {
         let id = self.shells.front();
         if !self.views.contains_key(&id) {
             let purpose = self.purpose(cx)?;
-            let (runtime, letters) = (self.state.read(cx).runtime.clone(), self.letters);
-            let view =
-                cx.new(|cx| TerminalView::new(purpose, runtime, window, cx).restarting(letters));
+            let own = self.state.read(cx);
+            let (runtime, letters) = (own.runtime.clone(), self.letters);
+            let servers = own.browser.servers.clone();
+            let view = cx.new(|cx| {
+                let view = TerminalView::new(purpose, runtime, window, cx);
+                view.restarting(letters).telling(servers)
+            });
             cx.observe(&view, |_, _, cx| cx.notify()).detach();
             self.views.insert(id, view);
         }

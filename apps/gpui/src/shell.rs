@@ -432,7 +432,7 @@ impl Shell {
         let state = &self.state;
         let make = || cx.new(|cx| WorkspacePanel::new(state.clone(), session, cx));
         let shown = self.workspace.get_or_insert_with(make).clone();
-        shown.update(cx, |shown, _| shown.turn_to(session));
+        shown.update(cx, |shown, cx| shown.turn_to(session, cx));
         shown
     }
 

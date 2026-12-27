@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fleetify_content::terminal::{caret, Button, Frame, Held, Place, Press, Reach, Size, Theme};
+use fleetify_host::browser::KnownServers;
 use fleetify_host::terminal::{Purpose, Standing, Terminal};
 use fleetify_tokens::Color;
 use gpui::{
@@ -65,6 +66,7 @@ pub struct TerminalView {
     /// How large its letters are.
     letters: f32,
     runtime: Handle,
+    servers: Option<KnownServers>,
     focus: FocusHandle,
     /// Once it is known how much fits.
     terminal: Option<Terminal>,
@@ -142,6 +144,7 @@ impl TerminalView {
             restarts: false,
             letters: SIZE,
             runtime,
+            servers: None,
             focus,
             terminal: None,
             has_ended: false,
@@ -171,6 +174,12 @@ impl TerminalView {
     /// One that can be restarted, with letters of this size.
     pub fn restarting(mut self, letters: f32) -> Self {
         (self.restarts, self.letters) = (true, letters);
+        self
+    }
+
+    /// Lets `servers` hear of the dev servers that the user starts there.
+    pub fn telling(mut self, servers: KnownServers) -> Self {
+        self.servers = Some(servers);
         self
     }
 
@@ -256,6 +265,16 @@ impl TerminalView {
             self.restarts,
             runtime,
         );
+        if let (
+            Some(servers),
+            Purpose::Shell {
+                folder: Some(folder),
+                ..
+            },
+        ) = (&self.servers, &self.purpose)
+        {
+            terminal.tells(servers, folder);
+        }
         let mut changed = terminal.watch();
         self._follows = Some(cx.spawn(async move |this, cx| {
             while changed.changed().await.is_ok() {
