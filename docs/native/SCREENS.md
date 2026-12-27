@@ -882,8 +882,6 @@ place of the empty map once something was said to Fleet.
 
 ### What it leaves out
 
-- **An agent's workspace:** `I` and a press on what the agent is doing say that it isn't
-  here yet. The button for it at the top is left out.
 - **The transcript's outline,** as in the chat.
 - **The page's growing** from 94 % as it comes. GPUI can't scale an element. The map
   behind it does come closer.
@@ -991,8 +989,6 @@ running one can be stopped where it stands.
 
 - **Decisions, reports and what Fleet itself spent:** they come from Fleet's own analysis,
   which isn't here yet.
-- **An agent's workspace,** which stands in the panel's place inside an agent. The panel
-  goes away there and comes back afterwards.
 - **The panel's growing** from 98.5 % as it comes. GPUI can't scale an element.
 
 ### What differs on purpose
@@ -2385,6 +2381,15 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   where today it closes them, which ends what runs in them. A view that is open already
   comes to the front.
 - **The tab in front** is brought in sight where there is no room for all of them.
+- **Inside an agent on Fleet's map** ([going in](#fleets-chat-and-going-into-an-agent))
+  the workspace is beside its page, in the place of Fleet's panel. It comes once the way in
+  is over and goes as the way out begins. Each agent has views of its own, which begin with
+  those that are open beside the chats, or with the files. `I`, a press on what the agent is
+  doing and the button at the top show or hide it, and that is remembered for the next one.
+  The rest works as beside a chat, but for "Full size". `Workspaces` in
+  `workspace/mod.rs` says which of them shows, for both apps.
+- **Another than today, there:** the terminals and the browser beside the chats go on while the
+  user is inside an agent without those views.
 - **Another than today, in the browser:** a page that doesn't load says why; a link that
   asks for a window of its own opens in the same page, where today nothing happens; the
   developer tools open in a release too; and a page that the user opened isn't loaded a
@@ -2400,8 +2405,8 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   text (`Workspace/PageMarks.swift`). It is saved, or goes with the message.
 
 **Left out:** folding code, and the arrows that do that beside the lines; how many lines the
-branch changed and how many agents work beside a view's name; the workspace inside an
-agent on Fleet's map; and in the chat's head the session's details.
+branch changed and how many agents work beside a view's name; and in the chat's head the
+session's details.
 
 **Checked on Linux:** the GPUI app beside today's, dark: the empty list, the tabs and the
 menu. Without today's: an agent's run while it works, failed, with sample text in it, and
@@ -2420,7 +2425,8 @@ Markdown page; and both searches, the menus, a line that is gone to, and making 
 a file; writing, saving by itself and by hand, a save that fails and works later, finding,
 replacing and undoing, and lines that are named in the chat. The browser without today's:
 an address, a search, what is suggested, bookmarks and their bar, the menus, a server that
-is added and one that a terminal told of.
+is added and one that a terminal told of. Inside an agent, also without today's: files,
+changes and a terminal, hiding and showing them, going out, and the chat's own afterwards.
 The macOS app's models without a window, the browser's with a stand-in for WebKit. The picker
 in Chrome, and what it said there with the macOS app's composer.
 
