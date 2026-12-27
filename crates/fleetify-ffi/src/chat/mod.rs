@@ -10,6 +10,7 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_desktop::host::DesktopHost;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::introduction;
 use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::session_removal::is_terminal_linked;
@@ -77,6 +78,8 @@ pub struct Chat {
     runtime: Handle,
     /// Keeps up with an agent whose run it is.
     _run: Option<Follows>,
+    /// Its agent looks at the project first, if nothing was said yet.
+    _introduction: Option<introduction::Shown>,
 }
 
 /// A task that ends with it.
@@ -148,6 +151,18 @@ impl Chat {
             services: core.link.services(),
             runtime: core.link.handle().clone(),
             _run: None,
+            _introduction: None,
+        }
+    }
+
+    /// The chat of a session on a page of its own.
+    pub(crate) fn on_page(core: &Core, session_id: &str) -> Self {
+        let (models, runtime) = (&core.view_models, core.link.handle());
+        let (sessions, chats) = (&models.sessions, &models.chats);
+        let shown = introduction::show(sessions, chats, &core.remembered, runtime, session_id);
+        Self {
+            _introduction: Some(shown),
+            ..Self::open(core, session_id)
         }
     }
 
@@ -210,6 +225,7 @@ impl Chat {
             reads: Mutex::new(self.reads.clone()),
             session_id: self.vm.session_id().to_owned(),
             vms: (self.vm.clone(), self.sessions.clone()),
+            remembered: self.remembered.clone(),
             told: Mutex::default(),
         })
     }
@@ -308,6 +324,7 @@ pub struct ChatUpdates {
     reads: Mutex<watch::Receiver<Reads>>,
     session_id: String,
     vms: (ChatTranscriptVm, SessionListVm),
+    remembered: UiStateStore,
     told: Mutex<Told>,
 }
 
@@ -416,7 +433,12 @@ impl ChatUpdates {
         let live = messages::live(&transcript, &known);
         let session = session.map(|session| &**session);
         let is_draft = self.session_id == draft::ID;
-        let status = ChatStatus::of(&transcript, session, is_draft, &messages);
+        let is_unset = session
+            .is_some_and(|session| introduction::is_unset(session, &transcript, &self.remembered));
+        let status = ChatStatus {
+            is_unset,
+            ..ChatStatus::of(&transcript, session, is_draft, &messages)
+        };
         if !is_first {
             if live != told.live {
                 changes.push(ChatChange::Live { live: live.clone() });
@@ -570,6 +592,9 @@ pub struct ChatStatus {
     /// It is of a session that isn't started yet, and nothing was said so far:
     /// the composer is in the middle of the page.
     pub is_landing: bool,
+    /// Nothing was said so far in the chat of a session that is there already:
+    /// where it works can be picked over the composer.
+    pub is_unset: bool,
     /// The user can empty it.
     pub can_clear: bool,
     /// What goes on below the messages.
@@ -666,6 +691,7 @@ impl ChatStatus {
                 && !is_draft
                 && !session.is_some_and(is_terminal_linked),
             is_landing: is_draft && draft::is_landing(transcript),
+            is_unset: false,
             progress: container.into_iter().chain(compaction).collect(),
             given: {
                 let given = transcript.dispatches.iter();

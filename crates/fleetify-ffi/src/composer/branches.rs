@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use fleetify_client::protocol::Session;
 use fleetify_host::branches::{folder_of, Links, Made, Review, SessionBranches, Written};
+use fleetify_host::introduction;
 use fleetify_viewmodel::chat::branches::{
     cut_in_the_middle, place, Branch, Doing, GitKey, Place, PushQuestion, Side, Strip, WAITS,
 };
@@ -295,6 +296,11 @@ impl Now {
     /// The branches the session works on.
     pub(super) fn place(&self) -> Option<WorkPlace> {
         let session = self.session().filter(|_| self.links.map.is_none())?;
+        // Until something was said there is a row for it over the composer.
+        let chat = self.links.chat.transcript().snapshot();
+        if introduction::is_unset(session, &chat, &self.links.remembered) {
+            return None;
+        }
         // One whose folder isn't on this computer has none to show.
         let strip = self.branches.as_ref()?.now();
         let shown = |branch: Branch| WorkBranch {

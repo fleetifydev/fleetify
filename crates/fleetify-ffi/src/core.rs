@@ -257,7 +257,7 @@ impl Core {
     /// A window on the chat of a session. It starts with what the chat showed
     /// last, and the messages are fetched.
     pub fn chat(&self, session_id: String) -> Arc<Chat> {
-        Arc::new(Chat::open(self, &session_id))
+        Arc::new(Chat::on_page(self, &session_id))
     }
 
     /// What the agent `agent_id` does that the one of `session_id` started, as a
