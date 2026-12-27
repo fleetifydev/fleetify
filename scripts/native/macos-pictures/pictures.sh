@@ -56,7 +56,8 @@ session() {
     -d "{\"title\":\"$1\",\"project_path\":\"$2\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
 }
 
-# Puts the sample messages into the chat of the session with this title.
+# Puts sample messages into the chat of the session with this title: those of the
+# file that follows, or chat.json's.
 messages() {
   sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
     INSERT INTO messages (id, session_id, role, content, model, timestamp)
@@ -67,7 +68,7 @@ messages() {
       value -> 'content',
       CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
       strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
-    FROM json_each(readfile('$here/chat.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
+    FROM json_each(readfile('$here/${2:-chat}.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
 }
 
 if [ "$theme" = setup ]; then
@@ -249,6 +250,10 @@ if [ "$theme" = light ]; then
   hand click 300 673
   picture light-run-panel
   hand key escape
+  hand key 3 cmd
+  picture light-formulas 3
+  hand key 1 cmd
+  sleep 1
   hand key , cmd
   picture light-settings 2
   hand key escape
@@ -868,6 +873,13 @@ picture waiting
 hand over 120 328
 picture session-card 2
 waits idle
+
+# Formulas, in a chat that nothing else shows.
+messages "Review the new sidebar" formulas
+hand key 3 cmd
+picture formulas 3
+hand scroll 640 400 -500
+picture formulas-up
 
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
