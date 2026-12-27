@@ -51,6 +51,7 @@ pub mod spawn_cards;
 pub mod telemetry;
 pub mod terminal;
 pub mod ui_state;
+pub mod updates;
 pub mod voice;
 
 pub use host::{BootError, Host, HostOptions, Link};
