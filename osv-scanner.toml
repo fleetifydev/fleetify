@@ -46,6 +46,10 @@ id = "RUSTSEC-2024-0370"
 reason = "proc-macro-error is unmaintained and runs only at compile time, via glib-macros and gtk3-macros 0.18 in tauri 2's Linux GTK3 stack"
 
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0717"
+reason = "tao before 0.37.2 doesn't check for a null X11 display in its raw display handle; tauri 2.11 needs tao 0.35, and nothing in Fleetify asks for that handle on Linux"
+
+[[IgnoredVulns]]
 id = "RUSTSEC-2026-0192"
 reason = "ttf-parser is unmaintained (no known vulnerability), via gpui 0.3 and cosmic-text's fontdb 0.23, in apps/gpui only"
 
@@ -56,10 +60,6 @@ reason = "paste is unmaintained (no known vulnerability), via ravif and rav1e, t
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0374"
 reason = "basic-toml is unmaintained (no known vulnerability), via askama 0.16 in uniffi's generator, in crates/fleetify-bindgen only, which runs while the macOS app is built"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0717"
-reason = "tao before 0.37.2 doesn't check for a null X11 display in its raw display handle; tauri 2.11 needs tao 0.35, and nothing in Fleetify asks for that handle on Linux"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
