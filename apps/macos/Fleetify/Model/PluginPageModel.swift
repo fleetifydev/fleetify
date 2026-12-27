@@ -77,7 +77,7 @@ final class PluginPageModel {
         }
         pictures[address] = .underway
         Task { [weak self, app] in
-            let data = await app.pluginPicture(address: address)
+            let data = await app.picture(address: address)
             // Only a drawing (SVG) isn't one of the first.
             let picture = data.flatMap { readPluginPicture($0) ?? readDrawing($0) }
             self?.pictures[address] = picture.map { .here($0) } ?? .missing

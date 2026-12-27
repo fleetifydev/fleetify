@@ -8,6 +8,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
+use fleetify_host::github::GitHubSetup;
 use fleetify_host::library::LibraryStore;
 use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::plugins::PluginStore;
@@ -128,11 +129,21 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     let (client, services) = (link.client().clone(), link.services());
     let (sessions, chats) = (view_models.sessions.clone(), view_models.chats.clone());
     let mcp = McpStore::new(client.clone(), link.handle().clone());
+    let plugins = PluginStore::new(client.clone(), link.handle().clone(), mcp.clone());
+    let github = GitHubSetup::new(
+        client.clone(),
+        services.clone(),
+        remembered.clone(),
+        link.handle().clone(),
+    );
+    let followed = follow_github(github.clone(), plugins.clone(), mcp.clone());
+    link.handle().spawn(followed);
     let core = Core {
         planning: Arc::new(Planning::new(&link, sessions.clone())),
         fleets_own: Arc::new(Own::new(&link, sessions, chats)),
         servers: RemoteServers::new(client.clone(), link.handle().clone()),
-        plugins: PluginStore::new(client.clone(), link.handle().clone(), mcp.clone()),
+        plugins,
+        github,
         mcp,
         library: LibraryStore::new(client.clone(), link.handle().clone()),
         agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
@@ -151,6 +162,16 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     };
     core.follow_servers();
     Ok(Arc::new(core))
+}
+
+/// Fleetify brings the plugin for GitHub as soon as the user signs in. Its server
+/// may be there already, and shows how it stood before.
+async fn follow_github(github: GitHubSetup, plugins: PluginStore, mcp: McpStore) {
+    let mut told = github.told();
+    while told.next().await {
+        plugins.set_up_github();
+        mcp.probe_github();
+    }
 }
 
 /// Keeps how the user sets the session list up, for the next launch.
@@ -200,6 +221,8 @@ pub struct Core {
     pub(crate) mcp: McpStore,
     /// The plugins.
     pub(crate) plugins: PluginStore,
+    /// The sign-in to GitHub.
+    pub(crate) github: GitHubSetup,
     /// What the user wrote for the agents.
     pub(crate) library: LibraryStore,
     /// The models that write down speech on this computer.

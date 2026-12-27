@@ -7,7 +7,6 @@ use fleetify_client::protocol::McpBundle;
 use fleetify_client::Client;
 use fleetify_host::mcp_servers::{self, Known};
 use fleetify_viewmodel::mcp::McpServers;
-use fleetify_viewmodel::plugins::uses_github;
 use gpui::{Context, SharedString, Task};
 use serde_json::{Map, Value};
 use tokio::runtime::Handle;
@@ -104,13 +103,8 @@ impl McpStore {
 
     /// Has the backend look at those that use the GitHub sign-in.
     pub fn probe_github(&mut self, cx: &mut Context<Self>) {
-        let all = self.known().all().iter();
-        let all = all.filter(|server| uses_github(server));
-        let names: Vec<_> = all.map(|server| server.name.clone()).collect();
-        for name in names {
-            // It goes on by itself.
-            drop(self.probe(&name, cx));
-        }
+        self.servers.probe_github();
+        self.catch_up(cx);
     }
 
     /// Saves a server, a new one or in place of the one with its name. Goes on

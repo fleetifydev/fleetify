@@ -63,14 +63,9 @@ pub fn when_changed<V: 'static>(
     cx: &mut Context<V>,
     then: impl Fn(&mut V, &mut Context<V>) + 'static,
 ) -> Task<()> {
-    let mut shown = setup.shown();
-    let mut told = shown.borrow_and_update().told;
+    let mut told = setup.told();
     cx.spawn(async move |this, cx| {
-        while shown.changed().await.is_ok() {
-            let now = shown.borrow_and_update().told;
-            if std::mem::replace(&mut told, now) == now {
-                continue;
-            }
+        while told.next().await {
             if this.update(cx, |this, cx| then(this, cx)).is_err() {
                 return;
             }

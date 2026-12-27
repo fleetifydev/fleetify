@@ -12,6 +12,7 @@ mod core;
 mod draft;
 mod facts;
 mod fleet;
+mod github;
 mod library;
 mod machine;
 mod navigation;
@@ -108,6 +109,10 @@ pub use fleet::{
         FleetStep, FleetStepKind, FleetStepStanding, FleetTodo, FleetWork, FleetWorkTurn,
     },
     FleetMap, FleetPace, FleetRuler,
+};
+pub use github::{
+    GitHubAttempt, GitHubCli, GitHubIdentity, GitHubLook, GitHubMethod, GitHubOrganization,
+    GitHubSignIn,
 };
 pub use library::{
     library_about, library_limits, library_seconds, library_slug, svg_names_no_file, Library,

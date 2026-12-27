@@ -390,6 +390,10 @@ hand click 330 93
 sleep 1
 hand click 430 327
 picture plugin-github 4
+# Nobody signs in here.
+hand click 932 155
+picture github 3
+hand key escape
 hand click 542 276
 picture plugin-settings 2
 hand click 330 93

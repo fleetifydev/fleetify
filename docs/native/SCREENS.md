@@ -7,7 +7,7 @@
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, the Library, and Fleet's
 > map and chat with its cards, the control centre, the page of an agent, the panel and
-> the planner, and the plugins with a page for each.
+> the planner, the plugins with a page for each, and connecting GitHub.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -37,7 +37,7 @@ on its own.
 | Fleet's planner | [written](#fleets-planner) | [written](#fleets-planner-on-macos) |
 | Library | [written](#library) | [written](#library-on-macos) |
 | Plugins | [written](#plugins) | [written](#plugins-on-macos) |
-| Connecting GitHub | [written](#connecting-github) | to do |
+| Connecting GitHub | [written](#connecting-github) | [written](#connecting-github-on-macos) |
 | Routines | [written](#routines) | to do |
 | Command palette, feedback | [written](#command-palette-and-feedback) | to do |
 | The first launch's tour | [written](#the-first-launchs-tour) | to do |
@@ -493,8 +493,6 @@ session has, so commands, files, dictation and the run panel work the same.
 
 - **The Remote and Container tabs,** as in [the GPUI app](#a-new-session), and the row
   over the composer of a session that holds no message.
-- **Connecting GitHub** from the Git tab. It says that it isn't here yet. Someone who
-  connected it before sees their repositories.
 
 ### What differs on purpose
 
@@ -1360,7 +1358,6 @@ The page of a plugin, and what is typed for its secrets, stay while the window i
 
 ### What it leaves out
 
-- **Connecting GitHub:** "Connect" and "Manage" of its server say that it isn't here yet.
 - **Selecting text** in a README or a changelog, as in [the GPUI app](#plugins).
 
 ### What differs on purpose
@@ -1450,6 +1447,44 @@ Fleetify's server.
 
 **Not checked:** a sign-in at the real GitHub, GitHub's server answering the plugin,
 Windows, macOS, Wayland, and a real GPU.
+
+## Connecting GitHub on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/github.rs` | What Swift sees of the sign-in |
+| `apps/macos/Fleetify/Model/GitHubModel.swift` | The dialog while it is open, with the pictures of the accounts |
+| `apps/macos/Fleetify/GitHub/GitHubDialog.swift` | The dialog, with who is signed in, the two ways to sign in and the organizations |
+
+It is as in [the GPUI app](#connecting-github), with the same sign-in from the shared core: it
+goes on when the dialog or the window closes. "Connect" and "Manage" at GitHub's plugin open
+it, and so does "Connect GitHub" in the source's menu of a new session, whose repositories are
+listed as soon as the user is signed in.
+
+### What it leaves out
+
+- **What was chosen in today's app,** as in [the GPUI app](#connecting-github).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#connecting-github) differs here too.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with stand-ins for GitHub's CLI and for Fleetify's server.
+There: nobody signed in, no browser, a sign-in that waits, one that is cancelled, one while
+another waits, one that Fleetify's server refuses, the CLI's from start to end with the dialog
+closed meanwhile, the repositories of a new session then, disconnecting, Escape, and the window
+closed and opened again. The sign-in in the browser went as far as the computer's keyring,
+which there is none of there.
+
+The GPUI app was tried again, as what follows a sign-in moved to the host: a sign-in in the
+browser from the plugin's row to the account with its organizations, and the row after it.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: a sign-in at the real
+GitHub, the Keychain, an account with organizations and their pictures, the one-time code,
+typing under the dialog, the keyboard's ring, and VoiceOver.
 
 ## Routines
 
