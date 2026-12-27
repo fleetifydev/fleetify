@@ -24,6 +24,7 @@ use gpui_base::motion::transition;
 use tokio::runtime::Handle;
 
 use crate::assets::Icon;
+use crate::chat::agent_login::AgentLogin;
 use crate::chat::cards::CodeField;
 use crate::chat::code::Colored;
 use crate::state::AppState;
@@ -52,6 +53,8 @@ pub struct Kept {
     fetched: RefCell<HashMap<String, Fetched>>,
     /// The fields for the codes of sign-ins, by the address of each.
     codes: RefCell<HashMap<String, Rc<CodeField>>>,
+    /// The cards that sign an agent in, by the message of each.
+    logins: RefCell<HashMap<String, Entity<AgentLogin>>>,
     /// The colours of code.
     pub(super) colored: RefCell<HashMap<TextKey, Colored>>,
     /// What was opened last, to bring it into view.
@@ -221,6 +224,22 @@ impl Kept {
                 image.remove_asset(cx);
             }
         }
+    }
+
+    /// The card that signs an agent in, in the message `message`. What is typed
+    /// there stays while it is scrolled out of sight.
+    pub fn login(
+        &self,
+        message: &str,
+        make: impl FnOnce() -> Entity<AgentLogin>,
+    ) -> Entity<AgentLogin> {
+        let had = self.logins.borrow().get(message).cloned();
+        had.unwrap_or_else(|| {
+            let made = make();
+            let mut logins = self.logins.borrow_mut();
+            logins.insert(message.to_owned(), made.clone());
+            made
+        })
     }
 
     /// The field for the code of the sign-in at `url`.
