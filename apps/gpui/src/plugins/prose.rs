@@ -6,14 +6,12 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use fleetify_content::links::{ImagePolicy, ImageSource, LinkTarget};
 use fleetify_content::markdown::{Align, Content, Kind};
-use fleetify_desktop::pictures;
 use gpui::{
     div, img, prelude::*, px, relative, AnyElement, App, Context, Div, ElementId, FontWeight,
-    Image, SharedString, Stateful, TextStyleRefinement, Window,
+    SharedString, Stateful, TextStyleRefinement, Window,
 };
 use tokio::runtime::Handle;
 
@@ -22,7 +20,7 @@ use super::kit::{button, edge, words, Skin};
 use crate::assets::mono;
 use crate::chat::markdown::{shared, task_box, BOX};
 use crate::theme::{hsla, Palette};
-use crate::ui::picture::{plugin_picture, plugin_picture_at};
+use crate::ui::picture::{fetch, picture_at, Fetched};
 use crate::ui::rich::{rich, Look, Rich, Wrap};
 use crate::ui::scroll::Sideways;
 use crate::ui::selection::Texts;
@@ -40,14 +38,7 @@ pub fn read(text: &str) -> Content {
 /// The pictures of a page's texts, by their address.
 pub struct Pictures {
     runtime: Handle,
-    all: HashMap<String, Loaded>,
-}
-
-enum Loaded {
-    Underway,
-    Here(Arc<Image>),
-    /// There is none, or none that can be shown.
-    Missing,
+    all: HashMap<String, Fetched>,
 }
 
 impl Pictures {
@@ -77,27 +68,15 @@ impl Pictures {
         }
         let address = address.to_owned();
         if !address.starts_with("https:") {
-            let picture = plugin_picture_at(&address).map_or(Loaded::Missing, Loaded::Here);
+            let picture = picture_at(&address).map_or(Fetched::Missing, Fetched::Here);
             self.all.insert(address, picture);
             return;
         }
-        self.all.insert(address.clone(), Loaded::Underway);
-        let asked = address.clone();
-        let fetched = self.runtime.spawn(async move {
-            let picture = pictures::fetch(&asked).await;
-            // The address may say who the user is.
-            let picture = picture.inspect_err(|why| {
-                tracing::debug!(why = why.reason(), "a plugin's picture didn't load");
-            });
-            let picture = picture.ok()?;
-            // Looking through a long GIF takes a moment.
-            let read = move || plugin_picture(&picture.kind, picture.bytes);
-            tokio::task::spawn_blocking(read).await.ok().flatten()
-        });
+        self.all.insert(address.clone(), Fetched::Underway);
+        let fetched = self.runtime.spawn(fetch(address.clone()));
         cx.spawn(async move |this, cx| {
-            let picture = fetched.await.ok().flatten();
+            let picture = fetched.await.unwrap_or(Fetched::Missing);
             let _ = this.update(cx, |this, cx| {
-                let picture = picture.map_or(Loaded::Missing, Loaded::Here);
                 this.pictures.all.insert(address, picture);
                 cx.notify();
             });
@@ -108,7 +87,7 @@ impl Pictures {
     /// Lets go of what GPUI made of them.
     pub fn forget(&mut self, cx: &mut App) {
         for (_, picture) in self.all.drain() {
-            if let Loaded::Here(picture) = picture {
+            if let Fetched::Here(picture) = picture {
                 picture.remove_asset(cx);
             }
         }
@@ -504,9 +483,9 @@ impl Writer<'_> {
                 let button = self.asks(at, address, host, description, window, cx);
                 return Some(button);
             }
-            (None | Some(Loaded::Underway), _) => return None,
-            (Some(Loaded::Missing), _) => instead(),
-            (Some(Loaded::Here(picture)), _) => img(picture.clone())
+            (None | Some(Fetched::Underway), _) => return None,
+            (Some(Fetched::Missing), _) => instead(),
+            (Some(Fetched::Here(picture)), _) => img(picture.clone())
                 .max_w_full()
                 .with_fallback(instead)
                 .into_any_element(),

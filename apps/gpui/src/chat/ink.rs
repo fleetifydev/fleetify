@@ -17,10 +17,11 @@ use fleetify_tokens::CubicBezier;
 use fleetify_viewmodel::chat::turns::{self, Reads};
 use gpui::{
     canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Bounds, ClipboardItem,
-    ContentMask, Div, Element, ElementId, Entity, GlobalElementId, Hsla, Image, InspectorElementId,
-    LayoutId, MouseButton, Pixels, SharedString, Stateful, Style, Window,
+    ContentMask, Div, Element, ElementId, Entity, EntityId, GlobalElementId, Hsla, Image,
+    InspectorElementId, LayoutId, MouseButton, Pixels, SharedString, Stateful, Style, Window,
 };
 use gpui_base::motion::transition;
+use tokio::runtime::Handle;
 
 use crate::assets::Icon;
 use crate::chat::cards::CodeField;
@@ -30,7 +31,7 @@ use crate::theme::{curve, hsla, Palette};
 use crate::ui::button::{fading, Fades};
 use crate::ui::icon::icon;
 use crate::ui::motion::over;
-use crate::ui::picture::picture;
+use crate::ui::picture::{fetch, picture_at, Fetched};
 use crate::ui::rich::{rich, Look, Rich};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::selection::{TextKey, Texts};
@@ -47,6 +48,8 @@ pub struct Kept {
     arrived: RefCell<HashMap<SharedString, Instant>>,
     read: RefCell<HashMap<TextKey, (SharedString, Rc<Content>)>>,
     pictures: RefCell<HashMap<u64, Pictured>>,
+    /// The pictures of the web that the user had loaded, by their addresses.
+    fetched: RefCell<HashMap<String, Fetched>>,
     /// The fields for the codes of sign-ins, by the address of each.
     codes: RefCell<HashMap<String, Rc<CodeField>>>,
     /// The colours of code.
@@ -173,16 +176,48 @@ impl Kept {
         let picture = pictures
             .entry(hasher.finish())
             .or_insert_with(|| match url() {
-                Some(url) => picture(&url).map_or(Pictured::Unreadable, Pictured::As),
+                Some(url) => picture_at(&url).map_or(Pictured::Unreadable, Pictured::As),
                 None => Pictured::Not,
             });
         picture.clone()
+    }
+
+    /// The picture at `address` on the web, once the user had it loaded.
+    pub fn fetched(&self, address: &str) -> Option<Fetched> {
+        self.fetched.borrow().get(address).cloned()
+    }
+
+    /// Loads it, and has `view` drawn again once it is here.
+    pub fn fetch(self: &Rc<Self>, address: String, runtime: &Handle, view: EntityId, cx: &mut App) {
+        let is_known = self.fetched(&address).is_some();
+        if is_known {
+            return;
+        }
+        let mut fetched = self.fetched.borrow_mut();
+        fetched.insert(address.clone(), Fetched::Underway);
+        let asked = runtime.spawn(fetch(address.clone()));
+        let kept = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            let picture = asked.await.unwrap_or(Fetched::Missing);
+            // The chat may be gone by now.
+            if let Some(kept) = kept.upgrade() {
+                kept.fetched.borrow_mut().insert(address, picture);
+                cx.update(|cx| cx.notify(view));
+            }
+        })
+        .detach();
+        cx.notify(view);
     }
 
     /// Frees the images. GPUI keeps what it decoded until it is told.
     pub fn drop_pictures(&self, cx: &mut App) {
         for (_, picture) in self.pictures.borrow_mut().drain() {
             if let Pictured::As(image) = picture {
+                image.remove_asset(cx);
+            }
+        }
+        for (_, picture) in self.fetched.borrow_mut().drain() {
+            if let Fetched::Here(image) = picture {
                 image.remove_asset(cx);
             }
         }
