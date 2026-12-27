@@ -125,3 +125,41 @@ of the release workflows, which is a later step.
 
 On macOS nothing of this runs. Sparkle does its part there, once there is a key for it.
 
+## The packages
+
+`node scripts/native/package.mjs <deb|rpm|appimage|nsis|dmg>` makes one from a release build,
+on the system it is for. The definitions are in `apps/gpui/packaging`. It signs nothing with a
+key, installs nothing and downloads nothing, and says which tool is missing.
+
+| Package | Made with |
+|---|---|
+| `.deb` | `dpkg-deb`, and `readelf` from binutils |
+| `.rpm` | `rpmbuild` |
+| AppImage | `appimagetool`, and the runtime that goes in front ([type2-runtime](https://github.com/AppImage/type2-runtime)) |
+| NSIS installer | `makensis`, NSIS 3 |
+| `.dmg` | Xcode and XcodeGen; `codesign` and `hdiutil` come with macOS |
+
+- **They take the place of the Tauri app's packages**, with the same names, the same package
+  name on Linux, and the same folder and registry keys on Windows. The menu entry keeps its
+  name, and the window its class, so what a user pinned stays.
+- **On Linux** all is in `/usr/lib/fleetify`, with a link in `/usr/bin`. The Tauri app has its
+  MCP servers in `/usr/bin`. They have to be beside the program and are nobody else's to
+  start.
+- **What a `.deb` depends on** is read from its programs: the libraries and the oldest glibc.
+  What is loaded only as the app runs, as EGL and Wayland are, is named in the script.
+- **The AppImage takes its libraries from the system** and sets no `LD_LIBRARY_PATH`, which
+  the agents would inherit. So it needs what the `.deb` depends on, where the Tauri app's
+  brings WebKitGTK along. It is smaller by about that.
+- **The Windows installer waits** until the app and its MCP servers have ended. If they don't,
+  an update gives up after half a minute and starts the version that is there.
+- **An installed app uses the system's folders**: the home, the settings and the log of the
+  Tauri app, which it takes over from. Any other build still has to be given a home
+  (`FLEETIFY_HOME`), as before. The file `package-format` tells them apart.
+- **CI** packs its debug build on each pull request that can change the app, and installs,
+  starts and removes it there: the `.deb` on Ubuntu 22.04 and the installer on Windows, with
+  an update in between. It also builds the `.rpm`. Nothing of it is kept.
+
+What a release still needs, which is the switch of the release workflows: building on Ubuntu
+22.04, `THIRD-PARTY-NOTICES` for the crates of the native apps (`--notices`), the signatures
+of the updates, and on macOS the Developer ID, notarization and Sparkle.
+

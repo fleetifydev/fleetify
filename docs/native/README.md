@@ -501,7 +501,8 @@ FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 
     cargo run -p fleetify-gpui
 ```
 
-`FLEETIFY_HOME` has to be set: the app must not open the installed one's
+`FLEETIFY_HOME` has to be set, unless the app came from a package
+([ADR-0010](adr/0010-packaging-signing-updates.md#the-packages)): it must not open the installed one's
 database. Its settings and its log are in that folder too. Linking on Linux needs
 `libxkbcommon-x11`'s development package (`libxkbcommon-x11-dev` on Debian and
 Ubuntu) besides the ones in
