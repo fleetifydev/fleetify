@@ -45,7 +45,7 @@ mod workspace;
 
 use std::sync::Arc;
 
-use anyhow::{ensure, Context as _};
+use anyhow::Context as _;
 use fleetify_desktop::events::EventSink;
 use fleetify_desktop::ollama;
 use fleetify_host::account::SignInEvent;
@@ -123,7 +123,7 @@ pub fn run(parts: AppParts, updates: UpdatesFrom) -> anyhow::Result<()> {
 /// GPUI, which without a display would run on with no window to be seen.
 fn application() -> anyhow::Result<Application> {
     #[cfg(target_os = "linux")]
-    ensure!(
+    anyhow::ensure!(
         ["WAYLAND_DISPLAY", "DISPLAY"]
             .iter()
             .any(|name| std::env::var_os(name).is_some_and(|display| !display.is_empty())),
