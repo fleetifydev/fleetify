@@ -4,10 +4,11 @@
 (function (names) {
   if (window.top !== window) return;
   var last = null;
+  var isBusy = false;
 
   function handOver() {
     var core = window.__TAURI__ && window.__TAURI__.core;
-    if (!core || !core.invoke) return;
+    if (isBusy || !core || !core.invoke) return;
     var values = {};
     try {
       names.forEach(function (name) {
@@ -21,9 +22,10 @@
     if (!Object.keys(values).length) return;
     var now = JSON.stringify(values);
     if (now === last) return;
+    isBusy = true;
     core.invoke("settings_hand_over", { values: values }).then(
-      function () { last = now; },
-      function () {}
+      function () { last = now; isBusy = false; },
+      function () { isBusy = false; }
     );
   }
 
