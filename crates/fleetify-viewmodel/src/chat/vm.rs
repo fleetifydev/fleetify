@@ -109,6 +109,19 @@ impl ChatsVm {
         (vm, core.run(asked, events, sessions))
     }
 
+    /// What a chat showed last, if it was open.
+    pub fn known(&self, session_id: &str) -> Option<Transcript> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.get(session_id).cloned()
+    }
+
+    /// The attached server that a session's agent asks to use now.
+    pub fn asks_about(&self, session_id: &str) -> Option<String> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = latest.get(session_id)?.permission.as_ref()?;
+        Some(asked.server.as_ref()?.name.clone())
+    }
+
     /// A window on `session_id`'s chat. It starts with what the chat showed
     /// last, and the messages are fetched.
     pub fn open(&self, session_id: &str) -> ChatTranscriptVm {
