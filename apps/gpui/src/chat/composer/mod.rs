@@ -8,6 +8,7 @@ mod choices;
 mod dictation;
 mod field;
 mod files;
+mod help;
 mod hub;
 mod menus;
 mod picking;
