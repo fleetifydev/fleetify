@@ -373,6 +373,7 @@ impl SessionDraft {
         self.own.drop_check();
         let (id, path) = (&opened.container, &opened.folder.path);
         self.own.set(|draft| draft.attach_container(id, path));
+        self.own.settle();
         true
     }
 
@@ -472,6 +473,7 @@ impl SessionDraft {
             form.recipe(&now.draft.session().tool)
         };
         self.own.set(|draft| draft.run_in_container(recipe));
+        self.own.settle();
         true
     }
 }

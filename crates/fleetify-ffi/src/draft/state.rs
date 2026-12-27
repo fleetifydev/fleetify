@@ -1,7 +1,7 @@
 //! What Swift sees of a session that isn't started yet.
 
 use fleetify_viewmodel::container::Chip;
-use fleetify_viewmodel::draft::Source;
+use fleetify_viewmodel::draft::{MoveQuestion, Source};
 
 /// A session that isn't started yet, at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -32,6 +32,17 @@ pub struct DraftState {
     /// The address of a repository is being checked.
     pub is_checking: bool,
     pub start: DraftStart,
+    /// What was picked for a session that is there already.
+    pub picked: Option<DraftPicked>,
+}
+
+/// What the user picked for a session that is there already.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DraftPicked {
+    /// Another place to work, which the user is asked about first.
+    Place { question: MoveQuestion },
+    /// The tools of a server, from this folder there.
+    Tools { server_id: String, folder: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

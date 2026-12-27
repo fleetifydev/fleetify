@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use fleetify_client::protocol::Attachment;
+use fleetify_client::protocol::{Attachment, ToAttach};
 use fleetify_viewmodel::remote::attached::{Change, Offer, Shown, APPLIES_NEXT};
 use fleetify_viewmodel::remote::run::no_tools;
 
@@ -159,6 +159,14 @@ impl Composer {
         if let Some(change) = change {
             now.change_servers(change);
         }
+    }
+
+    /// As [`attach_server`](Self::attach_server), from `folder` there.
+    pub fn attach_server_in(&self, id: String, folder: String) {
+        self.now().change_servers(Change::Attach(ToAttach {
+            connection_id: id,
+            workdir: Some(folder),
+        }));
     }
 
     /// Takes the tools of the server `id` away again.
