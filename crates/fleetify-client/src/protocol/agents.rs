@@ -81,6 +81,20 @@ pub struct AgentItem {
     pub description: Option<String>,
 }
 
+/// A prompt to send: the user's own from the library, or one of a plugin's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SavedPrompt {
+    pub id: String,
+    pub name: String,
+    /// What `/prompts` finds it by.
+    pub slug: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `user`, or the plugin's name.
+    pub source: String,
+    pub body: String,
+}
+
 /// A CLAUDE.md that an agent reads.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ClaudeFile {

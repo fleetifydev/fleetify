@@ -24,6 +24,7 @@ mod parity;
 mod prompts;
 pub mod pulls;
 pub mod reading;
+pub mod saved_prompts;
 mod send;
 mod state;
 mod transcript;
