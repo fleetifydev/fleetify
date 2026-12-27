@@ -19,6 +19,8 @@ struct Press<Content: View>: View {
         case system
         /// The design's, a point outside of it.
         case own
+        /// The composer's, which is fainter.
+        case soft
     }
 
     @State private var isHovered = false
@@ -50,12 +52,13 @@ struct Press<Content: View>: View {
         }
         .buttonStyle(Bare())
         .focused($isFocused)
-        .focusEffectDisabled(ring == .own)
+        .focusEffectDisabled(ring != .system)
         .overlay {
-            if isFocused && ring == .own {
-                box(radius + 3)
-                    .strokeBorder(look.ink(0.35), lineWidth: 2)
-                    .padding(-3)
+            if isFocused && ring != .system {
+                let away: CGFloat = ring == .own ? 3 : 2
+                box(radius + away)
+                    .strokeBorder(look.ink(ring == .own ? 0.35 : 0.16), lineWidth: 2)
+                    .padding(-away)
                     .allowsHitTesting(false)
             }
         }

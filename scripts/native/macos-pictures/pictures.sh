@@ -36,6 +36,8 @@ if [ "$theme" = light ]; then
   picture light-chat 3
   hand scroll 640 400 -500
   picture light-chat-up
+  hand click 300 673
+  picture light-run-panel
   rm "$out/hand"
   exit
 fi
@@ -70,5 +72,25 @@ picture selection-menu
 hand key escape
 hand click 330 53
 picture renaming
+hand key escape
+
+# The composer, whose field is at the end of the page.
+hand click 600 633
+hand type "Look at the outbox once more, and at what closes it"
+picture typed
+hand key a cmd
+hand key 51
+hand type "/"
+picture commands
+hand key escape
+hand key 51
+hand click 300 673
+picture run-panel
+hand key escape
+hand click 925 632
+picture attach-menu
+hand key escape
+hand click 955 632
+picture more-menu
 hand key escape
 rm "$out/hand"

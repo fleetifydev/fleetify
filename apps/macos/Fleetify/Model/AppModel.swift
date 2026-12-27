@@ -18,6 +18,8 @@ final class AppModel {
     private(set) var here: Whereabouts
     /// The chat of the session that is open.
     private(set) var chat: ChatModel?
+    /// Follows that chat's composer, also while the window is closed.
+    @ObservationIgnored private var composing: Task<Void, Never>?
     private(set) var activity = FleetActivity(agents: 0, isWorking: false)
     private(set) var account: Account
     private(set) var theme: ThemeMode
@@ -119,6 +121,17 @@ final class AppModel {
         guard chat?.session != here.session else { return }
         keepName()
         chat = here.session.map { ChatModel(core: core, session: $0) }
+        chat?.composer.tells = { [weak self, weak chat] effect in
+            switch effect {
+            case .sent: chat?.scroll.goToEnd()
+            case .newSession: self?.newSession()
+            case .openRunPanel: chat?.composer.show(.run)
+            case .notHere(let what): self?.notHereYet(what)
+            }
+        }
+        chat?.composer.isUnderDialog = { [weak self] in self?.dialog != nil }
+        composing?.cancel()
+        composing = (chat?.composer).map { composer in Task { await composer.follow() } }
     }
 
     func show(_ page: Page) {
@@ -214,10 +227,16 @@ final class AppModel {
     func agree() {
         guard let dialog = dialogs.popLast() else { return }
         dialog.answer(dialog.typed)
+        dialogClosed()
     }
 
     func cancelDialog() {
-        _ = dialogs.popLast()
+        if dialogs.popLast() != nil { dialogClosed() }
+    }
+
+    /// The keyboard goes back to the page, once the dialog is gone from it.
+    private func dialogClosed() {
+        Task { chat?.composer.dialogClosed() }
     }
 
     func tell(_ title: String, _ message: String) {

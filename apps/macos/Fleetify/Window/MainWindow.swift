@@ -38,6 +38,7 @@ final class MainWindowView: NSView {
         events = nil
         // Nothing stays open in a window that opens again.
         model.closeMenu()
+        model.chat?.composer.close()
         model.keepName()
         model.rows.endDrag()
         model.rows.closeCard()
@@ -78,7 +79,9 @@ final class MainWindowView: NSView {
     /// Has the model see the keys and presses in the window first.
     private func listen(in window: NSWindow) {
         guard events == nil else { return }
-        let seen: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .leftMouseUp]
+        let seen: NSEvent.EventTypeMask = [
+            .keyDown, .leftMouseDown, .rightMouseDown, .leftMouseUp, .scrollWheel,
+        ]
         events = NSEvent.addLocalMonitorForEvents(matching: seen) { [weak self, weak window] event in
             guard let self, let window, event.window === window else { return event }
             return takes(event, in: window) ? nil : event
@@ -95,6 +98,7 @@ final class MainWindowView: NSView {
         }
         let height = window.contentView?.bounds.height ?? window.frame.height
         let point = CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
+        if event.type == .scrollWheel { return model.scrolled(event, at: point) }
         model.pressed(at: point)
         // macOS leaves it to the app that a press with Control held is a right one.
         let isRight = event.type == .rightMouseDown || event.modifierFlags.contains(.control)

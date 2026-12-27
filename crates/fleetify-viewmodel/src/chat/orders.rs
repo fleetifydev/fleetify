@@ -106,6 +106,22 @@ impl Context {
         }
         (self.used as f64 / self.most as f64 * 100.0).round() as u64
     }
+
+    /// In a few letters: `45k of 200k`.
+    pub fn words(self) -> String {
+        format!("{} of {}", tokens(self.used), tokens(self.most))
+    }
+}
+
+/// A count of tokens in a few letters: `1.2M`, `45k`.
+fn tokens(count: u64) -> String {
+    const MILLION: u64 = 1_000_000;
+    match count {
+        MILLION.. if count.is_multiple_of(MILLION) => format!("{}M", count / MILLION),
+        MILLION.. => format!("{:.1}M", count as f64 / MILLION as f64),
+        1000.. => format!("{}k", (count + 500) / 1000),
+        _ => count.to_string(),
+    }
 }
 
 /// The answer to an order that needs nothing from the backend but a change.

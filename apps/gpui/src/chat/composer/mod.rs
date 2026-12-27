@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use fleetify_client::protocol::PluginCommand;
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
-use fleetify_viewmodel::chat::composer::{voice, Presence, Sent, Typing};
+use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::steps::Names;
@@ -46,15 +46,13 @@ use choices::Choices;
 use dictation::{Dictation, Wave};
 use files::Added;
 use hub::Hub;
-use menus::{Does, Menu};
+use menus::Menu;
 use picking::Picking;
 use presence::{Mark, Place};
 use run_panel::RunPanel;
 use setup::Setup;
 
-pub(crate) use self::files::media_type;
 pub use hub::Leaves;
-pub use sending::enhanced_text;
 
 /// The column the chat and the composer are in.
 const COLUMN: f32 = 780.0;

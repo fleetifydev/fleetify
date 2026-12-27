@@ -10,12 +10,14 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_host::ViewModels;
+use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
+use crate::composer::{Composer, Links};
 use crate::updates::Updates;
 use details::StepDetail;
 use known::Known;
@@ -33,6 +35,7 @@ pub(crate) mod messages;
 pub struct Chat {
     vm: ChatTranscriptVm,
     sessions: SessionListVm,
+    agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
     servers: watch::Receiver<Vec<Attachment>>,
     client: Client,
@@ -58,6 +61,7 @@ impl Chat {
         Self {
             vm: models.chats.open(session_id),
             sessions: models.sessions.clone(),
+            agents: models.agents.clone(),
             servers,
             client,
             runtime,
@@ -108,6 +112,18 @@ impl Chat {
             vms: (self.vm.clone(), self.sessions.clone()),
             told: Mutex::default(),
         })
+    }
+
+    /// What the user writes to the agent with. Whoever shows the chat has one.
+    pub fn composer(&self) -> Arc<Composer> {
+        Arc::new(Composer::new(Links {
+            chat: self.vm.clone(),
+            sessions: self.sessions.clone(),
+            agents: self.agents.clone(),
+            servers: self.servers.clone(),
+            client: self.client.clone(),
+            runtime: self.runtime.clone(),
+        }))
     }
 
     /// What a tool was given and what it answered so far: of the call `step_id`

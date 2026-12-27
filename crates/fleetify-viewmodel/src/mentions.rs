@@ -53,6 +53,19 @@ impl Mentions {
     }
 }
 
+/// Where `text` mentions one of `names`, each with its "@", for a wash behind it.
+pub fn marked(text: &str, names: &[String]) -> Vec<Range<usize>> {
+    if !text.contains('@') {
+        return Vec::new();
+    }
+    let known = |at: &Range<usize>| {
+        let name = text[at.start + 1..at.end].trim_end_matches(['.', ',', '!', '?', ':', ';']);
+        names.iter().any(|known| known == name)
+    };
+    let mentions = Mentions::new(names.iter().map(String::as_str));
+    mentions.of(text).into_iter().filter(known).collect()
+}
+
 /// How long the word is that `text` starts with.
 fn word(text: &str) -> usize {
     let ends = |c: char| c.is_whitespace() || ".,!?;:'\")]>".contains(c);

@@ -1,0 +1,270 @@
+//! What Swift sees of a composer.
+
+use fleetify_viewmodel::agents::modes::Tone;
+use fleetify_viewmodel::chat::composer::{Does, Presence};
+
+/// A composer at one moment.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ComposerState {
+    /// What the field has to hold now, if the core changed that.
+    pub written: Option<ComposerText>,
+    /// What the window has to do now.
+    pub effects: Vec<ComposerEffect>,
+    pub presence: Presence,
+    /// What the empty field says.
+    pub says: String,
+    pub does: Does,
+    /// A turn runs.
+    pub is_running: bool,
+    /// The agent waits for a yes or no, and the field takes nothing.
+    pub is_locked: bool,
+    /// The files mentioned in the text, each with its "@".
+    pub marks: Vec<TextRange>,
+    /// What goes with the message.
+    pub files: Vec<ComposerFile>,
+    /// The message that goes out when the turn that runs ends.
+    pub queued: Option<QueuedMessage>,
+    pub question: Option<ComposerQuestion>,
+    pub permission: Option<ComposerPermission>,
+    pub picking: Option<ComposerPicking>,
+    pub enhanced: ComposerEnhanced,
+    pub can_enhance: bool,
+    /// How full the chat's context is.
+    pub context_percent: u64,
+    /// The same in tokens: "45k of 200k".
+    pub context: String,
+    pub can_compact: bool,
+    /// The branches the session works on.
+    pub place: Option<WorkPlace>,
+    /// Another number has other choices (`Composer::choices`).
+    pub choices_number: u64,
+}
+
+/// A text with a caret in it. Places are in UTF-16 units.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerText {
+    pub text: String,
+    pub caret: usize,
+}
+
+/// A part of the field's text, in UTF-16 units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TextRange {
+    pub start: usize,
+    pub length: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ComposerEffect {
+    /// A message went out: the chat goes to its end.
+    Sent,
+    /// The user wants another session.
+    NewSession,
+    OpenRunPanel,
+    /// The user asked for what the app doesn't have yet.
+    NotHere {
+        what: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerFile {
+    pub number: u64,
+    pub name: String,
+    pub is_image: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QueuedMessage {
+    pub text: String,
+    /// The same on one line, or how many files it is.
+    pub words: String,
+}
+
+/// A question of the agent's, one of several.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerQuestion {
+    /// That of all of them.
+    pub id: String,
+    /// Which one it is, from 0, of how many.
+    pub step: usize,
+    pub count: usize,
+    pub question: String,
+    /// More than one option can be picked.
+    pub many: bool,
+    pub options: Vec<ComposerOption>,
+    /// The field for the user's own words, if they may use them.
+    pub own: Option<OwnAnswer>,
+    /// There is something to go on with.
+    pub is_answered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerOption {
+    pub label: String,
+    pub about: Option<String>,
+    pub is_picked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OwnAnswer {
+    pub text: String,
+    /// What the empty field says.
+    pub hint: String,
+    /// It has room for more than one line.
+    pub is_long: bool,
+}
+
+/// Whether the agent may do something.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerPermission {
+    pub id: String,
+    /// "Can I run a shell command?"
+    pub question: String,
+    pub tool: String,
+    /// What it would do. Empty when the agent doesn't say.
+    pub detail: String,
+    /// How many lines that is.
+    pub lines: usize,
+    /// That is too long to show it all at first.
+    pub is_long: bool,
+    /// All that the tool was given, where the detail leaves some of it out.
+    pub input: Option<String>,
+    pub can_always_allow: bool,
+}
+
+/// What is picked from while typing.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ComposerPicking {
+    /// The row that Enter picks.
+    pub on: usize,
+    /// What was typed of the word.
+    pub typed: String,
+    pub rows: PickingRows,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PickingRows {
+    Commands {
+        commands: Vec<CommandRow>,
+    },
+    Files {
+        files: Vec<FileRow>,
+        /// More may come.
+        is_searching: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CommandRow {
+    /// With its slash.
+    pub name: String,
+    pub about: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileRow {
+    pub name: String,
+    /// The folder it is in, from the session's. Empty for that one.
+    pub folder: String,
+    pub is_folder: bool,
+}
+
+/// What became of the draft that was to be written better.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ComposerEnhanced {
+    No,
+    Underway,
+    /// What to say about it.
+    Says {
+        says: String,
+    },
+    /// It is in the field, and the one before can come back.
+    Done,
+}
+
+/// Where a session works.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkPlace {
+    /// Its own branch, if it has one, and the repository's.
+    pub own: Option<WorkBranch>,
+    pub base: WorkBranch,
+    /// It works in a worktree.
+    pub is_worktree: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkBranch {
+    pub name: String,
+    /// The name, cut in its middle if it is long.
+    pub short: String,
+    /// It isn't there yet, or is only taken to be.
+    pub is_faint: bool,
+}
+
+/// What a session's agent runs with, and what else it could.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ComposerChoices {
+    /// The name of the model.
+    pub model: String,
+    pub effort: String,
+    /// The mode, for an agent with more than one.
+    pub mode: Option<ModeChoice>,
+    /// The models, by the agent or provider they are picked in.
+    pub groups: Vec<ModelGroup>,
+    /// The group that the session's model is in.
+    pub group: Option<String>,
+    pub modes: Vec<ModeChoice>,
+    pub efforts: Vec<EffortChoice>,
+    /// Drafts can be written better in this build.
+    pub has_enhancer: bool,
+    /// The session runs in a terminal too.
+    pub is_linked: bool,
+    /// There are files to mention.
+    pub has_folder: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModelGroup {
+    pub id: String,
+    pub label: String,
+    /// The agent that runs its models.
+    pub agent: String,
+    /// It picks the model itself, and this says how.
+    pub picks_itself: Option<String>,
+    /// Why it can't be used.
+    pub lock: Option<String>,
+    pub models: Vec<ModelChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModelChoice {
+    pub id: String,
+    pub label: String,
+    /// How much a chat with it can hold: "200k".
+    pub window: Option<String>,
+    pub is_on: bool,
+    /// Why it can't be picked.
+    pub lock: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModeChoice {
+    pub id: String,
+    pub label: String,
+    /// The mode in a word.
+    pub word: String,
+    /// As `word`, but no more than one of a mode the app doesn't know.
+    pub short: String,
+    pub tone: Tone,
+    pub is_on: bool,
+    /// The settings don't allow it.
+    pub is_locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EffortChoice {
+    pub id: String,
+    pub label: String,
+    pub is_on: bool,
+}

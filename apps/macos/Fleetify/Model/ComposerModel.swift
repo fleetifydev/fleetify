@@ -1,0 +1,282 @@
+import AppKit
+import FleetifyCore
+import Observation
+import UniformTypeIdentifiers
+
+/// The composer of a chat as a window shows it: a copy of the core's, and what
+/// is open over it. The core has the text; its field follows that.
+@MainActor
+@Observable
+final class ComposerModel {
+    @ObservationIgnored let core: Composer
+
+    private(set) var state: ComposerState
+    private(set) var choices: ComposerChoices
+    /// What the field holds.
+    private(set) var text = ""
+    @ObservationIgnored private(set) var caret = 0
+
+    /// What is open over the composer, at most one.
+    private(set) var open: Open?
+    /// The provider whose models the run panel shows, and which of its rows is
+    /// open.
+    var group: String?
+    var row: RunRow?
+
+    /// Files are held over the unit, or over the field in it.
+    var isOverUnit = false
+    var isOverField = false
+    var isDropping: Bool { isOverUnit || isOverField }
+    /// Counts how often the keys went to another row of what is picked from.
+    private(set) var steps = 0
+
+    /// Does what the core can't.
+    @ObservationIgnored var tells: (ComposerEffect) -> Void = { _ in }
+    /// Whether a dialog is open over the page, which then has the keyboard.
+    @ObservationIgnored var isUnderDialog: () -> Bool = { false }
+    /// The field gets the keyboard once the dialog is closed.
+    @ObservationIgnored private var waitsForKeyboard = false
+    @ObservationIgnored weak var field: ComposerTextView?
+    @ObservationIgnored weak var mark: PresenceMarkView?
+    /// Where these are in the window.
+    @ObservationIgnored var openFrame = CGRect.zero
+    @ObservationIgnored var openerFrame = CGRect.zero
+    @ObservationIgnored var runsWithFrame = CGRect.zero
+    /// How far the wheel turned since it last changed the effort.
+    @ObservationIgnored private var turned: CGFloat = 0
+    @ObservationIgnored private var pictures: [UInt64: NSImage?] = [:]
+
+    enum Open {
+        case attach, more, run
+    }
+
+    enum RunRow {
+        case permissions, effort, usage
+    }
+
+    init(core: Composer) {
+        self.core = core
+        state = core.look()
+        choices = core.choices()
+        // A message that was refused while the chat was closed is there already.
+        if let written = state.written { (text, caret) = (written.text, written.caret) }
+    }
+
+    // MARK: What the core tells
+
+    /// Follows the composer until the task that calls this is cancelled. That
+    /// goes on without a window: a queued message goes out when its turn comes.
+    func follow() async {
+        let updates = core.subscribe()
+        look()
+        await withTaskCancellationHandler {
+            while await updates.next() { look() }
+        } onCancel: {
+            // Rust doesn't hear of the cancellation: this ends the wait.
+            updates.close()
+        }
+    }
+
+    private func look() {
+        let next = core.look()
+        if let written = next.written {
+            (text, caret) = (written.text, written.caret)
+            field?.show(written.text, caret: written.caret)
+            if !written.text.isEmpty { mark?.stir() }
+        }
+        if next.choicesNumber != state.choicesNumber { choices = core.choices() }
+        if next != state { state = next }
+        for effect in next.effects { tells(effect) }
+    }
+
+    /// Has the core do something, which shows at once.
+    @discardableResult
+    func act<Answer>(_ action: (Composer) -> Answer) -> Answer {
+        let answer = action(core)
+        look()
+        return answer
+    }
+
+    // MARK: The field
+
+    /// The user changed what the field holds, or moved the caret.
+    func typed(_ text: String, caret: Int) {
+        guard text != self.text || caret != self.caret else { return }
+        if text != self.text { mark?.stir() }
+        (self.text, self.caret) = (text, caret)
+        act { $0.typed(text: text, caret: caret) }
+    }
+
+    func arrow(up: Bool) -> Bool {
+        let isPicking = state.picking != nil
+        let isDone = act { $0.arrow(up: up) }
+        if isPicking { steps += 1 }
+        return isDone
+    }
+
+    /// Gives the field the keyboard, or once no dialog has it any more.
+    func focus() {
+        waitsForKeyboard = isUnderDialog()
+        if !waitsForKeyboard { field?.focus() }
+    }
+
+    /// A dialog closed.
+    func dialogClosed() {
+        if waitsForKeyboard { focus() }
+    }
+
+    // MARK: What is open
+
+    func turn(_ what: Open) {
+        if open == what { close() } else { show(what) }
+    }
+
+    func show(_ what: Open) {
+        open = what
+        if what == .run {
+            (group, row) = (choices.group, nil)
+            act { $0.refreshModels() }
+        }
+    }
+
+    /// Closes what is open. False when nothing is.
+    @discardableResult
+    func close() -> Bool {
+        guard open != nil else { return false }
+        open = nil
+        return true
+    }
+
+    /// Closes the menu and does what was picked in it.
+    func pick(_ action: () -> Void) {
+        close()
+        action()
+    }
+
+    /// A press somewhere in the window. The button that opened something closes
+    /// it itself.
+    func pressed(at point: CGPoint) {
+        if open != nil, !openFrame.contains(point), !openerFrame.contains(point) { close() }
+    }
+
+    /// The wheel turned over the window. True where it changed the effort.
+    func scrolled(_ event: NSEvent, at point: CGPoint) -> Bool {
+        guard runsWithFrame.contains(point), open == nil || !openFrame.contains(point) else { return false }
+        let way = event.scrollingDeltaY
+        guard way != 0 else { return true }
+        // A wheel turns in steps; fingers move without any, and roll on.
+        if event.hasPreciseScrollingDeltas {
+            guard event.momentumPhase.isEmpty else { return true }
+            if event.phase == .began || turned * way < 0 { turned = 0 }
+            turned += way
+            guard abs(turned) >= 20 else { return true }
+            turned = 0
+        }
+        act { $0.turnEffort(up: way > 0) }
+        return true
+    }
+
+    // MARK: Files
+
+    /// Asks the user for files to send.
+    func askForFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.begin { [weak self] answer in
+            if answer == .OK { self?.attach(panel.urls) }
+        }
+    }
+
+    /// Adds files. What is no file, a page's address say, is left out.
+    func attach(_ files: [URL]) {
+        let paths = files.filter(\.isFileURL).map { $0.path(percentEncoded: false) }
+        if !paths.isEmpty { core.attach(paths: paths) }
+    }
+
+    /// Adds the images that are in the clipboard. False when there are none.
+    func pasteImages() -> Bool {
+        let clipboard = NSPasteboard.general
+        let images: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true,
+            .urlReadingContentsConformToTypes: [UTType.image.identifier],
+        ]
+        if let files = clipboard.readObjects(forClasses: [NSURL.self], options: images) as? [URL], !files.isEmpty {
+            attach(files)
+            return true
+        }
+        // The picture that comes with another file is only its icon.
+        guard !clipboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) else {
+            return false
+        }
+        if let image = clipboard.data(forType: .png) {
+            core.attachImage(mediaType: "image/png", bytes: image)
+            return true
+        }
+        guard
+            let image = clipboard.data(forType: .tiff),
+            let png = NSBitmapImageRep(data: image)?.representation(using: .png, properties: [:])
+        else { return false }
+        core.attachImage(mediaType: "image/png", bytes: png)
+        return true
+    }
+
+    /// What an attached image looks like.
+    func picture(_ file: ComposerFile) -> NSImage? {
+        if let known = pictures[file.number] { return known }
+        let picture = core.picture(file: file.number).flatMap(readPicture)
+        pictures[file.number] = .some(picture)
+        return picture
+    }
+
+    // MARK: Questions
+
+    /// What the field for the user's own answer holds.
+    var ownAnswer: String {
+        get { state.question?.own?.text ?? "" }
+        set { act { $0.writeAnswer(words: newValue) } }
+    }
+
+    /// Goes on with the user's own answer, if there is one.
+    func goOnWithOwnAnswer() {
+        guard !ownAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        act { $0.nextQuestion() }
+    }
+
+    // MARK: Keys
+
+    /// Whether the composer did something with a key before the field has it.
+    /// `typedIn` is what the keyboard is in.
+    func takes(_ event: NSEvent, _ key: String, _ held: NSEvent.ModifierFlags, typedIn: NSTextView?) -> Bool {
+        let isHere = typedIn != nil && typedIn === field
+        if event.keyCode == 53, held.isEmpty {
+            // Held, it closes what is open but doesn't go on to stop the agent.
+            if event.isARepeat || act({ $0.dismiss() }) || close() || act({ $0.stop() }) { return true }
+            // From a field it never leads out of the chat.
+            return typedIn != nil
+        }
+        guard held.contains(.command) else { return false }
+        if event.keyCode == 36 || event.keyCode == 76 {
+            guard held == .command || held == [.command, .shift] else { return false }
+            if event.isARepeat { return true }
+            // In a field elsewhere it is that one's.
+            if typedIn == nil || isHere, state.permission != nil {
+                return act { $0.allow(always: held.contains(.shift)) }
+            }
+            guard held == .command else { return false }
+            if isHere {
+                act { $0.enter() }
+            } else if typedIn != nil, state.question?.own?.isLong == true {
+                goOnWithOwnAnswer()
+            } else {
+                return false
+            }
+            return true
+        }
+        if key == "i", held == .command, isHere {
+            if !event.isARepeat { act { $0.enhance() } }
+            return true
+        }
+        return false
+    }
+}

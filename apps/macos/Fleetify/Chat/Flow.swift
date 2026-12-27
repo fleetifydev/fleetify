@@ -173,3 +173,34 @@ private struct NoHigher: Layout {
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
+
+// MARK: As wide as it needs to be
+
+/// Keeps something as wide as it needs to be, but no narrower than `least` and
+/// no wider than `most`.
+struct AsWideAs: ViewModifier {
+    var least: CGFloat = 0
+    let most: CGFloat
+
+    func body(content: Content) -> some View {
+        Limit(least: least, most: most) { content }
+    }
+
+    private struct Limit: Layout {
+        let least: CGFloat
+        let most: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+            guard let view = subviews.first else { return .zero }
+            let whole = view.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+            let room = max(least, min(most, proposal.width ?? most))
+            if whole.width >= least, whole.width <= room { return whole }
+            let width = min(max(whole.width, least), room)
+            return view.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+}

@@ -9,9 +9,11 @@ struct ChatPage: View {
     let chat: ChatModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            Transcript(chat: chat)
-            ComposerPlace()
+        GeometryReader { page in
+            VStack(spacing: 0) {
+                Transcript(chat: chat)
+                ComposerView(app: app, composer: chat.composer, page: page.size)
+            }
         }
         .overlay(alignment: .top) { HeaderCover() }
         .environment(app)
@@ -115,21 +117,6 @@ private struct EarlierButton: View {
     }
 }
 
-/// Where the composer comes.
-private struct ComposerPlace: View {
-    @Environment(\.look) private var look
-
-    var body: some View {
-        Words("The composer isn't here yet", Typography.Size.s13)
-            .foregroundStyle(look.dim)
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .overlay(box(14).strokeBorder(look.line, lineWidth: 1))
-            .inColumn()
-            .padding(.bottom, 16)
-    }
-}
-
 // MARK: The header
 
 /// What keeps the header's line readable over what is scrolled under it. The
@@ -174,7 +161,7 @@ struct ChatHeader: View {
                 } content: { _ in
                     Line(shown, Typography.Size.s14, .medium, spacing: -0.01).foregroundStyle(look.high)
                 }
-                .modifier(NoWider(most: window * 0.46))
+                .modifier(AsWideAs(most: window * 0.46))
             }
             Press("Session menu", radius: 5, hint: "Session menu") {
                 app.openChatMenu(at: CGPoint(x: place.minX, y: place.maxY + 6))
@@ -204,31 +191,6 @@ struct ChatHeader: View {
 
     private func isMenu(_ menu: Menu) -> Bool {
         if case .session(let session, _) = menu { session.isInChat } else { false }
-    }
-}
-
-/// Keeps something as wide as it needs to be, up to `most`.
-private struct NoWider: ViewModifier {
-    let most: CGFloat
-
-    func body(content: Content) -> some View {
-        Limit(most: most) { content }
-    }
-
-    private struct Limit: Layout {
-        let most: CGFloat
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-            guard let view = subviews.first else { return .zero }
-            let whole = view.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
-            let room = min(most, proposal.width ?? most)
-            if whole.width <= room { return whole }
-            return view.sizeThatFits(ProposedViewSize(width: room, height: proposal.height))
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
-            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-        }
     }
 }
 

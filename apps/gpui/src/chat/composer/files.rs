@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
-use fleetify_viewmodel::chat::composer::{is_text, File, MOST_AT_ONCE, MOST_FILES};
-use fleetify_viewmodel::chat::Image;
+use fleetify_host::attachments::{packed, read};
+use fleetify_viewmodel::chat::composer::{File, MOST_AT_ONCE, MOST_FILES};
 use gpui::{
     div, img, prelude::*, px, ClipboardEntry, Context, Div, ExternalPaths, ImageFormat, ObjectFit,
     PathPromptOptions, SharedString, Stateful, Window,
@@ -43,60 +43,6 @@ impl Added {
     }
 }
 
-/// What the browser takes a file of this name for.
-pub fn media_type(name: &str) -> Option<&'static str> {
-    let (_, ending) = name.rsplit_once('.')?;
-    Some(match &*ending.to_lowercase() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "svg" => "image/svg+xml",
-        "tif" | "tiff" => "image/tiff",
-        "pdf" => "application/pdf",
-        "json" => "application/json",
-        "html" | "htm" => "text/html",
-        "css" => "text/css",
-        "csv" => "text/csv",
-        "md" | "markdown" => "text/markdown",
-        "js" | "mjs" => "text/javascript",
-        "xml" => "text/xml",
-        "txt" => "text/plain",
-        _ => return None,
-    })
-}
-
-/// A file as it goes with a message. An image keeps what shows it.
-fn packed(name: String, media_type: Option<&str>, bytes: Vec<u8>) -> File {
-    let content = if is_text(media_type.unwrap_or_default(), &name) {
-        Image {
-            media_type: media_type.unwrap_or("text/plain").to_owned(),
-            data: String::from_utf8_lossy(&bytes).into_owned(),
-            preview: None,
-            name: Some(name.clone()),
-        }
-    } else {
-        let media_type = media_type.unwrap_or("application/octet-stream");
-        let data = BASE64_STANDARD.encode(&bytes);
-        let is_image = media_type.starts_with("image/");
-        Image {
-            preview: is_image.then(|| format!("data:{media_type};base64,{data}")),
-            media_type: media_type.to_owned(),
-            data,
-            name: Some(name.clone()),
-        }
-    };
-    File { name, content }
-}
-
-async fn read(path: PathBuf) -> std::io::Result<File> {
-    let bytes = tokio::fs::read(&path).await?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let kind = media_type(&name);
-    Ok(packed(name.into_owned(), kind, bytes))
-}
-
 impl Composer {
     /// Lets the user pick files to add.
     pub(super) fn ask_for_files(&mut self, cx: &mut Context<Self>) {
@@ -125,7 +71,7 @@ impl Composer {
         let read = runtime.spawn(async move {
             let mut files = Vec::new();
             for path in paths {
-                match read(path).await {
+                match read(&path).await {
                     Ok(file) => files.push(Added::new(file)),
                     Err(error) => tracing::warn!(%error, "couldn't read a file to attach"),
                 }

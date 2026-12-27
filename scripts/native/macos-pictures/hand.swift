@@ -1,6 +1,7 @@
 // Presses keys and the mouse as a user would, for pictures.sh:
 //
 //   hand key <letter or key code> [cmd] [shift]
+//   hand type <text>
 //   hand click|double|right|over <x> <y>
 //   hand drag <x> <y> <to x> <to y>
 //   hand scroll <x> <y> <points, down when positive>
@@ -35,6 +36,17 @@ case "key":
         event?.flags = held
         event?.post(tap: .cghidEventTap)
         rest(0.05)
+    }
+case "type":
+    for letter in given[1] {
+        for isDown in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown)
+            let units = Array(String(letter).utf16)
+            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            event?.flags = []
+            event?.post(tap: .cghidEventTap)
+            rest(0.02)
+        }
     }
 case "over": mouse(.mouseMoved, point(0))
 case "click", "double":

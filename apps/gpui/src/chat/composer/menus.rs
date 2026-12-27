@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
+use fleetify_viewmodel::chat::composer::{Does, Moment};
 use gpui::{
     deferred, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Animation,
     AnimationExt as _, AnyElement, App, BoxShadow, Context, Div, Hsla, MouseButton, MouseDownEvent,
@@ -39,18 +40,6 @@ pub(super) enum Menu {
     Microphones,
     /// What Fleet does with a message.
     Fleet,
-}
-
-/// What the last button does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Does {
-    /// Nothing can go out now.
-    Nothing,
-    Send,
-    Queue,
-    Stop,
-    /// There is nothing to send: it takes dictation.
-    Listen,
 }
 
 impl Composer {
@@ -289,24 +278,15 @@ impl Composer {
     pub(super) fn does(&self) -> Does {
         let runs = self.seen.turn.running;
         let is_locked = self.is_locked();
-        match &self.answering {
-            // What is for an agent doesn't wait for Fleet.
-            None if self.has_target() && !is_locked => {
-                if self.is_empty() {
-                    Does::Listen
-                } else {
-                    Does::Send
-                }
-            }
-            Some(_) if runs => Does::Stop,
-            Some(answering) if answering.is_answered(&self.text) => Does::Send,
-            Some(_) => Does::Nothing,
-            None if runs && !self.is_empty() && !is_locked => Does::Queue,
-            None if runs => Does::Stop,
-            None if is_locked => Does::Nothing,
-            None if self.is_empty() => Does::Listen,
-            None => Does::Send,
-        }
+        let answering = self.answering.as_ref();
+        // What is for an agent doesn't wait for Fleet.
+        let waits = !self.has_target() || is_locked || answering.is_some();
+        Does::at(Moment {
+            runs: runs && waits,
+            is_locked,
+            is_empty: self.is_empty(),
+            answered: answering.map(|answering| answering.is_answered(&self.text)),
+        })
     }
 
     fn primary_title(&self) -> SharedString {

@@ -7,6 +7,7 @@
 //! everything it missed.
 
 mod chat;
+mod composer;
 mod core;
 mod facts;
 mod machine;
@@ -23,6 +24,15 @@ pub use chat::{
         AgentRun, ChatMessage, ChatMessageBody, ChatPiece, ChatStep, LiveAnswer, MaybeMention,
     },
     Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
+};
+pub use composer::{
+    state::{
+        CommandRow, ComposerChoices, ComposerEffect, ComposerEnhanced, ComposerFile,
+        ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion, ComposerState,
+        ComposerText, EffortChoice, FileRow, ModeChoice, ModelChoice, ModelGroup, OwnAnswer,
+        PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
+    },
+    Composer, ComposerUpdates,
 };
 pub use core::{boot, prepare_process, Core, CoreError};
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
