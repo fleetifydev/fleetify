@@ -396,12 +396,17 @@ impl Now {
             Order::Models => return self.effects.push(ComposerEffect::OpenRunPanel),
             Order::Help => "Help",
             Order::Prompts(_) => "The saved prompts",
-            Order::List(_) => "This list",
             _ => {
                 if let Some(session) = self.session() {
                     let (lineup, context) = (self.choices.lineup(), self.context());
                     let chat = &self.links.chat;
                     chat.answer_order(text, order, session, lineup, context);
+                    // The answer is to be seen, like that to a message.
+                    self.effects.push(ComposerEffect::Sent);
+                }
+                if matches!(order, Order::List("mcp")) {
+                    // The next answer says how they are by then.
+                    self.links.mcp.refresh();
                 }
                 return;
             }
