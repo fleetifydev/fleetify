@@ -28,11 +28,13 @@ use state::{
     FleetHand, FleetHead, FleetHub, FleetHubBar, FleetKey, FleetMeanwhile, FleetNode, FleetOpening,
     FleetSide, FleetStir, FleetWiring,
 };
+use top::Top;
 
 pub(crate) mod card;
-mod following;
+pub(crate) mod following;
 pub(crate) mod open;
 pub(crate) mod state;
+pub(crate) mod top;
 pub(crate) mod work;
 
 /// Measures texts for the map, which can't do it without a UI.
@@ -77,6 +79,7 @@ struct Seat {
     keyed: Option<Keyed>,
     /// The session that a key answered.
     answered: Option<String>,
+    top: Top,
 }
 
 /// Now, in Unix milliseconds.
@@ -103,6 +106,7 @@ impl FleetMap {
                 cards: HashMap::new(),
                 keyed: None,
                 answered: None,
+                top: Top::new(),
             }),
             follower: Follower::start(core),
             ruler,
@@ -154,11 +158,10 @@ impl FleetMap {
 
     /// Takes what is new.
     pub fn look(&self) {
-        let (sessions, tree) = {
-            let facts = self.follower.board.facts();
-            (facts.sessions.clone(), facts.tree.clone())
-        };
         let mut seat = self.seat();
+        let seat = &mut *seat;
+        let facts = self.follower.board.facts();
+        let (sessions, tree) = (facts.sessions.clone(), facts.tree.clone());
         seat.is_stale = true;
         let known: HashSet<&str> = sessions.iter().map(|session| &*session.id).collect();
         seat.told.retain(|id, _| known.contains(&**id));
@@ -166,6 +169,7 @@ impl FleetMap {
         if seat.stage.set_sessions(sessions, tree) {
             self.follower.measure(false);
         }
+        seat.top.take(&facts, &seat.stage);
     }
 
     // ── How it looks ──
@@ -173,12 +177,16 @@ impl FleetMap {
     /// What is left to do since this was asked last.
     pub fn stirred(&self) -> FleetStir {
         let mut seat = self.seat();
+        let seat = &mut *seat;
         let stirred = seat.stage.stirred();
+        if let Some(says) = stirred.says {
+            seat.top.say(says);
+        }
         FleetStir {
             answered: seat.answered.take(),
             redraws: stirred.redraws,
             moves: stirred.moves,
-            says: stirred.says,
+            top: seat.top.news(&seat.stage),
         }
     }
 
@@ -267,7 +275,9 @@ impl FleetMap {
 
     /// Sees to what is due without a frame. Swift calls it a few times a second.
     pub fn look_around(&self) {
-        self.with_stage(|stage| stage.look_around(unix_now()));
+        let mut seat = self.seat();
+        seat.stage.look_around(unix_now());
+        seat.top.tick();
     }
 
     /// The window came into sight or went out of it. True when the map has to
@@ -379,10 +389,10 @@ impl FleetMap {
         let mut seat = self.seat();
         let seat = &mut *seat;
         if with_command {
-            return if name == "enter" {
-                seat.opens()
-            } else {
-                FleetKey::Unused
+            return match (&*typed, &*name) {
+                (_, "enter") => seat.opens(),
+                ("f", _) => FleetKey::Finds,
+                _ => FleetKey::Unused,
             };
         }
         if let "tab" | "backtab" = &*name {
@@ -397,6 +407,10 @@ impl FleetMap {
             ("d" | "D", _) => self.permit_selected(seat, false),
             ("o" | "O", _) => done = seat.opens(),
             ("c" | "C", _) => seat.stage.toggle_all(),
+            ("l" | "L" | "?", _) if repeats => {}
+            ("l" | "L", _) => seat.top.toggle_feed(),
+            ("?", _) => seat.top.toggle_keys(),
+            ("/", _) => done = FleetKey::Finds,
             (_, "enter") => {
                 if !self.send_picked(seat) {
                     done = seat.enter();
@@ -415,7 +429,8 @@ impl FleetMap {
 
     /// Escape was pressed. False when there is nothing to let go of.
     pub fn escape(&self) -> bool {
-        self.with_stage(Stage::escape)
+        let mut seat = self.seat();
+        seat.top.close_keys() || seat.stage.escape()
     }
 }
 
@@ -475,8 +490,8 @@ impl Seat {
     /// Where a node is drawn, or `None` for one that isn't to be seen.
     fn spot(&self, node: &Node, camera: Camera, now: f64) -> Option<state::FleetSpot> {
         self.stage.drawn(node, camera, now)?;
-        let drawn = self.stage.drawn_on_map(node, camera.2, now);
-        drawn.map(Into::into)
+        let drawn = self.stage.drawn_on_map(node, camera.2, now)?;
+        Some(state::FleetSpot::new(drawn, self.stage.is_kept(node)))
     }
 
     fn columns(&self) -> &[TreeColumn] {
@@ -667,8 +682,6 @@ pub struct FleetPace {
     /// How long after the return it greets the user, and for how long.
     pub welcome_after: f64,
     pub welcome_for: f64,
-    /// How long something that was said stands.
-    pub said_for: f64,
     /// How long after an answer from the keyboard it goes on to the next.
     pub after_answer: f64,
     /// How long the button of a message that was sent says so.
@@ -681,7 +694,6 @@ pub fn fleet_pace() -> FleetPace {
         look_around: pace::LOOK_AROUND.as_secs_f64(),
         welcome_after: pace::WELCOME_AFTER.as_secs_f64(),
         welcome_for: pace::WELCOME_FOR.as_secs_f64(),
-        said_for: pace::SAID_FOR.as_secs_f64(),
         after_answer: pace::AFTER_ANSWER.as_secs_f64(),
         sent_for: pace::SENT_FOR.as_secs_f64(),
     }

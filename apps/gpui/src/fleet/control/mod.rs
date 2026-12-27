@@ -18,6 +18,7 @@ use std::time::Duration;
 use fleetify_client::protocol::KeyCheck;
 use fleetify_desktop::config::{self, SessionDefault};
 use fleetify_desktop::git_host::host_get_pr_status;
+use fleetify_desktop::system::on_the_clock;
 use fleetify_viewmodel::fleet::camera::Base;
 use fleetify_viewmodel::fleet::control::find::commands;
 use fleetify_viewmodel::fleet::control::{
@@ -32,7 +33,6 @@ use gpui_base::input::{InputEvent, InputState, TextareaState};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 use self::tiles::Tiles;
-use super::island::on_the_clock;
 use super::scene::{unix_now, Scene};
 use crate::settings::Tab;
 use crate::state::AppState;

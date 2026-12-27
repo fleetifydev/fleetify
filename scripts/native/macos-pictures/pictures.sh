@@ -75,8 +75,20 @@ if [ "$theme" = map ]; then
   hand type "Hello"
   hand key 36
   sleep 5
-  hand key escape
+  # Escape in a field doesn't lead out of a chat, but Fleet's row does.
+  hand click 120 159
+  hand over 640 640
   picture map-failed 4
+  # The end of the island, where its buttons are.
+  hand over 820 60
+  picture map-island
+  hand over 640 640
+  hand key 37
+  picture map-activity
+  hand key 37
+  hand key 44 shift
+  picture map-keys
+  hand key escape
   hand scroll 640 400 2000
   picture map-chip 2
   rm "$out/hand"

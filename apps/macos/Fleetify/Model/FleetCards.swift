@@ -68,7 +68,8 @@ extension FleetMapModel {
     /// Whether an open card's body is at a point of the map's view. It lies over
     /// the view that hears the pointer.
     func isOnBody(_ point: CGPoint) -> Bool {
-        cards.contains { card in
+        guard !isUnderCover(point) else { return false }
+        return cards.contains { card in
             guard let open = card.open else { return false }
             let place = card.spot.place(under: camera)
             return CGRect(x: place.minX, y: place.minY + open.face, width: place.width, height: open.body)
@@ -148,8 +149,9 @@ extension FleetMapModel {
 
     /// The session whose card is at a point of the window, which is selected.
     func card(at point: CGPoint) -> String? {
-        guard place.contains(point) else { return nil }
-        return act { $0.cardAt(x: point.x - place.minX, y: point.y - place.minY) }
+        let onMap = CGPoint(x: point.x - place.minX, y: point.y - place.minY)
+        guard place.contains(point), !isUnderCover(onMap) else { return nil }
+        return act { $0.cardAt(x: onMap.x, y: onMap.y) }
     }
 
     /// Does something with a session. The map says how it went, and this why it

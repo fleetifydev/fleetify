@@ -81,6 +81,7 @@ private struct FleetMapView: View {
             OnMap(map: map) { FleetBodies(app: app, map: map) }
             OnMap(map: map) { FleetNotes(map: map) }
             FleetPills(map: map)
+            FleetPanels(map: map)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
@@ -112,7 +113,13 @@ extension View {
     func at(_ spot: FleetSpot, _ pixels: CGFloat, alignment: Alignment = .topLeading) -> some View {
         frame(width: spot.w, height: spot.h, alignment: alignment)
             .opacity(spot.opacity)
+            .stepsBack(unless: spot.isKept)
             .offset(x: onPixel(spot.x, pixels), y: onPixel(spot.y, pixels))
+    }
+
+    /// Fades what the island's filter leaves out.
+    func stepsBack(unless isKept: Bool) -> some View {
+        fadesAlone(Motion.Easing.ease.animation(0.2), isShown: isKept, hidden: 0.22)
     }
 }
 

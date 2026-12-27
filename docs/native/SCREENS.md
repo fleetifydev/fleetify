@@ -713,8 +713,11 @@ permission that Fleet asks for.
 | `apps/macos/Fleetify/Fleet/FleetCardParts.swift` | What those are drawn with, as large as the map is near |
 | `apps/macos/Fleetify/Fleet/FleetCardMenu.swift` | The menu on a card |
 | `apps/macos/Fleetify/Fleet/FleetWires.swift` | The lines, the stations and the hub |
+| `apps/macos/Fleetify/Fleet/FleetIsland.swift` | The island at the top, with its rings and what it says in turn |
+| `apps/macos/Fleetify/Fleet/FleetPanels.swift` | The activity and the sheet of keys |
 | `apps/macos/Fleetify/Fleet/FleetOverlay.swift` | What lies over the map, and the note of a build without Fleet |
 | `apps/macos/Fleetify/Model/FleetMapModel.swift`, `FleetCards.swift` | What they show, taken from the core frame by frame, and what is done in the cards |
+| `crates/fleetify-viewmodel/src/fleet/passing.rs`, `keys.rs` | What the island shows from moment to moment, and the rows of the sheet of keys, for both apps |
 | `crates/fleetify-viewmodel/src/fleet/stage.rs`, `wires.rs`, `unfold.rs`, `answer.rs` | What the map does with the pointer, the keys and time, how its lines look from moment to moment, and how an agent is answered on it, for both apps |
 | `crates/fleetify-ffi/src/fleet/` | What Swift sees of it |
 
@@ -736,11 +739,16 @@ the wheel, but a long command in a card takes the wheel first. Enter and `O` go 
 selected session. The digits, the arrows, `J`, `K`, Tab, `N`, `H`, `Z`,
 Backspace, `+`, `-`, `0` and Escape do what they do today.
 
+The island says the same as [the GPUI app's](#fleets-map), and its words let only some
+sessions stay in sight. Under the pointer its end shows what can be done at once: a new
+agent, stopping every agent, the activity and the search. `L` opens the activity and `?`
+the sheet of keys, which leaves out what does nothing here so far.
+
 ### What it leaves out
 
-- **The island** with the control centre and the sheet of keys, the composer under the map
-  and the page before there is an agent. What the map has to say stands in a line at its
-  top for a moment, until the island is there.
+- **The control centre.** A press on the island says that it isn't here yet, and `/`, ⌘F
+  and the button for the search say so of the search.
+- **The composer under the map** and the page before there is an agent.
 - **Answering a closed card by key.** That goes with the composer's bar, which says what is
   answered. Until it is there, `A`, `D` and Enter only answer in a card that is open.
 - **Fleet's panel.** Its button says that it isn't here yet.
@@ -748,10 +756,11 @@ Backspace, `+`, `-`, `0` and Escape do what they do today.
 
 ### What differs on purpose
 
-A flick, a double click, and what is done in open cards, as in
-[the GPUI app](#fleets-map); a card's menu grows as today's does. The hints are macOS's
-own. With Keyboard navigation on in the system's settings, Tab goes from button to button
-as in every window, and `N` alone steps through what waits.
+A flick, a double click, what is done in open cards, and what the island says of an
+agent that tries again, as in [the GPUI app](#fleets-map); a card's menu grows as
+today's does. The hints are macOS's own. With Keyboard navigation on in the system's
+settings, Tab goes from button to button as in every window, and `N` alone steps through
+what waits.
 
 ### Checked
 
@@ -763,13 +772,17 @@ a session and coming back, an agent that waits and one that works, the chip for 
 of sight, the note on what happened meanwhile, reduced motion, a smaller window, and the
 build without Fleet. In open cards: opening and closing with a click, a double click and
 Space, how they make room, allowing with `A`, two questions with an answer picked and one
-typed, what came of a step, "Continue", and from the menu "Pin" and "Fork".
+typed, what came of a step, "Continue", and from the menu "Pin" and "Fork". In the island: a
+plan near its limit, the longest wait, what finished, the notes, showing only what waits,
+"Re-center", stopping every agent, what is new, going to an agent from the activity, and the
+keys of the activity and of the sheet.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show: how it moves, a trackpad,
 the pointer's shapes and the hints, how much of a core the breathing lines take, a card that
 says much, with servers, a plan or changed lines, and VoiceOver. In open cards also an
 answer as it is written, sub-agents, a changed file, the wheel over a long command, typing
-an answer, "Stop", and copying from the menu.
+an answer, "Stop", and copying from the menu. In the island how its rings, digits and facts
+move, and an agent that tries again or whose context is nearly full.
 
 ## Fleet's chat, and going into an agent
 

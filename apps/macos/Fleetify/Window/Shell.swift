@@ -140,6 +140,14 @@ private struct PageArea: View {
                 FleetHeader(app: model)
                     .padding(.leading, model.isSidebarOpen ? 16 : 136)
                     .padding(.trailing, 18)
+                if let map = model.fleetMap {
+                    FleetIslandView(app: model, map: map, window: window)
+                        .id(ObjectIdentifier(map))
+                        .padding(.top, FleetIslandView.top)
+                        // In the middle of the page.
+                        .frame(maxWidth: .infinity)
+                        .padding(.trailing, 8)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

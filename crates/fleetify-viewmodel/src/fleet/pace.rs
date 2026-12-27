@@ -17,7 +17,10 @@ pub const METRICS_SOON: Duration = Duration::from_millis(1200);
 /// long.
 pub const WELCOME_AFTER: Duration = Duration::from_millis(350);
 pub const WELCOME_FOR: Duration = Duration::from_secs(6);
-/// How long something that was said stands.
+/// How long what the agents say of their accounts holds. Asking them starts
+/// their programs.
+pub const ACCOUNTS_HOLD: Duration = Duration::from_secs(15 * 60);
+/// How long something that was said stands: it is no news again until then.
 pub const SAID_FOR: Duration = Duration::from_millis(2600);
 /// How long after an answer the next session that waits is gone to.
 pub const AFTER_ANSWER: Duration = Duration::from_millis(1200);

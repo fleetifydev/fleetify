@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use fleetify_viewmodel::fleet::keys;
 use fleetify_viewmodel::fleet::unfold::EASE;
 use gpui::{
     div, prelude::*, px, Animation, AnimationExt as _, Context, Div, Entity, FontWeight, Render,
@@ -20,9 +21,6 @@ pub const WIDTH: f32 = 380.0;
 const COMES: Duration = Duration::from_millis(160);
 /// Its border and padding.
 const AROUND: f32 = 2.0 * (1.0 + 10.0);
-
-const FOOT: &str = "Double-click Fleetify to close every card · double-click a project to open or \
-                    close its cards · shift-click to pick several · right-click a card for more";
 
 /// What two of the keys do depends on what is open: a card, and the feed.
 type Open = (bool, bool);
@@ -48,42 +46,6 @@ impl Help {
 
     fn read(scene: &Scene) -> Open {
         (scene.stage.has_open_card(), scene.is_feed_open)
-    }
-
-    fn rows(&self) -> [(&'static str, &'static str); 20] {
-        let (has_card, has_feed) = self.open;
-        let cards = if has_card {
-            "Close every card"
-        } else {
-            "Open the cards that need you"
-        };
-        let feed = if has_feed {
-            "Hide the activity feed"
-        } else {
-            "Show the activity feed"
-        };
-        [
-            (FIND, "Find a session or run any command"),
-            ("Tab", "Next one that needs you"),
-            ("⇧Tab", "Previous one that needs you"),
-            ("⌫", "Back to the last selected"),
-            ("H", "Back to Fleetify"),
-            ("C", cards),
-            ("L", feed),
-            ("0", "Fit everything"),
-            ("Z", "Zoom to the selection, or back out"),
-            ("+", "Zoom in"),
-            ("−", "Zoom out"),
-            ("?", "Keyboard shortcuts"),
-            ("← ↑ → ↓ j k", "Move; left and right cross over the hub"),
-            ("↵", "Dive into the selected agent (Esc comes back)"),
-            ("R", "Talk to it from here"),
-            ("⇧O", "Go to its own page"),
-            ("A D", "Allow or deny its request"),
-            ("1–9", "Pick an answer, or jump to a numbered card"),
-            ("Space", "Open or close the card"),
-            ("Esc", "Back out"),
-        ]
     }
 }
 
@@ -131,7 +93,8 @@ impl Render for Help {
             .child(label("Shortcuts"))
             .child(div().flex_1())
             .child(close);
-        let rows = self.rows();
+        let (has_card, has_feed) = self.open;
+        let rows = keys::rows(FIND, has_card, has_feed);
         let rows = rows.map(|(key, does)| row(key, does, family.clone(), palette));
         let foot = div()
             .mt(px(8.0))
@@ -141,7 +104,7 @@ impl Render for Help {
             .text_size(px(11.0))
             .line_height(px(16.0))
             .text_color(palette.dim())
-            .child(paragraph(FOOT).within(px(WIDTH - AROUND)));
+            .child(paragraph(keys::POINTER).within(px(WIDTH - AROUND)));
         let comes = Animation::new(COMES).with_easing(curve(EASE));
         div()
             .id("help")

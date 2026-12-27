@@ -24,6 +24,7 @@ struct FleetBodies: View {
                     .frame(height: open.body, alignment: .top)
                     .clipped()
                     .opacity(open.opacity * spot.opacity)
+                    .stepsBack(unless: spot.isKept)
                     // What is cut off could still be pressed.
                     .allowsHitTesting(open.isWhole)
                     .accessibilityHidden(!open.isOpen)

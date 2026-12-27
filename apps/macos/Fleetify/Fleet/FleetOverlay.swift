@@ -176,7 +176,7 @@ private struct SideView: View {
 // MARK: Over the view
 
 /// What stays where it is while the map moves: the chips that point at what waits
-/// out of sight, what happened meanwhile, and what the map has to say.
+/// out of sight, and what happened meanwhile.
 struct FleetPills: View {
     private static let edges: [(edge: FleetEdge, turned: Double)] = [
         (.top, 0), (.right, 90), (.bottom, 180), (.left, 270),
@@ -191,17 +191,11 @@ struct FleetPills: View {
                     ChipView(chip: chip, turned: turned) { map.next(of: chip.sessions) }
                 }
             }
-            ZStack(alignment: .top) {
-                if let meanwhile = map.meanwhile {
-                    MeanwhileView(all: meanwhile) { map.recenter() }
-                }
-                if let said = map.said {
-                    // What is said next comes in anew.
-                    SaidView(text: said.text).id(said.number)
-                }
+            if let meanwhile = map.meanwhile {
+                MeanwhileView(all: meanwhile) { map.recenter() }
+                    .padding(.top, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .padding(.top, 14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 }
@@ -292,21 +286,6 @@ private struct MeanwhileView: View {
     @ViewBuilder private func part(_ count: UInt32, _ what: String, _ color: Color) -> some View {
         if count > 0 { Words("\(count) \(what)", 13, .semibold).foregroundStyle(color) }
     }
-}
-
-private struct SaidView: View {
-    let text: String
-
-    @Environment(\.look) private var look
-
-    var body: some View {
-        Words(text, 12)
-            .foregroundStyle(look.med)
-            .modifier(Pill(strength: 0.94, seconds: 0.25, shadow: shadow))
-            .allowsHitTesting(false)
-    }
-
-    private var shadow: TokenShadow { TokenShadow(.black.opacity(0.6), y: 10, blur: 28, spread: -14) }
 }
 
 // MARK: Without Fleet

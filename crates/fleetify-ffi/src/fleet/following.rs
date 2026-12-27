@@ -16,10 +16,14 @@ use fleetify_host::remote_servers::Known;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, Transcript};
 use fleetify_viewmodel::fleet::control::Since;
 use fleetify_viewmodel::fleet::face::Activity;
+use fleetify_viewmodel::fleet::feed::Trail;
 use fleetify_viewmodel::fleet::layout::TreeSession;
 use fleetify_viewmodel::fleet::on_map;
-use fleetify_viewmodel::fleet::pace::{LOADING, METRICS_EVERY, METRICS_SOON, READ_AGAIN, SETTLE};
+use fleetify_viewmodel::fleet::pace::{
+    ACCOUNTS_HOLD, LOADING, METRICS_EVERY, METRICS_SOON, READ_AGAIN, SETTLE,
+};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
+use fleetify_viewmodel::usage::Usage;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::AbortHandle;
@@ -30,6 +34,9 @@ use crate::updates::Updates;
 
 /// How often it is looked whether a chat has to be read again.
 const LOOKS: Duration = Duration::from_secs(5);
+
+/// When the agents were last asked for their accounts, on whichever map.
+pub(crate) type AccountsRead = Arc<Mutex<Option<Instant>>>;
 
 /// What the map is drawn from, as it is now.
 #[derive(Default)]
@@ -44,12 +51,16 @@ pub(super) struct Facts {
     pub metrics_at: i64,
     /// The chat of each session, as far as they are read.
     pub talks: HashMap<String, Talk>,
+    /// How the agents are paid for, and what is used of their plans.
+    pub usage: Arc<Usage>,
 }
 
 /// The chat of a session, for what its open card shows and answers.
 pub(super) struct Talk {
     pub vm: ChatTranscriptVm,
     pub shown: Arc<Transcript>,
+    /// What it has for the activity feed.
+    pub trail: Arc<Trail>,
 }
 
 /// What the map and those who follow for it share.
@@ -95,7 +106,7 @@ pub(super) struct Follower {
     client: Client,
     pub vm: SessionListVm,
     pub runtime: Handle,
-    follows: [AbortHandle; 2],
+    follows: [AbortHandle; 4],
     metering: Mutex<AbortHandle>,
 }
 
@@ -127,11 +138,17 @@ impl Follower {
             board: board.clone(),
         };
         let watched = tell_of(servers.clone(), board.clone());
+        let chats = core.view_models.chats.clone();
+        let used = tell_usage(chats, board.clone());
+        let chats = core.view_models.chats.clone();
+        let asks = ask_for_accounts(chats, core.accounts_read.clone(), board.clone());
         let metering = runtime.spawn(measure(client.clone(), board.clone(), Duration::ZERO));
         Self {
             follows: [
                 runtime.spawn(agents.follow(told)).abort_handle(),
                 runtime.spawn(watched).abort_handle(),
+                runtime.spawn(used).abort_handle(),
+                runtime.spawn(asks).abort_handle(),
             ],
             metering: Mutex::new(metering.abort_handle()),
             board,
@@ -183,6 +200,33 @@ async fn tell_of(mut servers: watch::Receiver<Known>, board: Arc<Board>) {
     }
 }
 
+/// What the agents say of their plans is told on the island.
+async fn tell_usage(chats: ChatsVm, board: Arc<Board>) {
+    let updates = Updates::of(chats.usage());
+    loop {
+        let usage = Arc::new(chats.usage().snapshot());
+        board.change(|facts| facts.usage = usage);
+        if updates.next().await.is_none() {
+            return;
+        }
+    }
+}
+
+/// Asks the agents how their accounts are paid for, once what they said last is
+/// old. It starts the agents' own programs.
+async fn ask_for_accounts(chats: ChatsVm, read: AccountsRead, board: Arc<Board>) {
+    loop {
+        if !board.is_hidden.load(Ordering::Relaxed) {
+            let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+            if !read.is_some_and(|at| at.elapsed() < ACCOUNTS_HOLD) {
+                *read = Some(Instant::now());
+                chats.read_accounts();
+            }
+        }
+        tokio::time::sleep(LOOKS).await;
+    }
+}
+
 /// A session and its servers, or `None` if they couldn't be read.
 type Told = (String, Option<Vec<Attachment>>);
 
@@ -209,6 +253,7 @@ struct Followed {
     changes: Updates<Transcript>,
     shown: Arc<Transcript>,
     activity: Arc<Activity>,
+    trail: Arc<Trail>,
     is_stale: bool,
     opened: Instant,
 }
@@ -221,6 +266,7 @@ impl Followed {
             changes: Updates::of(chat.transcript()),
             chat,
             activity: Arc::new(Activity::of(&shown)),
+            trail: Arc::new(Trail::of(&shown)),
             shown,
             is_stale: false,
             opened: Instant::now(),
@@ -237,6 +283,7 @@ impl Followed {
         if std::mem::take(&mut self.is_stale) {
             self.shown = Arc::new(self.chat.transcript().snapshot());
             self.activity = Arc::new(Activity::of(&self.shown));
+            self.trail = Arc::new(Trail::of(&self.shown));
         }
     }
 }
@@ -318,6 +365,7 @@ impl Agents {
             let talk = Talk {
                 vm: chat.chat.clone(),
                 shown: chat.shown.clone(),
+                trail: chat.trail.clone(),
             };
             (id.clone(), talk)
         });

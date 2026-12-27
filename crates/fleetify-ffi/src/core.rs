@@ -14,12 +14,14 @@ use fleetify_host::router_services::RouterServices;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
+use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::chat::Chat;
 use crate::draft::LastDraft;
+use crate::fleet::following::AccountsRead;
 use crate::fleet::{FleetMap, FleetRuler};
 use crate::navigation::Navigation;
 use crate::sessions::SessionList;
@@ -107,9 +109,15 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
     let host = Host::boot(options).map_err(|error| not_booted(error.to_string()))?;
     let link = host.link().clone();
     let remembered = UiStateStore::open(&data_dir, link.handle().clone());
-    let view_models = link.view_models(locale, remembered.get().list_options());
+    let kept = remembered.get();
+    let view_models = link.view_models(locale, kept.list_options());
+    view_models.chats.restore_usage(kept.plans, kept.runs);
     link.handle().spawn(remember_list(
         view_models.sessions.clone(),
+        remembered.clone(),
+    ));
+    link.handle().spawn(remember_usage(
+        view_models.chats.clone(),
         remembered.clone(),
     ));
     let (client, services) = (link.client().clone(), link.services());
@@ -123,6 +131,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
         link,
         view_models,
         remembered,
+        accounts_read: AccountsRead::default(),
         last_draft: LastDraft::default(),
         data_dir,
         locale: locale.to_owned(),
@@ -143,6 +152,15 @@ async fn remember_list(sessions: SessionListVm, remembered: UiStateStore) {
     }
 }
 
+/// Keeps what is used of the agents' plans, and how they ran, for the next
+/// launch.
+async fn remember_usage(chats: ChatsVm, remembered: UiStateStore) {
+    let mut updates = chats.usage().subscribe();
+    while updates.next().await.is_some() {
+        remembered.remember_usage(&chats.usage().snapshot());
+    }
+}
+
 /// The running core. A process has one. End it with `shutdown`: a process that
 /// ends without it counts as crashed.
 #[derive(uniffi::Object)]
@@ -152,6 +170,7 @@ pub struct Core {
     pub(crate) link: Link,
     pub(crate) view_models: ViewModels,
     pub(crate) remembered: UiStateStore,
+    pub(crate) accounts_read: AccountsRead,
     pub(crate) last_draft: LastDraft,
     /// What was found of the agents on this computer, and their sign-ins.
     pub(crate) agent_setup: AgentSetup,
