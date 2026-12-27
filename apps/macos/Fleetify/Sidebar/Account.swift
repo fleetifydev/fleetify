@@ -5,6 +5,8 @@ import SwiftUI
 /// menu over it.
 struct AccountRow<Above: View>: View {
     let model: AppModel
+    /// Where the tour finds it.
+    var spots: TourSpots?
     /// What is over it, under the line.
     @ViewBuilder let above: Above
 
@@ -41,6 +43,7 @@ struct AccountRow<Above: View>: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                 model.accountRow = $0
             }
+            .tourSpot(.settings, in: spots)
         }
         .padding(EdgeInsets(top: 6, leading: 6, bottom: 8, trailing: 6))
     }

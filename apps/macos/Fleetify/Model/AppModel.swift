@@ -70,8 +70,11 @@ final class AppModel {
     private(set) var palette: PaletteModel?
     /// Where the user writes to the people behind Fleetify, over all of it.
     private(set) var feedback: FeedbackModel?
+    /// The tour of the first launch, over all of it, and where its parts are.
+    private(set) var tour: TourModel?
+    @ObservationIgnored let spots = TourSpots()
     /// One of these has the keyboard.
-    var isUnderForm: Bool { gitHub != nil || palette != nil || feedback != nil }
+    var isUnderForm: Bool { gitHub != nil || palette != nil || feedback != nil || tour != nil }
     /// One of them does: what is under it doesn't hear of the user.
     var isAway: Bool { settings != nil || library != nil }
 
@@ -114,7 +117,41 @@ final class AppModel {
             group.addTask { await self.askWhoIsHere() }
             group.addTask { await self.servers.follow() }
             group.addTask { await self.planner.follow() }
+            group.addTask { await self.waitForTour() }
         }
+        // The window is closed. The next one waits for the tour anew.
+        tour = nil
+    }
+
+    /// Opens the tour of the first launch once the sessions show and nothing lies
+    /// over them, unless the user saw it.
+    private func waitForTour() async {
+        guard tour == nil, core.isTourDue() else { return }
+        var wasClear = false
+        while (try? await Task.sleep(for: .milliseconds(450))) != nil {
+            let isClear = start == .up && list.loaded && !isCovered && !isPageCovered
+            // The sessions get a moment to show first.
+            if isClear, wasClear, openTour() { return }
+            wasClear = isClear
+        }
+    }
+
+    /// A dialog is open over the page of the plugins or the routines alone.
+    private var isPageCovered: Bool {
+        plugins?.form != nil || plugins?.review != nil || routines?.question != nil
+    }
+
+    /// False while there is nothing for it to show.
+    private func openTour() -> Bool {
+        tour = TourModel(spots: spots) { [weak self] isSeen in
+            self?.tour = nil
+            if isSeen { self?.core.saveTourSeen() }
+            self?.dialogClosed()
+        }
+        guard tour != nil else { return false }
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        return true
     }
 
     private func followActivity() async {

@@ -7,8 +7,8 @@
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
 > dictation included, the page of a new session, the settings, the Library, and Fleet's
 > map and chat with its cards, the control centre, the page of an agent, the panel and
-> the planner, the plugins with a page for each, connecting GitHub, the routines, and
-the command palette with the feedback dialog.
+> the planner, the plugins with a page for each, connecting GitHub, the routines, the
+command palette with the feedback dialog, and the first launch's tour.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -41,7 +41,7 @@ on its own.
 | Connecting GitHub | [written](#connecting-github) | [written](#connecting-github-on-macos) |
 | Routines | [written](#routines) | [written](#routines-on-macos) |
 | Command palette, feedback | [written](#command-palette-and-feedback) | [written](#command-palette-and-feedback-on-macos) |
-| The first launch's tour | [written](#the-first-launchs-tour) | to do |
+| The first launch's tour | [written](#the-first-launchs-tour) | [written](#the-first-launchs-tour-on-macos) |
 | Splash and signing in | [written](#splash-and-signing-in) | to do |
 | The first set-up | [written](#the-first-set-up) | to do |
 
@@ -1863,6 +1863,32 @@ nothing of the window showing as it is due; the sidebar closed before and meanwh
 
 **Not checked:** a build without Fleet, whose page has no composer; reduced motion;
 Windows, Wayland, a real GPU.
+
+## The first launch's tour on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/tour.rs` | Hands its steps to Swift, and keeps that it was seen |
+| `apps/macos/Fleetify/Model/TourModel.swift` | The tour while it is open, and where its parts are (`View.tourSpot`) |
+| `apps/macos/Fleetify/Window/TourView.swift` | The dimmed window, the ring around the part, and the card |
+
+It is as in [the GPUI app](#the-first-launchs-tour), with ⌘N and ⌘I for the shortcuts, and
+comes once on a computer.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#the-first-launchs-tour) differs here too.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos): waiting for the sessions, for something to show, and until the
+settings are closed; Return, the arrows and Escape; a part that comes, goes, or is another one
+meanwhile; a dialog over it; and that it doesn't come again.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the card's way from one part
+to the next, the step on the composer, another size of the window meanwhile, Tab to the
+buttons, and VoiceOver.
 
 ## Settings
 
