@@ -44,6 +44,9 @@ use crate::ui::{in_turn, nudged, strut};
 
 use self::footer::{ask_for_feedback, open_docs, AccountRow};
 
+/// How wide the strip is at its edge that makes it wider.
+pub const EDGE: f32 = 4.0;
+
 /// `transition: … .12s`
 const QUICK: Duration = Duration::from_millis(120);
 
@@ -644,7 +647,8 @@ impl Render for Sidebar {
             .children(search)
             .child(
                 self.scroll
-                    .with_thumb("sidebar", list, palette)
+                    // The strip that makes the sidebar wider is at the edge.
+                    .with_thumb_like("sidebar", list, palette, |thumb| thumb.right(px(EDGE)))
                     .flex_1()
                     .min_h_0()
                     .w_full(),

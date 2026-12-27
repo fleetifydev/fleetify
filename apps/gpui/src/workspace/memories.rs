@@ -35,7 +35,7 @@ use crate::ui::field::{field, hinted};
 use crate::ui::icon::icon;
 use crate::ui::mark::{spinner, turning};
 use crate::ui::motion::over;
-use crate::ui::scroll::{thumb, SmoothScroll};
+use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
@@ -908,7 +908,6 @@ fn shown(
             &card.text
         };
         let text = markdown(&text.to_owned().into(), ink, window, cx);
-        let (page, more, above) = scroll.place();
         div()
             .relative()
             .group("text")
@@ -918,7 +917,7 @@ fn shown(
                     .max_h(px(HIGHEST))
                     .child(whole(vec![text], 0.0, palette.scale)),
             )
-            .children(thumb("text", page, more, above, palette))
+            .children(scroll.thumb("text", palette))
             .into_any_element()
     };
     let under = card.under.clone().map(|under| {
