@@ -491,10 +491,20 @@ impl Now {
 
     /// How full the chat's context is.
     pub(super) fn context(&self) -> orders::Context {
-        self.seen.context.unwrap_or_else(|| orders::Context {
-            used: context_used(&self.seen.messages),
-            most: self.choices.context_window,
-        })
+        if let Some(told) = self.seen.context {
+            return told;
+        }
+        let most = self.choices.context_window;
+        if let Some(used) = context_used(&self.seen.messages) {
+            return orders::Context { used, most };
+        }
+        // As it was when the app was open last.
+        let usage = self.links.chats.usage().snapshot();
+        let held = usage.held(self.links.chat.session_id());
+        orders::Context {
+            used: held.tokens,
+            most: held.most.unwrap_or(most),
+        }
     }
 
     /// Shows the message sent before, if the caret is in the first line.
