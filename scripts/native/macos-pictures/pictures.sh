@@ -437,6 +437,8 @@ hand key f cmd
 sleep 1
 picture files-find
 hand key escape
+# The bar takes its time to go, and the keyboard with it.
+sleep 1
 hand key p cmd
 sleep 1
 hand type SHOP
@@ -465,21 +467,21 @@ hand click 1004 97
 picture browser-menu 2
 hand key escape
 # An element of it is picked for the chat, and the page is marked up.
-hand click 944 97
+hand click 928 90
 sleep 1
-hand click 730 250
+hand click 724 264
 sleep 1
 hand type "Make it green"
 picture browser-pick
 hand key return
 picture browser-picked 2
-hand click 944 97
+hand click 928 90
 sleep 1
 hand click 683 674
 sleep 2
 hand drag 680 160 900 200
 picture browser-marked
-hand click 944 97
+hand click 928 90
 kill $server
 rm -rf "$site"
 hand key . cmd shift
