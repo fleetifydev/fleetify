@@ -109,7 +109,13 @@ pub struct UiState {
     pub shows_details: bool,
     /// The sessions on the account's other devices are folded away.
     pub folds_other_devices: bool,
+    /// The sessions whose chat began, the latest first. One that was cleared
+    /// since isn't new again.
+    pub begun: Vec<String>,
 }
+
+/// How many of them are kept.
+pub(crate) const MOST_BEGUN: usize = 500;
 
 /// Something shared, as what it is of.
 mod shared {
@@ -284,6 +290,21 @@ impl UiStateStore {
 
     pub fn get(&self) -> UiState {
         lock(&self.kept.state).clone()
+    }
+
+    /// Whether something was said in the chat of `session` before.
+    pub fn has_begun(&self, session: &str) -> bool {
+        lock(&self.kept.state).begun.iter().any(|id| id == session)
+    }
+
+    pub fn note_begun(&self, session: &str) {
+        if self.has_begun(session) {
+            return;
+        }
+        self.update(|state| {
+            state.begun.insert(0, session.to_owned());
+            state.begun.truncate(MOST_BEGUN);
+        });
     }
 
     /// Keeps what is used of the agents' plans, and how they ran, for the next

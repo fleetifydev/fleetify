@@ -71,6 +71,7 @@ pub const NAMES: &[&str] = &[
     "fleet:settings:completion-sound",
     "fleet:settings:github-enabled",
     "fleet:settings:providers-tab",
+    "fleet:sessions-established",
     "fleet:setup-done",
     "fleet:sidebar:other-devices-open",
     "fleet:sidebarSortBy",
@@ -299,6 +300,10 @@ impl Old<'_> {
             is_shut_inside: self.is("fleet:details", "0"),
             shows_details: self.is("fleet:details-open", "1"),
             folds_other_devices: self.is("fleet:sidebar:other-devices-open", "0"),
+            begun: self
+                .texts("fleet:sessions-established")
+                .take(ui_state::MOST_BEGUN)
+                .collect(),
         }
     }
 
