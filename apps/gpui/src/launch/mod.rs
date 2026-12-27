@@ -23,6 +23,7 @@ use fleetify_host::account::{SignInEvent, Standing};
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::{Routines, Running};
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::Link;
@@ -283,6 +284,7 @@ impl Launch {
             agents: models.agents,
             prepared: models.prepared,
             setup: AgentSetup::new(client.clone(), link.services(), runtime.clone()),
+            routing: RouterServices::new(client.clone(), link.services(), runtime.clone()),
             github: GitHubSetup::new(
                 client.clone(),
                 link.services(),

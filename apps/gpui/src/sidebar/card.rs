@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use fleetify_desktop::git;
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::sessions::list::{Entry, Row, RowState};
+use fleetify_viewmodel::sessions::list::{folder_tail, Entry, Row, RowState};
 use gpui::{
     anchored, div, point, prelude::*, px, Anchor, Animation, AnimationExt as _, AnyElement, Bounds,
     Context, Entity, FontWeight, Pixels, SharedString, Task, WeakEntity, Window,
@@ -227,36 +227,10 @@ impl Card {
                                     .text_color(color)
                                     .child(label(word)),
                             )
-                            .children(detail(row).map(|detail| label(detail).cut())),
+                            .children(row.detail().map(|detail| label(detail.to_owned()).cut())),
                     ),
             )
     }
-}
-
-/// What the agent is at, which the row's line has among other words.
-fn detail(row: &Row) -> Option<String> {
-    let standing_in = [
-        "Waiting for you",
-        "Working…",
-        "Stopped with an error",
-        "Starting…",
-        "Ready",
-    ];
-    if row.state == RowState::Idle {
-        let (_, said) = row.line.split_once('“')?;
-        return Some(said.trim_end_matches('”').to_owned());
-    }
-    (!standing_in.contains(&&*row.line)).then(|| row.line.clone())
-}
-
-/// The last two parts of a path.
-fn tail(path: &str) -> String {
-    let separator = if path.contains('\\') { "\\" } else { "/" };
-    let parts: Vec<_> = path
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty())
-        .collect();
-    parts[parts.len().saturating_sub(2)..].join(separator)
 }
 
 /// A line of the card's table.
@@ -309,7 +283,7 @@ impl Render for Card {
                 .text_size(px(11.5))
                 .child(label(text).cut())
         };
-        let folder = tail(&session.project_path);
+        let folder = folder_tail(&session.project_path);
         let branch = self.changes.branch.clone().or(session.worktree_branch);
         let model = session.model_name.filter(|model| !model.is_empty());
         let Changes { plus, minus, .. } = self.changes;

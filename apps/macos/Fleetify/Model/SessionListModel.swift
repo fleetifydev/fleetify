@@ -7,12 +7,21 @@ import Observation
 @Observable
 final class SessionListModel {
     private(set) var entries: [SessionListEntry] = []
+    /// The sessions in the list, folded away or not, in its order.
+    private(set) var listed: [String] = []
+    private(set) var options = SessionListOptions(sortBy: .recent, groupBy: .project, hasFoldedGroups: false)
     /// The backend has answered once. Until then an empty list says nothing.
     private(set) var loaded = false
     /// Why the list may be old, if it may.
     private(set) var trouble: String?
 
     @ObservationIgnored private var revision: UInt64 = 0
+
+    /// The row of a session, if it is listed.
+    func row(_ id: String) -> SessionRow? {
+        for case .session(let row) in entries where row.id == id { return row }
+        return nil
+    }
 
     /// Follows `list` until the task that calls this is cancelled, or the core
     /// ends.
@@ -43,6 +52,8 @@ final class SessionListModel {
         case .reset(let rev, let list):
             revision = rev
             entries = list.entries
+            listed = list.listed
+            options = list.options
             loaded = list.loaded
             trouble = list.trouble
         case .changes(let rev, let changes):
@@ -63,6 +74,10 @@ final class SessionListModel {
             entries.insert(entries.remove(at: from), at: to)
         case .updated(let at, let entry):
             entries[at] = entry
+        case .listed(let listed):
+            self.listed = listed
+        case .options(let options):
+            self.options = options
         case .loaded:
             loaded = true
         case .trouble(let message):

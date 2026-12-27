@@ -1,10 +1,11 @@
 # Native apps: Phase 2 (screens)
 
-> **Status (2026-12-25):** the window's layout, the sidebar, the chat, the page of a
+> **Status (2026-12-26):** the window's layout, the sidebar, the chat, the page of a
 > new session, Fleet's map, chat, panel and planner, the Library, Plugins, connecting
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
-> The macOS app still has M5's placeholder window.
+> The macOS app has the window's layout, the sidebar, the chat with its composer,
+> dictation included, the page of a new session, and the settings.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -24,10 +25,10 @@ on its own.
 
 | Screen | GPUI | SwiftUI |
 |---|---|---|
-| Window layout and sidebar | [written](#window-layout-and-sidebar) | to do |
-| Chat, with its composer | [written](#chat) | to do |
-| A new session | [written](#a-new-session) | to do |
-| Settings | [written](#settings) | to do |
+| Window layout and sidebar | [written](#window-layout-and-sidebar) | [written](#window-layout-and-sidebar-on-macos) |
+| Chat, with its composer | [written](#chat) | [the chat](#chat-on-macos), [the composer](#the-composer-on-macos) |
+| A new session | [written](#a-new-session) | [written](#a-new-session-on-macos) |
+| Settings | [written](#settings) | [written](#settings-on-macos) |
 | Fleet's map, with the composer under it | [written](#fleets-map) | to do |
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | to do |
 | Fleet's panel | [written](#fleets-panel) | to do |
@@ -125,6 +126,72 @@ took 40 %. A turning or fading SVG needs none of that: GPUI moves those itself
 
 **Not checked:** Windows, Wayland, a real GPU, other scales than 1, sign-in, and a
 screen reader.
+
+## Window layout and sidebar on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Window/MainWindow.swift` | The window: clear, where it opens, its buttons in the sidebar's top row, its keys and presses |
+| `apps/macos/Fleetify/Window/Shell.swift` | The page beside the sidebar, and what opens over both |
+| `apps/macos/Fleetify/Window/Surfaces.swift` | The system's sidebar material, and the parts that move the window |
+| `apps/macos/Fleetify/Sidebar/` | The sidebar: pages, session list, menus, session card, account row |
+| `apps/macos/Fleetify/UI/` | The parts all screens are drawn with: text, icons, logos, shadows, buttons, menu rows, dialogs, motion |
+| `apps/macos/Fleetify/Model/` | What the window shows and does: a copy of the core's list, where the rows are, shortcuts |
+| `crates/fleetify-ffi/src/` | What Swift sees of the core for it: the list with its commands, a session's facts, pages and the way back, the theme, the account, editors, git |
+
+It follows what today's app draws on macOS, which differs from Windows and Linux: the
+window's buttons lie in the sidebar, there is no title bar, and the sidebar and the
+account menu are see-through. The sidebar does what it does in
+[the GPUI app](#window-layout-and-sidebar), but for the search field, which nothing
+opens on macOS today either. The icons, logos and fonts are the files in
+`apps/gpui/assets`.
+
+Pages that aren't here yet say so, and so does what leads to one: Search, Library,
+Settings, Send feedback, Account and Log out.
+
+### What it leaves out
+
+- **In the sidebar:** what [the GPUI app's](#what-it-leaves-out) leaves out.
+- **At the window's bottom right:** the notice that an agent waits.
+- **The desktop picture's colour** in the light at the window's corner. It is
+  Fleetify's blue, as on Windows and Linux.
+- **Shortcuts** for what isn't here yet: ⇧⌘A, which stops all agents, and those of
+  the editor, the terminal and git.
+- **Scrolling the list by its bar.** The bar shows where the list is; the wheel and
+  the trackpad move it.
+
+### What differs on purpose
+
+- **Renaming and resetting** ask in the app's own dialog, as in the GPUI app.
+- **The session menu and the delete dialog show whole,** as there.
+- **Shortcuts wait** while a dialog is open.
+- **A shortcut takes ⌘ only.** Today Ctrl does the same.
+
+### Checked
+
+On Linux, for lack of a Mac:
+
+- **The Swift code** under Swift 6.4, in Swift 6 mode, against stand-ins for SwiftUI
+  and AppKit written for this. That finds a wrong type, not a wrong idea of what
+  Apple's does.
+- **The model over the real core,** in a program without a window, with eight sample
+  sessions: opening a session and the way back and forward, the menu's pin, rename,
+  fork and delete, archiving, sorting, grouping and folding, the card's delay, a drag
+  onto the place that pins, the theme, and the end.
+
+**Fixed on the way:** a write to an agent that had ended could end the whole macOS
+app without a word. Rust's own programs ignore `SIGPIPE`; one that Swift starts has to
+ask for it, and `prepare_process` does now.
+
+On a Mac, by CI: `macos-app.yml` builds the app, starts it with three sessions and
+keeps pictures of the screen (the run's `macos-pictures`). Next to today's app at the
+same size, the sidebar's rows, icons and buttons are in the same places, in dark. Its
+text was bolder, as macOS thickens letters unless told not to. The app tells it now,
+and the letters are as thin as today's.
+
+**Not checked:** light, menus, dialogs and the session card as drawn, and everything
+the pointer and the keyboard do in a window. What to look at first is in
+[the guide](README.md#what-to-look-at-first-on-a-mac).
 
 ## Chat
 
@@ -230,6 +297,122 @@ a pixel that Chromium keeps for each box add up otherwise.
 **Not checked:** what the sidebar's list names, dropping files, agents other than
 Claude Code, and dictation with a real microphone or a real service.
 
+## Chat on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Chat/ChatPage.swift` | The page of an open session: its head, the transcript, the composer under it |
+| `apps/macos/Fleetify/Chat/MessageView.swift` | One message, and the answer that is being written |
+| `apps/macos/Fleetify/Chat/Marked.swift`, `Flow.swift` | Markdown, code and tables, and how all of a message's parts follow one another |
+| `apps/macos/Fleetify/Chat/Steps.swift`, `StepDetails.swift` | What an agent did, in rows that open |
+| `apps/macos/Fleetify/Chat/Cards.swift`, `Notices.swift` | Cards: files an agent made, pages it read, sign-in, answers to commands |
+| `apps/macos/Fleetify/UI/SetText.swift`, `RichText.swift` | Text set with Core Text: lines as high as CSS makes them, links, code in a line |
+| `apps/macos/Fleetify/UI/PageTexts.swift`, `PageScroll.swift` | Selecting over all of a page's texts, and a page that follows its end |
+| `apps/macos/Fleetify/Model/ChatModel.swift` | What the page shows: a copy of the core's chat, what is open, and the words as they are typed out |
+| `crates/fleetify-ffi/src/chat/` | What Swift sees of a chat: its messages as rows and cards, what changed in them, what a tool was given and answered |
+
+A chat is read here, and followed while the agent works. Its name is changed in the
+head, and the menu there and in the sidebar can empty it. What is written in it is
+[the composer's](#the-composer-on-macos).
+
+SwiftUI's `Text` can't be selected across several of them, and it sets its lines by
+the font's own height. So the texts of a message are views of the app's own that draw
+with Core Text, and one object knows them all, in their order.
+
+### What it leaves out
+
+- **In the transcript, beside the chat and in its head:** what
+  [the GPUI app's](#what-it-leaves-out-2) leaves out.
+
+### What differs on purpose
+
+- **The head** covers the text behind it without a blur, as in the GPUI app.
+- **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
+- **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
+- **A tool row's background shows whole,** as in the GPUI app.
+
+### Checked
+
+As for [the sidebar](#window-layout-and-sidebar-on-macos): the Swift code against
+stand-ins, and the model over the real core without a window. There, eight sample
+sessions with 52 messages were opened one after another: their messages, the markdown
+in them, what their tool rows open to, the earlier messages behind the first twelve,
+opening the same session twice, and renaming from the chat's menu.
+
+**Fixed on the way:** the core ended the app when something changed in a chat after
+its servers had been told. It asked a finished question once more.
+
+**Not checked:** an answer as it streams, in a window; what the pointer and the
+keyboard do beyond CI's pictures; very long texts; an agent other than Claude Code.
+What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac).
+
+## The composer on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Composer/ComposerView.swift` | The whole of it: files and the queued message, panels, the field with its buttons, the line under it |
+| `apps/macos/Fleetify/Composer/ComposerField.swift` | The field, an AppKit text view: its keys, what is pasted and dropped, the wash behind a mentioned file |
+| `apps/macos/Fleetify/Composer/PresenceMark.swift` | The mark before the field that says what the agent is at |
+| `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
+| `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, the branches, and the panel that changes it |
+| `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
+| `apps/macos/Fleetify/Composer/Dictating.swift` | Dictation: the arrow beside the microphone's button with its menu, the wave, and why it didn't work |
+| `apps/macos/Fleetify/Model/ComposerModel.swift` | What it shows: a copy of the core's, what is open over it, and its keys |
+| `crates/fleetify-ffi/src/composer/` | What Swift sees of it: what it shows now, and all that can be done in it |
+
+The core decides what the composer does: what Enter sends or queues, what is picked
+from, which model an agent gets, how questions follow one another. Swift tells it what
+was typed and pressed, and draws what comes back. The field's text is written from the
+core only when the core changed it, so typing never waits for an answer.
+
+A chat opens with the keyboard in the field. Escape closes the list that is picked
+from, then what is open, then stops the agent. The keys for a permission (Escape, ⌘↵,
+⌘⇧↵) work wherever the keyboard is, but not in another field or under a dialog.
+
+With nothing to send, the button at the end dictates, as set in Settings → Voice. The
+core listens and writes down what was said; Swift asks macOS for the microphone first.
+The app has the speech engine for this computer, whisper.cpp, as the other two do.
+
+### What it leaves out
+
+- **What was typed isn't kept** when another chat opens, as today.
+- **What [the GPUI app's](#what-it-leaves-out-2) leaves out** of the composer and under
+  it. What the agent does, and other views and styles of the chat, say that they aren't
+  here yet.
+
+### What differs on purpose
+
+- **Escape closes the composer's menu** and nothing else, **the send key stays dark
+  under the pointer** in the light theme, and **the levels of effort** are the
+  session's own agent's, as in the GPUI app.
+- **The run panel and the menus** fade and shift as they open, without growing.
+- **A file in the list** is picked as the mouse is let go, not as it is pressed.
+- **Without macOS's permission** for the microphone, a dictation says at once that it
+  can't listen. Today it listens to silence.
+- **Dictation ends with its chat,** as in the GPUI app, and when the window closes.
+  Why one failed stays in the window, and its menu scrolls when there are many
+  microphones.
+- **The arrow beside the microphone** also shows when the keyboard is on the button.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window,
+with a stand-in for the agent's CLI. There: the lists of commands and files, picking
+with the keys, a mentioned file, positions after emoji, the permission mode and the
+effort, attached files and images, sending, stopping, queueing, a permission that is
+allowed, two questions with an answer of the user's own, and earlier messages. And a
+dictation, with silence for a microphone and a stand-in for the service: into an empty
+field and into the middle of a text, picking a microphone and one that is gone, and
+closing the microphone while it opens, while it listens and with its chat.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show. What it feels like
+to type, an input method for Chinese or Japanese, pasting and dropping, the wheel over
+the effort, the keyboard's way through the buttons, and the panels for a permission
+and for questions as they are drawn. Of dictation: macOS's question for the
+microphone, a real microphone and service, and the engine on a Mac. What to look at
+first is in
+[the guide](README.md#what-to-look-at-first-on-a-mac).
+
 ## A new session
 
 | Where | What |
@@ -286,6 +469,53 @@ As for the chat, with repositories and conversations made for the purpose.
 
 **Not checked:** a long list of repositories, and picking a folder in the system's own
 dialog.
+
+## A new session on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Chat/LandingPage.swift` | The line over a composer in the middle of the page, and how both move when the first message comes |
+| `apps/macos/Fleetify/NewSession/SetupRow.swift`, `SetupParts.swift` | The row over the composer: the source, the folder, the branch, the worktree and the history; and what the row and its menus are made of |
+| `apps/macos/Fleetify/NewSession/SourceMenu.swift`, `BranchMenu.swift`, `HistoryMenu.swift` | Its menus: where the session works, the branch it starts from, the conversation it goes on with |
+| `apps/macos/Fleetify/Model/DraftModel.swift` | What they show: a copy of the core's, and what is typed in them |
+| `crates/fleetify-ffi/src/draft/` | What Swift sees of a session that isn't started yet, its lists and its start |
+
+"New session" in the sidebar and in the list's menu, ⌘N and `/new` open it. Escape
+leads back to Fleet, and ⌘W does nothing there, as today.
+
+The core sets the session up, reads what there is to pick from and starts it. A start
+goes on whatever the window shows meanwhile. Its chat and its composer are the ones a
+session has, so commands, files, dictation and the run panel work the same.
+
+### What it leaves out
+
+- **The Remote and Container tabs,** as in [the GPUI app](#a-new-session), and the row
+  over the composer of a session that holds no message.
+- **Connecting GitHub** from the Git tab. It says that it isn't here yet. Someone who
+  connected it before sees their repositories.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#a-new-session) does here too, but for the fonts of the
+line over the composer, which has the system's own as today, and for the menu under
+the title, which says "Show in Finder".
+
+The menus over the row end below the window's top row, and their lists get shorter for
+that. Today a long one reaches above the window while the composer is in the middle.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window,
+with a stand-in for the agent's CLI and without a network. There: sending without a
+folder, renaming, a second new session that takes over what was typed, a folder's
+branches, switching to one and to one that git refuses, the worktree, the conversations
+and going on with one, an address that can't be reached, starting a session in a
+folder, and a clone that fails, also after going on to Fleet, from where it opens
+again with its message.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: how the composer
+moves down with the first message, the system's window to pick a folder, repositories
+of a connected GitHub, and the keyboard's way through the menus.
 
 ## Fleet's map
 
@@ -1171,7 +1401,7 @@ Windows, Wayland, a real GPU.
 | `apps/gpui/src/settings/appearance.rs`, `rules.rs`, `plugins.rs`, `diagnostics.rs` | Theme, Rules, Plugins, Diagnostics |
 | `apps/gpui/src/settings/providers/` | Providers: what new sessions start with and its picker (`default_model.rs`, `picker.rs`), the agents (`agents.rs`, `agent_card.rs`, `sign_in.rs`), the providers with a key (`models.rs`, `provider_card.rs`, `cloudflare.rs`, `checklist.rs`), Ollama (`ollama.rs`, `ollama_models.rs`), and the accounts of both (`accounts.rs`) |
 | `apps/gpui/src/settings/routers/` | Routers: smart routing (`mod.rs`), what routes and what carries the calls (`role.rs`), and the services with their forms (`service.rs`) |
-| `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models with their downloads, which go on while the page is closed (`models.rs`) |
+| `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models (`models.rs`), whose downloads go on while the page is closed |
 | `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
 | `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
 | `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
@@ -1183,7 +1413,9 @@ Windows, Wayland, a real GPU.
 | `crates/fleetify-host/src/agent_setup.rs`, `provider_health.rs` | The scan of the agents and their sign-ins, which go on while the page is closed, and whether each key and Ollama answer |
 | `crates/fleetify-viewmodel/src/settings/providers.rs`, `sign_in.rs`, `ollama.rs` | What a card says of its agent or provider, how a sign-in goes on, and the models that can be pulled |
 | `crates/fleetify-viewmodel/src/settings/routers.rs` | What is said of each service, which can be picked, and what saving its form comes to |
+| `crates/fleetify-host/src/router_services.rs` | The services as the whole app knows them: connecting one with the test of its key, and what is put to use |
 | `crates/fleetify-viewmodel/src/settings/voice.rs` | The engines, the languages and the models, and what picking another engine does |
+| `crates/fleetify-host/src/voice.rs` | The Whisper models as the whole app knows them, their downloads, and the keys |
 | `crates/fleetify-host/src/telemetry.rs` | Turning dashboard sync and product analytics on and off |
 | `crates/fleetify-viewmodel/src/settings/devices.rs` | The devices, and what can be done with each |
 
@@ -1215,6 +1447,7 @@ and Escape leave them.
   itself, so they look a little different.
 - **A `FLEET.md` that can't be read** is said to be so, with a Retry. Today it
   counts as empty, and saving replaces it.
+- **What is typed while `FLEET.md` is being saved** stays in its field. Today it is lost.
 - **Providers: a key saved since the app started** is tried, and its card says how
   it stands. Today the card says "Not connected" until the next start, because the
   backend tries the keys only as it starts.
@@ -1233,6 +1466,8 @@ and Escape leave them.
   Today only the model is saved, and the rest is gone without a word.
 - **Routers: a service whose first key is refused** is put to use once it accepts
   another one, as it is when the first one works. Today it isn't.
+- **Routers: a service that is still being tested** doesn't take the place of one that
+  was picked meanwhile, and isn't put to use if it was left. Today it is.
 - **Routers: a row that is connecting** stays open until it is done.
 - **Voice: a model on its way** still shows how far it is, and can be cancelled, after
   the settings were closed and opened again. Today it turns red and can't. Several can
@@ -1321,3 +1556,130 @@ an agent or Ollama, a sign-in that succeeds in the browser, a key that is accept
 and Cloudflare's connection. Of Routers: a real service. Of Voice: a model that is
 downloaded to the end. Of Remote: a real server, and one that is lost and tried again.
 Of Tools & MCPs: a real service, and a client of the user's own.
+
+## Settings on macOS
+
+| Where | What |
+|---|---|
+| `apps/macos/Fleetify/Settings/SettingsPage.swift`, `SettingsParts.swift` | The page over the whole window with its own sidebar, and the cards, rows, switches and buttons that the pages are made of |
+| `apps/macos/Fleetify/Settings/GeneralTab.swift` | General. The warning before Bypass permissions is a dialog of the window's (`UI/DialogView.swift`) |
+| `apps/macos/Fleetify/Settings/AccountTab.swift` | Account, with the computers and browsers that are signed in, and their menu |
+| `apps/macos/Fleetify/Settings/ThemeTab.swift`, `OtherTabs.swift` | Theme; Plugins, Rules and Diagnostics |
+| `apps/macos/Fleetify/Settings/Providers/` | Providers: the page (`ProvidersPage.swift`), what new sessions start with and its picker (`ModelPicker.swift`), the agents (`AgentCards.swift`, `SignIn.swift`), the providers with a key and Cloudflare (`ProviderCards.swift`), Ollama (`OllamaCards.swift`), the accounts of all (`AccountRows.swift`), and what the cards are made of (`CardParts.swift`, `Fields.swift`) |
+| `apps/macos/Fleetify/Model/Providers/` | What those cards show, what is typed in them, and what they wait for |
+| `apps/macos/Fleetify/Settings/Routers/`, `Model/RoutersModel.swift` | Routers: the page with smart routing, what routes and what carries the calls (`RoutersPage.swift`), a service with its form (`RouterCardView.swift`), and the choices in a row (`PickRow.swift`) |
+| `apps/macos/Fleetify/Settings/Voice/`, `Model/VoiceModel.swift` | Voice: the page with what writes down speech (`VoicePage.swift`), the keys for it (`VoiceKeyView.swift`), and the Whisper models with their downloads (`WhisperModelsView.swift`) |
+| `apps/macos/Fleetify/Settings/Remote/`, `Model/RemoteModel.swift` | Remote: the list of servers (`RemotePage.swift`), a server with its menu (`ServerCard.swift`), the form that adds or changes one (`ServerFormView.swift`, `Model/ServerFormModel.swift`), and what they are made of (`ServerParts.swift`) |
+| `apps/macos/Fleetify/Model/ServersModel.swift` | The servers as the whole app knows them, and ssh's questions, which come over any screen (`UI/DialogView.swift` draws them) |
+| `apps/macos/Fleetify/Settings/Tools/`, `Model/ToolsModel.swift` | Tools & MCPs: the list of servers and the buttons over it (`ToolsPage.swift`), a server with its menu (`ToolCard.swift`), the form that adds or changes one (`ToolFormView.swift`), what a bundle asks for before it is installed (`ToolBundleView.swift`), both with `Model/ToolFormModel.swift`, and what they are made of (`ToolParts.swift`) |
+| `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, the one for the vocabulary and the one for a server's arguments, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
+| `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
+| `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
+
+The settings open from the account menu, with ⌘, and from a locked permission mode in
+the run panel, which points at the switch that unlocks it. The back button and Escape
+leave them. The chat stays under them as it is, unseen, and hears of neither the
+keyboard nor the pointer meanwhile. A change shows at once and is saved after those
+before it, also when the page is closed meanwhile. One that can't be saved is taken
+back, and the row says why.
+
+### What it leaves out
+
+- **Remote: the terminal on a server,** and the hosts of a much older version, as in
+  [the GPUI app](#what-they-leave-out).
+- **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
+  of all". They say that they aren't here yet, because the page to sign in again isn't.
+- **Feedback,** which says so too.
+- **Updates, the chat styles and the corner of the fields for `FLEET.md`, the
+  vocabulary and a server's arguments,** as in
+  [the GPUI app](#what-they-leave-out). The app has General's Window section, which that
+  one doesn't.
+- **Selecting the text of `FLEET.md`** while it isn't being edited.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#settings) in General, Account, Theme, Providers,
+Routers, Voice, Remote, Tools & MCPs, Rules and Diagnostics does here too: the
+keyboard's ring, the scroll bar, what "Copy diagnostic info" has, the drawn dots, a
+`FLEET.md` that can't be read, what is typed while it is being saved, and all that is
+said there of Providers, Routers, Voice, Remote and Tools & MCPs. Only the system's
+dialog for a bundle shows bundles alone here, as today's does.
+Arrows and "⋯" are Geist's here too. The dialog that saves the logs has the system's
+title.
+
+A device's menu stays in the window, and closes when the page is scrolled. So do a
+server's, the picker of the model and the lists of sizes, of model providers, of
+languages and of hosts.
+
+The field for a key, and the one for a password that ssh asks for, is the system's own.
+macOS keeps other programs from reading what is typed into it, and doesn't let it be
+copied.
+
+### Checked
+
+The Swift code against stand-ins, and the models over the real core without a window
+and without a network. There: every page opens, and ⌘, does nothing before the core is
+up; six switches and the folder turned at once are all kept after the page is left at
+once; product analytics, the sound, the sessions in other apps with one agent and what
+Fleet sees of them, off and on; `FLEET.md` written, cancelled while it is being saved,
+typed on meanwhile, and unreadable; the logs saved, to a folder that isn't there, after
+their page was left, and when the backend didn't start; the account, a list of
+devices and a sign-out that can't be reached; and leaving for Plugins.
+
+Of Providers, the same way, with stand-ins for two agents: the model for new sessions
+picked, its effort, and both cleared; the agents, one turned off, on and made the
+default, a sign-in that fails and is cancelled, an account that is added, made the main
+one after the question, and deleted; the look for agents after a while in another app;
+the Python that the Antigravity SDK needs, also once it comes or goes; a provider's
+models ticked one after the other; keys that can't be tried or saved, of a provider, an
+account, Cloudflare and Ollama, which stay in their fields; and a pull that fails. With
+a stand-in for Ollama: its models found, offered and not, one pulled while the card was
+closed, one cancelled, one deleted after that had failed once, a closed card that stays
+closed when the providers are asked again, and an Ollama that starts to want a key.
+
+Of Routers, the same way, with a keychain of its own and a stand-in for LiteLLM: smart
+routing turned three times at once; a form without a key and without an address; a key
+that is refused, kept, and replaced by one that is accepted, which puts the service to
+use; the saved key's preview; a new model alone, and one with a new address, which asks
+for the key; what carries the calls; a page left while a service connects; another
+service picked, or that one left, while its key is tested; and "Disconnect", also of
+the service that is in use.
+
+Of Voice, the same way, with a keychain of its own and a stand-in for the models: each
+engine picked, a language, the vocabulary, a provider and its models, and all of it
+kept; a key saved, replaced, given up and removed; a model that comes, one that fails
+twice, one that hangs and is cancelled, and one that comes after the settings were
+closed, upon which the composer offers to dictate.
+
+Of Remote, the same way, with a stand-in for `ssh` and a made-up ssh config: a server
+of the config added, and one with its details; the name that follows the picked host
+until one is typed; a form without a name, without a host and with a port that is none;
+a server tried out with a password, cancelled at the question, tried out and then
+changed, and left while ssh asks; a host key refused and trusted; a server connected,
+looked at, renamed and removed; one that can't be reached and one that refuses the
+password, with what ssh wrote; and a question that comes over the chat and over another
+dialog. The password that was typed is in no log.
+
+Of Tools & MCPs, the same way, with servers made for it, here and behind an address: a
+server added after its name and its command were refused, tried, changed with one of its
+tools let run without asking, turned off and deleted; a name that is taken; a client of
+the user's own without its ID; the list read again; a server's menu by its keys; a
+sign-in through to the server's tools, one that the server refuses, one whose page was
+left, and a sign-out; the raw JSON opened; and a bundle that is none, one left, and one
+installed after a setting that was missing and a number that was none. What was typed as
+a secret and the address of the sign-in are in no log.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the pointer and the
+keyboard on the page, the way to the switch from the run panel, the system's windows
+for a folder and for the logs, the sound, and the keyboard's way back into the
+composer. A real account's devices, their menu, renaming one and signing one out. A
+setting that can't be saved: only by reading. Of Providers: a key that is saved, and
+with it replacing one and "Disconnect"; installing an agent or Ollama; a sign-in that
+succeeds, or that asks for a code; the form for a model provider's key; and how the
+lists of sizes and of model providers lie over the page. Of Routers: a real service, and
+macOS's own keychain. Of Voice: a real model, macOS's own keychain, and a key that can't
+be saved. Of Remote: a real server, one that is lost and tried again, how a card with a
+server, its menu and ssh's questions look, and the way through the form with Tab and the
+arrow keys. Of Tools & MCPs: a real service, a client of the user's own, the system's
+window for a bundle, and how a card with a server, its menu, the form of a server with an
+address and a bundle's settings look.

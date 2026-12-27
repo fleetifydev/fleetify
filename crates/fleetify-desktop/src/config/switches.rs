@@ -12,6 +12,8 @@ pub enum Switch {
     NotifyOnBudget,
     DoNotDisturb,
     AutomaticUpdates,
+    /// The app stays when its window is closed.
+    KeepRunning,
     /// Commits and pull requests credit Fleetify ([`git_attribution_from`]).
     Attribution,
     /// The modes in which an agent never asks can be picked.
@@ -28,6 +30,7 @@ impl Switch {
             Self::NotifyOnBudget => "notifyBudgetEnabled",
             Self::DoNotDisturb => "doNotDisturb",
             Self::AutomaticUpdates => "updatesAuto",
+            Self::KeepRunning => "keepRunningOnClose",
             Self::Attribution => "gitAttribution",
             Self::BypassPermissions => "allowBypassPermissions",
         }

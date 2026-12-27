@@ -2855,6 +2855,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "uniffi",
  "url",
 ]
 
@@ -2914,6 +2915,8 @@ name = "fleetify-ffi"
 version = "0.4.0"
 dependencies = [
  "fleetify-backend",
+ "fleetify-client",
+ "fleetify-content",
  "fleetify-core",
  "fleetify-desktop",
  "fleetify-host",
@@ -2957,6 +2960,7 @@ dependencies = [
 name = "fleetify-host"
 version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "dirs",
  "fleetify-backend",
  "fleetify-client",
@@ -2979,6 +2983,7 @@ name = "fleetify-macos"
 version = "0.4.0"
 dependencies = [
  "fleetify-backend",
+ "fleetify-desktop",
  "fleetify-ffi",
  "fleetify-host",
  "uniffi",

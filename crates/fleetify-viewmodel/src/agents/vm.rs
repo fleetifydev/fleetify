@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use fleetify_client::protocol::Features;
+use fleetify_client::protocol::{Features, Session, SessionChange};
 use fleetify_client::Client;
 use futures_util::future::join_all;
 
-use super::models::{self, Found, Group, Model, Use, ASKED, CATALOGUED, CONFIGURED};
+use super::models::{self, Found, Group, Model, Use, ASKED, AUTO, CATALOGUED, CONFIGURED};
+use super::modes::permission_of;
 use super::{Agent, Kind};
 use crate::observe::{Observable, Publisher, Snapshot};
 
@@ -89,6 +90,48 @@ impl Lineup {
     pub fn model_of<'a>(&'a self, agent: &str, model: Option<&'a str>) -> Option<&'a str> {
         let model = model.filter(|model| !model.is_empty());
         model.map(|own| self.instead_of(agent, model).unwrap_or(own))
+    }
+
+    /// The model that a message goes out with in place of `model`, a session's
+    /// with `agent`, if that one is gone.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing can go out: the model was retired, and its agent has no
+    /// other.
+    pub fn model_to_send(&self, agent: &str, model: Option<&str>) -> Result<Option<&str>, String> {
+        let model = model.filter(|id| !id.is_empty());
+        let instead = self.instead_of(agent, model);
+        let listed = self.found.get(agent);
+        let retired = listed
+            .into_iter()
+            .flatten()
+            .find(|listed| listed.is_retired && instead.is_none() && Some(&*listed.id) == model);
+        match retired {
+            Some(retired) => Err(format!(
+                "\"{}\" is no longer available — pick another model.",
+                retired.label
+            )),
+            None => Ok(instead),
+        }
+    }
+
+    /// What has `model` of `group` answer in `session` from now on.
+    pub fn change_to(&self, group: &Group, model: &str, session: &Session) -> SessionChange {
+        let agent = group.agent();
+        let mut change = SessionChange {
+            model_name: Some(model.to_owned()),
+            ..SessionChange::default()
+        };
+        if session.tool != agent {
+            change.tool = Some(agent.to_owned());
+            if agent != AUTO {
+                let permission = permission_of(&self.agents, agent);
+                change.permission_mode = Some(permission.first_mode());
+                change.sandbox = Some(None);
+            }
+        }
+        change
     }
 
     /// How many tokens a chat with `agent` on `model` can hold.

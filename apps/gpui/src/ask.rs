@@ -20,6 +20,19 @@ pub fn ask<T: Send + 'static>(
     async move { answered(call.await, refusal) }
 }
 
+/// Has the core do something. It is done whether that is waited for or not.
+pub fn run<T: Send + 'static>(
+    runtime: &Handle,
+    work: impl Future<Output = Result<T, String>> + Send + 'static,
+) -> impl Future<Output = Result<T, String>> {
+    let work = runtime.spawn(work);
+    async move { done(work.await) }
+}
+
+pub fn done<T>(answer: Result<Result<T, String>, JoinError>) -> Result<T, String> {
+    answer.unwrap_or_else(|error| Err(error.to_string()))
+}
+
 pub fn answered<T>(
     answer: Result<Result<T, ClientError>, JoinError>,
     refusal: Refusal,

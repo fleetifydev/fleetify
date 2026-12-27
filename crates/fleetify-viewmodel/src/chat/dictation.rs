@@ -12,6 +12,46 @@ pub fn is_ready(prefs: &VoicePrefs, models: Option<&Models>) -> bool {
     prefs.engine != Engine::Local || models.is_some_and(|models| !models.downloaded().is_empty())
 }
 
+/// What the composer's button is while it has to do with dictation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Mic {
+    /// A press starts to listen.
+    Rests,
+    /// A press ends it, and what was said is written down.
+    Listens,
+    /// What was said is being written down.
+    Writes,
+}
+
+impl Mic {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rests => "Dictate",
+            Self::Listens => "Stop dictating",
+            Self::Writes => "Transcribing",
+        }
+    }
+
+    /// What it says of itself, or why the last dictation `failed`.
+    pub fn title(self, failed: Option<&str>) -> &str {
+        match (self, failed) {
+            (Self::Listens, _) => "Stop and insert what you said",
+            (Self::Writes, _) => "Transcribing…",
+            (Self::Rests, Some(why)) => why,
+            (Self::Rests, None) => "Dictate: click to start, again to insert",
+        }
+    }
+}
+
+/// Whether the microphone that was `picked` isn't among those `listed` any more:
+/// the system's own is what is used in its place. None listed says nothing.
+pub fn is_gone<'a>(picked: Option<&str>, listed: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut listed = listed.into_iter().peekable();
+    let is_told = listed.peek().is_some();
+    is_told && picked.is_some_and(|picked| listed.all(|one| one != picked))
+}
+
 /// What was heard, which may be nothing, or what to say of why it wasn't
 /// written down.
 pub fn heard(answer: &Value) -> Result<Option<&str>, String> {

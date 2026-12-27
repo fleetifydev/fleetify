@@ -45,12 +45,23 @@ impl Agents {
                 }
                 let away = this.left.take().map(|left| left.elapsed());
                 let is_long = away.is_some_and(|away| away >= AWAY);
-                this.state.read(cx).setup.look(is_long);
+                if is_long {
+                    this.look_again(cx);
+                } else {
+                    this.state.read(cx).setup.look(false);
+                }
             }),
             state,
             scan,
             cards: Vec::new(),
             left: None,
+        }
+    }
+
+    fn look_again(&self, cx: &mut Context<Self>) {
+        self.state.read(cx).setup.look(true);
+        for (_, card) in &self.cards {
+            card.update(cx, |card, cx| card.look_for_python(cx));
         }
     }
 }
@@ -101,7 +112,7 @@ impl Render for Agents {
                 .text_size(px(12.0))
                 .child(icon(Icon::RotateCw, 11.0))
                 .child(label("Retry"))
-                .on_click(cx.listener(|this, _, _, cx| this.state.read(cx).setup.look(true)));
+                .on_click(cx.listener(|this, _, _, cx| this.look_again(cx)));
             let says = "Couldn't check which agents are installed and signed in.";
             div()
                 .flex()

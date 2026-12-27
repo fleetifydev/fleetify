@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# Takes pictures of the running macOS app: most who change it have no Mac. CI
+# runs this (.github/workflows/macos-app.yml).
+#
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light <folder for the pictures>
+#
+# `dark` fills the app's home with sample sessions, so give it a throwaway one;
+# `light` takes a few of the same pictures of a later start in the light theme.
+# The places it presses are those in a window on a display of 1024 × 768 points.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+theme=$1
+out=$2
+mkdir -p "$out"
+swiftc -O -o "$out/hand" "$here/hand.swift"
+hand() { "$out/hand" "$@"; }
+
+picture() {
+  sleep "${2:-1}"
+  screencapture -x "$out/$1.png" || echo "::warning::No picture of $1."
+}
+
+# An app that a shell starts isn't in front, and keys go to the one that is. The
+# press is on an empty part of the sidebar.
+if ! hand window Fleetify; then
+  echo "::error::The app has no window ($theme)."
+  exit 1
+fi
+hand click 120 580
+sleep 1
+
+if [ "$theme" = light ]; then
+  picture light-window 8
+  hand key 1 cmd
+  picture light-chat 3
+  hand scroll 640 400 -500
+  picture light-chat-up
+  hand click 300 673
+  picture light-run-panel
+  hand key escape
+  hand key , cmd
+  picture light-settings 2
+  rm "$out/hand"
+  exit
+fi
+
+# The first one made is the first in the list, and the one with the messages.
+sessions="http://127.0.0.1:$FLEETIFY_BACKEND_PORT/api/sessions"
+for title in "Fix the flaky test" "Write the upgrade guide" "Review the new sidebar"; do
+  curl -fsS "$sessions" -H "Content-Type: application/json" \
+    -d "{\"title\":\"$title\",\"project_path\":\"/tmp\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
+done
+sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
+  INSERT INTO messages (id, session_id, role, content, model, timestamp)
+  SELECT
+    'sample-' || key,
+    (SELECT id FROM sessions WHERE title = 'Fix the flaky test'),
+    value ->> 'role',
+    value -> 'content',
+    CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
+    strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
+  FROM json_each(readfile('$here/chat.json'));"
+
+picture window 8
+hand key 1 cmd
+picture chat 3
+hand scroll 640 400 -500
+picture chat-up
+# On a line of the list.
+hand double 400 390
+picture selected
+hand right 400 390
+picture selection-menu
+hand key escape
+hand click 330 53
+picture renaming
+hand key escape
+
+# The composer, whose field is at the end of the page.
+hand click 600 633
+hand type "Look at the outbox once more, and at what closes it"
+picture typed
+hand key a cmd
+hand key 51
+hand type "/"
+picture commands
+hand key escape
+hand key 51
+hand click 300 673
+picture run-panel
+hand key escape
+hand click 925 632
+picture attach-menu
+hand key escape
+hand click 955 632
+picture more-menu
+hand key escape
+# The arrow comes beside the microphone, which isn't pressed itself: macOS would
+# ask whether the app may listen.
+hand over 977 632
+picture microphone
+hand click 984 632
+picture microphones
+hand key escape
+
+# A new session, whose composer is in the middle of the page.
+hand key n cmd
+picture new-session
+hand click 345 365
+picture source-menu
+hand click 375 266
+picture git-tab 2
+hand click 341 117
+hand key escape
+# The folder of the sessions above.
+hand click 447 320
+picture folder 3
+hand click 490 365
+picture branches
+hand key escape
+# Without a folder it doesn't start, but its composer docks.
+hand key n cmd
+hand click 600 405
+hand type "Hello"
+hand key 36
+picture no-folder 3
+
+# The settings open on General. Their pages' names are 32 points apart.
+hand key , cmd
+picture settings-general 2
+hand scroll 640 400 700
+picture settings-general-middle
+hand scroll 640 400 2000
+picture settings-general-end
+hand click 120 134
+picture settings-account 3
+hand click 120 198
+picture settings-theme
+# Providers opens on those with a key. Nothing here installs or signs in.
+hand click 120 230
+picture settings-providers 3
+hand click 500 341
+picture settings-provider 2
+hand click 332 246
+picture settings-agents 5
+hand click 500 341
+picture settings-agent 2
+hand click 800 177
+picture settings-models
+hand key escape
+hand click 120 262
+picture settings-plugins
+# Nothing here is saved or connected.
+hand click 120 294
+picture settings-remote 2
+hand click 920 159
+picture settings-remote-form
+hand key escape
+# Nothing here saves a key or downloads a model.
+hand click 120 326
+picture settings-voice 2
+hand click 500 276
+picture settings-voice-key 2
+hand click 500 403
+picture settings-voice-languages
+hand key escape
+hand click 500 321
+picture settings-voice-models 2
+# Nothing here connects a service.
+hand click 120 358
+picture settings-routers 2
+hand click 500 632
+picture settings-router
+hand scroll 640 400 2000
+picture settings-routers-end
+hand click 120 390
+picture settings-rules 2
+# "Add rules", at the end of the card's first row.
+hand click 918 246
+picture settings-rules-edit
+# A server is added that is never started.
+hand click 120 422
+picture settings-tools 2
+hand click 961 157
+picture settings-tools-form
+hand click 512 181
+hand type "files"
+hand click 512 314
+hand type "true"
+hand click 726 615
+picture settings-tools-server 2
+hand click 944 252
+picture settings-tools-menu
+hand key escape
+hand click 120 454
+picture settings-diagnostics
+hand key escape
+picture settings-left
+rm "$out/hand"

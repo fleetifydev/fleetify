@@ -6,13 +6,98 @@
 //! is the only one: a window that falls behind gets a fresh whole instead of
 //! everything it missed.
 
+mod chat;
+mod composer;
 mod core;
+mod draft;
+mod facts;
+mod machine;
+mod navigation;
+mod running;
 mod sessions;
+mod settings;
 mod updates;
 
+pub use chat::{
+    cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
+    details::{FileName, StepDetail},
+    markdown::{diagram_parts, read_markdown, DiagramPart, DiagramPartKind, MarkdownNode},
+    messages::{
+        AgentRun, ChatMessage, ChatMessageBody, ChatPiece, ChatStep, LiveAnswer, MaybeMention,
+    },
+    Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
+};
+pub use composer::{
+    state::{
+        CommandRow, ComposerChoices, ComposerEffect, ComposerEnhanced, ComposerFile,
+        ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion, ComposerState,
+        ComposerText, EffortChoice, FileRow, ModeChoice, ModelChoice, ModelGroup, OwnAnswer,
+        PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
+    },
+    Composer, ComposerUpdates,
+};
 pub use core::{boot, prepare_process, Core, CoreError};
+pub use draft::{
+    state::{
+        AddressCheck, BranchList, BranchRow, ConversationAccount, ConversationList,
+        ConversationRow, DraftChip, DraftFolder, DraftNotice, DraftStart, DraftState, Repository,
+        RepositoryList,
+    },
+    DraftUpdates, SessionDraft,
+};
+pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
+pub use machine::{Editor, FolderChanges};
+pub use navigation::{Navigation, Page, Whereabouts};
 pub use sessions::{
-    SessionList, SessionListChange, SessionListState, SessionListUpdate, SessionListUpdates,
+    SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,
+    SessionListUpdates, SessionRemoval,
+};
+pub use settings::{
+    account::{
+        AccountDetails, AccountDevices, DeviceAction, DeviceBrowser, DeviceDeed, DeviceDesktop,
+        DeviceSession,
+    },
+    diagnostics::{LogsPlace, Outcome},
+    general::{AppSettings, AppSwitch, Elsewhere, ElsewhereAgent, ElsewhereSwitch, Sending},
+    mcp::{
+        McpBundle, McpBundleAnswer, McpBundleReading, McpBundleSetting, McpForm, McpKind,
+        McpKindChoice, McpPair, McpServerCard, McpServerEdit, McpServerTool, McpServersState,
+        McpServersUpdates, McpSignIn, McpSignInStart,
+    },
+    providers::{
+        accounts::{AccountAddition, AccountDeletion, ProviderAccount},
+        agents::{
+            AgentKeyProvider, AgentLogin, AgentSignIn, AgentTile, AgentTiles, AgentTilesUpdates,
+            FoundPython, SignInPhase,
+        },
+        default_model::{DefaultModel, DefaultModelState, PickerGroup, PickerModel, PickerSource},
+        models::{
+            group_models, turn_model_over, OllamaStage, ProviderModel, ProviderModelGroup,
+            ProviderTile, ProviderTiles, ProviderTilesUpdates,
+        },
+        ollama::{
+            has_ollama_model, standing_of_ollama, FoundOllama, OllamaKey, OllamaModel, OllamaPull,
+            OllamaPullError, OllamaPuller, OllamaPulls, PullableModel,
+        },
+        ProviderStanding, ProviderTone, ProvidersTab,
+    },
+    remote::{
+        RemoteServer, ServerAgent, ServerAsks, ServerChoices, ServerDeed, ServerFindings,
+        ServerForm, ServerMode, ServerModeChoice, ServerPolicy, ServerPolicyChoice, ServerPress,
+        ServerQuestion, ServerSource, ServerSourceChoice, ServerStep, ServerTrial,
+        ServerTrialOutcome, ServersState, ServersUpdates, SshHost,
+    },
+    routers::{
+        RouterChoice, RouterDraft, RouterMode, RouterModeChoice, RouterRole, RouterRoleSetting,
+        RouterSaving, RouterService, RouterServiceRole, RouterServicesUpdates, RouterSettings,
+        RouterStanding, RoutingModelChoice, RoutingModelSetting,
+    },
+    voice::{
+        VoiceChoices, VoiceEngine, VoiceEngineChoice, VoiceKeyChange, VoiceLanguage,
+        VoiceModelChoice, VoiceProvider, VoiceProviderChoice, VoiceSettings, WhisperModel,
+        WhisperModelsUpdates, WhisperState,
+    },
+    Account, FleetView, ThemeMode,
 };
 
 uniffi::setup_scaffolding!();
@@ -25,9 +110,12 @@ uniffi::use_remote_type!(fleetify_viewmodel::usize);
 macro_rules! export_to_swift {
     () => {
         $crate::uniffi_reexport_scaffolding!();
+        $crate::content::uniffi_reexport_scaffolding!();
         $crate::viewmodel::uniffi_reexport_scaffolding!();
     };
 }
 
+#[doc(hidden)]
+pub use fleetify_content as content;
 #[doc(hidden)]
 pub use fleetify_viewmodel as viewmodel;

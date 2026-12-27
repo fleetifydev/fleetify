@@ -522,8 +522,8 @@ half met until M7's Windows job has built and started it.
 
 ## M5 progress
 
-**`apps/macos`** is the SwiftUI app: one window that boots the core and lists the
-live sessions, with the design's colours and sizes, as the GPUI skeleton does.
+**`apps/macos`** is the SwiftUI app. M5 left one window that boots the core and lists
+the live sessions; its screens since are in [SCREENS.md](SCREENS.md#order).
 
 | Where | What |
 |---|---|
@@ -542,9 +542,9 @@ What was decided on the way is in
 ### Running the macOS app
 
 It needs a Mac with **Xcode 26 or newer**, **XcodeGen** (`brew install xcodegen`),
-**Node** 22 to 24, and **Rust** through [rustup](https://rustup.rs), which
-installs the release that `rust-toolchain.toml` names by itself. In the
-repository's root:
+**Node** 22 to 24, **CMake** (`brew install cmake`) for the speech engine, and
+**Rust** through [rustup](https://rustup.rs), which installs the release that
+`rust-toolchain.toml` names by itself. In the repository's root:
 
 ```bash
 npm run dev:macos
@@ -574,12 +574,13 @@ can't open the installed app's database.
 
 ### What to look at first on a Mac
 
-Nothing below has run on one. In this order, since each needs the one before:
+CI has built the app on one, started it and kept pictures of its window
+(`macos-pictures`, at the end of a run of `macos-app.yml`). Nobody has used it there. In this order, since each step needs the one before:
 
-1. `npm run dev:macos` builds. If Xcode refuses something in `apps/macos/Fleetify`,
-   it was only checked against stand-ins for SwiftUI.
-2. The window opens and says "No sessions yet". A session made in this home
-   appears by itself. Another terminal makes one, here in slot 0:
+1. `npm run dev:macos` builds.
+2. The window opens in the middle of the main display, with the sidebar at its left
+   and "Agents you start show up here, grouped by project." in it. A session made in
+   this home appears by itself. Another terminal makes one, here in slot 0:
 
    ```bash
    curl -s http://127.0.0.1:8865/api/sessions -H 'Content-Type: application/json' \
@@ -588,10 +589,99 @@ Nothing below has run on one. In this order, since each needs the one before:
 
 3. `ls apps/macos/build/xcode/Build/Products/Debug/Fleetify.app/Contents/MacOS`
    lists the four `fleet-*-mcp` programs next to `Fleetify`.
-4. ⌘Q and the red button both end the app within a moment, and the next start
-   doesn't log "previous session ended without a clean shutdown".
-5. Light and dark follow the system's setting.
-6. The effects, next.
+4. ⌘Q ends the app within a moment, and the next start doesn't log "previous session
+   ended without a clean shutdown". The red button closes the window only: the app
+   stays in the Dock, whose icon opens the window again where it was.
+5. The window next to the installed app's, in light and dark, at the same size. Most
+   likely to be off, as each rests on how AppKit or SwiftUI behaves:
+   - the window's three buttons in the sidebar's top row, also after resizing, after
+     full screen, and when another app is in front;
+   - the see-through sidebar and account menu, whose corners have to be round;
+   - moving the window by the sidebar's top row and the page's top, and a double
+     click there;
+   - text: Geist rather than the system's font, and on the same line as today's;
+   - a menu opened by a right click or a click with Control held, and closed by a press
+     beside it, Escape and its letters;
+   - dragging a session onto another, and onto "Drop here to pin", while a plain
+     click still opens it;
+   - folding a group and a session's nested ones, and the card beside a row;
+   - Tab, Space and Return in a dialog, with Keyboard navigation on and off in the
+     system's settings.
+6. A chat. An agent that is installed fills it; without one,
+   `scripts/native/macos-pictures/pictures.sh` puts sample messages into the home of a
+   running app (and then takes over the mouse, for its pictures). Most likely to be off:
+   - selecting text from one paragraph into the next, by letters, words (a double
+     click) and whole texts (a third), also past the page's edge, and ⌘C;
+   - the pointer over text, links and code: an I-beam, a hand, and back;
+   - the wheel over a wide table or a long line of code, which has to move the page
+     up and down and only its own content sideways;
+   - the page following an answer as it grows, staying where it is once scrolled up,
+     and the button that leads back down;
+   - "Show earlier messages", which must not move what is being read;
+   - a very long answer, which may be higher than what a layer can draw;
+   - the name in the head: a click changes it, Return keeps it, Escape doesn't.
+7. The composer under it. Most likely to be off:
+   - the keyboard is in the field when a chat opens, also after a click in the sidebar;
+   - the field's lines: as far apart as today's, the letters in the middle of them, the
+     words of the empty field at the same place, growing up to 220 points and then
+     scrolling;
+   - Return, ⇧Return, Tab and ⇧Tab, the arrows in the lists and for earlier messages,
+     ⌘Z, and an input method for Chinese or Japanese, whose Return only ends the word;
+   - pasting a screenshot, a file copied in Finder and text, and dropping files on the
+     field and beside it;
+   - the menus over the two buttons at the end and the run panel over the line below:
+     they lie over the messages, close with a press beside them, and none is cut off;
+   - the wheel over the model and effort, which changes the effort by one step a time;
+   - a permission and a question (ask the agent to run a command, or to ask you
+     something): how the panels open, and their keys.
+   - dictation, with the button at the end of an empty field: macOS asks for the
+     microphone once, the button's bars move while the app listens, and a second press
+     puts what was said into the field. The arrow beside it lists the microphones, a
+     headset that was just plugged in too. After "Don't Allow" it says that it can't
+     listen, until the app gets the permission in the system's settings.
+8. A new session, with ⌘N. Most likely to be off:
+   - the composer in the middle of the page under "What are we working on?", and how it
+     moves down with the first message, its field in one piece all the way, and up
+     again with the next ⌘N from a chat;
+   - the row over it, which wraps in a narrow window, and the card with the last folder
+     over "Pick folder";
+   - "Pick folder", "Browse local folder" and "+", which open the system's window to
+     pick a folder;
+   - the menus over the row: none is cut off, each closes with a press beside it and
+     with Escape, a long list scrolls in itself, and the branches' field has the
+     keyboard as it opens.
+9. The settings, with ⌘,. Most likely to be off:
+   - the page over a chat: nothing of the chat shows, its I-beam doesn't come through,
+     and after Escape the keyboard is back in the composer and the chat where it was;
+   - "Bypass" in the run panel while it is locked: General opens, scrolls to its switch
+     and lights it up;
+   - switches: the thumb's way, and the ring around one with Keyboard navigation on;
+   - General → "Default workspace folder", and Diagnostics → "Export logs", which open
+     the system's windows;
+   - Rules → "Edit": the field has the keyboard, its lines are as far apart as the
+     text's before, quotes stay straight, and a long text scrolls in it;
+   - Account: a device's menu at the end of the list stays in the window;
+   - Providers: the picker under "Sessions Default" ends where the card does, its search
+     field has the keyboard as it opens, and pressing a row doesn't take it away;
+   - Providers: a key's field keeps the keyboard and what is typed when the eye shows it
+     and hides it again, and the buttons beside a field are as high as it is;
+   - Providers: the list of sizes under "Download a model", also at the window's bottom,
+     where it opens upwards, and its arrow keys and Return;
+   - Providers: a sign-in, an installation and a pull that goes on while its card is
+     closed;
+   - Remote: in the form Tab stays inside it, the arrow keys move "Server", "New
+     sessions" and "Commands", Return saves, and Escape leaves it, or only the list of
+     hosts while that is open;
+   - Remote: a server whose key ssh doesn't know yet. "Cancel" has the keyboard, so that
+     Return doesn't trust it. With a password, the field has it.
+   - Tools & MCPs: "Install an MCP bundle" opens the system's window, which offers only
+     `.mcpb` and `.dxt` files;
+   - Tools & MCPs: in the form Tab goes from field to field and out of the arguments, the
+     two fields of a variable share their row one to two, and a long form scrolls in
+     itself;
+   - Tools & MCPs: "Authenticate" opens the browser, the server says "Checking…" until the
+     sign-in is over, and its tools are counted then.
+10. The effects, next.
 
 ### The effects in SwiftUI
 
@@ -623,7 +713,13 @@ A new screen needs its view model in Swift. For each one:
 2. Export the view model from `fleetify-ffi`, as `sessions.rs` does:
    `updates.rs` is what every subscription is made of. A crate that exports
    something for the first time is added to `export_to_swift!`.
-3. Write its `@Observable` model in Swift, as `SessionListModel.swift` is.
+3. Write its `@Observable` model in Swift, as `Model/SessionListModel.swift` is. What
+   a window does with it goes in `Model/AppModel.swift`. Where a value changes in
+   parts, as a chat does, send the parts (`chat/mod.rs`, `ChatChange`).
+4. Draw it with the parts in `UI/`, and with colours from `@Environment(\.look)`.
+   Text that can be selected is a `RichText`.
+5. Without a Mac, add what is to be seen to `scripts/native/macos-pictures`: CI keeps
+   the pictures.
 
 **Checked,** on Linux:
 
@@ -631,7 +727,7 @@ A new screen needs its view model in Swift. For each one:
   and says which of Apple's frameworks the app links.
 - The generated Swift under Swift 6.4, in Swift 6 mode: it compiles, and it is the
   same from the Mac library as from the Linux one.
-- `SessionListModel.swift` over the real core, in a program without a window: the
+- M5's `SessionListModel.swift` over the real core, in a program without a window: the
   list is there within half a second of the start, a new session and a new title
   show up by themselves, a cancelled task ends its subscription, the core ends at
   once, and a second app on the same home is refused.

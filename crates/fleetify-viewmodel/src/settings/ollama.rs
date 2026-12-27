@@ -214,3 +214,47 @@ impl Pulls {
         false
     }
 }
+
+/// What an Ollama answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The address it was asked at.
+    pub base_url: Option<String>,
+    pub models: Vec<Pulled>,
+    /// It refused, for want of a key or of another one.
+    pub wants_key: bool,
+}
+
+/// A model that is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pulled {
+    pub name: String,
+    /// In bytes.
+    pub size: Option<u64>,
+    /// Whether it is loaded.
+    pub is_running: bool,
+}
+
+impl Found {
+    /// Reads what it said its models are, and which of them are `loaded`.
+    pub fn read(found: &Value, loaded: &Value) -> Self {
+        fn models(answer: &Value) -> impl Iterator<Item = (&str, &Value)> {
+            let models = answer["models"].as_array().into_iter().flatten();
+            models.filter_map(|model| {
+                let name = model["name"].as_str().filter(|name| !name.is_empty())?;
+                Some((name, model))
+            })
+        }
+        let running: BTreeSet<&str> = models(loaded).map(|(name, _)| name).collect();
+        let models = models(found).map(|(name, model)| Pulled {
+            name: name.to_owned(),
+            size: model["size"].as_u64().filter(|size| *size > 0),
+            is_running: running.contains(name),
+        });
+        Self {
+            base_url: found["base_url"].as_str().map(str::to_owned),
+            models: models.collect(),
+            wants_key: found["code"] == "AUTH",
+        }
+    }
+}

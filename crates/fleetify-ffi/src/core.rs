@@ -1,15 +1,26 @@
 //! The running core.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fleetify_desktop::events::EventSink;
+use fleetify_desktop::ollama;
+use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend::AppParts;
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
-use fleetify_host::{environment, Host, HostOptions, ViewModels};
-use fleetify_viewmodel::sessions::list::ListOptions;
+use fleetify_host::mcp_servers::McpStore;
+use fleetify_host::remote_servers::RemoteServers;
+use fleetify_host::router_services::RouterServices;
+use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::voice::WhisperModels;
+use fleetify_host::{environment, Host, HostOptions, Link, ViewModels};
+use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::broadcast;
 
+use crate::chat::Chat;
+use crate::draft::LastDraft;
+use crate::navigation::Navigation;
 use crate::sessions::SessionList;
 
 /// Why there is no running core. `reason` is for people.
@@ -24,12 +35,14 @@ pub enum CoreError {
 }
 
 /// Readies the process for the core. Call it first in `main`, before anything
-/// starts a thread: it sets environment variables.
+/// starts a thread: it sets environment variables. It also has the process
+/// ignore `SIGPIPE`, which would end the app when an agent ends too early.
 ///
 /// A number is the exit code to end with at once: ssh had started the program
 /// to ask for a password, and the running app has answered.
 #[uniffi::export]
 pub fn prepare_process() -> Option<i32> {
+    fleetify_core::process::survive_broken_pipes();
     let answered = fleetify_backend::services::remote::askpass::run_if_requested();
     if answered.is_none() {
         #[cfg(debug_assertions)]
@@ -80,17 +93,52 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
             "set FLEETIFY_HOME to a folder of its own".into(),
         ));
     }
-    let mut options = HostOptions::new(parts, Arc::new(LoggedEvents));
+    let pulls = broadcast::Sender::new(PULL_EVENTS);
+    let events = AppEvents {
+        pulls: pulls.clone(),
+    };
+    let mut options = HostOptions::new(parts, Arc::new(events));
     // The settings and the log too: by default they are the installed app's.
     let home = fleetify_core::fleetify_home();
-    options.data_dir = Some(home.join("app-data"));
+    let data_dir = home.join("app-data");
+    options.data_dir = Some(data_dir.clone());
     options.log_dir = Some(home.join("logs"));
     let host = Host::boot(options).map_err(|error| not_booted(error.to_string()))?;
-    Ok(Arc::new(Core {
-        started: host.started(),
-        view_models: host.view_models(locale, ListOptions::default()),
+    let link = host.link().clone();
+    let remembered = UiStateStore::open(&data_dir, link.handle().clone());
+    let view_models = link.view_models(locale, remembered.get().list_options());
+    link.handle().spawn(remember_list(
+        view_models.sessions.clone(),
+        remembered.clone(),
+    ));
+    let (client, services) = (link.client().clone(), link.services());
+    let core = Core {
+        servers: RemoteServers::new(client.clone(), link.handle().clone()),
+        mcp: McpStore::new(client.clone(), link.handle().clone()),
+        agent_setup: AgentSetup::new(client.clone(), services.clone(), link.handle().clone()),
+        routing: RouterServices::new(client, services, link.handle().clone()),
+        whisper: WhisperModels::new(link.handle().clone()),
+        pulls,
+        link,
+        view_models,
+        remembered,
+        last_draft: LastDraft::default(),
+        data_dir,
         host: Mutex::new(Some(host)),
-    }))
+    };
+    core.follow_servers();
+    Ok(Arc::new(core))
+}
+
+/// Keeps how the user sets the session list up, for the next launch.
+async fn remember_list(sessions: SessionListVm, remembered: UiStateStore) {
+    let mut updates = sessions.list().subscribe();
+    while updates.next().await.is_some() {
+        let list = sessions.list().snapshot();
+        if list.loaded {
+            remembered.update(|state| state.set_list_options(&list.options));
+        }
+    }
 }
 
 /// The running core. A process has one. End it with `shutdown`: a process that
@@ -99,8 +147,24 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Core>, CoreError> {
 pub struct Core {
     /// `None` once it was shut down.
     host: Mutex<Option<Host>>,
-    started: watch::Receiver<BackendStart>,
-    view_models: ViewModels,
+    pub(crate) link: Link,
+    pub(crate) view_models: ViewModels,
+    pub(crate) remembered: UiStateStore,
+    pub(crate) last_draft: LastDraft,
+    /// What was found of the agents on this computer, and their sign-ins.
+    pub(crate) agent_setup: AgentSetup,
+    /// The services that route.
+    pub(crate) routing: RouterServices,
+    /// The user's servers, and ssh's questions.
+    pub(crate) servers: RemoteServers,
+    /// The MCP servers that every agent gets.
+    pub(crate) mcp: McpStore,
+    /// The models that write down speech on this computer.
+    pub(crate) whisper: WhisperModels,
+    /// What the pulls of Ollama's models say.
+    pub(crate) pulls: broadcast::Sender<Value>,
+    /// Where the settings are.
+    pub(crate) data_dir: PathBuf,
 }
 
 #[uniffi::export]
@@ -111,7 +175,7 @@ impl Core {
     ///
     /// When it didn't start, and won't.
     pub async fn ready(&self) -> Result<(), CoreError> {
-        let mut started = self.started.clone();
+        let mut started = self.link.started();
         let start = started
             .wait_for(|start| *start != BackendStart::Pending)
             .await;
@@ -126,7 +190,19 @@ impl Core {
 
     /// The list of sessions, which every window shares.
     pub fn sessions(&self) -> Arc<SessionList> {
-        Arc::new(SessionList::new(self.view_models.sessions.clone()))
+        let sessions = self.view_models.sessions.clone();
+        Arc::new(SessionList::new(sessions, self.link.handle().clone()))
+    }
+
+    /// A window on the chat of a session. It starts with what the chat showed
+    /// last, and the messages are fetched.
+    pub fn chat(&self, session_id: String) -> Arc<Chat> {
+        Arc::new(Chat::open(self, &session_id))
+    }
+
+    /// Where the user is in a window, from Fleet on. Each window has its own.
+    pub fn navigation(&self) -> Arc<Navigation> {
+        Arc::new(Navigation::new(self.view_models.sessions.clone()))
     }
 
     /// Ends the core as the app quits. It blocks, for 10 s at most, so it
@@ -143,12 +219,22 @@ impl Core {
     }
 }
 
-/// Notes what the desktop services tell the app. Only the names: what comes
-/// with an event may be the user's own.
-struct LoggedEvents;
+/// How many things the pulls of models can say before they are heard.
+const PULL_EVENTS: usize = 1024;
 
-impl EventSink for LoggedEvents {
-    fn emit(&self, event: &str, _payload: Value) {
+/// Takes what the desktop services tell the app, and notes it. Only the names:
+/// what comes with an event may be the user's own.
+struct AppEvents {
+    pulls: broadcast::Sender<Value>,
+}
+
+impl EventSink for AppEvents {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == ollama::PULL_PROGRESS {
+            // Nobody listens while no window shows them.
+            let _ = self.pulls.send(payload);
+            return;
+        }
         tracing::debug!(event, "app event");
     }
 }

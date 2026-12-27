@@ -1,0 +1,70 @@
+//! Markdown, read for Swift to draw.
+
+use fleetify_content::diagram::{self, Part};
+use fleetify_content::links::ImagePolicy;
+use fleetify_content::markdown::{Content, Kind};
+
+/// One node of a text. Nodes stand in the order they are read in, each before
+/// what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MarkdownNode {
+    pub kind: Kind,
+    /// How many of the nodes that follow are inside this one.
+    pub inside: usize,
+}
+
+/// Reads an agent's text. Its images are loaded only once the user agrees.
+#[uniffi::export]
+pub fn read_markdown(text: String) -> Vec<MarkdownNode> {
+    let content = Content::parse(&text, ImagePolicy::default());
+    let nodes = content.nodes.into_iter();
+    nodes
+        .map(|node| MarkdownNode {
+            kind: node.kind,
+            inside: node.inside,
+        })
+        .collect()
+}
+
+/// A part of a diagram's line.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DiagramPart {
+    pub text: String,
+    pub kind: DiagramPartKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiagramPartKind {
+    Text,
+    /// An arrow or a box line.
+    Connector,
+    /// A word in capitals, such as a state's name.
+    State,
+}
+
+/// The parts of a diagram, its line ends among them.
+#[uniffi::export]
+pub fn diagram_parts(text: String) -> Vec<DiagramPart> {
+    let mut parts = Vec::new();
+    for (nth, line) in text.trim_end_matches('\n').split('\n').enumerate() {
+        if nth > 0 {
+            parts.push(DiagramPart {
+                text: "\n".to_owned(),
+                kind: DiagramPartKind::Text,
+            });
+        }
+        parts.extend(
+            diagram::parts(line)
+                .into_iter()
+                .map(|(range, part)| DiagramPart {
+                    text: line[range].to_owned(),
+                    kind: match part {
+                        Part::Text => DiagramPartKind::Text,
+                        Part::Connector => DiagramPartKind::Connector,
+                        Part::State => DiagramPartKind::State,
+                    },
+                }),
+        );
+    }
+    parts
+}

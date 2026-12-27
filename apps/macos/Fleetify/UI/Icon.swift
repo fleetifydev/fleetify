@@ -1,0 +1,170 @@
+import AppKit
+import SwiftUI
+
+/// The icons in use, by the names of their files in `apps/gpui/assets/icons`.
+enum Glyph: String {
+    case arrowRight = "arrow-right"
+    case arrowUp = "arrow-up"
+    case arrowUpRight = "arrow-up-right"
+    case bookOpen = "book-open"
+    case bookmark
+    case bookmarkCheck = "bookmark-check"
+    case bot
+    case box
+    case bug
+    case chartColumn = "chart-column"
+    case chartNoAxesColumn = "chart-no-axes-column"
+    case check
+    case chevronDown = "chevron-down"
+    case chevronLeft = "chevron-left"
+    case chevronRight = "chevron-right"
+    case chevronsUpDown = "chevrons-up-down"
+    case circleAlert = "circle-exclamation-point"
+    case circleHelp = "circle-question-mark"
+    case clock
+    case cloud
+    case codeXml = "code-xml"
+    case copy
+    case cpu
+    case download
+    case ellipsis
+    case externalLink = "external-link"
+    case eye
+    case eyeOff = "eye-off"
+    case fileBraces = "file-braces-corner"
+    case fileCode = "file-code"
+    case fileText = "file-text"
+    case folder
+    case folderGit = "folder-git-2"
+    case folderOpen = "folder-open"
+    case gauge
+    case gitBranch = "git-branch"
+    case github
+    case globe
+    case history = "rotate-ccw-clock"
+    case hardDrive = "hard-drive"
+    case keyRound = "key-round"
+    case library
+    case link
+    case listChecks = "list-checks"
+    case lock
+    case logIn = "log-in"
+    case logOut = "log-out"
+    case messageCircle = "message-circle"
+    case messageSquare = "message-square"
+    case messagesSquare = "messages-square"
+    case mic
+    case monitor
+    case moon
+    case network
+    case package
+    case palette
+    case panelLeft = "panel-left"
+    case pencil
+    case pencilLine = "pencil-line"
+    case pin
+    case picture = "image"
+    case pinOff = "pin-off"
+    case plug
+    case plus
+    case refresh = "refresh-cw"
+    case `repeat`
+    case rotate = "rotate-cw"
+    case route
+    case scissors
+    case search
+    case server
+    case settings
+    case shieldAlert = "shield-exclamation-point"
+    case shieldCheck = "shield-check"
+    case sparkles
+    case store
+    case sun
+    case terminal
+    case terminalFrame = "square-terminal"
+    case trash
+    case triangleAlert = "triangle-exclamation-point"
+    case undo = "undo-2"
+    case user
+    case userRound = "user-round"
+    case volume = "volume-2"
+    case wand = "wand-sparkles"
+    case webhook
+    case workflow
+    case wrench
+    case x
+    case zap
+}
+
+/// An icon in the colour of the text around it. `stroke` is the width of its
+/// lines on the grid of 24 that it is drawn on.
+struct Icon: View {
+    private let name: String
+    private let size: CGFloat
+    private let stroke: CGFloat
+
+    init(_ glyph: Glyph, _ size: CGFloat, stroke: CGFloat = 2) {
+        self.init(named: glyph.rawValue, size, stroke: stroke)
+    }
+
+    /// The icon that the core names, or a wrench where there is none by that name.
+    init(named name: String, _ size: CGFloat, stroke: CGFloat = 2) {
+        self.name = name
+        self.size = size
+        self.stroke = stroke
+    }
+
+    var body: some View {
+        Group {
+            let known = Drawings.icon(name, size: size, stroke: stroke)
+            if let image = known ?? Drawings.icon(Glyph.wrench.rawValue, size: size, stroke: stroke) {
+                Image(nsImage: image).renderingMode(.template)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The app's own pictures, which it shares with the app for Windows and Linux.
+/// Each is read once.
+@MainActor
+enum Drawings {
+    private struct Key: Hashable {
+        let file: String
+        let size: CGFloat
+        let stroke: CGFloat
+    }
+
+    /// `nil` for a file that can't be drawn, which is then not tried again.
+    private static var drawn: [Key: NSImage?] = [:]
+
+    static func icon(_ name: String, size: CGFloat, stroke: CGFloat) -> NSImage? {
+        let file = "icons/\(name).svg"
+        return image(Key(file: file, size: size, stroke: stroke)) { data in
+            guard stroke != 2 else { return data }
+            let drawing = String(decoding: data, as: UTF8.self)
+            let width = "stroke-width=\"\(stroke)\""
+            return Data(drawing.replacingOccurrences(of: "stroke-width=\"2\"", with: width).utf8)
+        }
+    }
+
+    static func logo(_ file: String, size: CGFloat) -> NSImage? {
+        image(Key(file: "logos/\(file)", size: size, stroke: 0)) { $0 }
+    }
+
+    private static func image(_ key: Key, _ change: (Data) -> Data) -> NSImage? {
+        if let known = drawn[key] { return known }
+        let file = Bundle.main.resourceURL?.appendingPathComponent(key.file)
+        let image = file.flatMap { try? Data(contentsOf: $0) }.flatMap { NSImage(data: change($0)) }
+        if let image, image.size.width > 0 {
+            // As wide as asked for, in its own proportions.
+            let height = key.size * image.size.height / image.size.width
+            image.size = NSSize(width: key.size, height: height)
+        } else {
+            NSLog("couldn't draw \(key.file)")
+        }
+        drawn[key] = .some(image)
+        return image
+    }
+}

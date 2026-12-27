@@ -1,19 +1,15 @@
 //! The session that isn't started yet, as the window has it: it opens, is set
 //! up, and becomes one of the backend's with its first message.
 
-use fleetify_client::protocol::{NewSession, Session, SessionChange};
-use fleetify_client::{Client, ClientError};
-use fleetify_desktop::config;
+use fleetify_client::protocol::{Session, SessionChange};
+use fleetify_host::new_session;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Outgoing, Role};
-use fleetify_viewmodel::draft::{self, Defaults, Draft, Source};
+use fleetify_viewmodel::draft::{Defaults, Draft, Source, WELCOME};
 use fleetify_viewmodel::navigation::{Location, Page};
 use gpui::{AsyncApp, Context};
 
 use crate::chat::Unsent;
 use crate::state::AppState;
-
-/// The message that greets.
-const WELCOME: &str = "welcome-__composer__";
 
 /// The draft that is open.
 pub(crate) struct Composing {
@@ -26,13 +22,6 @@ pub(crate) struct Composing {
     unsent: Option<Unsent>,
     /// The kind of place whose choices its composer opens with.
     opens_at: Option<Source>,
-}
-
-/// What to start a session from.
-struct Start {
-    clone: Option<draft::Clone>,
-    folder: String,
-    draft: Draft,
 }
 
 impl AppState {
@@ -48,16 +37,7 @@ impl AppState {
 
     /// What the user wants new sessions to start with.
     pub(crate) fn defaults(&self) -> Defaults {
-        let config = self.services.data_dir();
-        let config = config.map(|dir| config::load_config_from(&dir));
-        let config = config.unwrap_or_default();
-        let default = config::session_default_from(&config);
-        Defaults {
-            folder: config::default_folder_from(&config).map(str::to_owned),
-            model: default.model,
-            effort: default.effort,
-            first_model: config::first_model_from(&config),
-        }
+        new_session::defaults(&*self.services)
     }
 
     /// Opens a new session, which starts with its first message.
@@ -186,12 +166,9 @@ impl AppState {
         };
         composing.is_starting = true;
         let number = composing.number;
-        let start = Start {
-            clone: composing.draft.to_clone(),
-            folder: composing.draft.folder().unwrap_or_default().to_owned(),
-            draft: composing.draft.clone(),
-        };
-        let started = self.runtime.spawn(begin(self.client.clone(), start));
+        let (client, draft) = (self.client.clone(), composing.draft.clone());
+        let started = async move { new_session::start(&client, &draft).await };
+        let started = self.runtime.spawn(started);
         cx.spawn(async move |this, cx| {
             let started = match started.await {
                 Ok(started) => started,
@@ -236,35 +213,5 @@ impl AppState {
             self.handed_over = Some(chat);
             self.look_at_draft(cx);
         }
-    }
-}
-
-/// Clones what is to be cloned, and creates the session.
-async fn begin(client: Client, start: Start) -> Result<Session, String> {
-    let folder = match &start.clone {
-        Some(draft::Clone { url, branch }) => {
-            let cloned = client.clone_repository(url, branch.as_deref()).await;
-            cloned.map_err(said)?.path
-        }
-        None => start.folder,
-    };
-    let new: NewSession = start.draft.body(&folder);
-    let session = client.create_session(&new).await;
-    let session = session.map_err(said)?;
-    if let Some(change) = start.draft.after() {
-        let changed = client.update_session(&session.id, &change).await;
-        if let Err(error) = &changed {
-            tracing::warn!(%error, "couldn't set a new session's sandbox");
-        }
-        return Ok(changed.unwrap_or(session));
-    }
-    Ok(session)
-}
-
-/// What went wrong, in the backend's own words if it has any.
-pub fn said(error: ClientError) -> String {
-    match error {
-        ClientError::Refused { message, .. } if !message.is_empty() => message,
-        error => error.to_string(),
     }
 }

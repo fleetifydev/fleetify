@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use fleetify_client::protocol::{Session, SessionChange};
-use fleetify_viewmodel::agents::models::{self, AUTO};
+use fleetify_viewmodel::agents::models;
 use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
 use fleetify_viewmodel::agents::{Group, Lineup};
 use fleetify_viewmodel::chat::branches::Git;
@@ -193,20 +193,9 @@ impl Composer {
 
     /// Has `model` of the group `group` answer from now on.
     pub(super) fn set_model(&self, group: &Group, model: &str, cx: &mut Context<Self>) {
-        let agent = group.agent();
-        let is_same = self.choices.session().is_some_and(|s| s.tool == agent);
-        let mut change = SessionChange {
-            model_name: Some(model.to_owned()),
-            ..SessionChange::default()
-        };
-        if !is_same {
-            change.tool = Some(agent.to_owned());
-            if agent != AUTO {
-                let permission = permission_of(&self.choices.lineup.agents, agent);
-                change.permission_mode = Some(permission.first_mode());
-                change.sandbox = Some(None);
-            }
+        if let Some(session) = self.choices.session() {
+            let change = self.choices.lineup.change_to(group, model, session);
+            self.change(change, cx);
         }
-        self.change(change, cx);
     }
 }

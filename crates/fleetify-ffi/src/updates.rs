@@ -2,7 +2,7 @@
 
 use std::future::poll_fn;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 
 use fleetify_viewmodel::observe::{Observable, Snapshot, Subscription, Update};
 
@@ -27,15 +27,29 @@ impl<S: Snapshot> Updates<S> {
     /// The next update, or `None` once the view model is gone or this is
     /// closed.
     pub async fn next(&self) -> Option<Update<S>> {
-        poll_fn(|cx| {
-            let mut reading = self.reading();
-            reading.waiting = Some(cx.waker().clone());
-            match &mut reading.subscription {
-                Some(subscription) => subscription.poll_next(cx),
-                None => Poll::Ready(None),
+        poll_fn(|cx| self.poll_next(cx)).await
+    }
+
+    /// As [`next`](Self::next), for whoever waits for more than one.
+    pub fn poll_next(&self, cx: &mut Context<'_>) -> Poll<Option<Update<S>>> {
+        let mut reading = self.reading();
+        reading.waiting = Some(cx.waker().clone());
+        match &mut reading.subscription {
+            Some(subscription) => subscription.poll_next(cx),
+            None => Poll::Ready(None),
+        }
+    }
+
+    /// Reads what waits, and says whether something did. `None` once it is over.
+    pub fn drain(&self, cx: &mut Context<'_>) -> Option<bool> {
+        let mut has_changed = false;
+        loop {
+            match self.poll_next(cx) {
+                Poll::Ready(Some(_)) => has_changed = true,
+                Poll::Ready(None) => return None,
+                Poll::Pending => return Some(has_changed),
             }
-        })
-        .await
+        }
     }
 
     /// Unsubscribes, and ends the wait of whoever waits. UniFFI doesn't pass

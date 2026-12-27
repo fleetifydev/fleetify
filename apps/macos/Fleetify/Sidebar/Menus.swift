@@ -1,0 +1,322 @@
+import FleetifyCore
+import SwiftUI
+
+/// The menu that is open, where it belongs in the window.
+struct OpenMenu: View {
+    let model: AppModel
+    let menu: Menu
+    let window: CGSize
+
+    private static let coming = Motion.Easing.settle.animation(0.14)
+    private static let width: CGFloat = 240
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        switch menu {
+        case .session(let session, let point):
+            // Near the window's bottom it opens upwards.
+            let opensUp = point.y + 330 > window.height - 12
+            let top = max(8, opensUp ? point.y - 330 : point.y)
+            context(at: CGPoint(x: min(point.x, window.width - 248), y: top)) {
+                SessionMenu(model: model, session: session)
+            }
+        case .draft(let point):
+            context(at: CGPoint(x: min(point.x, window.width - 248), y: point.y)) { DraftMenu(model: model) }
+        case .list(let point):
+            let left = max(8, min(point.x, window.width - 250))
+            let top = max(8, min(point.y, window.height - 290))
+            context(at: CGPoint(x: left, y: top)) { ListMenu(model: model) }
+        case .selection(let text, let point):
+            let size = SelectionMenu.size
+            SelectionMenu(model: model, text: text)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(
+                    x: min(point.x, window.width - size.width - 8),
+                    y: min(point.y, window.height - size.height - 8)
+                )
+        case .account:
+            let row = model.accountRow
+            AccountMenu(model: model)
+                .frame(width: row.width)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .comesIn(Self.coming, from: CGSize(width: 0, height: 3), scale: 0.985, anchor: .bottomLeading)
+                .padding(.leading, row.minX)
+                .padding(.bottom, window.height - row.minY + 6)
+                .frame(width: window.width, height: window.height, alignment: .bottomLeading)
+        case .device(let which, let button): device(which, by: button)
+        case .choices(let open, let field): choices(open, by: field)
+        case .models(_, let card): models(under: card)
+        case .server(let id, let button): server(id, by: button)
+        case .tool(let name, let button): tool(name, by: button)
+        }
+    }
+
+    private func device(_ which: AccountModel.Which, by button: CGRect) -> some View {
+        let menu = DeviceMenu(app: model, which: which)
+        return menu
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .offset(x: button.maxX - DeviceMenu.width, y: min(button.maxY + 4, window.height - menu.height - 8))
+    }
+
+    private func server(_ id: String, by button: CGRect) -> some View {
+        let size = ServerMenu.size
+        return ServerMenu(app: model, id: id)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .offset(x: button.maxX - size.width, y: min(button.maxY + 4, window.height - size.height - 8))
+    }
+
+    /// Under its button, or over it where there is room only there.
+    @ViewBuilder
+    private func tool(_ name: String, by button: CGRect) -> some View {
+        if let tools = model.tools {
+            let menu = ToolMenu(app: model, tools: tools, name: name)
+            let needs = menu.height + 4
+            let opensUp = window.height - button.maxY < needs && button.minY >= needs
+            menu
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(x: button.maxX - ToolMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// Under its field, or over it where there is no room under it.
+    private func choices(_ open: OpenChoices, by field: CGRect) -> some View {
+        let under = window.height - field.maxY
+        let opensUp = under < ChoiceList.most && field.minY > under
+        let room = (opensUp ? field.minY : under) - 8
+        return ChoiceList(app: model, open: open, field: field, room: room)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .padding(.leading, field.minX)
+            .padding(opensUp ? .bottom : .top, opensUp ? window.height - field.minY + 2 : field.maxY + 2)
+            .frame(width: window.width, height: window.height, alignment: opensUp ? .bottomLeading : .topLeading)
+    }
+
+    /// At the right end of the card with its button, under it.
+    @ViewBuilder
+    private func models(under card: CGRect) -> some View {
+        if case .providers(let providers) = model.settings?.page {
+            ModelPicker(picking: providers.standard)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .comesIn(Motion.Easing.easeOut.animation(0.14), from: CGSize(width: 0, height: 4))
+                .padding(.trailing, window.width - card.maxX)
+                .padding(.top, card.maxY + 6)
+                .frame(width: window.width, height: window.height, alignment: .topTrailing)
+        }
+    }
+
+    private func context(at point: CGPoint, @ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .padding(5)
+            .frame(width: Self.width)
+            .float(look)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .comesIn(Self.coming, from: CGSize(width: 0, height: 3), scale: 0.985, anchor: .topLeading)
+            .offset(x: point.x, y: point.y)
+    }
+}
+
+// MARK: One session
+
+/// What can be done with one session (`session-context-menu.tsx`).
+private struct SessionMenu: View {
+    let model: AppModel
+    let session: SessionMenuOf
+
+    /// The editors on this Mac, once known.
+    @State private var editors: [Editor]?
+    @Environment(\.look) private var look
+
+    var body: some View {
+        // Read again when the list changes: a turn may end meanwhile.
+        let _ = model.list.entries
+        let facts = model.sessions.facts(sessionId: session.id)
+        MenuPageView {
+            switch model.menuPage {
+            case .openIn: openIn
+            case .export: export
+            default: main(facts)
+            }
+        }
+        .id(model.menuPage)
+    }
+
+    private func row(_ name: String, _ action: SessionAction, ends: [MenuRow.End] = [], isDanger: Bool = false)
+        -> MenuRow
+    {
+        MenuRow(name, ends: ends, isDanger: isDanger) { model.act(action, on: session) }
+    }
+
+    @ViewBuilder
+    private func main(_ facts: SessionFacts?) -> some View {
+        if facts?.folder != nil {
+            MenuRow("Open in", ends: [.more]) { model.menuPage = .openIn }
+            MenuLine()
+        }
+        row(session.pinned ? "Unpin" : "Pin", .pin, ends: [.key("P")])
+        row("Rename", .rename, ends: [.key("R")])
+        row("Fork", .fork, ends: [.key("F")])
+        if session.nest > 0 {
+            let name = session.nestFolded ? "Show nested sessions" : "Hide nested sessions"
+            row(name, .foldNest, ends: [.note(String(session.nest))])
+        }
+        MenuRow("Export", ends: [.more]) { model.menuPage = .export }
+        if session.isInChat { row("Send feedback", .sendFeedback) }
+        MenuLine()
+        if session.isInChat, let chat = model.chat, chat.session == session.id, chat.status.canClear {
+            row("Clear chat", .clear)
+        }
+        if facts?.isActive == true { row("Stop agent", .stop, ends: [.key("S")]) }
+        row("Restart agent", .restart)
+        row("Reset session", .reset)
+        MenuLine()
+        row("Archive", .archive, ends: [.key("A")])
+        row("Delete", .delete, ends: [.key("D")], isDanger: true)
+    }
+
+    @ViewBuilder private var openIn: some View {
+        MenuRow.back("Open in") { model.menuPage = .main }
+        MenuLine()
+        row("Finder", .showFolder)
+        if let editors {
+            ForEach(editors, id: \.id) { editor in
+                row(editor.name, .openIn(editor: editor.id))
+            }
+        } else {
+            Words("Looking for editors…", 12.5)
+                .foregroundStyle(look.dim)
+                .frame(height: 12.5 * Typography.Body.leading)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .task { editors = await model.core.editors() }
+        }
+    }
+
+    @ViewBuilder private var export: some View {
+        MenuRow.back("Export") { model.menuPage = .main }
+        MenuLine()
+        row("Markdown", .export)
+        row("JSON", .export)
+    }
+}
+
+/// What can be done with a session that isn't started yet
+/// (`SessionBreadcrumb` in `chat/session-details.tsx`).
+private struct DraftMenu: View {
+    let model: AppModel
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let folder = model.chat?.draft?.state.folder
+        MenuPageView {
+            if let folder {
+                HStack(spacing: 7) {
+                    Icon(.folderOpen, 13)
+                    Line(folder.name, 12.5)
+                }
+                .foregroundStyle(look.dim)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+                .padding(.horizontal, 10)
+                MenuLine()
+            }
+            run("Rename") { model.startRenaming() }
+            if let folder {
+                if folder.isHere { run("Show in Finder") { model.core.showFolder(folder: folder.path) } }
+                run("Copy path") { copyToPasteboard(folder.path) }
+            }
+        }
+    }
+
+    private func run(_ name: String, _ action: @escaping @MainActor () -> Void) -> MenuRow {
+        MenuRow(name) {
+            model.closeMenu()
+            action()
+        }
+    }
+}
+
+// MARK: The list
+
+/// How the list is set up, and what is done to all of it.
+private struct ListMenu: View {
+    let model: AppModel
+
+    private static let groups: [(GroupBy, String)] = [(.project, "Project"), (.status, "Status"), (.none, "None")]
+    private static let sorts: [(SortBy, String)] = [(.recent, "Recent"), (.status, "Status"), (.name, "Name")]
+
+    private var options: SessionListOptions { model.list.options }
+
+    var body: some View {
+        MenuPageView {
+            switch model.menuPage {
+            case .groupBy:
+                choices("Group by", Self.groups, options.groupBy) { model.sessions.groupBy(groupBy: $0) }
+            case .sortBy:
+                choices("Sort by", Self.sorts, options.sortBy) { model.sessions.sortBy(sortBy: $0) }
+            default: main
+            }
+        }
+        .id(model.menuPage)
+    }
+
+    private func run(_ name: String, isDanger: Bool = false, _ action: @escaping @MainActor () -> Void) -> MenuRow {
+        MenuRow(name, isDanger: isDanger) {
+            model.closeMenu()
+            action()
+        }
+    }
+
+    @ViewBuilder private var main: some View {
+        let count = model.list.listed.count
+        run("New session") { model.newSession() }
+        MenuLine()
+        MenuRow("Group by", ends: [.note(name(of: options.groupBy, in: Self.groups)), .more]) {
+            model.menuPage = .groupBy
+        }
+        MenuRow("Sort by", ends: [.note(name(of: options.sortBy, in: Self.sorts)), .more]) {
+            model.menuPage = .sortBy
+        }
+        run("Collapse all") { model.sessions.foldAllGroups(folded: true) }
+            .disabled(options.groupBy == .none)
+        run("Expand all") { model.sessions.foldAllGroups(folded: false) }
+            .disabled(!options.hasFoldedGroups)
+        MenuLine()
+        run("Archive all (\(count))") { model.archiveAll() }
+        run("Delete all sessions (\(count))", isDanger: true) { model.deleteAll() }
+    }
+
+    private func name<Value: Equatable>(of value: Value, in names: [(Value, String)]) -> String {
+        names.first { $0.0 == value }?.1 ?? ""
+    }
+
+    @ViewBuilder
+    private func choices<Value: Equatable>(
+        _ title: String,
+        _ names: [(Value, String)],
+        _ picked: Value,
+        _ pick: @escaping (Value) -> Void
+    ) -> some View {
+        MenuRow.back(title) { model.menuPage = .main }
+        MenuLine()
+        ForEach(names, id: \.1) { value, name in
+            MenuRow(name, ends: value == picked ? [.tick] : []) { pick(value) }
+        }
+    }
+}

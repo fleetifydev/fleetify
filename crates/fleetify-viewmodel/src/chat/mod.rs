@@ -14,6 +14,7 @@ mod history;
 mod live;
 mod message;
 pub mod notes;
+pub mod notices;
 pub mod orders;
 #[cfg(test)]
 mod parity;

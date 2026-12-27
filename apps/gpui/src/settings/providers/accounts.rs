@@ -7,6 +7,7 @@ use fleetify_client::protocol::{Account, AccountKind, Deleted, KeyProvider, Logi
 use fleetify_client::ClientError;
 use fleetify_desktop::providers;
 use fleetify_host::agent_setup::SignIns;
+use fleetify_host::provider_changes::{self, NOT_SAVED};
 use fleetify_viewmodel::settings::providers::{account_detail, initial, is_managed};
 use fleetify_viewmodel::settings::sign_in::{Phase, SignInKey, SYSTEM};
 use gpui::{
@@ -16,7 +17,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, InputState};
 use tokio::sync::watch;
 
-use super::kit::{clear, prose, secret, tag, typed, why, words, Boxed, GREEN, NOT_SAVED};
+use super::kit::{clear, prose, secret, tag, typed, why, words, Boxed, GREEN};
 use super::sign_in::{KeyForm, KeyFormNeeds, KeyTaken, SignInPanel};
 use crate::assets::Icon;
 use crate::settings::parts::{button, filled, line, strong_line, Tone, Tones, RED};
@@ -408,11 +409,7 @@ impl Accounts {
         let (client, services) = (state.client.clone(), state.services.clone());
         let (of, id, kind) = (self.id.clone(), account.id.clone(), self.kind);
         let work = async move {
-            let deleted = client.delete_account(&of, &id, anyway).await;
-            if matches!(deleted, Ok(Deleted::Gone)) && kind == AccountKind::Http {
-                providers::delete_account_key(&*services, of, id).await;
-            }
-            deleted
+            provider_changes::delete_account(&client, &*services, (of, kind), id, anyway).await
         };
         let id = account.id.clone();
         let then = move |this: &mut Self,

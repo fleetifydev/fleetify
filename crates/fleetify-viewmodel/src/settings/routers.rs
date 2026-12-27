@@ -36,6 +36,29 @@ impl Role {
             Self::Proxy => "Gateway",
         }
     }
+
+    /// What it does. Where it `is_alone`, only what is built in can.
+    pub fn about(self, is_alone: bool) -> String {
+        let about = match self {
+            Self::Decision => "Picks the agent and model for Fleet's tasks and Auto turns.",
+            Self::Proxy => "Carries your API providers' calls. A CLI agent calls its own service.",
+        };
+        let more = if is_alone {
+            " Connect a service below to pick it here."
+        } else {
+            ""
+        };
+        format!("{about}{more}")
+    }
+}
+
+/// What is said of smart routing beside its switch.
+pub fn about_routing(is_on: bool) -> &'static str {
+    if is_on {
+        "Your router picks the agent and model for Fleet's tasks."
+    } else {
+        "Off: each session runs on the agent you pick. You can still set routers up below."
+    }
 }
 
 /// Where a service runs.
@@ -62,6 +85,14 @@ impl Mode {
             Self::SelfHosted => "self_hosted",
         }
     }
+}
+
+/// How a service stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    BuiltIn,
+    Connected,
+    NeedsSetup,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -97,6 +128,17 @@ impl Service {
         matches!(&*self.id, BUILTIN | DIRECT)
     }
 
+    /// Nothing for one that can't be connected.
+    pub fn standing(&self) -> Option<Standing> {
+        if self.is_built_in() {
+            Some(Standing::BuiltIn)
+        } else if self.connected {
+            Some(Standing::Connected)
+        } else {
+            (!self.modes.is_empty()).then_some(Standing::NeedsSetup)
+        }
+    }
+
     /// The address that was saved for it, or nothing.
     pub fn base_url(&self) -> &str {
         self.metadata["base_url"].as_str().unwrap_or_default()
@@ -112,6 +154,28 @@ impl Service {
 
     pub fn about(&self) -> About {
         about(&self.id)
+    }
+
+    /// What connecting it as `mode` says takes.
+    pub fn about_mode(&self, mode: Mode) -> String {
+        match (mode, self.about().hosted_at) {
+            (Mode::Managed, Some(at)) => {
+                format!("Uses the hosted API at {at}. Provide your API key below.")
+            }
+            (Mode::Managed, None) => "Uses the hosted API. Provide your API key below.".to_owned(),
+            (Mode::SelfHosted, _) => {
+                "Self-hosted deployment. Provide the base URL of your instance + an API key."
+                    .to_owned()
+            }
+        }
+    }
+
+    /// What the empty field for the address of the user's own shows.
+    pub fn example_url(&self) -> &'static str {
+        match &*self.id {
+            "litellm" => "http://localhost:4000",
+            _ => "https://router.your-domain.example",
+        }
     }
 
     /// Its name where there is little room.
@@ -359,13 +423,14 @@ impl RoutingModel {
 }
 
 /// What the form of a service has in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
     pub mode: Mode,
     pub key: String,
     pub base_url: String,
     pub model: String,
-    pub saved_model: String,
+    /// The model that was saved, once that is known.
+    pub saved_model: Option<String>,
 }
 
 /// What saving a form comes to.
@@ -403,7 +468,7 @@ impl Draft {
                 self.mode != service.mode() || is_own && self.base_url != service.base_url();
             return if is_moved {
                 Saving::NeedsKey("Enter your API key to confirm the change.")
-            } else if model.is_some() && self.model != self.saved_model {
+            } else if model.is_some() && self.model != self.saved_model.as_deref().unwrap_or("") {
                 Saving::Model
             } else {
                 Saving::Nothing
@@ -414,5 +479,13 @@ impl Draft {
             details["base_url"] = json!(self.base_url);
         }
         Saving::Connect(details)
+    }
+
+    /// The model that is saved with it, if one is. An empty one takes the
+    /// saved one's place only if that was seen.
+    pub fn new_model(&self, service: &Service) -> Option<&str> {
+        let is_known = self.saved_model.is_some() || !self.model.is_empty();
+        let has_one = service.routing_model().is_some();
+        (is_known && has_one).then_some(&*self.model)
     }
 }

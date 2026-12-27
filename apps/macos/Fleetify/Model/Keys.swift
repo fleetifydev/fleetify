@@ -1,0 +1,224 @@
+import AppKit
+import FleetifyCore
+
+/// The keys and presses that are the window's rather than one view's
+/// (`hooks/use-keyboard-shortcuts.ts`). They aren't in the menu bar, as today.
+extension AppModel {
+    /// Whether the window did something with a key, which then goes no further.
+    func takes(key event: NSEvent) -> Bool {
+        let held = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let isEscape = event.keyCode == 53
+        // While a word is being composed, its keys are the input method's.
+        let field = event.window?.firstResponder as? NSTextView
+        if field?.hasMarkedText() == true { return false }
+
+        if let dialog {
+            // Return, or Enter on a number pad.
+            if held.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
+                if event.isARepeat { return true }
+                let part = dialog.focus ?? dialog.firstFocus
+                if part == .cancel { cancelDialog() } else { agree() }
+                return true
+            }
+            if isEscape {
+                cancelDialog()
+                return true
+            }
+            // The keyboard stays in the dialog. Buttons take part only where the
+            // user has it reach them, in the system's settings.
+            let reachesButtons = NSApplication.shared.isFullKeyboardAccessEnabled
+            if event.keyCode == 48, held.isEmpty || held == .shift {
+                if reachesButtons { dialog.turnFocus(back: held == .shift) }
+                return true
+            }
+            if key == " ", held.isEmpty, dialog.focus == nil || !reachesButtons && !dialog.hasField { return true }
+            guard dialog.hasField else {
+                // A field under it may still have the keyboard: ssh's question
+                // whether to trust a server comes while the user types.
+                let isPress = key == " " && held.isEmpty
+                let isQuit = key == "q" && held.contains(.command)
+                return !isPress && !isQuit
+            }
+            // Editing keys are the field's; the rest does nothing under a dialog.
+            let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.isEmpty
+            return held.contains(.command) && !isEditing && key != "q"
+        }
+        if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if let form = pageForm {
+            if isEscape, held.isEmpty {
+                form.close()
+                return true
+            }
+            // It would throw the form away. The rest is the fields' and macOS's.
+            return key == "," && held == .command
+        }
+        if settings != nil {
+            // What is under them doesn't hear of the keyboard.
+            if isEscape, held.isEmpty { closeSettings() } else if key == ",", held == .command {
+                openSettings()
+            } else {
+                return false
+            }
+            return true
+        }
+        if isEscape, held.isEmpty, let chat, chat.isRenaming {
+            chat.newName = nil
+            return true
+        }
+        if let composer = chat?.composer, composer.takes(event, key, held, typedIn: field) { return true }
+        if isEscape, held.isEmpty { return leaveChat() }
+        return shortcut(key, held, isRepeat: event.isARepeat)
+    }
+
+    /// Escape leads back from a page of a menu, then closes it. A letter does
+    /// what its row says.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, isEscape: Bool, in menu: Menu) -> Bool {
+        if isEscape {
+            if menu == .account || menuPage == .main { closeMenu() } else { menuPage = .main }
+            return true
+        }
+        if case .choices(let open, _) = menu { return takes(key, held, in: open.choices) }
+        if case .server(let id, _) = menu { return takes(key, held, onServer: id) }
+        if case .tool(let name, _) = menu { return takes(key, held, onTool: name) }
+        guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
+            return false
+        }
+        let action: SessionAction
+        switch key {
+        case "p": action = .pin
+        case "r": action = .rename
+        case "f": action = .fork
+        case "s" where sessions.facts(sessionId: session.id)?.isActive == true: action = .stop
+        case "a": action = .archive
+        case "d": action = .delete
+        default: return false
+        }
+        act(action, on: session)
+        return true
+    }
+
+    /// The keys that lead through a server's menu, and pick a row.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onServer id: String) -> Bool {
+        guard held.isEmpty, let remote, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: remote.moveInMenu(back: true)
+        case NSDownArrowFunctionKey: remote.moveInMenu(back: false)
+        case 13, 3, 32:
+            guard let action = remote.lit else { return false }
+            act(action, onServer: id)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in an MCP server's menu.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onTool name: String) -> Bool {
+        guard held.isEmpty, let tools, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: tools.moveInMenu(of: name, back: true)
+        case NSDownArrowFunctionKey: tools.moveInMenu(of: name, back: false)
+        case 13, 3, 32:
+            // The server may stand otherwise since the keyboard came there.
+            guard let action = tools.lit, tools.actions(on: name).contains(action) else { return false }
+            act(action, onTool: name)
+        default: return false
+        }
+        return true
+    }
+
+    /// The keys that lead through a list of values, and pick one.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, in choices: Choices) -> Bool {
+        guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: choices.move(.up)
+        case NSDownArrowFunctionKey: choices.move(.down)
+        case NSHomeFunctionKey: choices.move(.first)
+        case NSEndFunctionKey: choices.move(.last)
+        case 13, 3, 32:
+            if let on = choices.on { choices.pick(on) }
+            closeMenu()
+        default: return false
+        }
+        return true
+    }
+
+    /// Goes back to Fleet from a chat. A turn that goes on is Escape's to stop.
+    private func leaveChat() -> Bool {
+        if chat?.draft != nil {
+            show(.fleet)
+            return true
+        }
+        guard let id = here.session, sessions.facts(sessionId: id)?.isActive != true else { return false }
+        show(.fleet)
+        return true
+    }
+
+    private func shortcut(_ key: String, _ held: NSEvent.ModifierFlags, isRepeat: Bool) -> Bool {
+        if held == [.command, .shift], key == "s" {
+            if !isRepeat { toggleSidebar() }
+            return true
+        }
+        guard held == .command else { return false }
+        if let digit = UInt8(key), (1...9).contains(digit) {
+            guard let id = sessions.byShortcut(digit: digit) else { return false }
+            closeMenu()
+            open(id)
+            return true
+        }
+        switch key {
+        case "n": newSession()
+        case "k": notHereYet("Search")
+        case ",": openSettings()
+        case "w":
+            // Held, it must not go on to close the window.
+            if isRepeat || chat?.draft != nil { return true }
+            guard let id = here.session else { return false }
+            closeMenu()
+            archive(id)
+        default: return false
+        }
+        return true
+    }
+
+    /// A press somewhere in the window, before it reaches what is there.
+    func pressed(at point: CGPoint) {
+        if settings == nil {
+            // What is pressed doesn't take the keyboard from the name's field.
+            if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
+            if dialog == nil { chat?.composer.pressed(at: point) }
+        }
+        guard let menu, !menuFrame.contains(point) else { return }
+        // The account's row closes its menu itself, and so does a button.
+        if menu == .account, accountRow.contains(point) { return }
+        if let button = menu.button, button.contains(point) { return }
+        closeMenu()
+    }
+
+    /// The wheel turned somewhere in the window. True where it did something
+    /// other than scroll.
+    func scrolled(_ event: NSEvent, at point: CGPoint) -> Bool {
+        // It would stay behind while its button moves.
+        if menu?.button != nil, !menuFrame.contains(point) { closeMenu() }
+        guard !isCovered, let chat else { return false }
+        return chat.composer.scrolled(event, at: point)
+    }
+
+    /// Opens the menu of what is under the pointer. False where there is none.
+    func openMenu(at point: CGPoint) -> Bool {
+        guard !isCovered else { return false }
+        if let id = rows.session(at: point), let row = list.row(id) {
+            open(.session(SessionMenuOf(row), at: point))
+            return true
+        }
+        if rows.isHeading(at: point) {
+            open(.list(at: point))
+            return true
+        }
+        if let texts = chat?.texts, texts.isOnPage(point), let selected = texts.selected {
+            open(.selection(selected, at: point))
+            return true
+        }
+        return false
+    }
+}

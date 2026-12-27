@@ -1,0 +1,222 @@
+//! The cards in a chat: what an agent made, the pages it read, what it waits
+//! for the user to do, and what the app answers to its own commands.
+
+use fleetify_client::protocol::Artifact;
+use fleetify_viewmodel::chat::notices::{Notice, Tone};
+use fleetify_viewmodel::chat::reading::{host_of, size_of};
+use fleetify_viewmodel::chat::{Block, Page, PageKind};
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ChatCard {
+    /// The pages an answer rests on: those found, and those it quotes.
+    Pages {
+        sources: Vec<WebPage>,
+        citations: Vec<WebPage>,
+    },
+    /// Something an agent made.
+    Artifact {
+        made: ChatArtifact,
+    },
+    /// A sign-in the agent waits for.
+    SignIn {
+        provider: String,
+        url: String,
+        /// The browser shows its page already.
+        in_browser: bool,
+        /// It ends with a code to give back (`Chat::send_auth_code`).
+        takes_code: bool,
+    },
+    SignedIn {
+        provider: String,
+    },
+    /// An agent that isn't signed in. The settings sign it in.
+    AgentSignIn {
+        provider: String,
+    },
+    /// A turn on a server that didn't start, and why.
+    Refusal {
+        message: String,
+    },
+    Info {
+        tone: Tone,
+        title: String,
+        message: String,
+    },
+    /// The agent works in another mode from now on.
+    Mode {
+        mode: String,
+        note: Option<String>,
+    },
+    /// How full the chat's context is.
+    Context {
+        /// How much is used, and of how much.
+        used: String,
+        /// Whole, from 0 to 100.
+        percent: f64,
+        /// What is left, where it is known.
+        free: Option<String>,
+    },
+    Usage {
+        sections: Vec<UsageSection>,
+    },
+}
+
+/// A page on the web.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WebPage {
+    pub url: String,
+    pub host: String,
+    pub title: Option<String>,
+    pub snippet: Option<String>,
+    pub date: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatArtifact {
+    pub id: String,
+    /// `code`, `file`, `data`, `report` or `image`.
+    pub kind: String,
+    pub name: String,
+    pub content: String,
+    /// Of code.
+    pub language: Option<String>,
+    /// How large it is, in words.
+    pub size: Option<String>,
+    /// The agent that made it.
+    pub author: Option<String>,
+}
+
+/// A part of the card on what was used.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UsageSection {
+    pub title: String,
+    pub rows: Vec<UsageRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UsageRow {
+    pub name: String,
+    pub value: String,
+}
+
+fn filled(text: Option<&String>) -> Option<String> {
+    text.filter(|text| !text.is_empty()).cloned()
+}
+
+impl From<&Page> for WebPage {
+    fn from(page: &Page) -> Self {
+        Self {
+            url: page.url.clone(),
+            host: host_of(&page.url),
+            title: filled(page.title.as_ref()),
+            snippet: filled(page.snippet.as_ref()),
+            date: filled(page.date.as_ref()),
+        }
+    }
+}
+
+impl From<&Artifact> for ChatArtifact {
+    fn from(made: &Artifact) -> Self {
+        let is_code = made.artifact_type == "code";
+        Self {
+            id: made.artifact_id.clone(),
+            kind: made.artifact_type.clone(),
+            name: made.name.clone(),
+            content: made.content.clone(),
+            language: made.language.clone().filter(|_| is_code),
+            size: made.size_bytes.map(size_of),
+            author: filled(made.agent_name.as_ref()),
+        }
+    }
+}
+
+impl ChatCard {
+    /// The card of a block that has one.
+    pub(super) fn of(block: &Block) -> Option<Self> {
+        Some(match block {
+            Block::Citations { items } if !items.is_empty() => {
+                let of_kind = |kind: PageKind| {
+                    let pages = items.iter().filter(|page| page.kind == kind);
+                    pages.map(WebPage::from).collect()
+                };
+                Self::Pages {
+                    sources: of_kind(PageKind::SearchResult),
+                    citations: of_kind(PageKind::Citation),
+                }
+            }
+            Block::Artifact(made) => Self::Artifact { made: made.into() },
+            Block::AuthRequired {
+                provider,
+                url,
+                opened_in_browser,
+                session_id,
+                signed_in,
+            } => {
+                let provider = match &**provider {
+                    "antigravity" => "Antigravity".to_owned(),
+                    other => other.to_owned(),
+                };
+                if *signed_in {
+                    Self::SignedIn { provider }
+                } else {
+                    Self::SignIn {
+                        provider,
+                        url: url.clone(),
+                        in_browser: *opened_in_browser,
+                        takes_code: session_id.is_some(),
+                    }
+                }
+            }
+            Block::CliLogin(login) if !login.signed_in => Self::AgentSignIn {
+                provider: login.provider.clone(),
+            },
+            Block::RemoteRefusal(refusal) if !refusal.ready => Self::Refusal {
+                message: refusal.message.clone(),
+            },
+            Block::ResourceCard { card_kind, data } => Notice::read(card_kind, data)?.into(),
+            _ => return None,
+        })
+    }
+}
+
+impl From<Notice> for ChatCard {
+    fn from(notice: Notice) -> Self {
+        match notice {
+            Notice::Info {
+                tone,
+                title,
+                message,
+            } => Self::Info {
+                tone,
+                title,
+                message,
+            },
+            Notice::Mode { mode, note } => Self::Mode { mode, note },
+            Notice::Context {
+                used,
+                percent,
+                free,
+            } => Self::Context {
+                used,
+                percent,
+                free,
+            },
+            Notice::Usage(sections) => {
+                let sections = sections.into_iter().map(|section| UsageSection {
+                    title: section.title.to_owned(),
+                    rows: section
+                        .rows
+                        .into_iter()
+                        .map(|(name, value)| UsageRow {
+                            name: name.to_owned(),
+                            value,
+                        })
+                        .collect(),
+                });
+                Self::Usage {
+                    sections: sections.collect(),
+                }
+            }
+        }
+    }
+}

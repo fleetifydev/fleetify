@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use fleetify_client::protocol::RemoteBranches;
-use fleetify_desktop::git;
+use fleetify_host::new_session;
 use fleetify_viewmodel::draft::branches::{self, local_name, matching, Branches, Known};
 use fleetify_viewmodel::draft::{is_on_this_machine, Draft};
 use gpui::{
@@ -13,7 +13,6 @@ use gpui::{
     SharedString, Task, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
-use serde_json::Value;
 
 use super::parts::{bare, heading, menu, quiet, row, wash, words, Is, TEXT};
 use super::{typed, Open, Setup};
@@ -101,12 +100,12 @@ enum Pick {
 
 impl Setup {
     pub(super) fn look_for_git(&mut self, cx: &mut Context<Self>) {
-        let asked = self.state.read(cx).runtime.spawn(git::has_git());
+        let asked = self.state.read(cx).runtime.spawn(new_session::has_git());
         cx.spawn(async move |this, cx| {
-            let Ok(answer) = asked.await else { return };
+            let Ok(has_git) = asked.await else { return };
             let _ = this.update(cx, |this, cx| {
-                this.branches.has_git = answer["ok"] == true;
-                if !this.branches.has_git {
+                this.branches.has_git = has_git;
+                if !has_git {
                     this.set(|draft| draft.use_worktree(false), cx);
                 }
                 cx.notify();
@@ -132,11 +131,9 @@ impl Setup {
             return;
         };
         let folder = PathBuf::from(folder);
-        let (runtime, name, email) = {
+        let (runtime, account) = {
             let state = self.state.read(cx);
-            let account = &state.account;
-            let (name, email) = (account.own_name.clone(), account.email.clone());
-            (state.runtime.clone(), name, email)
+            (state.runtime.clone(), state.account.clone())
         };
         self.branches.is_reading = true;
         self.branches.is_setting_up = is_new;
@@ -146,18 +143,15 @@ impl Setup {
             }
             let read = runtime.spawn(async move {
                 if is_new {
-                    let ready = git::ensure_repo(&folder, name.as_deref(), email.as_deref()).await;
-                    if let Some(error) = ready["error"].as_str() {
-                        tracing::warn!(%error, "couldn't make a folder a repository");
-                    }
+                    new_session::make_repository(&folder, &account).await;
                 }
-                git::list_branches(&folder).await
+                new_session::branches(&folder).await
             });
-            let said = read.await.unwrap_or(Value::Null);
+            let read = read.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 this.branches.is_reading = false;
                 this.branches.is_setting_up = false;
-                this.branches.here = Some(Branches::read(&said));
+                this.branches.here = Some(read);
                 cx.notify();
             });
         });
@@ -182,7 +176,7 @@ impl Setup {
         let asked = runtime.spawn(async move { client.remote_branches(&url).await });
         self.branches._asks = cx.spawn(async move |this, cx| {
             let answer = match asked.await {
-                Ok(answer) => answer.map_err(|error| crate::draft::said(error).into()),
+                Ok(answer) => answer.map_err(|error| new_session::said(error).into()),
                 Err(error) => Err(error.to_string().into()),
             };
             let _ = this.update(cx, |this, cx| {
@@ -234,9 +228,9 @@ impl Setup {
         let (branch, to) = (branch.to_owned(), folder.clone());
         let runtime = self.state.read(cx).runtime.clone();
         let name = branch.clone();
-        let asked = runtime.spawn(async move { git::checkout(&to, &name, false).await });
+        let asked = runtime.spawn(async move { new_session::check_out(&to, &name).await });
         cx.spawn_in(window, async move |this, cx| {
-            let said = asked.await.unwrap_or(Value::Null);
+            let out = asked.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.branches.is_switching = false;
                 this.close(cx);
@@ -245,9 +239,9 @@ impl Setup {
                     Pick::Remote => ("Couldn't check out", local_name(&branch)),
                     Pick::Local | Pick::Clone => ("Couldn't switch", &*branch),
                 };
-                if said["ok"] != true {
-                    let why = said["error"].as_str().unwrap_or("Git didn't answer.");
-                    return this.tell(title, why.to_owned(), window, cx);
+                let out = out.unwrap_or_else(|error| Err(error.to_string()));
+                if let Err(why) = out {
+                    return this.tell(title, why, window, cx);
                 }
                 // The user may have picked another folder meanwhile.
                 let now = this.draft.as_ref().and_then(Draft::folder);

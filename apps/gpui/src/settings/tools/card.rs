@@ -2,7 +2,7 @@
 
 use fleetify_client::protocol::{McpProbe, McpServer, McpStatus};
 use fleetify_tokens::motion::easing;
-use fleetify_viewmodel::mcp::{standing, summary, takes_sign_in};
+use fleetify_viewmodel::mcp::{has_sign_in, needs_sign_in, standing, summary};
 use fleetify_viewmodel::settings::providers::Tone;
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, Hsla, SharedString, Window};
 
@@ -65,11 +65,9 @@ impl Pick {
 impl Tools {
     fn turn_menu(&mut self, server: &McpServer, window: &mut Window, cx: &mut Context<Self>) {
         let name = server.name.clone();
-        let does_sign_in = takes_sign_in(server);
-        let status = server.status.status;
         let mut items = vec![Pick::Edit, Pick::Probe];
-        items.extend((does_sign_in && status == McpStatus::AuthNeeded).then_some(Pick::SignIn));
-        items.extend((does_sign_in && status == McpStatus::Connected).then_some(Pick::SignOut));
+        items.extend(needs_sign_in(server).then_some(Pick::SignIn));
+        items.extend(has_sign_in(server).then_some(Pick::SignOut));
         items.push(Pick::Delete);
         let items = items.into_iter().map(Pick::item).collect();
         let this = cx.weak_entity();
@@ -118,7 +116,6 @@ impl Tools {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = palette(window, cx);
-        let needs_sign_in = takes_sign_in(server) && server.status.status == McpStatus::AuthNeeded;
         let name = words(server.name.clone(), 13.5, palette.high());
         let title = div()
             .flex()
@@ -135,7 +132,8 @@ impl Tools {
             .child(label(summary(&server.config)).cut());
         let warning = server.warning.clone();
         let warning = warning.map(|why| prose(why, 11.5, gpui::rgb(AMBER).into()).mt(px(4.0)));
-        let signs_in = needs_sign_in.then(|| self.sign_in_button(server, palette, window, cx));
+        let signs_in =
+            needs_sign_in(server).then(|| self.sign_in_button(server, palette, window, cx));
         let menu = self.menu_button(server, palette, window, cx);
         card(palette)
             .flex()

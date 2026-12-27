@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
-use fleetify_client::protocol::{Effort, ListedModel};
+use fleetify_client::protocol::{Effort, ListedModel, Session};
 use regex::Regex;
 
 use super::{Agent, Kind};
@@ -45,6 +45,12 @@ impl Group {
         }
     }
 
+    /// Why `session` can't use its models.
+    pub fn lock(&self, session: &Session) -> Option<&'static str> {
+        const LINKED: &str = "Started in Claude Code. Start a new session to use another provider.";
+        (session.is_linked() && self.agent() != session.tool).then_some(LINKED)
+    }
+
     /// The providers behind an agent that reaches several, each by its ID and
     /// its name: Hermes' models are called `provider:model`. None for an agent
     /// with one.
@@ -62,6 +68,26 @@ impl Group {
             sources.clear();
         }
         sources
+    }
+
+    /// Whether its models can be searched. Those of the agents never are.
+    pub fn is_searched(&self) -> bool {
+        /// More than fit without much scrolling.
+        const MANY: usize = 20;
+        let is_agent = CATALOGUED.contains(&&*self.id)
+            || ASKED.contains(&&*self.id)
+            || self.id == "antigravity-sdk";
+        self.models.len() > MANY && !is_agent && self.sources().is_empty()
+    }
+
+    /// Where it is listed among the groups for `agents`: a line parts one
+    /// section from the next.
+    pub fn section(&self, agents: &[Agent]) -> u8 {
+        if self.id.starts_with("perplexity:") {
+            return 2;
+        }
+        let is_program = |agent: &Agent| agent.spec.id == self.id && agent.spec.kind == Kind::Cli;
+        u8::from(agents.iter().any(is_program))
     }
 }
 
