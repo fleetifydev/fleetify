@@ -60,7 +60,7 @@ struct SetUpView: View {
         }
         .scrollIndicators(.never)
         .frame(maxWidth: SetUpLook.width, maxHeight: .infinity)
-        .overlay(alignment: .topTrailing) { PageThumb(place: setUp.scroll.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: setUp.scroll) }
     }
 
     @ViewBuilder private func bubble(_ message: SetUpMessage, _ window: CGFloat) -> some View {

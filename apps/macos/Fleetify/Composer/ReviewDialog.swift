@@ -105,7 +105,7 @@ struct ReviewDialog: View {
                 .coordinateSpace(.named(PageScroll.space))
         }
         .scrollIndicators(.never)
-        .overlay(alignment: .topTrailing) { PageThumb(place: review.page.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: review.page) }
         .environment(\.pageTexts, review.texts)
         // As high as it is, up to what the window has.
         .frame(maxHeight: max(200, window * 0.82 - 96))

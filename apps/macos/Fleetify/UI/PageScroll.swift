@@ -68,7 +68,11 @@ final class PageScroll {
     /// The user came near the start of the page.
     var nearStart: () -> Void = {}
 
+    /// The user has the bar: nothing else moves the page.
+    var isHeld = false
+
     private let startsAtEnd: Bool
+    private let staysAtEnd: Bool
     private weak var view: NSScrollView?
     private var watches: [any NSObjectProtocol] = []
     private var width: CGFloat = 0
@@ -85,9 +89,10 @@ final class PageScroll {
     private lazy var frames = Frames { [weak self] in self?.goOn($0) ?? false }
 
     /// One that doesn't start at its end begins at its top, and only stays at the
-    /// end once the user is there.
-    init(startsAtEnd: Bool = true) {
+    /// end once the user is there, or never.
+    init(startsAtEnd: Bool = true, staysAtEnd: Bool = true) {
         self.startsAtEnd = startsAtEnd
+        self.staysAtEnd = staysAtEnd
         isAway = !startsAtEnd
     }
 
@@ -101,6 +106,9 @@ final class PageScroll {
     private var now: Double { CACurrentMediaTime() }
 
     private var most: CGFloat { max(0, place.height - place.shown) }
+
+    /// Whether the end needn't stay in sight there.
+    private func isFar(at offset: CGFloat) -> Bool { !staysAtEnd || most - offset > Self.away }
 
     // MARK: The scroll view
 
@@ -179,7 +187,7 @@ final class PageScroll {
         place.offset = offset
         heldUntil = now + 0.25
         (revealed, goal) = (nil, nil)
-        isAway = most - offset > Self.away
+        isAway = isFar(at: offset)
         if isGrowing { frames.start() }
         if offset < before, offset < Self.near { nearStart() }
     }
@@ -236,15 +244,25 @@ final class PageScroll {
 
     /// The same for the user, who may leave the end that way.
     func leave(to offset: CGFloat) {
-        isAway = most - offset > Self.away
+        isAway = isFar(at: offset)
         go(to: offset)
+    }
+
+    /// The user has the bar where this is the first point that shows.
+    func hold(at offset: CGFloat) {
+        (revealed, goal) = (nil, nil)
+        heldUntil = now + 0.25
+        let before = place.offset
+        move(to: offset)
+        isAway = isFar(at: place.offset)
+        if place.offset < before, place.offset < Self.near { nearStart() }
     }
 
     /// Moves as the user has it.
     func move(by way: CGFloat) {
         let before = place.offset
         move(to: before + way)
-        isAway = most - place.offset > Self.away
+        isAway = isFar(at: place.offset)
         if place.offset < before, place.offset < Self.near { nearStart() }
     }
 
@@ -296,7 +314,7 @@ final class PageScroll {
             return true
         }
         guard isGrowing, !isAway else { return false }
-        guard now >= heldUntil else { return true }
+        guard !isHeld, now >= heldUntil else { return true }
         let rest = most - place.offset
         guard rest > 0.5 else { return false }
         move(to: place.offset + (rest < 8 ? rest : rest * part(Self.followRate)))
@@ -306,19 +324,53 @@ final class PageScroll {
 
 /// The app's own thin bar beside a page.
 struct PageThumb: View {
-    let place: PagePlace
+    let scroll: PageScroll
 
+    @State private var isHeld = false
+
+    var body: some View {
+        let place = scroll.place
+        Thumb(offset: place.offset, height: place.height, shown: place.shown, isHeld: $isHeld, to: scroll.hold)
+            .onChange(of: isHeld) { scroll.isHeld = $1 }
+            .onDisappear { scroll.isHeld = false }
+    }
+}
+
+/// The bar of something that shows this much of its height, from `offset` on. The
+/// pointer can take it.
+struct Thumb: View {
+    let offset: CGFloat
+    let height: CGFloat
+    let shown: CGFloat
+    @Binding var isHeld: Bool
+    let to: @MainActor (CGFloat) -> Void
+
+    @State private var isHovered = false
+    /// What the offset was when the pointer took it.
+    @State private var taken: CGFloat?
     @Environment(\.look) private var look
 
     var body: some View {
-        if place.height > place.shown + 1, place.shown > 0 {
-            let thumb = max(24, place.shown * place.shown / place.height)
-            let way = min(max(place.offset / (place.height - place.shown), 0), 1)
+        if height > shown + 1, shown > 0 {
+            let thumb = max(24, shown * shown / height)
+            let most = height - shown
             Capsule()
-                .fill(look.theme.color.border.strong)
+                .fill(isHovered || isHeld ? look.low : look.theme.color.border.strong)
                 .frame(width: 4, height: thumb)
-                .offset(y: way * (place.shown - thumb))
-                .allowsHitTesting(false)
+                .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
+                .gesture(
+                    // Not in its own space, which goes along.
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { drag in
+                            let from = taken ?? offset
+                            (taken, isHeld) = (from, true)
+                            to(from + drag.translation.height * most / max(shown - thumb, 1))
+                        }
+                        .onEnded { _ in (taken, isHeld) = (nil, false) }
+                )
+                .offset(y: min(max(offset / most, 0), 1) * (shown - thumb))
+                .accessibilityHidden(true)
         }
     }
 }

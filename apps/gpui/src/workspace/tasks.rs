@@ -29,7 +29,7 @@ use crate::ui::collapse::collapse;
 use crate::ui::icon::icon;
 use crate::ui::motion::over;
 use crate::ui::rich::{Look, Wrap};
-use crate::ui::scroll::{thumb, SmoothScroll};
+use crate::ui::scroll::SmoothScroll;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
@@ -581,7 +581,6 @@ fn scrolled(
     cx: &mut App,
 ) -> AnyElement {
     let scroll = &card.scroll;
-    let (page, more, above) = scroll.place();
     div()
         .relative()
         .group("said")
@@ -591,7 +590,7 @@ fn scrolled(
                 .max_h(px(HIGHEST))
                 .child(said),
         )
-        .children(thumb("said", page, more, above, palette))
+        .children(scroll.thumb("said", palette))
         .child(scroll.keeper())
         .into_any_element()
 }

@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    canvas, div, point, prelude::*, px, App, Bounds, Div, ElementId, FocusHandle, Pixels,
-    ScrollHandle, Stateful, Window,
+    canvas, div, point, prelude::*, px, App, Bounds, DispatchPhase, Div, ElementId, FocusHandle,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Stateful, Window,
 };
 
 use crate::theme::{hsla, Palette};
@@ -34,6 +34,18 @@ pub struct SmoothScroll {
     /// Whether the end stays in sight as the content grows, in an area that is
     /// followed.
     keeps_end: Rc<Cell<bool>>,
+    held: HeldThumb,
+}
+
+/// Where the pointer took the thumb of an area, for as long as it holds it: how
+/// far down that was, and how much of the page was above.
+#[derive(Clone, Default)]
+pub struct HeldThumb(Rc<Cell<Option<(Pixels, Pixels)>>>);
+
+impl HeldThumb {
+    pub fn is_on(&self) -> bool {
+        self.0.get().is_some()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -91,14 +103,27 @@ impl SmoothScroll {
         palette: Palette,
         like: impl FnOnce(Div) -> Div,
     ) -> Div {
-        let page = self.handle.bounds().size.height;
-        let more = self.handle.max_offset().y;
-        let above = -self.handle.offset().y;
         div()
             .relative()
             .group(name)
             .child(area.size_full())
-            .children(thumb(name, page, more, above, palette).map(like))
+            .children(self.thumb(name, palette).map(like))
+    }
+
+    /// The thumb of the area, for the pointer over the group `name`.
+    pub fn thumb(&self, name: &'static str, palette: Palette) -> Option<Div> {
+        let (page, more, above) = self.place();
+        let scroll = self.clone();
+        let to = move |above: Pixels, window: &mut Window, _: &mut App| {
+            scroll.way.set(None);
+            let more = scroll.handle.max_offset().y;
+            scroll.keeps_end.set(more - above < NEAR_END);
+            scroll
+                .handle
+                .set_offset(point(scroll.handle.offset().x, -above));
+            window.refresh();
+        };
+        thumb(name, page, more, above, &self.held, palette, to)
     }
 
     /// Goes to where the middle of `part`, which is drawn there now, is in the
@@ -136,7 +161,7 @@ impl SmoothScroll {
     }
 
     /// How high the area is, how much more there is, and how much of that is
-    /// above, for a [`thumb`].
+    /// above.
     pub fn place(&self) -> (Pixels, Pixels, Pixels) {
         let page = self.handle.bounds().size.height;
         (page, self.handle.max_offset().y, -self.handle.offset().y)
@@ -269,13 +294,16 @@ pub fn wide_thumb(name: &'static str, handle: &ScrollHandle, palette: Palette) -
 }
 
 /// The thumb beside a `page` that has `more` to show, of which some is `above`
-/// it. It shows while the pointer is over the `group`.
+/// it. It shows while the pointer is over the `group`, or holds it: `to` is told
+/// how much is to be above then.
 pub fn thumb(
     group: &'static str,
     page: Pixels,
     more: Pixels,
     above: Pixels,
+    held: &HeldThumb,
     palette: Palette,
+    to: impl Fn(Pixels, &mut Window, &mut App) + 'static,
 ) -> Option<Div> {
     if more <= px(0.0) || page <= px(0.0) {
         return None;
@@ -283,16 +311,61 @@ pub fn thumb(
     let whole = page + more;
     let height = (page * (page / whole)).max(px(18.0));
     let top = (page - height) * (above / more).clamp(0.0, 1.0);
-    Some(
-        div()
-            .absolute()
-            .right_0()
-            .top(top)
-            .w(px(THUMB))
-            .h(height)
-            .rounded(px(10.0))
-            .invisible()
-            .group_hover(group, |thumb| thumb.visible())
-            .bg(hsla(palette.theme.color.border.strong)),
-    )
+    let is_held = held.is_on();
+    let color = if is_held {
+        palette.low()
+    } else {
+        hsla(palette.theme.color.border.strong)
+    };
+    let takes = held.clone();
+    let thumb = div()
+        .absolute()
+        .right_0()
+        .top(top)
+        .w(px(THUMB))
+        .h(height)
+        .rounded(px(10.0))
+        .when(!is_held, |thumb| {
+            thumb
+                .invisible()
+                .group_hover(group, |thumb| thumb.visible())
+        })
+        .bg(color)
+        .hover(|thumb| thumb.bg(palette.low()))
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            // What is under it isn't pressed.
+            window.prevent_default();
+            cx.stop_propagation();
+            takes.0.set(Some((event.position.y, above)));
+            window.refresh();
+        });
+    // How far the page goes for each step of the thumb.
+    let part = more / (page - height).max(px(1.0));
+    let follows = is_held.then(|| {
+        let held = held.clone();
+        let follow = move |_, (), window: &mut Window, _: &mut App| {
+            let holds = held.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                let Some((from, was)) = holds.0.get().filter(|_| phase == DispatchPhase::Capture)
+                else {
+                    return;
+                };
+                cx.stop_propagation();
+                // The release was somewhere it wasn't heard.
+                if event.pressed_button != Some(MouseButton::Left) {
+                    holds.0.set(None);
+                    return window.refresh();
+                }
+                let above = was + (event.position.y - from) * part;
+                to(above.clamp(px(0.0), more), window, cx);
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture && held.0.take().is_some() {
+                    window.refresh();
+                }
+            });
+        };
+        canvas(|_, _, _| (), follow).absolute().size_0()
+    });
+    Some(thumb.children(follows))
 }

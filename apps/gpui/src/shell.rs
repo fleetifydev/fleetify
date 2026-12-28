@@ -331,7 +331,7 @@ impl Shell {
                     .top_0()
                     .right_0()
                     .bottom_0()
-                    .w(px(4.0))
+                    .w(px(sidebar::EDGE))
                     .cursor(CursorStyle::ResizeColumn)
                     .hover(|style| style.bg(line))
                     .on_mouse_down(

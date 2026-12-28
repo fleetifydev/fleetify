@@ -331,7 +331,7 @@ private struct SelectsTexts: ViewModifier {
     @MainActor
     private final class Page {
         let texts = PageTexts()
-        let scroll = PageScroll(startsAtEnd: false)
+        let scroll = PageScroll(startsAtEnd: false, staysAtEnd: false)
 
         init() { texts.scroll = { [weak self] in self?.scroll.move(by: $0) } }
     }

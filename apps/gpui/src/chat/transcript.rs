@@ -31,7 +31,7 @@ use crate::overlays::Overlays;
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::button::pressable;
-use crate::ui::scroll::{thumb, THUMB};
+use crate::ui::scroll::{thumb, HeldThumb, THUMB};
 use crate::ui::selection::Texts;
 use crate::ui::text::label;
 
@@ -119,6 +119,8 @@ pub struct TranscriptView {
     /// How many more frames to look whether there is something to scroll.
     settling: u8,
     drawn: Instant,
+    /// The bar, while the pointer has it.
+    held: HeldThumb,
     width: f32,
     /// Whether a header lies over its start.
     has_header: bool,
@@ -258,6 +260,7 @@ impl TranscriptView {
             lift: None,
             settling: 0,
             drawn: Instant::now(),
+            held: HeldThumb::default(),
             width: 0.0,
             has_header: true,
             is_beside: false,
@@ -644,6 +647,23 @@ impl TranscriptView {
         -self.list.scroll_px_offset_for_scrollbar().y
     }
 
+    /// The user has the bar where this much of the page is `above`.
+    fn hold_at(&mut self, above: Pixels, cx: &mut Context<Self>) {
+        if !self.list.is_scrollbar_dragging() {
+            self.list.scrollbar_drag_started();
+        }
+        self.kept.stop_revealing();
+        (self.jump, self.wheel) = (None, px(0.0));
+        let is_up = above < self.above();
+        self.list
+            .set_offset_from_scrollbar(gpui::point(px(0.0), -above));
+        self.is_away = self.below() > AWAY;
+        if is_up && above < NEAR_START {
+            self.load_older();
+        }
+        cx.notify();
+    }
+
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let way = event.delta.pixel_delta(px(LINE)).y;
         if way == px(0.0) {
@@ -719,7 +739,7 @@ impl TranscriptView {
                 self.list.scroll_by(step);
             }
             goes_on = true;
-        } else if self.is_working() && !self.is_away {
+        } else if self.is_working() && !self.is_away && !self.held.is_on() {
             let rest = self.below();
             if rest > px(0.0) {
                 let step = if rest < px(8.0) {
@@ -747,9 +767,15 @@ impl TranscriptView {
     fn scroll_by(&mut self, step: Pixels) {
         self.list.scroll_by(step);
         self.is_away = self.below() - step > AWAY;
+        if step < px(0.0) && self.above() + step < NEAR_START {
+            self.load_older();
+        }
+    }
+
+    /// Has the messages before those that are here come, if there are any.
+    fn load_older(&self) {
         let history = &self.transcript().history;
-        let is_near = step < px(0.0) && self.above() + step < NEAR_START;
-        if is_near && history.loaded && history.older && !history.loading_older {
+        if history.loaded && history.older && !history.loading_older {
             self.chat.load_older();
         }
     }
@@ -1006,6 +1032,21 @@ impl Render for TranscriptView {
         let outline = outline.flatten();
         let page = self.list.viewport_bounds().size.height;
         let more = self.list.max_offset_for_scrollbar().y;
+        if !self.held.is_on() && self.list.is_scrollbar_dragging() {
+            self.list.scrollbar_drag_ended();
+        }
+        let view = cx.weak_entity();
+        let thumb = thumb(
+            "transcript",
+            page,
+            more,
+            self.above(),
+            &self.held,
+            palette,
+            move |above, _, cx| {
+                let _ = view.update(cx, |this, cx| this.hold_at(above, cx));
+            },
+        );
         div()
             .id("transcript")
             .key_context("Transcript")
@@ -1041,7 +1082,7 @@ impl Render for TranscriptView {
             .child(fade)
             .children(above)
             .children(outline)
-            .children(thumb("transcript", page, more, self.above(), palette))
+            .children(thumb)
     }
 }
 
