@@ -101,7 +101,9 @@ async fn sessions_api_round_trip_with_auth() {
     assert_eq!(unauth.status().as_u16(), 401);
 
     // POST /api/sessions (project_path must be an existing dir).
-    let tmp = std::env::temp_dir();
+    // A folder of its own: the session makes it a git repository.
+    let project = tempfile::tempdir().unwrap();
+    let tmp = project.path();
     let created = client
         .post(format!("{base}/api/sessions"))
         .bearer_auth(&token)

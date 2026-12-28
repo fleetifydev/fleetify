@@ -38,10 +38,12 @@ async fn the_memory_sidecar_reaches_its_sessions_memory_without_the_api_token() 
     let sidecar = server.client_without_token();
     let secret = fleetify_backend::services::internal_auth::internal_secret().to_string();
 
-    // A session, made the way the window makes one.
+    // A session, made the way the window makes one, in a folder of its own: the
+    // session makes it a git repository.
+    let project = tempfile::tempdir().unwrap();
     let created = window
         .post(server.url("/api/sessions"))
-        .json(&json!({ "title": "worker", "project_path": std::env::temp_dir() }))
+        .json(&json!({ "title": "worker", "project_path": project.path() }))
         .send()
         .await
         .unwrap();
