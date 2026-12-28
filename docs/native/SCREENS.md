@@ -323,8 +323,6 @@ These say that they aren't here yet where the user can reach them.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
-- **Motion:** the light that runs over a line's words while an agent is at it, and
-  how a row for an agent comes in.
 
 ### What differs on purpose
 
@@ -960,7 +958,6 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 - **In the control centre:** what the GPUI app leaves out there.
 - **On the composer:** what the GPUI app leaves out on its bar, and selecting text in Fleet's
   last answer. It is drawn smaller there, and a press wouldn't find the letters under it.
-- **How the empty map comes in.** All of it is there at once.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose

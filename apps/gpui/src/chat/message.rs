@@ -26,6 +26,7 @@ use crate::chat::steps::{agent, call, group, AgentStatus, Call};
 use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
+use crate::ui::light::{glowing_mark, lit};
 use crate::ui::motion::{over, Hover};
 use crate::ui::rich::{Frame, Look};
 use crate::ui::text::label;
@@ -354,7 +355,7 @@ fn agent_row(
         SubagentStatus::Stopped => AgentStatus::Stopped,
     });
     let run = known.map(|known| known.id.clone());
-    agent(title, status, run, ink, window, cx)
+    agent(tool_id, title, status, run, ink, window, cx)
 }
 
 /// A turn's work, folded, under its answer.
@@ -975,7 +976,13 @@ pub fn live(
 
 /// A line that says what goes on: that the conversation is compacted, or that
 /// a container starts.
-pub fn progress(says: String, part: Option<f64>, after: Option<String>, ink: &Ink) -> AnyElement {
+pub fn progress(
+    says: String,
+    part: Option<f64>,
+    after: Option<String>,
+    ink: &Ink,
+    cx: &App,
+) -> AnyElement {
     let palette = ink.palette;
     let share = part.map(|part| part.clamp(0.0, 1.0) as f32);
     let bar = share.map(|share| {
@@ -1007,15 +1014,14 @@ pub fn progress(says: String, part: Option<f64>, after: Option<String>, ink: &In
         .flex()
         .items_center()
         .gap(px(7.0))
-        .child(logo_mark(13.0, palette.high()))
+        .child(glowing_mark(13.0, palette.high(), cx))
         .child(
             div()
                 .flex()
                 .min_w_0()
                 .text_size(px(sizes::S12))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.med())
-                .child(label(says).spacing(-0.01).cut()),
+                .child(lit(says, -0.01, palette, cx)),
         )
         .children(after.map(|after| {
             div()

@@ -933,7 +933,9 @@ impl TranscriptView {
             } else {
                 container.detail.clone()
             };
-            progress(says, container.pct, None, ink)
+            div()
+                .id("container")
+                .child(progress(says, container.pct, None, ink, cx))
         });
         let compaction = now
             .compaction
@@ -951,7 +953,10 @@ impl TranscriptView {
                     })
                 });
                 let after = (since >= 5).then(|| format!("{}s", since / 5 * 5));
-                progress("Compacting conversation…".to_owned(), None, after, ink)
+                let says = "Compacting conversation…".to_owned();
+                div()
+                    .id("compaction")
+                    .child(progress(says, None, after, ink, cx))
             });
         div()
             .children(container)
