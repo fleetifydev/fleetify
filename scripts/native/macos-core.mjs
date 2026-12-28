@@ -46,6 +46,14 @@ export function run(program, args, options = {}) {
   return done.stdout;
 }
 
+/** The app's version, which every crate of this repository has. */
+export function version() {
+  const cargo = fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8");
+  const found = /^\[workspace\.package\][^[]*?^version = "([^"]+)"/ms.exec(cargo);
+  if (!found) throw new Error("Cargo.toml has no workspace version");
+  return found[1];
+}
+
 /**
  * Builds all of it: for this Mac only, or with `release` for both kinds.
  *
@@ -64,8 +72,7 @@ export function buildCore({ release = false, entry = "fleetify-macos", manifestP
       maxBuffer: Infinity,
     }),
   );
-  const { version } = metadata.packages.find((one) => one.name === entry) ?? {};
-  if (!version) throw new Error(`there is no crate ${entry} in ${manifestPath}`);
+  if (!metadata.packages.some((one) => one.name === entry)) throw new Error(`there is no crate ${entry} in ${manifestPath}`);
 
   const built = targets.map((target) =>
     buildLibrary({ entry, manifestPath, target, release, env, targetDir: metadata.target_directory }),
@@ -74,7 +81,7 @@ export function buildCore({ release = false, entry = "fleetify-macos", manifestP
   buildSidecars(targets, release, env);
   fs.writeFileSync(
     path.join(out, "App.xcconfig"),
-    `// Written by scripts/native/macos-core.mjs.\nMARKETING_VERSION = ${version}\nMACOSX_DEPLOYMENT_TARGET = ${MACOS}\n`,
+    `// Written by scripts/native/macos-core.mjs.\nMARKETING_VERSION = ${version()}\nMACOSX_DEPLOYMENT_TARGET = ${MACOS}\n`,
   );
 }
 

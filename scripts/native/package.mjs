@@ -34,7 +34,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { SIDECARS } from "../build-sidecars.mjs";
-import { run } from "./macos-core.mjs";
+import { run, version } from "./macos-core.mjs";
 
 const repo = path.resolve(import.meta.dirname, "../..");
 const target = path.resolve(repo, process.env.CARGO_TARGET_DIR ?? "target");
@@ -76,13 +76,6 @@ function read(program, args) {
 /** Whether `program` is there, before anything is built for it. */
 function needs(program, ...args) {
   if (spawnSync(program, args, { stdio: "ignore" }).error) throw new Error(`${program} isn't installed`);
-}
-
-function version() {
-  const cargo = fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8");
-  const found = /^\[workspace\.package\][^[]*?^version = "([^"]+)"/ms.exec(cargo);
-  if (!found) throw new Error("Cargo.toml has no workspace version");
-  return found[1];
 }
 
 function write(file, text, mode = 0o644) {
