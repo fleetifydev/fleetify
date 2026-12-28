@@ -15,6 +15,7 @@ pub mod dictation;
 pub mod element;
 pub mod export;
 mod fleet;
+pub mod given;
 mod glance;
 mod history;
 pub mod limits;
@@ -37,6 +38,7 @@ mod transcript;
 mod turn;
 pub mod turns;
 mod vm;
+pub mod working;
 
 pub use context::EnhanceError;
 pub use live::{Live, LiveKind, LiveTone};

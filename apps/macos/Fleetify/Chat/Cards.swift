@@ -14,6 +14,15 @@ func cardFlow(_ card: ChatCard) -> Flow {
     case .signedIn(let provider): Flow(top: 6, bottom: 6) { SignedIn(provider: provider) }
     // The room around it goes away with it.
     case .agentSignIn(let card): Flow { AgentSignInCard(card: card) }
+    case .given(let who, let task): Flow(top: 2, bottom: 16) { GivenCard(who: who, task: task).fadesIn() }
+    case .givenResult(let who, let folder, let isDone, let summary):
+        Flow(top: 4, bottom: 20) {
+            GivenResultCard(who: who, folder: folder, isDone: isDone, summary: summary).fadesIn()
+        }
+    case .report(let who, let folder, let level, let mark, let message):
+        Flow(top: 4, bottom: 14) {
+            ReportCard(who: who, folder: folder, level: level, mark: mark, message: message).fadesIn()
+        }
     case .refusal(let refusal): Flow(top: 6, bottom: 6) { RefusalCardView(refusal: refusal) }
     case .info(let tone, let title, let message):
         tone == .error

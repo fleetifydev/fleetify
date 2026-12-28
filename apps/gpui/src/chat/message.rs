@@ -20,6 +20,7 @@ use gpui::{
 use gpui_base::motion::transition;
 
 use crate::assets::Icon;
+use crate::chat::given;
 use crate::chat::ink::{folded, whole, CopyLook, Flow, Folding, Ink, Pictured};
 use crate::chat::markdown::markdown;
 use crate::chat::steps::{agent, call, group, AgentStatus, Call};
@@ -53,7 +54,7 @@ pub fn message(
             Some(summary) => compacted(message, summary, ink, window, cx),
             None => agents(message, transcript, ink, window, cx),
         }),
-        Role::System => systems(message, ink, window, cx),
+        Role::System => systems(message, transcript, ink, window, cx),
     }
 }
 
@@ -803,16 +804,28 @@ fn compacted(
 }
 
 /// What the app says in a chat.
-fn systems(message: &Message, ink: &Ink, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+fn systems(
+    message: &Message,
+    transcript: &Transcript,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let mut given = message.content.iter();
+    if let Some(card) = given.find_map(|block| given::card(block, transcript, ink, window, cx)) {
+        return Some(fading_in(&message.id, card, ink, window, cx).into_any_element());
+    }
     let mut cards = message.content.iter();
     if let Some(card) =
         cards.find_map(|block| super::cards::card(&message.id, block, ink, window, cx))
     {
         return Some(whole(vec![card], 0.0, ink.palette.scale));
     }
-    // It went away once the user was signed in.
-    let is_login = |block: &Block| matches!(block, Block::CliLogin(_));
-    if message.content.iter().any(is_login) {
+    // The first went away once the user was signed in. What another session asks
+    // shows beside the map.
+    let is_silent =
+        |block: &Block| matches!(block, Block::CliLogin(_) | Block::DispatchPermission { .. });
+    if message.content.iter().any(is_silent) {
         return None;
     }
     let text = message.first_text();
@@ -912,6 +925,19 @@ pub fn live(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let flows = written(transcript, typed, ink, window, cx);
+    let content = div().child(whole(flows, own::GAP, ink.palette.scale));
+    fading_in("live", content, ink, window, cx).into_any_element()
+}
+
+/// The parts of that, `typed` in place of the text that grows.
+pub fn written(
+    transcript: &Transcript,
+    typed: &str,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Flow> {
     let blocks = &transcript.answer;
     let last_text = blocks.iter().rposition(|block| block.text().is_some());
     let result = |id: &str| {
@@ -976,8 +1002,7 @@ pub fn live(
             body.row(call(&one, ink, window, cx));
         }
     }
-    let content = div().child(whole(body.flows, own::GAP, ink.palette.scale));
-    fading_in("live", content, ink, window, cx).into_any_element()
+    body.flows
 }
 
 /// A line that says what goes on: that the conversation is compacted, or that

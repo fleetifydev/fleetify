@@ -234,7 +234,7 @@ pub(super) fn read(message: &Message, known: &Known) -> Option<ChatMessage> {
             },
             None => answer(message, known),
         },
-        Role::System => system(message),
+        Role::System => system(message, known)?,
     };
     Some(ChatMessage {
         id: message.id.clone(),
@@ -279,30 +279,36 @@ fn mine(message: &Message, known: &Known) -> Option<ChatMessageBody> {
     })
 }
 
-fn system(message: &Message) -> ChatMessageBody {
+fn system(message: &Message, known: &Known) -> Option<ChatMessageBody> {
+    // What another session asks shows beside the map.
+    let is_silent = |block: &Block| matches!(block, Block::DispatchPermission { .. });
+    if message.content.iter().any(is_silent) {
+        return None;
+    }
+
     if let Some(card) = message
         .content
         .iter()
-        .find_map(|block| ChatCard::of(&message.id, block))
+        .find_map(|block| ChatCard::of(&message.id, block, known))
     {
-        return ChatMessageBody::Card { card };
+        return Some(ChatMessageBody::Card { card });
     }
     let text = message.first_text();
     if let Some(why) = text.strip_prefix("Task failed:") {
-        return ChatMessageBody::Failure {
+        return Some(ChatMessageBody::Failure {
             why: why.trim_start().to_owned(),
-        };
+        });
     }
     let icon = if text.starts_with("Task complete:") {
         "circle-check"
     } else {
         "arrow-right-left"
     };
-    ChatMessageBody::System {
+    Some(ChatMessageBody::System {
         icon: icon.to_owned(),
         // As HTML shows it: spaces and line ends in a row are one space.
         text: text.split_whitespace().collect::<Vec<_>>().join(" "),
-    }
+    })
 }
 
 /// A tool call as a message has it.
@@ -441,7 +447,8 @@ fn pieces(message: &Message, part: Range<usize>, known: &Known) -> Vec<ChatPiece
                 pieces.push(ChatPiece::Text { text });
             }
         } else {
-            pieces.extend(ChatCard::of(&message.id, block).map(|card| ChatPiece::Card { card }));
+            let card = ChatCard::of(&message.id, block, known);
+            pieces.extend(card.map(|card| ChatPiece::Card { card }));
         }
     }
     rows(&mut run, &mut pieces, known);
@@ -532,7 +539,7 @@ pub(super) fn turn(turn: &Turn, known: &Known) -> ChatMessage {
 }
 
 /// The answer that `transcript`'s agent writes, if it does.
-pub(super) fn live(transcript: &Transcript, known: &Known) -> Option<LiveAnswer> {
+pub(crate) fn live(transcript: &Transcript, known: &Known) -> Option<LiveAnswer> {
     let blocks = &transcript.answer;
     if !transcript.turn.running || blocks.is_empty() && transcript.calls.is_empty() {
         return None;

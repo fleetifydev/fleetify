@@ -2,11 +2,13 @@
 //! for the user to do, and what the app answers to its own commands.
 
 use fleetify_client::protocol::Artifact;
+use fleetify_viewmodel::chat::given::{level_name, short_task};
 use fleetify_viewmodel::chat::notices::{ListCard, MemoryText, Notice, Tone};
 use fleetify_viewmodel::chat::reading::{host_of, size_of};
-use fleetify_viewmodel::chat::{Block, Page, PageKind};
+use fleetify_viewmodel::chat::{Block, Page, PageKind, ReportLevel};
 
 use super::agent_sign_in::SignInCard;
+use super::known::Known;
 use super::server::TurnRefusal;
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -35,6 +37,29 @@ pub enum ChatCard {
     /// An agent that isn't signed in.
     AgentSignIn {
         card: SignInCard,
+    },
+    /// Work given to another session, which is at it (`ChatStatus::given`).
+    Given {
+        who: OtherAgent,
+        task: Option<String>,
+    },
+    /// How it ended.
+    GivenResult {
+        who: OtherAgent,
+        /// Where it worked.
+        folder: Option<String>,
+        is_done: bool,
+        /// Markdown.
+        summary: String,
+    },
+    /// Something that another session has to say by itself.
+    Report {
+        who: OtherAgent,
+        folder: Option<String>,
+        level: Tone,
+        /// What the mark on it says.
+        mark: String,
+        message: String,
     },
     /// A turn on a server that didn't start.
     Refusal {
@@ -147,10 +172,73 @@ impl From<&Artifact> for ChatArtifact {
     }
 }
 
+/// Another session that a card is about.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OtherAgent {
+    pub id: String,
+    pub name: String,
+    /// The agent's. Nothing once the session is gone: it doesn't open then.
+    pub tool: Option<String>,
+}
+
+impl OtherAgent {
+    fn of(id: &str, name: &str, known: &Known) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            tool: known.sessions.get(id).map(|session| session.tool.clone()),
+        }
+    }
+}
+
 impl ChatCard {
     /// The card of a block that has one, in the message with this ID.
-    pub(super) fn of(message: &str, block: &Block) -> Option<Self> {
+    pub(super) fn of(message: &str, block: &Block, known: &Known) -> Option<Self> {
+        let some = |text: &String| (!text.is_empty()).then(|| text.clone());
         Some(match block {
+            Block::DispatchPending {
+                agent_id,
+                agent_name,
+                task,
+            } => Self::Given {
+                who: OtherAgent::of(agent_id, agent_name, known),
+                task: short_task(task),
+            },
+            Block::DispatchResult {
+                agent_id,
+                agent_name,
+                success,
+                summary,
+                project_path,
+                ..
+            } => {
+                let its = known.sessions.get(agent_id).map(|session| &session.path);
+                Self::GivenResult {
+                    who: OtherAgent::of(agent_id, agent_name, known),
+                    folder: project_path.as_ref().or(its).and_then(some),
+                    is_done: *success,
+                    summary: summary.clone(),
+                }
+            }
+            Block::AgentReport {
+                agent_id,
+                agent_name,
+                message,
+                level,
+            } => Self::Report {
+                who: OtherAgent::of(agent_id, agent_name, known),
+                folder: known
+                    .sessions
+                    .get(agent_id)
+                    .and_then(|session| some(&session.folder)),
+                level: match level {
+                    ReportLevel::Info => Tone::Info,
+                    ReportLevel::Warn => Tone::Warning,
+                    ReportLevel::Error => Tone::Error,
+                },
+                mark: level_name(*level).to_owned(),
+                message: message.clone(),
+            },
             Block::Citations { items } if !items.is_empty() => {
                 let of_kind = |kind: PageKind| {
                     let pages = items.iter().filter(|page| page.kind == kind);

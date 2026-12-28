@@ -35,6 +35,18 @@ pub(crate) fn head(s: &str, units: usize) -> &str {
     s
 }
 
+/// `s.slice(-units)`, as [`head`].
+pub(crate) fn tail(s: &str, units: usize) -> &str {
+    let mut taken = 0;
+    for (at, c) in s.char_indices().rev() {
+        taken += c.len_utf16();
+        if taken > units {
+            return &s[at + c.len_utf8()..];
+        }
+    }
+    s
+}
+
 /// `s` with its first letter in upper case.
 pub(crate) fn capitalised(s: &str) -> String {
     let mut chars = s.chars();

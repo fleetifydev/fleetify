@@ -95,7 +95,7 @@ final class ChatModel {
         self.core = core
         status = ChatStatus(
             running: false, loaded: false, hasOlder: false, loadingOlder: false, isLanding: draft != nil,
-            canClear: false, progress: [], agent: nil, agents: 0, agentWorks: false
+            canClear: false, progress: [], given: [:], agent: nil, agents: 0, agentWorks: false
         )
         composer = ComposerModel(core: core.composer(), isOnMap: isFleets)
         draft?.composer = composer
