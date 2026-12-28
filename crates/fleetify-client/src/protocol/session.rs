@@ -286,6 +286,9 @@ pub struct SessionChange {
     /// `Some(None)` leaves it to the agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<Option<String>>,
+    /// Which tools it may use, as [`Session::tool_overrides`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_overrides: Option<String>,
 }
 
 impl SessionChange {
@@ -302,6 +305,10 @@ impl SessionChange {
         put(&mut session.tool, &self.tool);
         put(&mut session.permission_mode, &self.permission_mode);
         put(&mut session.sandbox, &self.sandbox);
+        put(
+            &mut session.tool_overrides,
+            &self.tool_overrides.clone().map(Some),
+        );
         put(&mut session.model_name, &self.model_name.clone().map(Some));
         put(&mut session.effort, &self.effort.clone().map(Some));
     }

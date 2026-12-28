@@ -43,6 +43,9 @@ final class ComposerModel {
     var isNearMic = false
     /// How much of the row the button of the servers takes, where there is one.
     var serversWidth: CGFloat = 0
+    /// The same of those of the sandbox and of the tools.
+    var sandboxWidth: CGFloat = 0
+    var toolsWidth: CGFloat = 0
     /// Counts how often the keys went to another row of what is picked from.
     private(set) var steps = 0
 
@@ -88,6 +91,8 @@ final class ComposerModel {
         case agent
         /// The servers whose tools it gets.
         case servers
+        /// What the agent's commands can reach, and the rules for its tools.
+        case sandbox, tools
         /// How Fleet works, under its map.
         case mode
         /// The menus of the row over a composer whose session isn't started yet.

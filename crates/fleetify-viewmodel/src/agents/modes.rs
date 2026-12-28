@@ -13,7 +13,12 @@ use crate::remote::run::ModeCap;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Permission {
     /// One of these.
-    Modes { modes: Vec<Mode> },
+    Modes {
+        modes: Vec<Mode>,
+        /// What its commands can reach, for one that can be told that too.
+        #[serde(default)]
+        sandbox: Option<Vec<String>>,
+    },
     /// When it asks, and what its commands can reach, each on its own.
     ApprovalSandbox {
         approvals: Vec<String>,
@@ -130,6 +135,7 @@ fn common() -> Permission {
             Mode::new("acceptEdits", "Accept edits"),
             Mode::new("bypassPermissions", "Bypass permissions"),
         ],
+        sandbox: None,
     }
 }
 
@@ -137,7 +143,7 @@ impl Permission {
     /// The modes to pick from.
     pub fn modes(&self) -> Vec<Mode> {
         match self {
-            Self::Modes { modes } => modes.clone(),
+            Self::Modes { modes, .. } => modes.clone(),
             Self::ApprovalSandbox { approvals, .. } => {
                 let label = |id| match id {
                     "untrusted" => "Ask every time",
@@ -160,7 +166,7 @@ impl Permission {
     /// What `/plan` or `/yolo` sets, if the agent has such a mode.
     pub fn preset(&self, preset: Preset) -> Option<Setting> {
         match self {
-            Self::Modes { modes } => {
+            Self::Modes { modes, .. } => {
                 let is_it = |mode: &&Mode| match preset {
                     Preset::Plan => mode.id == "plan",
                     Preset::Yolo => is_loud(&mode.id),

@@ -135,7 +135,7 @@ impl Composer {
         }
     }
 
-    fn is_menu_open(&self, which: Menu) -> bool {
+    pub(super) fn is_menu_open(&self, which: Menu) -> bool {
         matches!(&self.open, Some(Open::Menu(open)) if *open == which)
     }
 

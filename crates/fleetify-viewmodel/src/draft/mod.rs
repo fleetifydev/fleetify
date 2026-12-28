@@ -527,11 +527,12 @@ impl Draft {
 
     /// What it can only be told once it is there.
     pub fn after(&self) -> Option<SessionChange> {
-        let sandbox = self.session.sandbox.clone()?;
-        Some(SessionChange {
-            sandbox: Some(Some(sandbox)),
+        let change = SessionChange {
+            sandbox: self.session.sandbox.clone().map(Some),
+            tool_overrides: self.session.tool_overrides.clone(),
             ..SessionChange::default()
-        })
+        };
+        (change != SessionChange::default()).then_some(change)
     }
 
     /// What the app says in its chat before anything is sent.

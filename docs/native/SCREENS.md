@@ -242,6 +242,11 @@ branch, and does what was picked. Git itself refuses what would lose work.
 Shift+Tab. The panel says why the others are off. `remote/run.rs` in the view models knows
 what a server allows; the backend decides it again.
 
+**What an agent can reach is in the row** beside "Servers", for one that can be told: "Sandbox"
+for what its commands can reach, and "Tools" for which of its tools it may use, asks for, or
+never gets. A session that isn't started yet keeps both for its start. `agents/reach.rs` in
+the view models says what shows.
+
 **With GitHub connected, the pull requests are there too:** a chip with the one that shows
 and the list of all that are open, a ring with its checks, which can be read and run again,
 and what can be done with it: open it, merge it, have the session's agent resolve its
@@ -302,8 +307,8 @@ These say that they aren't here yet where the user can reach them.
 
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **In the composer:** sandbox and tools, the model that routing picked, the
-  account's limits, and the dashed line that runs around the field while a draft is written better. This
+- **In the composer:** the model that routing picked, the account's limits, and the
+  dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
   couldn't be made. That one never works in today's app either. Why it couldn't is in the

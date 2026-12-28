@@ -5,7 +5,7 @@ use std::sync::Arc;
 use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::agents::models;
 use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
-use fleetify_viewmodel::agents::{Group, Lineup};
+use fleetify_viewmodel::agents::{Agent, Group, Lineup};
 use gpui::Context;
 
 use super::Composer;
@@ -44,6 +44,10 @@ impl Choices {
 
     pub fn is_linked(&self) -> bool {
         self.session().is_some_and(Session::is_linked)
+    }
+
+    pub fn agents(&self) -> &[Agent] {
+        &self.lineup.agents
     }
 
     pub fn bypass_allowed(&self) -> bool {

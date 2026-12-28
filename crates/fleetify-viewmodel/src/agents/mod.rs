@@ -4,6 +4,7 @@
 pub mod commands;
 pub mod models;
 pub mod modes;
+pub mod reach;
 mod vm;
 
 use fleetify_client::protocol::Effort;
@@ -11,6 +12,7 @@ use serde::Deserialize;
 
 pub use models::{Group, Model};
 pub use modes::{Mode, Permission};
+pub use reach::ToolMatrix;
 pub use vm::{AgentsVm, Lineup};
 
 /// An agent or a provider of models, as the app's catalogue lists it.
@@ -93,6 +95,9 @@ pub struct Capabilities {
     /// Whether it can use the tools of a server.
     #[serde(default)]
     pub server_tools: Option<ServerTools>,
+    /// The tools that it can be given rules for.
+    #[serde(default)]
+    pub tool_matrix: Option<ToolMatrix>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

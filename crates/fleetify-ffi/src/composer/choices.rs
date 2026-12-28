@@ -5,11 +5,12 @@ use std::sync::Arc;
 use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, AUTO};
 use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
+use fleetify_viewmodel::agents::reach;
 use fleetify_viewmodel::agents::{Group, Lineup, Model};
 use fleetify_viewmodel::remote::run::ModeCap;
 
 use super::state::{ComposerChoices, EffortChoice, ModeChoice, ModelChoice, ModelGroup};
-use super::{same, Came, Now};
+use super::{same, Came, Composer, Now};
 
 /// What the composer picks from, for the session as it is now.
 #[derive(Default)]
@@ -242,6 +243,13 @@ impl Now {
         true
     }
 
+    fn set_rules(&self, rules: String) {
+        self.change(SessionChange {
+            tool_overrides: Some(rules),
+            ..SessionChange::default()
+        });
+    }
+
     pub(super) fn set_effort(&self, level: &str) {
         self.change(SessionChange {
             effort: Some(level.to_owned()),
@@ -289,6 +297,8 @@ impl Now {
             )
         });
         let levels = choices.efforts.iter();
+        // Fleet itself runs nothing.
+        let agents = session.filter(|_| self.links.map.is_none());
         ComposerChoices {
             model: choices.model.clone(),
             effort: effort_label(effort).to_owned(),
@@ -296,6 +306,9 @@ impl Now {
             groups: groups.unwrap_or_default(),
             group: on.map(|group| group.id.clone()),
             modes_note: modes::note(choices.cap.as_ref()),
+            sandbox: agents.and_then(|session| reach::sandbox(&choices.lineup.agents, session)),
+            tool_rules: agents
+                .and_then(|session| reach::tool_rules(&choices.lineup.agents, session)),
             modes: choices
                 .modes
                 .iter()
@@ -313,5 +326,43 @@ impl Now {
             has_folder: self.links.map.is_none()
                 && session.is_some_and(|session| !session.project_path.is_empty()),
         }
+    }
+}
+
+#[uniffi::export]
+impl Composer {
+    /// Sets what the agent's commands can reach.
+    pub fn set_sandbox(&self, id: String) {
+        self.now().change(SessionChange {
+            sandbox: Some(Some(id)),
+            ..SessionChange::default()
+        });
+    }
+
+    /// Switches the sandbox of an agent on or off that has no more of it.
+    pub fn turn_sandbox(&self) {
+        let turned = {
+            let now = self.now();
+            let session = now.session();
+            let sandbox =
+                session.and_then(|session| reach::sandbox(&now.choices.lineup.agents, session));
+            sandbox.and_then(|sandbox| sandbox.turned())
+        };
+        if let Some(turned) = turned {
+            self.set_sandbox(turned.to_owned());
+        }
+    }
+
+    /// Sets the rule for one of the agent's tools, or leaves that to the agent.
+    pub fn set_tool_rule(&self, tool: &str, decision: Option<String>) {
+        let now = self.now();
+        if let Some(session) = now.session() {
+            let had = session.tool_overrides.as_deref();
+            now.set_rules(reach::with_rule(had, tool, decision.as_deref()));
+        }
+    }
+
+    pub fn reset_tool_rules(&self) {
+        self.now().set_rules(reach::NO_RULES.to_owned());
     }
 }
