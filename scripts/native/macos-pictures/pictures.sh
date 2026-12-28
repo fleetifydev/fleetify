@@ -526,6 +526,11 @@ order /memory
 picture order-memory 3
 order /mcp
 picture order-mcp 3
+order /help
+picture help 2
+hand click 560 137
+picture help-commands 2
+hand key escape
 rm -rf "$remote" /tmp/.git /tmp/gh-signed-in /tmp/.claude /tmp/CLAUDE.md
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)

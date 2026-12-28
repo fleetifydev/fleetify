@@ -80,6 +80,8 @@ final class AppModel {
     private(set) var pullForm: PullFormModel?
     /// What an agent says of a branch's changes.
     private(set) var review: ReviewModel?
+    /// What `/help` lists.
+    private(set) var help: HelpModel?
     /// Who can see a session, over all of it.
     private(set) var sharing: ShareModel?
     /// A terminal on a server, over all of it.
@@ -92,7 +94,7 @@ final class AppModel {
     /// One of these has the keyboard.
     var isUnderForm: Bool {
         gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil || pullForm != nil
-            || review != nil || tour != nil || syncQuestion != nil
+            || review != nil || help != nil || tour != nil || syncQuestion != nil
     }
     /// The way from the first set-up into the app, while it takes.
     var wayIn: WayIn?
@@ -268,6 +270,7 @@ final class AppModel {
             case .heard: composer?.focus()
             case .newSession: self?.newSession()
             case .openRunPanel: composer?.show(.run)
+            case .openHelp(let help): self?.open(help)
             case .notHere(let what): self?.notHereYet(what)
             }
         }
@@ -626,6 +629,17 @@ final class AppModel {
         rows.closeCard()
         review = ReviewModel(core: form, asked: agent) { [weak self] in
             self?.review = nil
+            self?.dialogClosed()
+        }
+    }
+
+    func open(_ help: Help) {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        self.help = HelpModel(help: help) { [weak self] in
+            self?.help = nil
             self?.dialogClosed()
         }
     }
@@ -1058,7 +1072,7 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        let overAll: [(any PageForm)?] = [terminal, sharing, feedback, pullForm, review, gitHub]
+        let overAll: [(any PageForm)?] = [terminal, sharing, feedback, pullForm, review, help, gitHub]
         if let form = overAll.compactMap({ $0 }).first { return form }
         return remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }

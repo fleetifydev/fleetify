@@ -68,6 +68,10 @@ struct Shell: View {
                     ReviewDialog(app: model, review: review, window: window.size.height)
                         .id(ObjectIdentifier(review))
                 }
+                if let help = model.help {
+                    HelpDialog(help: help, window: window.size.height)
+                        .id(ObjectIdentifier(help))
+                }
                 if let share = model.sharing {
                     ShareDialog(app: model, share: share, window: window.size.width)
                         .id(ObjectIdentifier(share))

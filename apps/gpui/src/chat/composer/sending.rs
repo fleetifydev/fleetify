@@ -11,10 +11,11 @@ use fleetify_viewmodel::chat::composer::{
 };
 use fleetify_viewmodel::chat::orders::{self, Order};
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
+use fleetify_viewmodel::help::Help;
 use gpui::{Context, Focusable as _, Task, Window};
 
 use super::files::Added;
-use super::{Composer, Enhanced, Open, Unsent};
+use super::{help, Composer, Enhanced, Open, Unsent};
 use crate::state::not_here_yet;
 
 /// How long what became of an enhanced draft shows.
@@ -392,7 +393,12 @@ impl Composer {
     ) {
         let what = match order {
             Order::Models => return self.open_run_panel(cx),
-            Order::Help => "Help",
+            Order::Help => {
+                let tool = self.choices.session().map_or("", |session| &session.tool);
+                let is_mac = cfg!(target_os = "macos");
+                let help = Help::of(is_mac, tool, &self.seen.commands);
+                return help::open(&self.state, help, window, cx);
+            }
             Order::Prompts(_) => "The saved prompts",
             _ => {
                 let context = self.context();
