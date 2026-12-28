@@ -35,6 +35,16 @@ struct WorkspacePanel: View {
                             app.sessions.facts(sessionId: $0) == nil
                         }
                     }
+                case .memories:
+                    Group {
+                        if let memories = workspace.memories, memories.session == chat.session {
+                            MemoriesPane(app: app, chat: chat, memories: memories).id(ObjectIdentifier(memories))
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .modifier(ViewComes())
+                    .onChange(of: chat.session, initial: true) { workspace.needMemories(of: chat.session) }
                 case .tasks:
                     Group {
                         if let tasks = workspace.tasks, tasks.session == chat.session {
@@ -116,6 +126,12 @@ private struct WorkspaceBar: View {
             }
             Spacer(minLength: 0)
             if now.front == .terminal { TerminalOptions(app: app) }
+            if now.front == .memories, let memories = app.workspace.memories, memories.look != nil {
+                WorkspaceButton(
+                    name: "New memory", icon: .plus, size: 16, isOn: memories.editors[MemoriesModel.new] != nil
+                ) { memories.turnNew() }
+                ReadAgain(memories: memories)
+            }
             if now.front == .tasks, let tasks = app.workspace.tasks, !tasks.now.finished.isEmpty {
                 WorkspaceButton(name: "Clear finished", icon: .trash, size: 15) { tasks.clearFinished() }
             }
@@ -135,6 +151,21 @@ private struct WorkspaceBar: View {
         .frame(height: 43)
         .padding(.bottom, 1)
         .overlay(alignment: .bottom) { look.line.frame(height: 1) }
+    }
+}
+
+/// Reads the memories again.
+private struct ReadAgain: View {
+    let memories: MemoriesModel
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        if memories.look?.isLoading == true {
+            GoingRound(icon: .refresh, size: 14, takes: 0.8).foregroundStyle(look.dim).frame(width: 28, height: 28)
+        } else {
+            WorkspaceButton(name: "Refresh", icon: .refresh, size: 14) { memories.read() }
+        }
     }
 }
 
@@ -208,6 +239,27 @@ private struct TabCross: View {
     }
 }
 
+/// A button with words (`.sd-btn`), 26 points high.
+struct PaneButton: View {
+    let name: String
+    var says: String?
+    var isPrimary = false
+    let action: @MainActor () -> Void
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Press(name, radius: 7, action: action) { isHovered in
+            Line(says ?? name, 12.5, .medium)
+                .foregroundStyle(isPrimary ? look.theme.color.surface.card : look.high)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(box(7).fill(isPrimary ? look.high : look.ink(isHovered ? 0.13 : 0.08)))
+        }
+        .fixedSize()
+    }
+}
+
 /// A square button of a head, 28 points high.
 struct WorkspaceButton: View {
     let name: String
@@ -262,10 +314,12 @@ struct WorkspaceButtons: View {
 }
 
 /// A view's place without anything in it.
-struct EmptyPane: View {
+struct EmptyPane<Under: View>: View {
     let icon: Glyph
     let title: String
     let text: String
+    /// What is under the text.
+    @ViewBuilder let under: Under
 
     @Environment(\.look) private var look
 
@@ -283,9 +337,16 @@ struct EmptyPane: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(look.dim)
                 .frame(maxWidth: 260)
+            under
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 40)
         .frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
+    }
+}
+
+extension EmptyPane where Under == EmptyView {
+    init(icon: Glyph, title: String, text: String) {
+        self.init(icon: icon, title: title, text: text) {}
     }
 }

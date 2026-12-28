@@ -2320,15 +2320,21 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   one and a half. A command's output shows while its turn still runs, where today it only
   does once the turn is a message. "Open in Browser" opens the user's own browser, until
   the workspace has one.
+- **The memories** (`workspace/panes/memories-view.tsx`) are the notes that Fleetify keeps
+  for the project, the agent's own notes, and the CLAUDE.md and AGENTS.md that it reads. A
+  card opens to be read, or to be written in place; the bin asks once whether it is meant.
+  What shows is `workspace/memories.rs`, and `session_memories.rs` in `fleetify-host` reads,
+  saves and deletes. It keeps what stands before the text of an agent's note, and takes a
+  deleted note's line out of its MEMORY.md, one after another.
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
   where today it closes them, which ends what runs in them. A view that is open already
   comes to the front.
 
-**Left out:** changes, the browser, files and memories, which say so in their place; a dev
-server that was started in a terminal; how many lines the branch changed, how many agents work and the dev
-server's address beside a view's name, and finding that address in a terminal's output;
+**Left out:** changes, the browser and files, which say so in their place; a dev server that
+was started in a terminal; how many lines the branch changed, how many agents work and the
+dev server's address beside a view's name, and finding that address in a terminal's output;
 the workspace inside an agent on Fleet's map; and in the chat's head the session's
 details.
 
@@ -2339,7 +2345,9 @@ larger letters, another session and back, and one on a server that a stand-in fo
 The side chat beside today's, in both themes: empty, an answer, a failure; and one that is
 stopped, a long one that is followed, and two lines in the field. The tasks beside today's,
 dark: running and finished ones and a server's card; and a command whose output is
-followed, selecting in it, and clearing the finished ones.
+followed, selecting in it, and clearing the finished ones. The memories beside today's,
+dark: all three groups and opened cards; and a note that is added, one of the agent's that
+is changed and one that is deleted, with their files looked at.
 The macOS app's models without a window.
 
 **Not checked:** an agent's run, a side chat and tasks with a real agent, one that is a session of its own, and

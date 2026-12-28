@@ -135,9 +135,17 @@ extension AppModel {
             panel.stopCorrecting()
             return true
         }
-        if isEscape, held.isEmpty, showsWorkspace, field is CodeAreaView {
-            // In the side chat's field it is for nothing in the chat beside.
-            return true
+        if workspaceHolds(field) {
+            let editor = workspace.now.front == .memories ? workspace.memories?.writing : nil
+            if isEscape, held.isEmpty {
+                // It is for nothing in the chat beside.
+                if let editor { workspace.memories?.cancel(editor) }
+                return true
+            }
+            if held == .command, event.keyCode == 36 || event.keyCode == 76, let editor {
+                if !event.isARepeat { workspace.memories?.save(editor) }
+                return true
+            }
         }
         let writes = composer?.holds(field) == true
         // Fleet's chat has its page to itself, as every other.
