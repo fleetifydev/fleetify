@@ -209,6 +209,7 @@ the pointer and the keyboard do in a window. What to look at first is in
 | `apps/gpui/src/chat/markdown.rs`, `code.rs`, `ui/rich.rs`, `ui/selection.rs` | Text: markdown, code, tables, and selecting over all of them |
 | `apps/gpui/src/chat/steps.rs`, `details.rs` | What an agent did, in rows that open |
 | `crates/fleetify-viewmodel/src/chat/turns.rs`, `apps/gpui/src/chat/turn.rs` | The chat's styles and views, and an agent's turn with its steps folded into one line |
+| `crates/fleetify-viewmodel/src/remote/attached.rs`, `apps/gpui/src/chat/composer/servers.rs` | The servers whose tools the agent gets: a button before "+", for who has servers, and its menu |
 | `crates/fleetify-viewmodel/src/chat/about.rs`, `apps/gpui/src/chat/composer/card.rs` | The card over the presence mark: what the agent did in this chat, how often the user was here lately, what to ask next |
 | `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
 | `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
@@ -239,7 +240,7 @@ These say that they aren't here yet where the user can reach them.
   sign-in and a refusing server, images from a host, and math.
 - **Commands:** `/help`, the saved prompts, and the cards that list skills,
   hooks, commands and MCP servers, a diff or memory files.
-- **In the composer:** sandbox, tools and servers, the limits a server
+- **In the composer:** sandbox and tools, the limits a server
   sets on modes, the model that routing picked, the account's limits, the MCP
   issues of the presence mark (the amber dot), and the dashed line that
   runs around the field while a draft is written better. This build has nothing
@@ -381,6 +382,7 @@ What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac
 | `apps/macos/Fleetify/Composer/ComposerField.swift` | The field, an AppKit text view: its keys, what is pasted and dropped, the wash behind a mentioned file |
 | `apps/macos/Fleetify/Composer/PresenceMark.swift` | The mark before the field that says what the agent is at |
 | `apps/macos/Fleetify/Composer/PresenceCardView.swift` | The card over the mark: what the agent did in this chat, how often the user was here lately, what to ask next |
+| `apps/macos/Fleetify/Composer/ServersButton.swift` | The button for the servers whose tools the agent gets, with its menu |
 | `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
 | `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, the branches, and the panel that changes it |
 | `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
@@ -457,8 +459,6 @@ first is in
 ### What it leaves out
 
 - **The Container tab** of the source's menu. It says that it isn't here yet.
-- **What is attached doesn't show:** a server whose folder is attached to the session gets
-  its tools to the agent, but the composer's "Servers" button isn't here yet.
 
 Also missing is the row over the composer of a session that was started but holds no
 message. Today it shows there too, and changes the folder of a session.
@@ -518,8 +518,8 @@ session has, so commands, files, dictation and the run panel work the same.
 
 ### What it leaves out
 
-- **The Container tab, and what is attached,** as in [the GPUI app](#a-new-session), and
-  the row over the composer of a session that holds no message.
+- **The Container tab,** as in [the GPUI app](#a-new-session), and the row over the
+  composer of a session that holds no message.
 
 ### What differs on purpose
 

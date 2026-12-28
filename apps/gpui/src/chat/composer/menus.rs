@@ -40,6 +40,8 @@ pub(super) enum Menu {
     Microphones,
     /// What Fleet does with a message.
     Fleet,
+    /// The servers whose tools the agent gets.
+    Servers,
 }
 
 impl Composer {
@@ -49,12 +51,15 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let servers = self.servers_button(palette, window, cx);
         let attach = self.tool(Menu::Attach, palette, window, cx);
         let more = self.tool(Menu::More, palette, window, cx);
         div()
             .flex()
             .flex_none()
+            .items_end()
             .gap(px(2.0))
+            .children(servers)
             .child(attach)
             .child(more)
     }

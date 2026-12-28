@@ -16,6 +16,7 @@ use crate::agents::{Agent, Lineup};
 use crate::chat::Transcript;
 use crate::clock;
 use crate::fleet::turn::FLEET_TITLE;
+use crate::remote::attached::Change;
 use crate::remote::folders::leaf;
 use crate::remote::run::capped;
 use crate::sessions::list::folder_name;
@@ -301,15 +302,15 @@ impl Draft {
     /// Gives its agent the tools of the server `id`, which start in `folder`
     /// there, or in its usual one.
     pub fn attach(&mut self, id: &str, folder: Option<&str>) {
-        self.detach(id);
-        self.attached.push(ToAttach {
+        self.change_attached(Change::Attach(ToAttach {
             connection_id: id.to_owned(),
             workdir: folder.map(str::to_owned),
-        });
+        }));
     }
 
-    pub fn detach(&mut self, id: &str) {
-        self.attached.retain(|other| other.connection_id != id);
+    /// Changes the servers whose tools its agent gets.
+    pub fn change_attached(&mut self, change: Change) {
+        self.attached = change.of(std::mem::take(&mut self.attached));
     }
 
     /// Has it work in a clone of the repository at `url`.

@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use fleetify_client::protocol::{self, EntryKind, Server, ServerPlace, ServerState};
+use fleetify_client::protocol::{self, EntryKind, Server, ServerPlace, ServerState, ToAttach};
 use fleetify_viewmodel::draft::Source;
+use fleetify_viewmodel::remote::attached::Change;
 use fleetify_viewmodel::remote::folders::{above, inside, trail, Browsing, Doing};
 use fleetify_viewmodel::remote::{destination, retry_note, run, standing};
 
@@ -165,6 +166,15 @@ impl Drafting {
                 .runtime
                 .spawn(async move { servers.read().await });
         }
+    }
+
+    /// The servers whose tools its agent gets.
+    pub fn attached(&self) -> Vec<ToAttach> {
+        self.now().draft.attached().to_vec()
+    }
+
+    pub fn change_attached(self: &Arc<Self>, change: Change) {
+        self.set(|draft| draft.change_attached(change));
     }
 
     /// What is looked at, and the server that it is on.

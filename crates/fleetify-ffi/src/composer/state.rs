@@ -5,6 +5,7 @@ use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
 
 use super::hub::ComposerOnMap;
+use super::servers::ComposerServers;
 
 /// A composer at one moment.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -44,6 +45,8 @@ pub struct ComposerState {
     pub choices_number: u64,
     /// What there is besides under Fleet's map.
     pub on_map: Option<ComposerOnMap>,
+    /// The servers whose tools the agent gets, for who has any.
+    pub servers: Option<ComposerServers>,
 }
 
 /// A text with a caret in it. Places are in UTF-16 units.

@@ -47,6 +47,7 @@ pub use chat_export::ExportFormat;
 pub use composer::{
     card::PresenceCard,
     hub::{ComposerOnMap, FleetAccess, FleetLast, FleetModeRow, FleetSays},
+    servers::{ComposerServer, ComposerServers, ComposerServersNote},
     state::{
         CommandRow, ComposerChoices, ComposerEffect, ComposerEnhanced, ComposerFile,
         ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion, ComposerState,

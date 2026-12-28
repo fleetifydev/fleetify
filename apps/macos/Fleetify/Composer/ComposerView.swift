@@ -97,7 +97,7 @@ struct ComposerView: View {
             Color.clear
                 .frame(height: 0)
                 .overlay(alignment: .bottomLeading) {
-                    OverComposer(composer: composer, width: width, window: page.height)
+                    OverComposer(app: app, composer: composer, width: width, window: page.height)
                 }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
@@ -132,8 +132,10 @@ struct ComposerView: View {
             PresenceButton(composer: composer)
                 .padding(.bottom, 2)
             let isOnMap = composer.isOnMap
-            ComposerField(composer: composer, width: max(0, width - (isOnMap ? 92 : 152) - composer.arrow))
+            let rest = (isOnMap ? 92 : 152) + composer.arrow + composer.serversWidth
+            ComposerField(composer: composer, width: max(0, width - rest))
             if !isOnMap {
+                if let servers = composer.state.servers { ServersButton(composer: composer, servers: servers) }
                 // A menu that is wider than what is free beside it moves back.
                 let free = (page.width - width) / 2 + 89
                 Tool(composer: composer, which: .attach, title: "Attach, mention a file, run a command", icon: .plus) {
@@ -203,6 +205,7 @@ private struct Raised: ViewModifier {
 
 /// What is open over the unit.
 private struct OverComposer: View {
+    let app: AppModel
     let composer: ComposerModel
     let width: CGFloat
     /// How high the window is.
@@ -219,6 +222,8 @@ private struct OverComposer: View {
                 FleetModeMenu(composer: composer, onMap: onMap)
             } else if composer.open == .agent, let card = composer.card, let lately = composer.lately {
                 PresenceCardView(composer: composer, card: card, lately: lately, window: window)
+            } else if composer.open == .servers, let servers = composer.state.servers, servers.refusal == nil {
+                ServersMenu(app: app, composer: composer, servers: servers)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

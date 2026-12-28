@@ -16,6 +16,7 @@ use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
 use fleetify_client::Client;
 use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches;
+use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
@@ -41,6 +42,7 @@ use dictating::Dictation;
 use files::Added;
 use picking::Picking;
 use sending::{Enhanced, Unsent};
+use servers::Attaching;
 use state::{ComposerChoices, ComposerEffect, ComposerState, ComposerText};
 
 mod asking;
@@ -51,6 +53,7 @@ mod files;
 pub(crate) mod hub;
 mod picking;
 pub(crate) mod sending;
+pub(crate) mod servers;
 pub(crate) mod state;
 mod units;
 
@@ -81,7 +84,9 @@ pub(crate) struct Links {
     pub sessions: SessionListVm,
     pub agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
-    pub servers: watch::Receiver<Vec<Attachment>>,
+    pub servers: watch::Sender<Vec<Attachment>>,
+    /// The user's servers.
+    pub remote: RemoteServers,
     pub client: Client,
     /// The settings of dictation, and what it can work with.
     pub remembered: UiStateStore,
@@ -137,6 +142,8 @@ struct Now {
     dictation: Dictation,
     git: Git,
     effects: Vec<ComposerEffect>,
+    /// What goes on with the attached servers.
+    attaching: Attaching,
     /// What the card said last that the agent did.
     counted: Option<card::Counted>,
 }
@@ -157,6 +164,8 @@ enum Came {
     },
     Git(Git),
     Microphones(Vec<VoiceDevice>),
+    /// The servers that the session has from now on, or why it hasn't.
+    Attached(Result<Vec<Attachment>, String>),
 }
 
 /// Where what comes is left, and whoever waits is told.
@@ -234,6 +243,7 @@ impl Composer {
             dictation: Dictation::default(),
             git: Git::default(),
             effects: Vec::new(),
+            attaching: Attaching::default(),
             counted: None,
         };
         now.look_at_voice();
@@ -281,13 +291,15 @@ impl Composer {
             }
         });
         let looks_at_models = self.links.runtime.spawn(self.models_change());
+        let looks_at_servers = self.links.runtime.spawn(self.servers_change());
         Arc::new(ComposerUpdates {
             chat: Updates::of(self.links.chat.transcript()),
             sessions: Updates::of(self.links.sessions.sessions()),
             lineup: Updates::of(self.links.agents.lineup()),
-            others: Mutex::new((self.links.servers.clone(), changed)),
+            others: Mutex::new((self.links.servers.subscribe(), changed)),
             asks_git,
             looks_at_models,
+            looks_at_servers,
         })
     }
 
@@ -618,6 +630,7 @@ impl Now {
             place: self.place(),
             choices_number: self.choices_number,
             on_map: self.on_map(),
+            servers: self.shown_servers(),
         }
     }
 
@@ -630,6 +643,7 @@ impl Now {
                 Came::Enhanced { draft, written } => self.take_enhanced(draft, written),
                 Came::Git(git) => self.git = git,
                 Came::Microphones(listed) => self.take_microphones(listed),
+                Came::Attached(kept) => self.attached(kept),
             }
         }
     }
@@ -733,6 +747,7 @@ pub struct ComposerUpdates {
     others: Mutex<Others>,
     asks_git: JoinHandle<()>,
     looks_at_models: JoinHandle<()>,
+    looks_at_servers: JoinHandle<()>,
 }
 
 #[uniffi::export]
@@ -781,6 +796,7 @@ impl ComposerUpdates {
     pub fn close(&self) {
         self.asks_git.abort();
         self.looks_at_models.abort();
+        self.looks_at_servers.abort();
         self.chat.close();
         self.sessions.close();
         self.lineup.close();
@@ -799,5 +815,6 @@ impl Drop for ComposerUpdates {
     fn drop(&mut self) {
         self.asks_git.abort();
         self.looks_at_models.abort();
+        self.looks_at_servers.abort();
     }
 }

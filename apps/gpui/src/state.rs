@@ -405,9 +405,7 @@ impl AppState {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.chats.set_servers(&id, servers.clone());
-                this.servers.insert(id, servers.into());
-                cx.notify();
+                this.put_attached(&id, servers, cx);
             });
         })
         .detach();
@@ -419,6 +417,13 @@ impl AppState {
             self.servers.insert(id.to_owned(), Arc::default());
             self.ask_for_servers(id, cx);
         }
+    }
+
+    /// Takes the servers that a session has from now on.
+    pub fn put_attached(&mut self, id: &str, servers: Vec<Attachment>, cx: &mut Context<Self>) {
+        self.chats.set_servers(id, servers.clone());
+        self.servers.insert(id.to_owned(), servers.into());
+        cx.notify();
     }
 
     /// The servers attached to a session, as far as they were asked for.
