@@ -14,6 +14,7 @@ mod picking;
 mod presence;
 mod pull_dialog;
 mod pulls;
+mod review_dialog;
 mod run_panel;
 mod sending;
 pub(in crate::chat) mod servers;

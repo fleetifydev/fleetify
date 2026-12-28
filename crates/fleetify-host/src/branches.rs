@@ -28,7 +28,7 @@ use crate::github::GitHubSetup;
 mod making;
 mod pulls;
 
-pub use making::{Made, Written};
+pub use making::{Made, Review, Written};
 
 /// How often git is asked for what the branches are.
 const ASKS: Duration = Duration::from_secs(5);

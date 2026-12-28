@@ -233,6 +233,8 @@ extension AppModel {
         core.openFile(sessionId: session, path: path, line: line)
         workspace.needFiles(of: session)
         workspace.open(.files)
+        // It lies over what was opened from it.
+        review?.close()
     }
 
     /// Names lines of the file that shows in the message that is being written.

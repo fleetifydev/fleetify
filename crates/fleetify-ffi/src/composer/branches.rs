@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use fleetify_client::protocol::Session;
-use fleetify_host::branches::{folder_of, Links, Made, SessionBranches, Written};
+use fleetify_host::branches::{folder_of, Links, Made, Review, SessionBranches, Written};
 use fleetify_viewmodel::chat::branches::{
     cut_in_the_middle, place, Branch, Doing, Place, Side, Strip, WAITS,
 };
@@ -102,6 +102,13 @@ impl Composer {
         }))
     }
 
+    /// For the dialog with what an agent says of the branch's changes. `None`
+    /// without a folder here.
+    pub fn review_form(&self) -> Option<Arc<ReviewForm>> {
+        let branches = self.now().branches.clone()?;
+        Some(Arc::new(ReviewForm { branches }))
+    }
+
     /// Runs one check of the pull request again, or all that failed.
     pub fn run_again(&self, number: u64, check: Option<String>) {
         self.now()
@@ -111,6 +118,39 @@ impl Composer {
     /// The app is in front again: the branches may be others.
     pub fn look_at_branches(&self) {
         self.now().with_branches(SessionBranches::look_again);
+    }
+}
+
+/// Has an agent review what a session's branch changes.
+#[derive(uniffi::Object)]
+pub struct ReviewForm {
+    branches: Arc<SessionBranches>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Reviewed {
+    /// In Markdown, by this agent.
+    Written {
+        text: String,
+        by: String,
+    },
+    Not {
+        why: String,
+    },
+}
+
+#[uniffi::export]
+impl ReviewForm {
+    /// What the changes are compared with.
+    pub fn base(&self) -> String {
+        self.branches.base()
+    }
+
+    pub async fn review(&self) -> Reviewed {
+        match self.branches.review().await {
+            Ok(Review { text, by }) => Reviewed::Written { text, by },
+            Err(why) => Reviewed::Not { why },
+        }
     }
 }
 
@@ -307,6 +347,7 @@ fn pulls(strip: &Strip, session: Option<&Session>, is_running: bool) -> WorkPull
             starts: merged.starts.map(button),
         }),
         closed: look.closed,
+        reviewer: look.reviewer,
         making: look.making.map(|making| MakingPull {
             branches: format!("{} → {}", making.head, making.base),
             has_more: making.has_more,

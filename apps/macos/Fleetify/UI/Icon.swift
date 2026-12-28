@@ -111,6 +111,7 @@ enum Glyph: String {
     case refresh = "refresh-cw"
     case `repeat`
     case rotate = "rotate-cw"
+    case scanEye = "scan-eye"
     case rotateBack = "rotate-ccw"
     case route
     case scissors

@@ -237,7 +237,8 @@ and the list of all that are open, a ring with its checks, which can be read and
 and what can be done with it: open it, merge it, have the session's agent resolve its
 conflicts first, or start the next round once a worktree's was merged. Without one,
 "Create PR" makes it, with a title and a description that the session's agent writes, or the
-user in a dialog.
+user in a dialog. "Review" has the agent read the branch's changes and say in a dialog what
+it finds, compared with the base that the row shows; today it is always `main`.
 `chat/pulls.rs` in the view models says what shows and when it can be merged, by the same
 rules as today, and `branches/pulls.rs` in `fleetify-host` asks GitHub every ten seconds. `making.rs`
 beside it makes them.
@@ -270,9 +271,9 @@ These say that they aren't here yet where the user can reach them.
   issues of the presence mark (the amber dot), and the dashed line that
   runs around the field while a draft is written better. This build has nothing
   that writes it better.
-- **Under the composer:** "Review", which has an agent read the branch's changes, and the
-  dialog in which an agent says what to do when a pull request couldn't be made. That one
-  never works in today's app either. Why it couldn't is in the chat.
+- **Under the composer:** the dialog in which an agent says what to do when a pull request
+  couldn't be made. That one never works in today's app either. Why it couldn't is in the
+  chat.
 - **The introduction** that an empty session writes itself.
 - **A session run elsewhere** has no line that says so over the composer.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
@@ -368,7 +369,8 @@ and calls tools on command.
 - **The pull requests,** the same way, with a stand-in for GitHub's CLI: the list, the
   checks, running one again, merging, one with conflicts that the agent resolves, one of
   another branch, and the next round, also where a file or a commit is only here. Making
-  one, from a branch and from the base, with the dialog and without.
+  one, from a branch and from the base, with the dialog and without. A review, with a
+  stand-in for the agent.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.

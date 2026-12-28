@@ -30,6 +30,14 @@ pub struct Made {
     pub url: String,
 }
 
+/// What an agent wrote about the branch's changes, in Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub text: String,
+    /// The agent's CLI.
+    pub by: String,
+}
+
 impl SessionBranches {
     /// Makes a pull request, and says in the chat what goes wrong.
     pub fn make_pull(&self) {
@@ -66,6 +74,38 @@ impl SessionBranches {
         Some((making, title))
     }
 
+    /// What the branch's changes are compared with.
+    pub fn base(&self) -> String {
+        let base = self.kept.now.borrow().git.base.clone();
+        base.unwrap_or_else(|| "main".to_owned())
+    }
+
+    /// Has the session's agent read what the branch changes, and what isn't
+    /// committed. Runs on the host's runtime.
+    ///
+    /// # Errors
+    ///
+    /// When it doesn't, with why for the user.
+    pub async fn review(&self) -> Result<Review, String> {
+        let (kept, base) = (self.kept.clone(), self.base());
+        let reviewing = self.kept.links.runtime.spawn(async move {
+            let tool = kept.session().map(|session| session.tool.clone());
+            let folder = kept.folder.to_string_lossy().into_owned();
+            let said = git_ai::review_diff(folder, Some(base), tool).await;
+            if let Some(why) = trouble(&said, "Review failed.") {
+                return Err(why);
+            }
+            let text = |key: &str| said[key].as_str().unwrap_or_default().trim().to_owned();
+            Ok(Review {
+                text: text("review"),
+                by: text("cli"),
+            })
+        });
+        reviewing
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
     /// Has the session's agent write a title and a description. Runs on the
     /// host's runtime.
     ///
@@ -73,11 +113,12 @@ impl SessionBranches {
     ///
     /// When it doesn't, with why for the user.
     pub async fn write_pull(&self) -> Result<(String, String), String> {
-        let kept = self.kept.clone();
-        let writing = self.kept.links.runtime.spawn(async move {
-            let base = kept.now.borrow().git.base.clone();
-            kept.write(&base.unwrap_or_else(|| "main".to_owned())).await
-        });
+        let (kept, base) = (self.kept.clone(), self.base());
+        let writing = self
+            .kept
+            .links
+            .runtime
+            .spawn(async move { kept.write(&base).await });
         writing.await.unwrap_or_else(|error| Err(error.to_string()))
     }
 }

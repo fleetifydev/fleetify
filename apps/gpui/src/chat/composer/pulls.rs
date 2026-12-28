@@ -16,7 +16,7 @@ use gpui::{
 
 use super::branches::coming;
 use super::menus::{rising_over, Menu};
-use super::{noted, pull_dialog, Composer, Open};
+use super::{noted, pull_dialog, review_dialog, Composer, Open};
 use crate::assets::{mono, Icon};
 use crate::state::open_page;
 use crate::theme::{hsla, Palette};
@@ -485,6 +485,42 @@ impl Composer {
     }
 
     // ── Making one ──
+
+    /// Has the session's agent review what the branch changes.
+    pub(super) fn review(
+        &self,
+        look: &Look,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let agent = look.reviewer.clone().filter(|_| self.width >= TIGHTER)?;
+        let button = titled(
+            pressable("review", "Review changes"),
+            format!("Review with {agent}"),
+        )
+        .flex_none()
+        .h(px(24.0))
+        .px(px(8.0))
+        .rounded(px(6.0))
+        .text_size(px(sizes::S11_5))
+        .text_color(palette.low())
+        .hover(|button| button.bg(palette.fg(0.06)).text_color(palette.high()))
+        .map(|button| {
+            if self.width < TIGHT {
+                button.child(icon(Icon::ScanEye, 12.0))
+            } else {
+                button.child(label("Review"))
+            }
+        })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(of) = this.branches.of.clone() {
+                let asked = agent.clone();
+                review_dialog::open(&this.state, &this.session, of, asked, window, cx);
+            }
+        }));
+        Some(coming(button, "review comes"))
+    }
 
     /// Makes one of the session's branch. Once there are changes to be seen
     /// beside it, it is the row's one button that has a ground.

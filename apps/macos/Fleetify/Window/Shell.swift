@@ -64,6 +64,10 @@ struct Shell: View {
                     PullDialog(form: form, window: window.size.height)
                         .id(ObjectIdentifier(form))
                 }
+                if let review = model.review {
+                    ReviewDialog(app: model, review: review, window: window.size.height)
+                        .id(ObjectIdentifier(review))
+                }
                 if let share = model.sharing {
                     ShareDialog(app: model, share: share, window: window.size.width)
                         .id(ObjectIdentifier(share))

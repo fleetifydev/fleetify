@@ -439,6 +439,8 @@ pub struct Look {
     pub closed: Option<u64>,
     /// One can be made for the branch.
     pub making: Option<Making>,
+    /// Who would review what the branch changes, if there is something.
+    pub reviewer: Option<String>,
 }
 
 /// What making a pull request for a session does.
@@ -686,6 +688,10 @@ impl Look {
             rows,
             is_checking,
             merged,
+            reviewer: making
+                .as_ref()
+                .filter(|_| strip.git.has_commits)
+                .map(|_| session.tool.clone()),
             making,
         }
     }

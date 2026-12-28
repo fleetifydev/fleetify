@@ -197,6 +197,7 @@ icons! {
     RotateCcw = "rotate-ccw",
     RotateCw = "rotate-cw",
     Route = "route",
+    ScanEye = "scan-eye",
     Scissors = "scissors",
     ScrollText = "scroll-text",
     Search = "search",
