@@ -16,6 +16,7 @@ enum Glyph: String {
     case box
     case brain
     case bug
+    case cable
     case chartColumn = "chart-column"
     case chartNoAxesColumn = "chart-no-axes-column"
     case check
@@ -25,6 +26,7 @@ enum Glyph: String {
     case chevronUp = "chevron-up"
     case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
+    case circleCheck = "circle-check"
     case circleAlert = "circle-exclamation-point"
     case circleDot = "circle-dot"
     case circleCheckBig = "circle-check-big"
@@ -49,6 +51,7 @@ enum Glyph: String {
     case folder
     case folderGit = "folder-git-2"
     case folderOpen = "folder-open"
+    case funnel
     case gauge
     case gitBranch = "git-branch"
     case gitFork = "git-fork"
@@ -56,12 +59,16 @@ enum Glyph: String {
     case globe
     case history = "rotate-ccw-clock"
     case hardDrive = "hard-drive"
+    case info
     case keyboard
     case keyRound = "key-round"
     case layoutDashboard = "layout-dashboard"
+    case layoutGrid = "layout-grid"
+    case layoutTemplate = "layout-template"
     case library
     case link
     case listChecks = "list-checks"
+    case loaderCircle = "loader-circle"
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
@@ -78,11 +85,13 @@ enum Glyph: String {
     case palette
     case panelLeft = "panel-left"
     case panelRight = "panel-right"
+    case paperclip
     case pencil
     case pencilLine = "pencil-line"
     case pin
     case picture = "image"
     case pinOff = "pin-off"
+    case play
     case plug
     case plus
     case refresh = "refresh-cw"
@@ -91,6 +100,7 @@ enum Glyph: String {
     case rotateBack = "rotate-ccw"
     case route
     case scissors
+    case scrollText = "scroll-text"
     case search
     case send
     case server
@@ -107,6 +117,7 @@ enum Glyph: String {
     case trash
     case triangleAlert = "triangle-exclamation-point"
     case undo = "undo-2"
+    case upload
     case user
     case userRound = "user-round"
     case users

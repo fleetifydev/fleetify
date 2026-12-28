@@ -5,9 +5,10 @@
 > GitHub, Routines, the command palette, feedback, the splash, signing in, the first
 > set-up, the first launch's tour and the settings are written for Windows and Linux.
 > The macOS app has the window's layout, the sidebar, the chat with its composer,
-> dictation included, the page of a new session, the settings, and Fleet's map and
-> chat with its cards, the control centre, the page of an agent, the panel and the
-> planner.
+> dictation included, the page of a new session, the settings, the Library, and Fleet's
+> map and chat with its cards, the control centre, the page of an agent, the panel and
+> the planner, the plugins with a page for each, connecting GitHub, the routines, the
+command palette with the feedback dialog, the first launch's tour, and signing in and out.
 
 [Phase 1](README.md) laid the ground: the core without Tauri, the view models, the
 design's values and two apps that start. This phase builds today's screens again
@@ -35,13 +36,13 @@ on its own.
 | Fleet's chat, and going into an agent from the map | [written](#fleets-chat-and-going-into-an-agent) | [written](#fleets-chat-and-going-into-an-agent-on-macos) |
 | Fleet's panel | [written](#fleets-panel) | [written](#fleets-panel-on-macos) |
 | Fleet's planner | [written](#fleets-planner) | [written](#fleets-planner-on-macos) |
-| Library | [written](#library) | to do |
-| Plugins | [written](#plugins) | to do |
-| Connecting GitHub | [written](#connecting-github) | to do |
-| Routines | [written](#routines) | to do |
-| Command palette, feedback | [written](#command-palette-and-feedback) | to do |
-| The first launch's tour | [written](#the-first-launchs-tour) | to do |
-| Splash and signing in | [written](#splash-and-signing-in) | to do |
+| Library | [written](#library) | [written](#library-on-macos) |
+| Plugins | [written](#plugins) | [written](#plugins-on-macos) |
+| Connecting GitHub | [written](#connecting-github) | [written](#connecting-github-on-macos) |
+| Routines | [written](#routines) | [written](#routines-on-macos) |
+| Command palette, feedback | [written](#command-palette-and-feedback) | [written](#command-palette-and-feedback-on-macos) |
+| The first launch's tour | [written](#the-first-launchs-tour) | [written](#the-first-launchs-tour-on-macos) |
+| Splash and signing in | [written](#splash-and-signing-in) | [written](#splash-and-signing-in-on-macos) |
 | The first set-up | [written](#the-first-set-up) | to do |
 
 ## Window layout and sidebar
@@ -148,8 +149,7 @@ account menu are see-through. The sidebar does what it does in
 opens on macOS today either. The icons, logos and fonts are the files in
 `apps/gpui/assets`.
 
-Pages that aren't here yet say so, and so does what leads to one: Search, Library,
-Settings, Send feedback, Account and Log out.
+What isn't here yet says so.
 
 ### What it leaves out
 
@@ -493,8 +493,6 @@ session has, so commands, files, dictation and the run panel work the same.
 
 - **The Remote and Container tabs,** as in [the GPUI app](#a-new-session), and the row
   over the composer of a session that holds no message.
-- **Connecting GitHub** from the Git tab. It says that it isn't here yet. Someone who
-  connected it before sees their repositories.
 
 ### What differs on purpose
 
@@ -1150,7 +1148,7 @@ motion, and VoiceOver.
 | Where | What |
 |---|---|
 | `apps/gpui/src/library/mod.rs`, `row.rs` | The page with its own sidebar, its lists, and a row with its menu |
-| `apps/gpui/src/library/store.rs` | The items and the plugins as the whole app knows them |
+| `crates/fleetify-host/src/library.rs`, `apps/gpui/src/library/store.rs` | The items and the plugins as the whole app knows them, and reading a file that the user picked |
 | `apps/gpui/src/library/item_dialog.rs`, `rule_dialog.rs`, `hook_dialog.rs` | The forms: for a prompt, skill, subagent or template, for a rule, and for a hook |
 | `apps/gpui/src/library/agents.rs`, `names.rs`, `scope.rs`, `body.rs`, `kit.rs`, `files.rs` | What the forms are made of: the agents to write for, the name with its slug, everywhere or one folder, the text with its corner, and picking a file or folder |
 | `crates/fleetify-viewmodel/src/library/` | What each list holds, what the forms make of what was typed, and the triggers of each agent's hooks |
@@ -1212,13 +1210,52 @@ Side by side with today's app, at 1500 by 960.
 **Not checked:** the system's window to pick a file or folder, a real editor or file
 manager, a trackpad, Windows, Wayland, and a real GPU.
 
+## Library on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/library.rs` | What Swift sees of the lists, of a form as it is filled in, and of a picked file |
+| `apps/macos/Fleetify/Model/LibraryModel.swift` | The section that shows, the search, what is done with an item, and a form with what is typed in it |
+| `apps/macos/Fleetify/Library/LibraryPage.swift`, `LibraryRowView.swift` | The page, its lists, a row with its menu, and a plugin's |
+| `apps/macos/Fleetify/Library/ItemFormView.swift`, `ItemParts.swift` | The forms, and what they are made of |
+| `apps/macos/Fleetify/Sidebar/WindowSidebar.swift` | The sidebar that the library and the settings have |
+
+It is as in [the GPUI app](#library): the lists, what a form makes of what is typed, what it
+lacks and what is saved come from the shared core. The page of what is under it stays as it
+is until the library is closed. The settings open over the library, also from "Manage in
+Settings", and lead back to it.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#library) differs here too.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos). There: every list, a search that finds something and one
+that doesn't, making an item of each form with its files looked at, a hook for Claude Code,
+one for OpenCode and one for Hermes, changing a prompt, a slug that is wrong and one that is
+taken, a text from a file, a file that is too large, a folder, agents and the rows of a menu
+by keyboard, a press beside a form, deleting, also what is gone already, a file that can't be
+opened or shown, and Escape and ⌘, with a menu, a form and the settings over the library.
+
+The GPUI app was tried again, as its lists use what was moved to the core: a prompt that is
+made, one whose slug is taken, deleting, a row's menu, and a hook for Claude Code that is
+filled in, saved and opened again.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the system's window to
+pick a file or folder, Finder and a real editor, the corner that makes a text higher, a form
+in a low window, typing in the fields, the keyboard's ring, and VoiceOver.
+
 ## Plugins
 
 | Where | What |
 |---|---|
-| `apps/gpui/src/plugins/mod.rs`, `store.rs` | The page, and the plugins as the whole app knows them: at launch it reads what the sources have, and puts in the updates that need no asking |
+| `crates/fleetify-host/src/plugins.rs`, `apps/gpui/src/plugins/store.rs` | The plugins as the whole app knows them: at launch it reads what the sources have, and puts in the updates that need no asking |
+| `apps/gpui/src/plugins/mod.rs` | The page |
 | `apps/gpui/src/plugins/browse.rs`, `card.rs` | Discover: the search, the kinds, the sections and their cards |
 | `apps/gpui/src/plugins/installed.rs`, `sources.rs` | What is installed, and where plugins come from |
+| `crates/fleetify-host/src/plugin_sign_ins.rs` | How the servers of the plugins stand, and waiting for the user while they sign in to one |
 | `apps/gpui/src/plugins/detail.rs`, `info.rs`, `connections.rs`, `secrets.rs` | The page of one plugin with its tabs, the card beside them, the sign-ins of its servers, and its secrets |
 | `apps/gpui/src/plugins/prose.rs`, `changelog.rs` | A README and a changelog, which whoever makes the plugin writes |
 | `apps/gpui/src/plugins/install_dialog.rs`, `review.rs`, `uninstall_dialog.rs`, `source_dialog.rs`, `kit.rs` | The dialogs: installing, what a plugin brings beyond its listing, uninstalling, and adding a source |
@@ -1298,6 +1335,61 @@ for this.
 https, so nothing on this computer could stand in for one), a picture that loads from
 another host, a trackpad, Windows, Wayland, and a real GPU.
 
+## Plugins on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/plugins/mod.rs`, `page.rs` | What Swift sees of the plugins, the sources, an install as it goes on, and a plugin's page |
+| `apps/macos/Fleetify/Model/PluginsModel.swift` | The view that shows, the search, what is done with a plugin or a source, and the dialogs |
+| `apps/macos/Fleetify/Plugins/PluginsPage.swift`, `PluginDiscover.swift` | The page: what is installed, the sources, and what there is to discover |
+| `apps/macos/Fleetify/Plugins/PluginDialogs.swift`, `PluginParts.swift` | Installing, uninstalling, adding a source, an update with more in it than it says, and what all of it is made of |
+| `apps/macos/Fleetify/Model/PluginPageModel.swift` | A plugin's page: its tab, its secrets, and the pictures of its texts |
+| `apps/macos/Fleetify/Plugins/PluginPageView.swift`, `PluginPageParts.swift` | Its head with the sign-ins of its servers, the card beside it, and its tabs |
+| `apps/macos/Fleetify/Plugins/PluginProse.swift` | A README and a changelog, which whoever makes the plugin writes |
+
+It is as in [the GPUI app](#plugins), whose store both share. As the app starts it looks what
+the sources have, puts in the updates that need no asking, and installs the plugin for GitHub
+if it is missing. ⌘K leads to the search while there is one, and Escape closes a dialog.
+The page of a plugin, and what is typed for its secrets, stay while the window is closed.
+
+### What it leaves out
+
+- **Selecting text** in a README or a changelog, as in [the GPUI app](#plugins).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#plugins) differs here too, but for *emphasis*, which is
+slanted. Also:
+
+- **A GIF or a WebP** in a README stands still, as in the chat.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with the real catalog as it was last read and plugins from a
+repository on this computer. There: what there is to discover, looking for a word and by kind,
+installing a plugin, also one that brings more than it says and one that wants a secret,
+turning one off and on, an update that the user has to agree to, uninstalling, adding, turning
+off, reading again and removing a source, a dialog that is busy or filled in, a press beside it,
+going elsewhere while an install goes on, a chat and the Library over the page, and the window
+closed and opened again.
+
+Of a plugin's page: one that isn't installed and one that is, one that no source tells of, a
+server that wants a sign-in and one that refuses it, updates that need no asking, secrets that
+are typed, saved, saved with nothing changed and cleared, also with the window closed
+meanwhile, uninstalling from the page, how a README is read, and a picture on this computer,
+which isn't fetched. Waiting for a sign-in, giving it up, and leaving the page meanwhile were
+tried in the shared core with a stand-in for the backend.
+
+The GPUI app was tried again, as its store and the sign-ins moved to the host: what is
+installed, the sources, turning a plugin off, an update that the user has to agree to,
+uninstalling, a search, a plugin's page, and a sign-in that is refused, there and in its row.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the pointer over the cards
+and their buttons, the row of picks as it scrolls, the dialogs, a notice of changes that were
+moved, a sign-in that goes through, a README with a table, code or pictures, typing in the
+fields, the keyboard's ring, and VoiceOver.
+
 ## Connecting GitHub
 
 | Where | What |
@@ -1351,6 +1443,44 @@ Fleetify's server.
 
 **Not checked:** a sign-in at the real GitHub, GitHub's server answering the plugin,
 Windows, macOS, Wayland, and a real GPU.
+
+## Connecting GitHub on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/github.rs` | What Swift sees of the sign-in |
+| `apps/macos/Fleetify/Model/GitHubModel.swift` | The dialog while it is open, with the pictures of the accounts |
+| `apps/macos/Fleetify/GitHub/GitHubDialog.swift` | The dialog, with who is signed in, the two ways to sign in and the organizations |
+
+It is as in [the GPUI app](#connecting-github), with the same sign-in from the shared core: it
+goes on when the dialog or the window closes. "Connect" and "Manage" at GitHub's plugin open
+it, and so does "Connect GitHub" in the source's menu of a new session, whose repositories are
+listed as soon as the user is signed in.
+
+### What it leaves out
+
+- **What was chosen in today's app,** as in [the GPUI app](#connecting-github).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#connecting-github) differs here too.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with stand-ins for GitHub's CLI and for Fleetify's server.
+There: nobody signed in, no browser, a sign-in that waits, one that is cancelled, one while
+another waits, one that Fleetify's server refuses, the CLI's from start to end with the dialog
+closed meanwhile, the repositories of a new session then, disconnecting, Escape, and the window
+closed and opened again. The sign-in in the browser went as far as the computer's keyring,
+which there is none of there.
+
+The GPUI app was tried again, as what follows a sign-in moved to the host: a sign-in in the
+browser from the plugin's row to the account with its organizations, and the row after it.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: a sign-in at the real
+GitHub, the Keychain, an account with organizations and their pictures, the one-time code,
+typing under the dialog, the keyboard's ring, and VoiceOver.
 
 ## Routines
 
@@ -1455,6 +1585,50 @@ What is left is at most a pixel.
 connection during a run; older messages that can't be read; a computer that sleeps past a
 routine's time; a trackpad; Windows, Wayland, and a real GPU.
 
+## Routines on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/routines/` | What Swift sees of the routines, and of one run (`run.rs`), which follows its agent |
+| `crates/fleetify-viewmodel/src/routines/facts.rs` | What the pages of both apps say of a routine and its runs |
+| `apps/macos/Fleetify/Model/RoutinesModel.swift` | The page while it is open, and the page of a run |
+| `apps/macos/Fleetify/Routines/RoutinesPage.swift`, `RoutineCardView.swift` | The page, its search and tabs, and a routine's card with its menu |
+| `apps/macos/Fleetify/Routines/RoutineTemplates.swift` | What a routine can start from |
+| `apps/macos/Fleetify/Routines/RoutinePageView.swift`, `RoutineRuns.swift`, `RoutineRunView.swift` | The page of a routine, the rows of runs, and the page of one run |
+| `apps/macos/Fleetify/Model/RoutineFormModel.swift`, `Routines/RoutineFormView.swift`, `RoutineFormPlace.swift` | The form: what to do, when, and where |
+| `crates/fleetify-viewmodel/src/routines/time_field.rs` | What the field for the time makes of the keys, in both apps |
+
+It is as in [the GPUI app](#routines), with the same routines from the shared core. The core
+runs them from its start until the app quits, also while no window is open.
+
+### What it leaves out
+
+- **The routines of today's app** and **"Filter",** as in [the GPUI app](#routines).
+- **Selecting text** on the pages of a routine and a run.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#routines) differs here too, but the emoji have their colours.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with a stand-in for Claude Code: a routine that was due and
+ran by itself, one that was run and stopped, one whose agent asks for something and whose
+session shows in the sidebar until then, an older run whose messages were read, a session
+that is gone, looking for routines, pausing, the menu and the question with the keyboard,
+deleting a routine and a run, and the window closed and opened again. In the form: a new
+routine, a template, one that is changed and one that is gone, the folders that fit, the keys
+in the time, the modes with one that the settings lock, another model and effort, a session to
+go on in, and saving. At rest nothing is drawn again. The GPUI app was tried again, as what it says of a routine moved to the shared
+core: the list, the page of a routine, that of a run, and the form with instructions that an
+agent wrote better.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the ready-made agents
+among the templates and in the form, an answer that comes in on the page of a run, typing in
+the fields and in the time, having instructions written better, the system's window for a
+folder, the keyboard's ring, and VoiceOver.
+
 ## Command palette and feedback
 
 | Where | What |
@@ -1513,6 +1687,43 @@ which was signed out; the thanks came from a stand-in for the answer.
 **Not checked:** feedback that reaches the server; the system's window to pick a picture;
 "Stop all agents"; reduced motion; Windows, Wayland, a real GPU.
 
+## Command palette and feedback on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/palette.rs`, `feedback.rs` | What Swift sees of the palette, and sending feedback |
+| `crates/fleetify-host/src/feedback.rs` | Reads the pictures and sends all of it, for both apps |
+| `apps/macos/Fleetify/Model/PaletteModel.swift`, `FeedbackModel.swift` | Each of them while it is open |
+| `apps/macos/Fleetify/Palette/PaletteView.swift`, `FeedbackDialog.swift` | The palette with the field for a task, and the dialog |
+
+They are as in [the GPUI app](#command-palette-and-feedback): ⌘K and "Search" in the sidebar
+open the palette, also over the settings and the Library, and ⌘K on Fleet's map goes to the
+search of Fleet's own panel. On the page of the plugins ⌘K goes to their search, as today.
+
+### What it leaves out
+
+- **"Clear chat"** and **the blur,** as in [the GPUI app](#command-palette-and-feedback).
+
+### What differs on purpose
+
+What differs in [the GPUI app](#command-palette-and-feedback) differs here too. The keys that
+the palette shows are ⌘, for the settings, ⌘N for a new session and ⇧⌘S for the sidebar.
+
+### Checked
+
+The Swift code against stand-ins, and the models over the real core without a window, as for
+[the map](#fleets-map-on-macos): the list at first, with something typed and without a match,
+the arrows, going to each page and session, also from the settings and the Library, the
+theme, the sidebar, Fleet's chat, Auto mode on and off, a task for an agent, and stopping it;
+feedback that is refused, also after the dialog was closed, a picture, and a file that is
+none. At rest nothing is drawn again. The GPUI app was tried again, as the picked row and
+sending feedback moved to the shared core: the arrows in the list, the field for a task, and
+feedback that is refused.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: feedback that reaches the
+server, the thanks, the system's window to pick a picture, the pointer over the rows, a
+dialog that comes up over the palette, and VoiceOver.
+
 ## Splash and signing in
 
 | Where | What |
@@ -1559,6 +1770,41 @@ a keychain that refuses; reduced motion.
 
 **Not checked:** a sign-in at the real server; a sign-out from another device; Windows,
 Wayland, a real GPU, two displays.
+
+## Splash and signing in on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/launch.rs` | The booted core: finding out who is signed in, signing in and out, and what the user's part is made from |
+| `crates/fleetify-ffi/src/core.rs` | What the app shows of one user. It is made at the sign-in and ends at the sign-out |
+| `apps/macos/Fleetify/Model/LaunchModel.swift` | Which screen the app is at |
+| `apps/macos/Fleetify/Launching/LaunchView.swift`, `WelcomeView.swift` | The window's content with the drifting light and the bar about the keychain, and the sign-in screen with the launch's motion |
+| `apps/macos/Fleetify/Window/MainWindow.swift` | The one window, which is small before the app |
+
+It is as in [the GPUI app](#splash-and-signing-in), with the same sign-in and the same waits.
+"Log out" in the account's menu and "Sign out" in the settings lead back to the sign-in
+screen, and "Sign out of all" asks first.
+
+### What it leaves out
+
+- **The bar about an update** over the sign-in screen, as in [the GPUI app](#splash-and-signing-in).
+
+### What differs on purpose
+
+- **The window stays the same one** and only takes another size in the middle of its display, as
+  today. In the GPUI app a new one opens.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), with a stand-in for the sign-in server and for the browser: a
+start with nobody signed in, a sign-in that the user breaks off, one that the server refuses,
+one that goes through, a keychain that refuses, signing out, after which nothing of the user is
+left in memory, and signing in again.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the launch's motion, the
+light as it goes, the window's change of size, the Keychain, a sign-in at the real server, a
+sign-out from another device, and VoiceOver.
 
 ## The first set-up
 
@@ -1616,6 +1862,41 @@ and into Fleet's chat; reduced motion, which leaves the way in out.
 provider; an agent that signs in by a command or with another provider's key; signing out
 meanwhile; Windows, Wayland, a real GPU.
 
+## The first set-up on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/first_setup.rs` | The set-up as Swift sees it, and the question about the dashboard sync |
+| `apps/macos/Fleetify/Model/SetUpModel.swift` | A copy of it, with what is ticked and written |
+| `apps/macos/Fleetify/SettingUp/` | The chat (`SetUpView.swift`), what to work with (`SetUpPicker.swift`), how that stands (`SetUpCheck.swift`), what Fleet drives first (`SetUpFirst.swift`), GitHub (`SetUpGitHubPanel.swift`), the shared look (`SetUpParts.swift`), and the notice about the dashboard sync (`SyncNotice.swift`) |
+| `apps/macos/Fleetify/Model/WayIn.swift` | The way from there into the app |
+
+It is as in [the GPUI app](#the-first-set-up), over the same core. The signing in to an agent,
+its keys and the themes to pick from are the settings' own views.
+
+### What it leaves out
+
+- **Growing and blurring,** as in the GPUI app.
+
+### What differs on purpose
+
+- **The way into the app** stays in one window, which takes the app's size while the lockup
+  rests in its middle, as today. In the GPUI app it goes through two.
+- **The rest** is as [the GPUI app's](#the-first-set-up) list says.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos), without a sign-in and without a network: every question up to
+the end, keys and an address that can't be used, a sign-in to an agent that is stopped, GitHub's
+CLI with its code and stopping to wait for it, the way into the app, that the set-up doesn't come
+again, and the question about the dashboard sync. CI's pictures go through the set-up and onto
+the empty map.
+
+**Not checked:** what a Mac shows and CI's pictures don't, so the motion, the way onto a map with
+agents, and VoiceOver; installing an agent, Ollama or Python's package; a key that is saved; an
+agent that signs in by a command or with another provider's key; signing out meanwhile.
+
 ## The first launch's tour
 
 | Where | What |
@@ -1652,6 +1933,32 @@ nothing of the window showing as it is due; the sidebar closed before and meanwh
 
 **Not checked:** a build without Fleet, whose page has no composer; reduced motion;
 Windows, Wayland, a real GPU.
+
+## The first launch's tour on macOS
+
+| Where | What |
+|---|---|
+| `crates/fleetify-ffi/src/tour.rs` | Hands its steps to Swift, and keeps that it was seen |
+| `apps/macos/Fleetify/Model/TourModel.swift` | The tour while it is open, and where its parts are (`View.tourSpot`) |
+| `apps/macos/Fleetify/Window/TourView.swift` | The dimmed window, the ring around the part, and the card |
+
+It is as in [the GPUI app](#the-first-launchs-tour), with ⌘N and ⌘I for the shortcuts, and
+comes once on a computer.
+
+### What differs on purpose
+
+What differs in [the GPUI app](#the-first-launchs-tour) differs here too.
+
+### Checked
+
+The Swift code against stand-ins, and the model over the real core without a window, as for
+[the map](#fleets-map-on-macos): waiting for the sessions, for something to show, and until the
+settings are closed; Return, the arrows and Escape; a part that comes, goes, or is another one
+meanwhile; a dialog over it; and that it doesn't come again.
+
+**Not checked:** all that needs a Mac and CI's pictures don't show: the card's way from one part
+to the next, the step on the composer, another size of the window meanwhile, Tab to the
+buttons, and VoiceOver.
 
 ## Settings
 

@@ -9,6 +9,8 @@ struct SignInPanel: View {
     let start: @MainActor () -> Void
     let cancel: @MainActor () -> Void
     let send: @MainActor (String) -> Void
+    /// Leaves it to what it is in to say how far it is.
+    var isQuiet = false
 
     /// What the page shows, as it is typed.
     @State private var code = ""
@@ -45,11 +47,13 @@ struct SignInPanel: View {
 
     private func running(_ says: String) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            SignInLine {
-                Loader(size: 12, stroke: 2, color: look.med)
-                words(says)
+            if !isQuiet {
+                SignInLine {
+                    Loader(size: 12, stroke: 2, color: look.med)
+                    words(says)
+                }
+                .foregroundStyle(look.med)
             }
-            .foregroundStyle(look.med)
             if signIn.phase == .waiting { waiting }
             if signIn.phase != .checking { PlainPress("Cancel", action: cancel) }
         }
@@ -133,6 +137,8 @@ struct CommandSignIn: View {
     /// What is typed there once it runs.
     let typed: String?
     let isChecking: Bool
+    /// It was looked at, and the user isn't signed in yet.
+    var isStillOut = false
     let check: @MainActor () -> Void
 
     @Environment(\.look) private var look
@@ -150,6 +156,10 @@ struct CommandSignIn: View {
                 "I’ve signed in — check again", look, icon: .rotate, isBusy: isChecking, gap: 6, action: check
             )
             .disabled(isChecking)
+            if isStillOut, !isChecking {
+                Paragraph("\(name) still isn’t signed in. Finish in the terminal, then check again.", 11.5)
+                    .foregroundStyle(look.dim)
+            }
         }
     }
 }

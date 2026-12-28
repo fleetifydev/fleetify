@@ -44,7 +44,15 @@ extension AppModel {
             let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.isEmpty
             return held.contains(.command) && !isEditing && key != "q"
         }
+        // It can only be answered.
+        if syncQuestion != nil { return false }
+        if let tour { return takes(event, key, held, isEscape: isEscape, in: tour) }
+        if let palette { return takes(event, key, held, isEscape: isEscape, in: palette) }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if let feedback, held == .command, event.keyCode == 36 || event.keyCode == 76 {
+            if !event.isARepeat { feedback.send() }
+            return true
+        }
         if let form = pageForm {
             if isEscape, held.isEmpty {
                 form.close()
@@ -57,10 +65,50 @@ extension AppModel {
             // What is under them doesn't hear of the keyboard.
             if isEscape, held.isEmpty { closeSettings() } else if key == ",", held == .command {
                 openSettings()
+            } else if key == "k", held == .command {
+                if !event.isARepeat { turnPalette() }
             } else {
                 return false
             }
             return true
+        }
+        if library != nil {
+            if isEscape, held.isEmpty { closeLibrary() } else if key == ",", held == .command {
+                openSettings()
+            } else if key == "k", held == .command {
+                if !event.isARepeat { turnPalette() }
+            } else {
+                return false
+            }
+            return true
+        }
+        if isEscape, held.isEmpty, showsPlugins, let plugins {
+            if let form = plugins.form {
+                form.close()
+                return true
+            }
+            if let review = plugins.review {
+                plugins.refuse(review)
+                return true
+            }
+        }
+        if held.isEmpty, chat == nil, let routines, routines.question != nil {
+            // Return, or Enter on a number pad. A field beside the page keeps it.
+            let isReturn = event.keyCode == 36 || event.keyCode == 76
+            if isEscape || isReturn && field == nil {
+                if !event.isARepeat { routines.answer(agrees: isReturn) }
+                return true
+            }
+        }
+        if chat == nil, let form = routines?.form {
+            if isEscape, held.isEmpty, form.showsFolders {
+                form.closeFolders()
+                return true
+            }
+            if key == "i", held == .command, form.writesInstructions {
+                if !event.isARepeat { form.enhance() }
+                return true
+            }
         }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
@@ -96,6 +144,54 @@ extension AppModel {
         return shortcut(key, held, isRepeat: event.isARepeat)
     }
 
+    /// The tour's keys. The rest does nothing under it, but for what is pressed
+    /// with the keyboard.
+    private func takes(
+        _ event: NSEvent, _ key: String, _ held: NSEvent.ModifierFlags, isEscape: Bool, in tour: TourModel
+    ) -> Bool {
+        if held == .command, key == "q" { return false }
+        guard held.isEmpty else { return held != .shift || event.keyCode != 48 }
+        if isEscape {
+            tour.close()
+            return true
+        }
+        switch event.keyCode {
+        case 36, 76, 124: tour.go(forward: true)
+        case 123: tour.go(forward: false)
+        // Tab and the space bar go to its buttons.
+        case 48, 49: return false
+        default: break
+        }
+        return true
+    }
+
+    /// The palette's keys. The rest is its field's.
+    private func takes(
+        _ event: NSEvent, _ key: String, _ held: NSEvent.ModifierFlags, isEscape: Bool, in palette: PaletteModel
+    ) -> Bool {
+        if key == "k", held == .command {
+            if !event.isARepeat { closePalette() }
+            return true
+        }
+        if held.contains(.command) {
+            // So are the arrows, and what deletes.
+            let isEditing = ["a", "c", "v", "x", "z"].contains(key) || key.first?.isLetter == false
+            return !isEditing && key != "q"
+        }
+        guard held.isEmpty || held == .shift else { return false }
+        switch event.keyCode {
+        case 36, 76: if !event.isARepeat { palette.enter() }
+        case 126: palette.step(down: false)
+        case 125: palette.step(down: true)
+        // The keyboard stays in the field.
+        case 48: break
+        default:
+            guard isEscape else { return false }
+            if !palette.leaveTask() { closePalette() }
+        }
+        return true
+    }
+
     /// Escape leads back from a page of a menu, then closes it. A letter does
     /// what its row says.
     private func takes(_ key: String, _ held: NSEvent.ModifierFlags, isEscape: Bool, in menu: Menu) -> Bool {
@@ -107,6 +203,10 @@ extension AppModel {
         if case .server(let id, _) = menu { return takes(key, held, onServer: id) }
         if case .tool(let name, _) = menu { return takes(key, held, onTool: name) }
         if case .card(let id, _) = menu { return takes(key, held, onCard: id) }
+        if case .item(let row, _) = menu { return takes(key, held, onItem: row) }
+        if case .routine(let id, _) = menu { return takes(key, held, onRoutine: id) }
+        if case .routineModes = menu, let form = routines?.form { return takes(key, held, inModesOf: form) }
+        if case .agents = menu, let form = library?.form { return takes(key, held, inAgentsOf: form) }
         guard case .session(let session, _) = menu, menuPage == .main, held.subtracting(.shift).isEmpty else {
             return false
         }
@@ -151,6 +251,70 @@ extension AppModel {
             // The server may stand otherwise since the keyboard came there.
             guard let action = tools.lit, tools.actions(on: name).contains(action) else { return false }
             act(action, onTool: name)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the menu of an item of the library.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onItem row: LibraryRow) -> Bool {
+        guard held.isEmpty, let library, let sign = key.unicodeScalars.first else { return false }
+        let acts = LibraryAct.all(for: row)
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: library.moveInMenu(of: acts.count, back: true)
+        case NSDownArrowFunctionKey: library.moveInMenu(of: acts.count, back: false)
+        case 13, 3, 32:
+            guard let lit = library.lit, acts.indices.contains(lit) else { return false }
+            act(acts[lit], onItem: row)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the menu of a routine.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, onRoutine id: String) -> Bool {
+        guard held.isEmpty, let routines, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: routines.moveInMenu(back: true)
+        case NSDownArrowFunctionKey: routines.moveInMenu(back: false)
+        case 13, 3, 32:
+            guard let lit = routines.lit else { return false }
+            act(lit, onRoutine: id)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the modes of a routine's agent. Its number picks one too.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, inModesOf form: RoutineFormModel) -> Bool {
+        guard held.isEmpty, let sign = key.unicodeScalars.first else { return false }
+        let modes = form.look.modes
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: form.moveInModes(back: true)
+        case NSDownArrowFunctionKey: form.moveInModes(back: false)
+        case 13, 3, 32:
+            guard let lit = form.lit, modes.indices.contains(lit) else { return false }
+            pick(modes[lit], for: form)
+        case 49...57:
+            let nth = Int(sign.value) - 49
+            guard modes.indices.contains(nth) else { return false }
+            pick(modes[nth], for: form)
+        default: return false
+        }
+        return true
+    }
+
+    /// The same in the list of the agents that an item can be for.
+    private func takes(_ key: String, _ held: NSEvent.ModifierFlags, inAgentsOf form: LibraryFormModel) -> Bool {
+        guard held.isEmpty, let library, let sign = key.unicodeScalars.first else { return false }
+        switch Int(sign.value) {
+        case NSUpArrowFunctionKey: library.moveInMenu(of: form.offered.count, back: true)
+        case NSDownArrowFunctionKey: library.moveInMenu(of: form.offered.count, back: false)
+        case 13, 3, 32:
+            // Nothing is typed in the field that had the keyboard before.
+            if let lit = library.lit, form.offered.indices.contains(lit) {
+                pick(agent: form.offered[lit].id, for: form)
+            }
         default: return false
         }
         return true
@@ -232,6 +396,9 @@ extension AppModel {
         return true
     }
 
+    /// The page of the plugins shows, and no chat over it.
+    private var showsPlugins: Bool { chat == nil && plugins != nil }
+
     private func shortcut(_ key: String, _ held: NSEvent.ModifierFlags, isRepeat: Bool) -> Bool {
         if held == [.command, .shift], key == "s" {
             if !isRepeat { toggleSidebar() }
@@ -250,7 +417,11 @@ extension AppModel {
             if showsMap, let fleetMap {
                 fleetMap.comeOut()
                 fleetMap.dock.search()
-            } else { notHereYet("Search") }
+            } else if showsPlugins, plugins?.search() == true {
+                return true
+            } else if !isRepeat {
+                turnPalette()
+            }
         case ",": openSettings()
         case "w":
             // Held, it must not go on to close the window.
@@ -266,11 +437,11 @@ extension AppModel {
     /// A press somewhere in the window, before it reaches what is there.
     func pressed(at point: CGPoint, count: Int = 1) {
         if isOnMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
-        if isOnMap, settings == nil { fleetMap?.dock.pressed(at: point) }
-        if settings == nil {
+        if isOnMap, !isAway { fleetMap?.dock.pressed(at: point) }
+        if !isAway {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
-            if dialog == nil { composer?.pressed(at: point) }
+            if dialog == nil, !isUnderForm { composer?.pressed(at: point) }
         }
         guard let menu, !menuFrame.contains(point) else { return }
         // The account's row closes its menu itself, and so does a button.

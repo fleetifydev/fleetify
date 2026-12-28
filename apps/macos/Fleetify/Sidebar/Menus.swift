@@ -56,6 +56,11 @@ struct OpenMenu: View {
         case .card(let id, .at(let point)): card(id, at: point)
         case .card(let id, .over(let button)): card(id, over: button)
         case .agent(let id, let button): agent(id, by: button)
+        case .item(let row, let button): item(row, by: button)
+        case .agents(let field): agents(by: field)
+        case .routine(let id, let button): routine(id, by: button)
+        case .routineModes(let button): routineModes(by: button)
+        case .routineModels(let button): routineModels(over: button)
         }
     }
 
@@ -97,6 +102,81 @@ struct OpenMenu: View {
                     model.menuFrame = $0
                 }
                 .offset(x: button.maxX - ToolMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// The same with an item of the library.
+    @ViewBuilder
+    private func item(_ row: LibraryRow, by button: CGRect) -> some View {
+        if let library = model.library {
+            let menu = LibraryMenu(app: model, library: library, row: row)
+            let needs = menu.height + 4
+            let opensUp = window.height - button.maxY < needs && button.minY >= needs
+            menu
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(x: button.maxX - LibraryMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    @ViewBuilder
+    private func routine(_ id: String, by button: CGRect) -> some View {
+        if let routines = model.routines {
+            let needs = RoutineMenu.height + 4
+            let opensUp = window.height - button.maxY < needs && button.minY >= needs
+            RoutineMenu(app: model, routines: routines, id: id)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .offset(x: button.maxX - RoutineMenu.width, y: opensUp ? button.minY - needs : button.maxY + 4)
+        }
+    }
+
+    /// Over its button, or under it where there is more room.
+    @ViewBuilder
+    private func routineModes(by button: CGRect) -> some View {
+        if let form = model.routines?.form {
+            let isOver = button.minY >= 220 || button.minY >= window.height - button.maxY
+            RoutineModeMenu(app: model, form: form, isOver: isOver)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .padding(.trailing, window.width - button.maxX)
+                .padding(isOver ? .bottom : .top, isOver ? window.height - button.minY + 6 : button.maxY + 6)
+                .frame(width: window.width, height: window.height, alignment: isOver ? .bottomTrailing : .topTrailing)
+        }
+    }
+
+    @ViewBuilder
+    private func routineModels(over button: CGRect) -> some View {
+        if let form = model.routines?.form {
+            ModelPicker(picking: form.picking, down: -14)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                    model.menuFrame = $0
+                }
+                .comesIn(Motion.Easing.easeOut.animation(0.14), from: CGSize(width: 0, height: 4))
+                .padding(.leading, button.minX)
+                .padding(.bottom, window.height - button.minY + 6)
+                .frame(width: window.width, height: window.height, alignment: .bottomLeading)
+        }
+    }
+
+    /// Under its field, or over it where there is more room.
+    @ViewBuilder
+    private func agents(by field: CGRect) -> some View {
+        if let library = model.library, let form = library.form {
+            let (above, under) = (field.minY - 14, window.height - field.maxY - 14)
+            let opensUp = under < AgentPicks.most && above > under
+            AgentPicks(
+                app: model, library: library, form: form, width: field.width, room: opensUp ? above : under
+            )
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .padding(.leading, field.minX)
+            .padding(opensUp ? .bottom : .top, opensUp ? window.height - field.minY + 6 : field.maxY + 6)
+            .frame(width: window.width, height: window.height, alignment: opensUp ? .bottomLeading : .topLeading)
         }
     }
 

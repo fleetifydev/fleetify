@@ -96,6 +96,15 @@ impl Routine {
         self
     }
 
+    /// Readies a new one for the form: with the folder that the user worked in
+    /// last, and an agent that they have. `sessions` are theirs.
+    pub fn begin(&mut self, sessions: &[Arc<Session>], lineup: &Lineup) {
+        if let Some(last) = sessions.first().filter(|_| self.project_path.is_empty()) {
+            self.project_path.clone_from(&last.project_path);
+        }
+        self.use_known_agent(lineup);
+    }
+
     /// Has it use an agent that the user has, should its own not be there.
     pub fn use_known_agent(&mut self, lineup: &Lineup) {
         let groups = lineup.groups(&self.provider, &[]);

@@ -26,7 +26,7 @@ struct Sidebar: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                     model.rows.viewport = $0
                 }
-                AccountRow(model: model) {}
+                AccountRow(model: model, spots: model.spots) {}
             }
             .frame(width: width)
             Rectangle().fill(look.sidebarLine).frame(width: 1)
@@ -189,7 +189,8 @@ private struct Pages: View {
 
     var body: some View {
         PageRow("New session") { model.newSession() } icon: { _, _ in Icon(.plus, 16, stroke: 2.2) }
-        PageRow("Search", hint: "⌘K") { model.notHereYet("Search") } icon: { _, _ in Icon(.search, 16) }
+            .tourSpot(.newSession, in: model.spots)
+        PageRow("Search", hint: "⌘K") { model.turnPalette() } icon: { _, _ in Icon(.search, 16) }
         PageRow("Fleet", isActive: page == .fleet, count: model.activity.agents) {
             model.show(.fleet)
         } icon: { isHovered, color in
@@ -198,11 +199,11 @@ private struct Pages: View {
         }
         PageRow("Routines", isActive: page == .routines) { model.show(.routines) } icon: { _, _ in Icon(.repeat, 16) }
         PageRow("Plugins", isActive: page == .plugins) { model.show(.plugins) } icon: { _, _ in Icon(.store, 16) }
-        PageRow("Library") { model.notHereYet("The Library") } icon: { _, _ in Icon(.library, 16) }
+        PageRow("Library") { model.openLibrary() } icon: { _, _ in Icon(.library, 16) }
     }
 }
 
-/// A row of the sidebar's top part, or of the settings'.
+/// A row of the sidebar's top part, or of what takes the whole window.
 struct PageRow<Symbol: View>: View {
     let name: String
     let isActive: Bool
@@ -288,6 +289,44 @@ struct ThinScroll<Content: View>: View {
                     .fill(look.theme.color.border.strong)
                     .frame(width: 4, height: thumb)
                     .offset(y: way * (shown - thumb))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// The same for what scrolls to the side. It is as high as its content, and the
+/// window hands the wheel's other way on (`passesOn`).
+struct SidewaysScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    @State private var isHovered = false
+    /// How far it is scrolled, how wide its content is, and how much shows.
+    @State private var offset: CGFloat = 0
+    @State private var width: CGFloat = 0
+    @State private var shown: CGFloat = 0
+    @Environment(\.look) private var look
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(scrollSpace)) } action: { frame in
+                offset = -frame.minX
+                width = frame.width
+            }
+        }
+        .scrollIndicators(.never)
+        .coordinateSpace(.named(scrollSpace))
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shown = $0 }
+        .overlay(alignment: .bottomLeading) {
+            if isHovered, width > shown + 1, shown > 0 {
+                let thumb = max(18, shown * shown / width)
+                let way = min(max(offset / (width - shown), 0), 1)
+                Capsule()
+                    .fill(look.theme.color.border.strong)
+                    .frame(width: thumb, height: 4)
+                    .offset(x: way * (shown - thumb))
                     .allowsHitTesting(false)
             }
         }

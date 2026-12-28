@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fleetify_client::protocol::{RemoteBranches, Session, SessionChange};
 use fleetify_client::Client;
 use fleetify_desktop::host::DesktopHost;
+use fleetify_host::github::Told;
 use fleetify_host::new_session::{self, said};
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
@@ -246,6 +247,7 @@ impl SessionDraft {
             changed: watch::Sender::new(()),
         });
         own.begin();
+        own.follow(core.github.told());
         Arc::new(Self {
             chat: Arc::new(Chat::of_draft(core, own.clone())),
             own,
@@ -284,6 +286,19 @@ impl Drafting {
             own.now().has_git = has_git;
             own.set(|_| ());
             own.tell();
+        });
+    }
+
+    /// Reads the repositories again each time the user signed in to GitHub, or
+    /// out.
+    fn follow(self: &Arc<Self>, mut told: Told) {
+        let own = Arc::downgrade(self);
+        self.links.runtime.spawn(async move {
+            while told.next().await {
+                let Some(own) = own.upgrade() else { return };
+                own.read_repositories(&mut own.now());
+                own.tell();
+            }
         });
     }
 

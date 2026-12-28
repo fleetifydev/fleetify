@@ -2,12 +2,15 @@
 # Takes pictures of the running macOS app: most who change it have no Mac. CI
 # runs this (.github/workflows/macos-app.yml).
 #
-#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty <folder for the pictures>
+#   FLEETIFY_HOME=… FLEETIFY_BACKEND_PORT=… pictures.sh dark|light|map|empty|setup|welcome <folder for the pictures>
 #
 # `dark` fills the app's home with sample sessions, so give it a throwaway one;
 # `light` takes a few of the same pictures of a later start in the light theme;
 # `map` those of Fleet's map, of one with FLEETIFY_FLEET_PREVIEW=1, and `empty`
-# one of the same page in a home without any session.
+# some of the same page in a home without any session, whose user wasn't asked
+# about the dashboard sync yet. `setup` goes through the first set-up, in a home
+# without one, and turns off all that it asks about. `welcome` takes one of the
+# sign-in screen, of a start without FLEETIFY_NOAUTH.
 # The places it presses are those in a window on a display of 1024 × 768 points.
 set -euo pipefail
 
@@ -23,6 +26,13 @@ picture() {
   screencapture -x "$out/$1.png" || echo "::warning::No picture of $1."
 }
 
+if [ "$theme" = welcome ]; then
+  hand window Fleetify || echo "::warning::The app has no window ($theme)."
+  picture welcome 6
+  rm "$out/hand"
+  exit
+fi
+
 # An app that a shell starts isn't in front, and keys go to the one that is. The
 # press is on an empty part of the sidebar. One that comes while the app still
 # starts is lost.
@@ -30,8 +40,10 @@ if ! hand window Fleetify; then
   echo "::error::The app has no window ($theme)."
   exit 1
 fi
+# The set-up's window is smaller, and moves by its top.
+if [ "$theme" = setup ]; then empty=(330 60); else empty=(120 580); fi
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  hand click 120 580
+  hand click "${empty[@]}"
   sleep 1
   if hand front Fleetify; then break; fi
 done
@@ -58,8 +70,50 @@ messages() {
     FROM json_each(readfile('$here/chat.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
 }
 
+if [ "$theme" = setup ]; then
+  # A right click has what is being written there at once.
+  goes_on() {
+    for _ in 1 2 3 4 5 6; do
+      sleep 0.7
+      hand right 512 60
+    done
+  }
+  goes_on
+  picture setup 3
+  # Two of them, then "Continue".
+  hand click 480 300
+  hand click 480 340
+  sleep 1
+  hand click 752 573
+  goes_on
+  picture setup-check 15
+  hand click 746 571
+  goes_on
+  picture setup-github 2
+  hand click 287 572
+  goes_on
+  picture setup-look
+  hand click 754 580
+  goes_on
+  picture setup-sync
+  # "Turn it off", and "Not now".
+  hand click 378 574
+  goes_on
+  hand click 390 574
+  goes_on
+  picture setup-done
+  hand click 512 658
+  picture way-in 1.6
+  picture way-in-end 5
+  rm "$out/hand"
+  exit
+fi
+
 if [ "$theme" = empty ]; then
   hand over 985 640
+  picture sync-notice 5
+  # "Turn it off".
+  hand click 455 476
   picture empty 6
   rm "$out/hand"
   exit
@@ -191,6 +245,35 @@ if [ "$theme" = light ]; then
   hand key escape
   hand key , cmd
   picture light-settings 2
+  hand key escape
+  # The routines. Nothing here runs one.
+  hand click 64 191
+  hand over 985 640
+  picture routines 3
+  hand click 460 138
+  picture routine-templates 2
+  hand click 529 138
+  picture routine-logs
+  hand click 500 185
+  picture routine-run 2
+  hand click 380 93
+  picture routine 2
+  hand click 928 152
+  picture routine-delete
+  hand key escape
+  # The form. Nothing here is saved.
+  hand click 340 93
+  sleep 1
+  hand click 940 93
+  picture routine-form 2
+  hand click 935 418
+  picture routine-modes
+  hand key escape
+  hand click 600 644
+  picture routine-models 2
+  hand key escape
+  hand scroll 640 400 2000
+  picture routine-form-end
   rm "$out/hand"
   exit
 fi
@@ -201,7 +284,14 @@ for title in "Fix the flaky test" "Write the upgrade guide" "Review the new side
 done
 messages "Fix the flaky test"
 
-picture window 8
+# The first launch's tour lies over the window until it was seen or skipped.
+picture tour 8
+hand key 36
+picture tour-next
+hand key 36
+picture tour-last
+hand key escape
+picture window 2
 hand key 1 cmd
 picture chat 3
 hand scroll 640 400 -500
@@ -336,6 +426,93 @@ hand click 120 454
 picture settings-diagnostics
 hand key escape
 picture settings-left
+
+# The library. Its lists' names are as far apart as the settings' pages. The
+# prompt is written into the throwaway home, and no hook is saved.
+hand click 64 255
+picture library 3
+hand click 943 182
+hand type "Release notes"
+hand click 512 500
+hand type "Write the notes of this release."
+picture library-form
+hand click 735 619
+picture library-items 3
+hand click 947 280
+picture library-menu
+hand key escape
+hand click 120 230
+hand click 943 182
+hand click 512 165
+picture library-agents
+hand click 400 211
+picture library-hook
+hand key escape
+hand click 120 262
+hand click 943 182
+picture library-rule
+hand key escape
+hand click 120 358
+picture library-mcp
+hand key escape
+
+# The plugins. Nothing here installs one or adds a source. "Sources" leads back to
+# what there is to discover the second time.
+hand click 64 223
+picture plugins 6
+hand click 862 93
+picture plugins-installed 2
+hand click 958 93
+picture plugins-sources 2
+hand click 927 158
+picture plugins-source-form
+hand key escape
+hand click 958 93
+sleep 1
+# The page of one that isn't installed, and of the one for GitHub, which is.
+hand click 430 460
+picture plugin-page 4
+hand click 400 276
+picture plugin-components
+hand click 617 276
+picture plugin-changelog
+hand click 330 93
+sleep 1
+hand click 430 327
+picture plugin-github 4
+# Nobody signs in here.
+hand click 932 155
+picture github 3
+hand key escape
+hand click 542 276
+picture plugin-settings 2
+hand click 330 93
+sleep 1
+hand scroll 640 400 700
+picture plugins-middle
+hand scroll 640 400 4000
+picture plugins-end
+
+# The palette, and feedback that isn't sent.
+hand click 64 127
+picture palette 2
+hand type "upgrade"
+picture palette-found
+# The arrow down, then Return.
+hand key 125
+hand key 36
+hand type "Add the new settings"
+picture palette-task
+hand key escape
+hand key escape
+hand key , cmd
+sleep 1
+hand click 88 647
+sleep 1
+hand type "The sidebar is quick."
+picture feedback
+hand key escape
+hand key escape
 
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""

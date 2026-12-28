@@ -30,7 +30,7 @@ struct AccountTab: View {
             SettingHeading("Sign out")
             SettingCard {
                 SettingRow("Sign out of Fleetify", "You'll need to sign in again to use Fleet.", isLast: true) {
-                    SettingButton("Sign out", .danger) { app.notHereYet("Signing out") } content: {
+                    SettingButton("Sign out", .danger) { app.launch?.signOut() } content: {
                         Line("Sign out", 12.5, .medium)
                     }
                 }
@@ -116,10 +116,22 @@ private struct DevicesCard: View {
                     )
                     .foregroundStyle(look.dim)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    // This device is among them.
-                    SmallSettingButton("Sign out of all", Tones(Tones.danger.rest)) { app.notHereYet("Signing out") }
+                    let row = account.row(.all)
+                    if case .asks(let asked) = row.mode {
+                        Asks(
+                            account: account, which: .all, asked: asked,
+                            question: "Sign out everywhere, this device included?", isBusy: row.isBusy
+                        )
+                    } else {
+                        SmallSettingButton("Sign out of all", Tones(Tones.danger.rest)) {
+                            account.turn(.all, .asks(.signOut))
+                        }
+                    }
                 }
-                .padding(.bottom, 22)
+                .padding(.bottom, account.row(.all).error == nil ? 22 : 8)
+                if let error = account.row(.all).error {
+                    Wrong(error).frame(maxWidth: .infinity, alignment: .trailing).padding(.bottom, 22)
+                }
             } else {
                 Line(account.hasFailed ? "Couldn't load your devices." : "Loading your devices…", 12.5)
                     .foregroundStyle(look.low)
@@ -419,7 +431,7 @@ struct DeviceMenu: View {
                     switch action {
                     case .rename: item("Rename") { account?.turn(which, .rename) }
                     case .signOut where desktop.isThis:
-                        item("Sign out of this device", isDanger: true) { app.notHereYet("Signing out") }
+                        item("Sign out of this device", isDanger: true) { app.launch?.signOut() }
                     case .signOut: item("Sign this device out", isDanger: true) { account?.turn(which, .asks(.signOut)) }
                     case .remove: item("Remove from list") { account?.turn(which, .asks(.remove)) }
                     }

@@ -5,6 +5,8 @@ import SwiftUI
 /// menu over it.
 struct AccountRow<Above: View>: View {
     let model: AppModel
+    /// Where the tour finds it.
+    var spots: TourSpots?
     /// What is over it, under the line.
     @ViewBuilder let above: Above
 
@@ -41,6 +43,7 @@ struct AccountRow<Above: View>: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                 model.accountRow = $0
             }
+            .tourSpot(.settings, in: spots)
         }
         .padding(EdgeInsets(top: 6, leading: 6, bottom: 8, trailing: 6))
     }
@@ -101,7 +104,7 @@ struct AccountMenu: View {
         if model.settings == nil {
             run("Settings", .settings, ends: [.key("⌘,")]) { model.openSettings() }
             run("Help", .circleHelp, ends: [.out]) { model.core.openLink(url: Self.docs) }
-            run("Send feedback", .messageCircle) { model.notHereYet("Send feedback") }
+            run("Send feedback", .messageCircle) { model.giveFeedback() }
         }
         let theme = Self.themes.first { $0.mode == model.theme } ?? Self.themes[0]
         MenuRow("Appearance", .icons, icon: theme.icon, ends: [.key(theme.name), .more]) {
@@ -109,7 +112,7 @@ struct AccountMenu: View {
         }
         run("Account", .userRound) { model.openSettings(.account) }
         MenuLine(kind: .icons)
-        run("Log out", .logOut) { model.notHereYet("Log out") }
+        run("Log out", .logOut) { model.launch?.signOut() }
     }
 
     @ViewBuilder private var appearance: some View {

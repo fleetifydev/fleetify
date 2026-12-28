@@ -10,6 +10,7 @@ final class AccountModel {
     enum Which: Hashable {
         case desktop(String)
         case browser(String)
+        case all
     }
 
     /// What the user is asked about before it is done.
@@ -110,6 +111,7 @@ final class AccountModel {
     /// The user agreed to what they were asked.
     func agree(_ which: Which, _ asked: Asked) {
         switch (which, asked) {
+        case (.all, _): run(which, .signOutAll)
         case (.browser(let id), _): run(which, .signOutBrowser(id: id))
         case (.desktop(let id), .signOut): run(which, .signOut(id: id))
         case (.desktop(let id), .remove): run(which, .remove(id: id))

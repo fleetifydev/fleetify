@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clock;
+
 /// How the user is signed in to GitHub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,6 +68,11 @@ impl Link {
             connected_at: text(of, "connected_at"),
             installations: Installation::read_all(&of["installations"]),
         })
+    }
+
+    /// When it was linked, in milliseconds since 1970.
+    pub fn linked_at(&self) -> Option<i64> {
+        clock::parse(self.connected_at.as_deref()?)
     }
 }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{Outcome, Run};
-use crate::chat::{Block, Message, Role};
+use crate::chat::{Block, Message, Role, Transcript};
 use crate::{clock, js};
 
 /// How long the short text of what an agent said is at the most.
@@ -80,9 +80,19 @@ pub fn of_run<'a>(messages: &'a [Arc<Message>], run: &Run) -> Vec<&'a Arc<Messag
 
 /// Whether what `run` did can begin before `messages`, the newest of its
 /// session.
-pub fn begins_before(messages: &[Arc<Message>], run: &Run) -> bool {
+fn begins_before(messages: &[Arc<Message>], run: &Run) -> bool {
     let first = messages.first().and_then(|message| came(message));
     first.is_some_and(|at| at >= run.started_at)
+}
+
+/// Whether the messages that are there leave out the run's first, and older ones
+/// can be read.
+pub fn lacks_start(transcript: &Transcript, run: &Run) -> bool {
+    let history = &transcript.history;
+    history.loaded
+        && history.older
+        && !history.loading_older
+        && begins_before(&transcript.messages, run)
 }
 
 /// When a message came, in Unix milliseconds.

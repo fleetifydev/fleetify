@@ -9,6 +9,8 @@ import SwiftUI
 @Observable
 final class AppModel {
     @ObservationIgnored let core: Core
+    /// Signs the user out.
+    @ObservationIgnored weak var launch: LaunchModel?
     @ObservationIgnored let sessions: SessionList
     @ObservationIgnored private let navigation: Navigation
 
@@ -20,8 +22,15 @@ final class AppModel {
     /// Where the user is.
     private(set) var here: Whereabouts {
         // The other pages have no panel.
-        didSet { if here.page != .fleet { isPanelOpen = false } }
+        didSet {
+            if here.page != .fleet { isPanelOpen = false }
+            followPages()
+        }
     }
+    /// The page of the plugins, while the user is on it.
+    private(set) var plugins: PluginsModel?
+    /// The page of the routines, while the user is on it.
+    private(set) var routines: RoutinesModel?
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
     /// Follows that chat's composer, also while the window is closed.
@@ -55,6 +64,27 @@ final class AppModel {
     var dialog: Dialog? { question ?? dialogs.last }
     /// The settings, while they take the whole window.
     private(set) var settings: SettingsModel?
+    /// The library, while it does. The settings may lie over it.
+    private(set) var library: LibraryModel?
+    /// Where the user signs in to GitHub, over all of it.
+    private(set) var gitHub: GitHubModel?
+    /// The command palette, over all of it.
+    private(set) var palette: PaletteModel?
+    /// Where the user writes to the people behind Fleetify, over all of it.
+    private(set) var feedback: FeedbackModel?
+    /// The tour of the first launch, over all of it, and where its parts are.
+    private(set) var tour: TourModel?
+    @ObservationIgnored let spots = TourSpots()
+    /// Whether to turn the dashboard sync on, for who was never asked.
+    private(set) var syncQuestion: SetUpSyncQuestion?
+    /// One of these has the keyboard.
+    var isUnderForm: Bool {
+        gitHub != nil || palette != nil || feedback != nil || tour != nil || syncQuestion != nil
+    }
+    /// The way from the first set-up into the app, while it takes.
+    var wayIn: WayIn?
+    /// One of them does: what is under it doesn't hear of the user.
+    var isAway: Bool { settings != nil || library != nil }
 
     /// The rows of the sidebar, and what is done with them by the pointer.
     let rows = RowsModel()
@@ -95,7 +125,52 @@ final class AppModel {
             group.addTask { await self.askWhoIsHere() }
             group.addTask { await self.servers.follow() }
             group.addTask { await self.planner.follow() }
+            group.addTask { await self.waitForTour() }
         }
+        // The window is closed. The next one waits for the tour anew.
+        tour = nil
+    }
+
+    /// Opens the tour of the first launch once the sessions show and nothing lies
+    /// over them, unless the user saw it.
+    private func waitForTour() async {
+        guard tour == nil, core.isTourDue() else { return }
+        var wasClear = false
+        while (try? await Task.sleep(for: .milliseconds(450))) != nil {
+            let isClear = start == .up && list.loaded && wayIn == nil && !isCovered && !isPageCovered
+            // The sessions get a moment to show first.
+            if isClear, wasClear, openTour() { return }
+            wasClear = isClear
+        }
+    }
+
+    /// Asks about the dashboard sync as the app opens, unless the user was asked.
+    func askAboutSync() { syncQuestion = core.syncQuestion() }
+
+    func answerSync(_ isOn: Bool) {
+        Task {
+            await core.answerSync(isOn: isOn)
+            syncQuestion = nil
+            dialogClosed()
+        }
+    }
+
+    /// A dialog is open over the page of the plugins or the routines alone.
+    private var isPageCovered: Bool {
+        plugins?.form != nil || plugins?.review != nil || routines?.question != nil
+    }
+
+    /// False while there is nothing for it to show.
+    private func openTour() -> Bool {
+        tour = TourModel(spots: spots) { [weak self] isSeen in
+            self?.tour = nil
+            if isSeen { self?.core.saveTourSeen() }
+            self?.dialogClosed()
+        }
+        guard tour != nil else { return false }
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        return true
     }
 
     private func followActivity() async {
@@ -114,7 +189,11 @@ final class AppModel {
     private func watchStart() async {
         do {
             try await core.ready()
+            // The window may have been closed and opened again.
+            guard start != .up else { return }
             start = .up
+            core.startPlugins()
+            followPages()
         } catch {
             start = .failed(reason(of: error))
         }
@@ -178,7 +257,9 @@ final class AppModel {
             }
         }
         composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
-        composer.isUnderDialog = { [weak self] in self?.dialog != nil || self?.settings != nil }
+        composer.isUnderDialog = { [weak self] in
+            self?.dialog != nil || self?.isUnderForm == true || self?.isAway == true
+        }
     }
 
     func show(_ page: Page) {
@@ -248,18 +329,7 @@ final class AppModel {
     func setTheme(_ mode: ThemeMode) {
         core.setTheme(mode: mode)
         theme = mode
-        applyTheme()
-    }
-
-    /// Gives every window the theme. Without one of its own, the app looks as
-    /// the system does.
-    func applyTheme() {
-        NSApplication.shared.appearance =
-            switch theme {
-            case .system: nil
-            case .light: NSAppearance(named: .aqua)
-            case .dark: NSAppearance(named: .darkAqua)
-            }
+        launch?.show(theme: mode)
     }
 
     // MARK: What opens over the window
@@ -284,6 +354,19 @@ final class AppModel {
 
     func widenPanel(to width: CGFloat, in whole: CGFloat) { wantedPanel = panel(as: width, in: whole) }
 
+    /// The pages of the plugins and the routines are there as long as the user is
+    /// on them.
+    private func followPages() {
+        let page = here.session == nil && start == .up ? here.page : nil
+        if (page == .plugins) != (plugins != nil) {
+            plugins?.left()
+            plugins = page == .plugins ? PluginsModel(core: core) { [weak self] in self?.tell($0, $1) } : nil
+        }
+        if (page == .routines) != (routines != nil) {
+            routines = page == .routines ? RoutinesModel(core: core) : nil
+        }
+    }
+
     private func panel(as wanted: CGFloat?, in whole: CGFloat) -> CGFloat {
         fleetPanelWidth(
             wanted: wanted.map { Double($0) }, whole: whole, sidebar: isSidebarOpen ? sidebarWidth : 0
@@ -291,7 +374,7 @@ final class AppModel {
     }
 
     /// Something is open over the page and the sidebar.
-    var isCovered: Bool { menu != nil || dialog != nil || settings != nil }
+    var isCovered: Bool { menu != nil || dialog != nil || isUnderForm || isAway }
 
     func open(_ menu: Menu) {
         rows.closeCard()
@@ -374,12 +457,7 @@ final class AppModel {
         guard start != .pending else { return }
         closeMenu()
         if let settings { return settings.show(tab) }
-        rows.closeCard()
-        keepName()
-        composer?.close()
-        composer?.givesKeyboardAway()
-        // It has some of the same, which may be changed there meanwhile.
-        fleetMap?.dock.leave()
+        leavePage()
         settings = SettingsModel(core: core, servers: servers, tab: tab, pointsAtBypass: pointsAtBypass)
     }
 
@@ -391,10 +469,135 @@ final class AppModel {
         composer?.act { $0.lookAtVoice() }
     }
 
-    /// Leaves the settings for a page.
-    func leaveSettings(for page: Page) {
-        closeSettings()
+    /// Closes what is open on the page as something comes over all of it.
+    private func leavePage() {
+        rows.closeCard()
+        keepName()
+        composer?.close()
+        composer?.givesKeyboardAway()
+        // The settings have some of the same, which may be changed there meanwhile.
+        fleetMap?.dock.leave()
+    }
+
+    /// Leaves what takes the whole window for a page.
+    func leave(for page: Page) {
+        comeBack()
         show(page)
+    }
+
+    /// Closes what takes the whole window.
+    private func comeBack() {
+        closeSettings()
+        closeLibrary()
+    }
+
+    // MARK: GitHub
+
+    /// Has the user sign in to GitHub. The MCP `server` that uses that is looked
+    /// at once they are done.
+    func connectGitHub(for server: String? = nil) {
+        guard gitHub == nil else { return }
+        closeMenu()
+        composer?.givesKeyboardAway()
+        gitHub = GitHubModel(core: core) { [weak self] in
+            guard let gitHub = self?.gitHub else { return }
+            self?.gitHub = nil
+            if let server { gitHub.core.lookAt(server: server) }
+            // What the account may see can have changed without the choice of it.
+            self?.chat?.draft?.act { $0.lookAt(tab: $0.look().tab) }
+            self?.dialogClosed()
+        }
+    }
+
+    // MARK: The palette, and feedback
+
+    /// Opens the palette, or closes it.
+    func turnPalette() {
+        if palette != nil { return closePalette() }
+        guard start != .pending, !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        palette = PaletteModel(core: core) { [weak self] in self?.run($0) }
+    }
+
+    func closePalette() {
+        guard palette != nil else { return }
+        palette = nil
+        dialogClosed()
+    }
+
+    /// Does what was picked in the palette. What leads somewhere leaves the
+    /// settings and the library first.
+    private func run(_ does: PaletteDoes) {
+        let palette = palette
+        closePalette()
+        switch does {
+        // The palette asks for it itself.
+        case .task: break
+        case .open(let id):
+            comeBack()
+            open(id)
+        case .stop(let ids): for id in ids { sessions.stop(sessionId: id) }
+        case .go(let page): leave(for: page)
+        case .library:
+            closeSettings()
+            openLibrary()
+        case .settings: openSettings()
+        case .new:
+            comeBack()
+            newSession()
+        case .fleet(let asMap):
+            comeBack()
+            showFleet(asMap ? .map : .chat)
+        case .sidebar:
+            comeBack()
+            toggleSidebar()
+        case .theme:
+            let next: ThemeMode =
+                switch theme {
+                case .system: .light
+                case .light: .dark
+                case .dark: .system
+                }
+            setTheme(next)
+        case .auto(let isOn):
+            palette?.core.setAuto(isOn: isOn)
+            // Fleet's composer shows it.
+            fleetMap?.talk.composer.act { $0.setFleetMode(mode: isOn ? .auto : .manual) }
+        }
+    }
+
+    /// Opens the dialog that sends feedback.
+    func giveFeedback() {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        feedback = FeedbackModel(core: core, tell: { [weak self] in self?.tell($0, $1) }) { [weak self] in
+            self?.feedback = nil
+            self?.dialogClosed()
+        }
+    }
+
+    // MARK: The library
+
+    func openLibrary() {
+        guard start != .pending, library == nil else { return }
+        closeMenu()
+        leavePage()
+        library = LibraryModel(core: core) { [weak self] in self?.tell($0, $1) }
+    }
+
+    func closeLibrary() {
+        guard library != nil else { return }
+        closeMenu()
+        library = nil
+    }
+
+    /// The field whose agents are open went somewhere else.
+    func agentsMoved(to field: CGRect) {
+        if case .agents = menu { menu = .agents(by: field) }
     }
 
     // MARK: What is done with sessions
@@ -443,7 +646,7 @@ final class AppModel {
                     Dialog(title: "Couldn't start the session", message: why, agree: "Open it again") {
                         [weak self] _ in
                         guard let self else { return }
-                        closeSettings()
+                        comeBack()
                         open(core.reopen(draft: draft.core))
                     }
                 )
@@ -507,7 +710,7 @@ final class AppModel {
         // Another chat may have opened behind the menu.
         case .rename where session.isInChat && chat?.session == id: startRenaming()
         case .rename: rename(id)
-        case .sendFeedback: notHereYet("Feedback")
+        case .sendFeedback: giveFeedback()
         case .clear: if let chat, chat.session == id { chat.core.clear() }
         case .openChat: openChat(id)
         case .fork: fork(id)
@@ -691,12 +894,24 @@ enum Menu: Equatable {
     /// What is rarely done with the agent that the user is inside of, by the
     /// button that is here.
     case agent(String, by: CGRect)
+    /// What can be done with an item of the library, by the button that is here.
+    case item(LibraryRow, by: CGRect)
+    /// The agents that one can be for, by the field that is here.
+    case agents(by: CGRect)
+    /// What can be done with the routine that has this ID, by the button that is
+    /// here.
+    case routine(String, by: CGRect)
+    /// What the agent of a routine may do without asking, and its models, each by
+    /// the button that is here.
+    case routineModes(by: CGRect)
+    case routineModels(by: CGRect)
 
     /// Where the button is that opened it, which closes it itself.
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
-            .tool(_, let button), .agent(_, let button):
+            .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
+            .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button
         case .card(_, .over(let button)): button
         case .session, .draft, .list, .selection, .account, .card: nil
@@ -712,7 +927,7 @@ enum CardMenuPlace: Equatable {
     case over(CGRect)
 }
 
-/// A form that is open over the settings.
+/// A form that is open over the settings, or over the library.
 @MainActor
 protocol PageForm: AnyObject {
     /// Closes it, unless what it does goes on.
@@ -721,7 +936,10 @@ protocol PageForm: AnyObject {
 
 extension AppModel {
     /// The form that is over the others, if one is open.
-    var pageForm: (any PageForm)? { remote?.form ?? tools?.bundle ?? tools?.form }
+    var pageForm: (any PageForm)? {
+        // Of what is under the settings none shows.
+        feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+    }
 }
 
 /// A page of a menu, which turns to it in place.

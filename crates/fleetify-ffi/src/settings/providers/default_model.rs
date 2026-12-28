@@ -33,6 +33,35 @@ pub struct DefaultModelState {
     pub efforts: Vec<EffortChoice>,
 }
 
+impl DefaultModelState {
+    /// What shows while `picked` is, and what there is to pick from.
+    pub(crate) fn of(picked: &SessionDefault, lineup: &Lineup) -> Self {
+        let chosen = Chosen::of(picked);
+        let groups = lineup.groups(&chosen.agent, &[]);
+        let levels = models::efforts(&groups, &chosen.agent, chosen.model());
+        let has_one = picked.model.is_some();
+        let has_effort = has_one && chosen.agent != AUTO && !levels.is_empty();
+        let group = group_of(&groups, &chosen.agent, chosen.model());
+        let efforts = levels.iter().map(|level| EffortChoice {
+            id: level.clone(),
+            label: effort_label(level).to_owned(),
+            is_on: *level == chosen.effort,
+        });
+        Self {
+            model: has_one.then(|| models::label(&groups, &chosen.agent, chosen.model())),
+            effort: has_effort.then(|| effort_label(&chosen.effort).to_owned()),
+            has_any: lineup.agents.iter().any(|agent| agent.connected),
+            group: group.map(|group| group.id.clone()),
+            efforts: efforts.collect(),
+            groups: groups
+                .iter()
+                .map(|group| chosen.group(group, lineup))
+                .collect(),
+            tool: chosen.agent,
+        }
+    }
+}
+
 /// The models of an agent or a provider.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PickerGroup {
@@ -189,31 +218,7 @@ impl Core {
 #[uniffi::export]
 impl DefaultModel {
     pub fn now(&self) -> DefaultModelState {
-        let lineup = self.agents.lineup().snapshot();
-        let picked = self.picked().clone();
-        let chosen = Chosen::of(&picked);
-        let groups = lineup.groups(&chosen.agent, &[]);
-        let levels = models::efforts(&groups, &chosen.agent, chosen.model());
-        let has_one = picked.model.is_some();
-        let has_effort = has_one && chosen.agent != AUTO && !levels.is_empty();
-        let group = group_of(&groups, &chosen.agent, chosen.model());
-        let efforts = levels.iter().map(|level| EffortChoice {
-            id: level.clone(),
-            label: effort_label(level).to_owned(),
-            is_on: *level == chosen.effort,
-        });
-        DefaultModelState {
-            model: has_one.then(|| models::label(&groups, &chosen.agent, chosen.model())),
-            effort: has_effort.then(|| effort_label(&chosen.effort).to_owned()),
-            has_any: lineup.agents.iter().any(|agent| agent.connected),
-            group: group.map(|group| group.id.clone()),
-            efforts: efforts.collect(),
-            groups: groups
-                .iter()
-                .map(|group| chosen.group(group, &lineup))
-                .collect(),
-            tool: chosen.agent,
-        }
+        DefaultModelState::of(&self.picked().clone(), &self.agents.lineup().snapshot())
     }
 
     /// Picks a model of an agent or a provider, or the group that picks one

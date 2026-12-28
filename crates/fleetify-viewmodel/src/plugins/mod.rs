@@ -8,6 +8,7 @@ mod contents;
 mod updates;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use fleetify_client::protocol::{
     CatalogPlugin, PluginBackup, PluginDetail, PluginInstall, PluginManifest, PluginReview,
@@ -19,7 +20,9 @@ use url::Url;
 
 pub use self::catalog::{is_built_in, Provides, Search, Shelves};
 pub use self::changelog::{releases, Release, ReleasePart};
-pub use self::connection::{is_offered, is_remote, uses_github, Connection};
+pub use self::connection::{
+    is_offered, is_remote, uses_github, Connection, RowSignIn, SignInRow, SignIns, Wanted,
+};
 pub use self::contents::{
     amount, components, excess_name, inventory, promises, provider_rows, ProviderRow, ServerRow,
 };
@@ -32,12 +35,12 @@ use crate::js::trim;
 const BACKUP_DAYS: i64 = 30;
 
 /// What is known of the plugins.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Plugins {
-    /// Nothing until they are read.
-    installs: Option<Vec<PluginInstall>>,
-    sources: Option<Vec<PluginSource>>,
-    catalog: Option<Vec<CatalogPlugin>>,
+    /// Nothing until they are read. Shared with whoever has a copy of this.
+    installs: Option<Arc<[PluginInstall]>>,
+    sources: Option<Arc<[PluginSource]>>,
+    catalog: Option<Arc<[CatalogPlugin]>>,
     /// Why updates that nobody asked for wait for the user, by install.
     held: HashMap<String, Vec<String>>,
     /// Why updates that the user asked for didn't work, by install.
@@ -76,15 +79,15 @@ pub struct Notice {
 
 impl Plugins {
     pub fn list_installs(&mut self, installs: Vec<PluginInstall>) {
-        self.installs = Some(installs);
+        self.installs = Some(installs.into());
     }
 
     pub fn list_sources(&mut self, sources: Vec<PluginSource>) {
-        self.sources = Some(sources);
+        self.sources = Some(sources.into());
     }
 
     pub fn list_catalog(&mut self, catalog: Vec<CatalogPlugin>) {
-        self.catalog = Some(catalog);
+        self.catalog = Some(catalog.into());
     }
 
     /// Whether the lists were read at all: one with nothing in it says no more
@@ -483,4 +486,19 @@ pub fn refusal(error: &ClientError) -> String {
     let plain = (answer.is_null() && !message.is_empty()).then_some(message);
     said.or(plain)
         .map_or_else(|| format!("HTTP {status}"), str::to_owned)
+}
+
+/// Whether everything that an SVG refers to is in itself. An entity could hide
+/// what it isn't, so there must be none.
+pub fn names_no_file(svg: &str) -> bool {
+    let mut links = svg.split("href").skip(1);
+    !svg.contains("<!ENTITY")
+        && links.all(|after| {
+            let link = after.trim_start().strip_prefix('=').map(str::trim_start);
+            let link = link.and_then(|link| link.strip_prefix(['"', '\'']));
+            link.is_some_and(|link| {
+                let link = link.trim_start();
+                link.starts_with('#') || link.starts_with("data:image/")
+            })
+        })
 }

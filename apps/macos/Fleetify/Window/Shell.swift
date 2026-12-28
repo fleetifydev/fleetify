@@ -16,19 +16,27 @@ struct Shell: View {
 
     var body: some View {
         GeometryReader { window in
-            let isUnder = model.settings != nil
             ZStack(alignment: .topLeading) {
                 main(window.size)
-                    .environment(\.isUnderneath, isUnder)
-                    // It stays as it is until the settings are closed.
-                    .opacity(isUnder ? 0 : 1)
-                    .disabled(isUnder)
-                    .allowsHitTesting(!isUnder)
-                    .accessibilityHidden(isUnder)
+                    .environment(\.isUnderneath, model.isAway)
+                    .modifier(Kept(isUnder: model.isAway))
+                    // The keyboard stays in what is over it.
+                    .disabled(model.isUnderForm)
+                if let library = model.library {
+                    LibraryPage(app: model, library: library)
+                        // The keyboard stays in the form.
+                        .disabled(library.form != nil || model.isUnderForm)
+                        .modifier(Kept(isUnder: model.settings != nil))
+                    if let form = library.form {
+                        ItemFormView(app: model, form: form, window: window.size.height)
+                            .modifier(Kept(isUnder: model.settings != nil))
+                            .id(ObjectIdentifier(form))
+                    }
+                }
                 if let settings = model.settings {
                     SettingsPage(app: model, settings: settings)
                         // The keyboard stays in the form.
-                        .disabled(model.pageForm != nil)
+                        .disabled(model.pageForm != nil || model.palette != nil)
                 }
                 if let form = model.remote?.form {
                     ServerFormView(app: model, form: form, window: window.size.height)
@@ -44,17 +52,34 @@ struct Shell: View {
                     ToolBundleView(bundle: bundle, window: window.size.height)
                         .id(ObjectIdentifier(bundle))
                 }
+                if let gitHub = model.gitHub {
+                    GitHubDialog(gitHub: gitHub, window: window.size.height)
+                        .id(ObjectIdentifier(gitHub))
+                }
+                if let feedback = model.feedback {
+                    FeedbackDialog(feedback: feedback, window: window.size.height)
+                        .id(ObjectIdentifier(feedback))
+                }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
                 }
+                if let tour = model.tour {
+                    TourView(tour: tour, window: window.size)
+                }
+                if let palette = model.palette {
+                    PaletteView(app: model, palette: palette, window: window.size)
+                        .id(ObjectIdentifier(palette))
+                }
+                if let question = model.syncQuestion {
+                    SyncNotice(app: model, question: question)
+                }
                 if let dialog = model.dialog {
-                    DialogView(model: model, dialog: dialog)
+                    DialogView(dialog: dialog, agreed: model.agree, cancelled: model.cancelDialog)
                         .id(ObjectIdentifier(dialog))
                 }
             }
             .coordinateSpace(.named(Self.space))
         }
-        .background(MainWindow(model: model))
         .ignoresSafeArea()
         .task { await model.follow() }
         .onChange(of: model.list.entries) { model.sessionsChanged() }
@@ -65,11 +90,13 @@ struct Shell: View {
         ZStack(alignment: .topLeading) {
             look.theme.color.surface.card
                 .padding(.leading, sidebarWidth)
-            Light(window: window)
+            WindowLight(window: window)
             HStack(spacing: 0) {
                 if model.isSidebarOpen {
                     Sidebar(model: model)
                         .frame(width: model.sidebarWidth)
+                        .tourSpot(.sidebar, in: model.spots)
+                        .comes(as: .sidebar, on: model.wayIn)
                 }
                 PageArea(model: model, window: window.width)
             }
@@ -84,8 +111,21 @@ struct Shell: View {
     }
 }
 
+/// Keeps something as it is while what takes the whole window lies over it.
+private struct Kept: ViewModifier {
+    let isUnder: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isUnder ? 0 : 1)
+            .disabled(isUnder)
+            .allowsHitTesting(!isUnder)
+            .accessibilityHidden(isUnder)
+    }
+}
+
 /// The faint light at the window's bottom right corner.
-private struct Light: View {
+struct WindowLight: View {
     let window: CGSize
 
     @Environment(\.look) private var look
@@ -113,7 +153,14 @@ private struct PageArea: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        FleetBeside(app: model, window: window) { page }
+        VStack(spacing: 0) {
+            if let launch = model.launch, launch.isNotKept { NotKeptBar(launch: launch) }
+            FleetBeside(app: model, window: window) { page }
+        }
+        // The way in from the set-up ends on Fleet's page alone.
+        .onChange(of: isElsewhere, initial: true) { _, isElsewhere in
+            if isElsewhere { model.wayIn?.landsNowhere() }
+        }
     }
 
     private var page: some View {
@@ -144,6 +191,7 @@ private struct PageArea: View {
                 FleetHeader(app: model)
                     .padding(.leading, model.isSidebarOpen ? 16 : 136)
                     .padding(.trailing, 18)
+                    .comes(as: .header, on: model.wayIn)
                 if model.isOnMap, let map = model.fleetMap {
                     FleetDockView(app: model, map: map, window: window)
                         .id(ObjectIdentifier(map))
@@ -155,6 +203,11 @@ private struct PageArea: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var isElsewhere: Bool {
+        if case .failed = model.start { return true }
+        return model.start == .up && model.list.loaded && !model.showsFleet
     }
 
     private var chat: ChatModel? { model.start == .up ? model.chat : nil }
@@ -170,8 +223,8 @@ private struct PageArea: View {
                 ChatPage(app: model, chat: chat)
             } else {
                 switch model.here.page {
-                case .routines: Notice(notHere: "The Routines page")
-                case .plugins: Notice(notHere: "The Plugins page")
+                case .routines: if let routines = model.routines { RoutinesPage(app: model, routines: routines) }
+                case .plugins: if let plugins = model.plugins { PluginsPage(app: model, plugins: plugins) }
                 case .fleet: FleetPage(app: model, window: window)
                 }
             }

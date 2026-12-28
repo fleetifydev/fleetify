@@ -16,6 +16,8 @@ struct CodeArea: NSViewRepresentable {
     var isCode = true
     /// It gets the keyboard as it appears.
     var startsFocused = true
+    /// It also gets the keyboard whenever this changes.
+    var calls = 0
     let color: Color
     /// What lies behind what is selected.
     let wash: Color
@@ -26,6 +28,7 @@ struct CodeArea: NSViewRepresentable {
         let view = CodeAreaView.make(text ?? "", size: size, line: line)
         view.isCode = isCode
         view.startsFocused = startsFocused
+        view.calls = calls
         // A press under the last line is one on the field.
         view.minSize = NSSize(width: 0, height: height ?? 0)
         view.fills = rows == nil
@@ -49,6 +52,7 @@ struct CodeArea: NSViewRepresentable {
         view.turn(on: context.environment.isEnabled)
         view.typed = { if text != nil { text = $0 } }
         view.focused = focused
+        view.hear(calls)
         view.look(color: NSColor(color), wash: NSColor(wash))
     }
 }
@@ -96,6 +100,7 @@ final class CodeAreaView: NSTextView {
     fileprivate var fills = false
     fileprivate var isCode = true
     fileprivate var startsFocused = true
+    fileprivate var calls = 0
     private var size: CGFloat = 0
     private var line: CGFloat = 0
     private var color: NSColor?
@@ -140,6 +145,13 @@ final class CodeAreaView: NSTextView {
         isSelectable = on
         // Not while SwiftUI still updates.
         if !on { Task { if !isEditable, window?.firstResponder === self { window?.makeFirstResponder(nil) } } }
+    }
+
+    fileprivate func hear(_ calls: Int) {
+        guard calls != self.calls else { return }
+        self.calls = calls
+        // Not while SwiftUI still updates.
+        Task { window?.makeFirstResponder(self) }
     }
 
     fileprivate func look(color: NSColor, wash: NSColor) {

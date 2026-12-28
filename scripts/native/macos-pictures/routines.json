@@ -1,0 +1,121 @@
+{
+  "theme": "light",
+  "routines": {
+    "routines": [
+      {
+        "target": "new",
+        "permissionMode": "default",
+        "projectPath": "/usr/local",
+        "provider": "claude-code",
+        "modelId": "claude-sonnet-4-6",
+        "effort": "high",
+        "useWorktree": true,
+        "id": "routine-notes",
+        "name": "release-notes-drafter",
+        "description": "Draft the release notes from what was merged.",
+        "instructions": "Read what was merged since the last release.\n\nWrite one short paragraph for each change that a user can see, the most useful first.",
+        "schedule": "manual",
+        "createdAt": 1796522400000,
+        "lastRun": 1797300000000
+      },
+      {
+        "target": "new",
+        "permissionMode": "plan",
+        "projectPath": "/usr/local",
+        "provider": "claude-code",
+        "modelId": "claude-sonnet-4-6",
+        "effort": "high",
+        "useWorktree": false,
+        "id": "routine-packages",
+        "name": "dependency-update-check",
+        "description": "Look for packages that are behind, and for security fixes.",
+        "instructions": "Report the packages that are behind.",
+        "schedule": "weekly",
+        "scheduleTime": "21:30",
+        "createdAt": 1795572000000,
+        "isEnabled": false,
+        "lastRun": 1796781600000
+      },
+      {
+        "target": "resume",
+        "permissionMode": "default",
+        "projectPath": "/usr/local",
+        "provider": "claude-code",
+        "modelId": "claude-sonnet-4-6",
+        "effort": "high",
+        "useWorktree": true,
+        "id": "routine-inbox",
+        "name": "issue-triage",
+        "description": "",
+        "instructions": "Label the new issues.",
+        "resumeSessionId": "gone",
+        "schedule": "manual",
+        "createdAt": 1797127200000
+      }
+    ],
+    "runs": [
+      {
+        "id": "run-1",
+        "routineId": "routine-notes",
+        "startedAt": 1797300000000,
+        "finishedAt": 1797300094000,
+        "status": "ok",
+        "sessionId": null,
+        "outcome": {
+          "text": "The notes for this release are in CHANGELOG.md: two new features, three fixes and one change to the settings. Nothing in it breaks what people have.",
+          "tools": 7,
+          "hasThought": true
+        }
+      },
+      {
+        "id": "run-2",
+        "routineId": "routine-notes",
+        "startedAt": 1797213600000,
+        "finishedAt": 1797213612000,
+        "status": "error",
+        "sessionId": null,
+        "error": "The working folder has uncommitted changes"
+      },
+      {
+        "id": "run-3",
+        "routineId": "routine-notes",
+        "startedAt": 1797127200000,
+        "finishedAt": 1797127281000,
+        "status": "ok",
+        "sessionId": null,
+        "outcome": {
+          "text": "Nothing was merged since the last release.",
+          "tools": 2,
+          "hasThought": false
+        }
+      },
+      {
+        "id": "run-4",
+        "routineId": "routine-packages",
+        "startedAt": 1796781600000,
+        "finishedAt": 1796781784000,
+        "status": "ok",
+        "sessionId": null,
+        "outcome": {
+          "text": "Four packages are behind. One of them has a security fix.",
+          "tools": 11,
+          "hasThought": true
+        }
+      },
+      {
+        "id": "run-5",
+        "routineId": "routine-notes",
+        "startedAt": 1796695200000,
+        "finishedAt": 1796695267000,
+        "status": "ok",
+        "sessionId": null,
+        "outcome": {
+          "text": "One paragraph, for the new search.",
+          "tools": 4,
+          "hasThought": false
+        }
+      }
+    ],
+    "sessions": {}
+  }
+}

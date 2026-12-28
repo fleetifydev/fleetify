@@ -745,7 +745,43 @@ CI has built the app on one, started it and kept pictures of its window
       for a goal, that the map makes room for it, that a long plan scrolls and the map behind it
       doesn't, and that a double click on a task's `×` leaves out only one. Without a planner,
       as in the preview, the box offers a folder for a new agent.
-11. The effects, next.
+11. The Library, from the sidebar. Most likely to be off:
+    - the settings over it, by ⌘, and "Manage in Settings", and Escape back to where it was;
+    - an item's menu, also in the last row of a long list, and its first three rows: Finder
+      with the file selected, the editor, and the path in another app;
+    - a form in a low window: that it scrolls and that Tab brings the next field in sight, the
+      wheel over the text in it, and the corner that makes the text higher;
+    - the list of agents: under its field as that grows by a line, over it near the window's
+      bottom, and the arrow keys, Space and Escape in it;
+    - "Import from file", "Choose folder…" and "Choose file…", and that a press beside the form
+      closes it only while nothing was changed.
+12. The plugins, from the sidebar. Most likely to be off:
+    - a press on a card and on the button in it, which do different things, also with the
+      keyboard, and the card's colours under the pointer;
+    - the cards of a row, which are as high as the highest, and the row of picks with a wheel, a
+      trackpad and its bar;
+    - the dialogs, which darken the page but not the sidebar, and which a press on the sidebar
+      doesn't close;
+    - installing one that wants a secret: Tab, Return, and what is typed shown as dots;
+    - the page of a plugin with a long README: its tables and its code, which scroll to the side,
+      a picture, one that waits for a press, and links;
+    - "Connect" of a server that isn't GitHub's: the browser, the way back to the app, and how
+      the page goes on once the sign-in went through.
+13. Connecting GitHub, from the page of GitHub's plugin: the browser and the way back, the
+    question of the Keychain, an account with organizations, "Use GitHub CLI" with its code, and
+    that closing the dialog doesn't stop a sign-in.
+14. The routines: a card with its menu, running one now, the page of a run while its agent
+    works, "Needs you" when it asks, and a scheduled one with every window closed. In the form:
+    typing in the time with Tab and the arrows, and the folders under their field.
+15. The command palette with ⌘K: the pointer and the arrows in its list, a task for an agent,
+    and the same over the settings. Feedback from the account's menu, with a picture.
+16. The first launch's tour, which comes again without `tourComplete` in
+    `app-data/fleet.config.json`: the card's way from one part to the next, and its tip.
+17. Signing in without `FLEETIFY_NOAUTH`: the launch's motion, the browser and the way back, the
+    question of the Keychain, the window that grows, and "Log out".
+18. The first set-up, in a home without `onboardingComplete`: signing in to an agent, a key, GitHub,
+    and the way onto the map as the window grows.
+19. The effects, next.
 
 ### The effects in SwiftUI
 

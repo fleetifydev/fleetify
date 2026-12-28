@@ -8,23 +8,48 @@ struct MainWindow: NSViewRepresentable {
     /// `MAIN_SIZE` in ui/src/App.tsx.
     static let size = CGSize(width: 1500, height: 960)
 
-    let model: AppModel
+    /// `ONBOARDING_SIZE` there: the screens before the app.
+    static let small = CGSize(width: 760, height: 740)
 
-    func makeNSView(context _: Context) -> MainWindowView { MainWindowView(model: model) }
+    /// The app in it, once somebody is signed in, or the first set-up before it.
+    let model: AppModel?
+    let setUp: SetUpModel?
+    let isLarge: Bool
 
-    func updateNSView(_: MainWindowView, context _: Context) {}
+    func makeNSView(context _: Context) -> MainWindowView { MainWindowView(isLarge: isLarge) }
+
+    func updateNSView(_ view: MainWindowView, context _: Context) {
+        view.show(model, setUp: setUp, isLarge: isLarge)
+    }
 }
 
 final class MainWindowView: NSView {
-    private let model: AppModel
+    private var model: AppModel?
+    private var setUp: SetUpModel?
+    private var isLarge: Bool
     private let buttons = WindowButtons()
     private var events: Any?
     /// Where the window was when it closed, for when the Dock opens it again.
     private static var lastFrame: NSRect?
 
-    init(model: AppModel) {
-        self.model = model
+    init(isLarge: Bool) {
+        self.isLarge = isLarge
         super.init(frame: .zero)
+    }
+
+    /// The app comes and goes with who is signed in, and the window takes the size
+    /// of what is in it.
+    fileprivate func show(_ model: AppModel?, setUp: SetUpModel?, isLarge: Bool) {
+        (self.model, self.setUp) = (model, setUp)
+        guard isLarge != self.isLarge else { return }
+        self.isLarge = isLarge
+        Self.lastFrame = nil
+        // Not while SwiftUI still updates.
+        Task {
+            guard let window, isLarge == self.isLarge, !window.styleMask.contains(.fullScreen) else { return }
+            window.setFrame(Self.middle(of: window, isLarge: isLarge), display: true)
+            buttons.keep(in: window)
+        }
     }
 
     @available(*, unavailable)
@@ -33,16 +58,16 @@ final class MainWindowView: NSView {
     override func viewWillMove(toWindow new: NSWindow?) {
         super.viewWillMove(toWindow: new)
         guard let window, new !== window else { return }
-        Self.lastFrame = window.frame
+        if isLarge { Self.lastFrame = window.frame }
         if let events { NSEvent.removeMonitor(events) }
         events = nil
         // Nothing stays open in a window that opens again.
-        model.closeMenu()
-        model.composer?.close()
-        model.composer?.stopListening()
-        model.keepName()
-        model.rows.endDrag()
-        model.rows.closeCard()
+        model?.closeMenu()
+        model?.composer?.close()
+        model?.composer?.stopListening()
+        model?.keepName()
+        model?.rows.endDrag()
+        model?.rows.closeCard()
     }
 
     override func viewDidMoveToWindow() {
@@ -56,18 +81,19 @@ final class MainWindowView: NSView {
         // It opens where the code below says, not where it was last time.
         window.isRestorable = false
         window.setFrameAutosaveName("")
-        window.setFrame(Self.lastFrame ?? Self.middle(of: window), display: true)
+        window.setFrame(Self.lastFrame ?? Self.middle(of: window, isLarge: isLarge), display: true)
         buttons.keep(in: window)
         listen(in: window)
     }
 
-    /// The exact middle of the main display, at the size the app opens with.
-    private static func middle(of window: NSWindow) -> NSRect {
-        guard let screen = NSScreen.screens.first else { return window.frame }
+    /// The exact middle of the main display, at the size that is needed.
+    private static func middle(of window: NSWindow, isLarge: Bool) -> NSRect {
+        guard let screen = window.screen ?? NSScreen.screens.first else { return window.frame }
+        let wanted = isLarge ? MainWindow.size : MainWindow.small
         let (whole, free) = (screen.frame, screen.visibleFrame)
         let size = NSSize(
-            width: min(MainWindow.size.width, free.width),
-            height: min(MainWindow.size.height, free.height)
+            width: min(wanted.width, free.width),
+            height: min(wanted.height, free.height)
         )
         return NSRect(
             x: whole.midX - size.width / 2,
@@ -89,7 +115,41 @@ final class MainWindowView: NSView {
         }
     }
 
+    /// Hands the wheel's way up or down on to the page around what scrolls only to
+    /// the side. SwiftUI's keeps it for itself, and the page would stop there.
+    private func passesOn(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), let content = window.contentView else {
+            return false
+        }
+        let place = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        let hit = content.hitTest(place)
+        guard let inner = hit as? NSScrollView ?? hit?.enclosingScrollView, let held = inner.documentView,
+            held.frame.width > inner.contentView.bounds.width + 1,
+            held.frame.height <= inner.contentView.bounds.height + 1, let page = inner.enclosingScrollView
+        else { return false }
+        page.scrollWheel(with: event)
+        return true
+    }
+
+    /// Where the pointer was, from the window's top left corner.
+    private func place(of event: NSEvent, in window: NSWindow) -> CGPoint {
+        let height = window.contentView?.bounds.height ?? window.frame.height
+        return CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
+    }
+
     private func takes(_ event: NSEvent, in window: NSWindow) -> Bool {
+        if let setUp {
+            switch event.type {
+            case .keyDown: return setUp.takes(key: event)
+            // It writes the rest of its message at once.
+            case .rightMouseDown: setUp.core.finishWriting()
+            case .leftMouseDown: setUp.app.pressed(at: place(of: event, in: window))
+            case .scrollWheel: return setUp.app.scrolled(event, at: place(of: event, in: window))
+            default: break
+            }
+            return false
+        }
+        guard let model else { return false }
         if event.type == .keyDown { return model.takes(key: event) }
         if event.type == .magnify { return model.pinched(event) }
         if event.type == .leftMouseUp {
@@ -98,9 +158,8 @@ final class MainWindowView: NSView {
             Task { model.rows.endDrag() }
             return false
         }
-        let height = window.contentView?.bounds.height ?? window.frame.height
-        let point = CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
-        if event.type == .scrollWheel { return model.scrolled(event, at: point) }
+        let point = place(of: event, in: window)
+        if event.type == .scrollWheel { return model.scrolled(event, at: point) || passesOn(event, in: window) }
         model.pressed(at: point, count: event.clickCount)
         // macOS leaves it to the app that a press with Control held is a right one.
         let isRight = event.type == .rightMouseDown || event.modifierFlags.contains(.control)

@@ -412,6 +412,14 @@ impl GitHubSetup {
         self.kept.runtime.spawn(async move { this.changed().await });
     }
 
+    /// For whoever has something to do each time the choice has changed and the
+    /// backend knows of it.
+    pub fn told(&self) -> Told {
+        let mut shown = self.shown();
+        let told = shown.borrow_and_update().told;
+        Told { shown, told }
+    }
+
     /// Tells the backend that the choice changed, and then the app.
     async fn changed(&self) {
         self.tell().await;
@@ -426,6 +434,25 @@ impl GitHubSetup {
         if let Err(error) = self.kept.client.set_github_method(method).await {
             tracing::warn!(%error, "the backend couldn't be told of the GitHub sign-in");
         }
+    }
+}
+
+/// See [`GitHubSetup::told`].
+pub struct Told {
+    shown: watch::Receiver<GitHub>,
+    told: usize,
+}
+
+impl Told {
+    /// Returns once the choice has changed again. False if it can't any more.
+    pub async fn next(&mut self) -> bool {
+        while self.shown.changed().await.is_ok() {
+            let now = self.shown.borrow_and_update().told;
+            if std::mem::replace(&mut self.told, now) != now {
+                return true;
+            }
+        }
+        false
     }
 }
 

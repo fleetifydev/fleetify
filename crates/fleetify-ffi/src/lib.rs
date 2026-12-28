@@ -11,18 +11,30 @@ mod composer;
 mod core;
 mod draft;
 mod facts;
+mod feedback;
+mod first_setup;
 mod fleet;
+mod github;
+mod launch;
+mod library;
 mod machine;
 mod navigation;
+mod palette;
+mod plugins;
+mod routines;
 mod running;
 mod sessions;
 mod settings;
+mod tour;
 mod updates;
 
 pub use chat::{
     cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
-    markdown::{diagram_parts, read_markdown, DiagramPart, DiagramPartKind, MarkdownNode},
+    markdown::{
+        diagram_parts, read_markdown, read_plugin_markdown, DiagramPart, DiagramPartKind,
+        MarkdownNode,
+    },
     messages::{
         AgentRun, ChatMessage, ChatMessageBody, ChatPiece, ChatStep, LiveAnswer, MaybeMention,
     },
@@ -38,7 +50,7 @@ pub use composer::{
     },
     Composer, ComposerUpdates,
 };
-pub use core::{boot, prepare_process, Core, CoreError};
+pub use core::{Core, CoreError};
 pub use draft::{
     state::{
         AddressCheck, BranchList, BranchRow, ConversationAccount, ConversationList,
@@ -48,6 +60,14 @@ pub use draft::{
     DraftUpdates, SessionDraft,
 };
 pub use facts::{FleetActivity, FleetActivityUpdates, SessionDeletion, SessionFacts};
+pub use feedback::{
+    feedback_most_pictures, feedback_subjects, FeedbackAbout, FeedbackPicture, FeedbackSubject,
+};
+pub use first_setup::{
+    FirstSetUp, SetUpAgent, SetUpAgentModel, SetUpAsks, SetUpChat, SetUpChoice, SetUpDoes,
+    SetUpGitHub, SetUpLine, SetUpMark, SetUpMessage, SetUpOffer, SetUpRow, SetUpSection,
+    SetUpSyncQuestion, SetUpWords,
+};
 pub use fleet::{
     below::{
         FleetBar, FleetBarAct, FleetBarContext, FleetBarDeed, FleetBarFacts, FleetBarHead,
@@ -104,8 +124,41 @@ pub use fleet::{
     },
     FleetMap, FleetPace, FleetRuler,
 };
+pub use github::{
+    GitHubAttempt, GitHubCli, GitHubIdentity, GitHubLook, GitHubMethod, GitHubOrganization,
+    GitHubSignIn,
+};
+pub use launch::{
+    boot, prepare_process, welcome_texts, Launch, LaunchFound, LaunchSignIn, SignInEvent,
+    WelcomeTerm, WelcomeTexts,
+};
+pub use library::{
+    library_about, library_limits, library_seconds, library_slug, svg_names_no_file, Library,
+    LibraryAgent, LibraryForm, LibraryFormLook, LibraryFormat, LibraryHandler, LibraryHookMode,
+    LibraryKind, LibraryLimits, LibraryLook, LibraryPart, LibraryPicked, LibraryPlugin, LibraryRow,
+    LibraryRulePlace, LibraryScope, LibrarySection, LibraryTrigger, LibraryWriting,
+};
 pub use machine::{Editor, FolderChanges};
 pub use navigation::{Navigation, Page, Whereabouts};
+pub use palette::{Palette, PaletteDoes, PaletteLook, PaletteRow, PaletteSection};
+pub use plugins::{
+    plugin_source_name, PluginAbout, PluginAddress, PluginAgent, PluginAgentRow, PluginAmount,
+    PluginBackupRow, PluginBrowser, PluginCard, PluginCatalog, PluginChangelog, PluginChanges,
+    PluginConnection, PluginFound, PluginInfo, PluginInstallLook, PluginInstalled, PluginKind,
+    PluginKindCount, PluginLead, PluginNames, PluginOffer, PluginOfferLook, PluginPage,
+    PluginPageLook, PluginPlace, PluginPlaceLink, PluginRelease, PluginRow, PluginRowSignIn,
+    PluginScopeRow, PluginSecretField, PluginSecretKept, PluginSecretsSaved, PluginServer,
+    PluginServerRow, PluginShelves, PluginSourceRow, PluginUpdateReview, PluginUpdates,
+    PluginsLook,
+};
+pub use routines::{
+    RoutineBook, RoutineCard, RoutineChip, RoutineEnhanced, RoutineFact, RoutineForm,
+    RoutineFormChanges, RoutineFormLook, RoutineGroup, RoutineLead, RoutineLook, RoutineMode,
+    RoutinePersona, RoutinePlace, RoutinePreset, RoutineResumed, RoutineRunLook, RoutineRunMessage,
+    RoutineRunPage, RoutineRunPart, RoutineRunRow, RoutineRunShown, RoutineSession,
+    RoutineStanding, RoutineStart, RoutineTemplate, RoutineTimeKey, RoutineTimeLook,
+    RoutineTimePart, RoutineTint, RoutineTyped, RoutineUpcoming, RoutineWhen, RoutinesLook,
+};
 pub use sessions::{
     SessionList, SessionListChange, SessionListOptions, SessionListState, SessionListUpdate,
     SessionListUpdates, SessionRemoval,
@@ -172,6 +225,8 @@ macro_rules! export_to_swift {
         $crate::viewmodel::uniffi_reexport_scaffolding!();
     };
 }
+
+pub use tour::{tour_steps, TourSpot, TourStep};
 
 #[doc(hidden)]
 pub use fleetify_content as content;

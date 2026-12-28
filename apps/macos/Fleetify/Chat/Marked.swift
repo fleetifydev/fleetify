@@ -19,8 +19,9 @@ struct Marked {
 
 /// Reads markdown, each text once: a page is drawn more often than it changes.
 @MainActor
-private enum ReadMarkdown {
+enum ReadMarkdown {
     private static var known: [String: [Marked]] = [:]
+    private static var ofPlugins: [String: [Marked]] = [:]
 
     static func kept(_ text: String) -> [Marked] {
         if let known = known[text] { return known }
@@ -33,6 +34,15 @@ private enum ReadMarkdown {
     static func read(_ text: String) -> [Marked] {
         let nodes = readMarkdown(text: text)
         return tree(nodes[...])
+    }
+
+    /// What the maker of a plugin wrote.
+    static func ofPlugin(_ text: String) -> [Marked] {
+        if let known = ofPlugins[text] { return known }
+        if ofPlugins.count >= 500 { ofPlugins.removeAll() }
+        let read = tree(readPluginMarkdown(text: text)[...])
+        ofPlugins[text] = read
+        return read
     }
 
     /// The core gives the nodes in reading order, each with how many of those
@@ -277,7 +287,7 @@ private struct Writer {
 
 extension MarkdownKind {
     /// It is part of a line of text.
-    fileprivate var isInline: Bool {
+    var isInline: Bool {
         switch self {
         case .text, .emphasis, .strong, .strikethrough, .superscript, .code, .break, .link, .image: true
         case .math(_, let isBlock): !isBlock
@@ -378,6 +388,21 @@ private struct Diagram: View {
     }
 }
 
+/// A picture that is part of a text, read once as it appears.
+private struct KeptPicture: View {
+    let address: String
+    let says: String
+
+    @State private var picture: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let picture { Picture(picture, says: says) }
+        }
+        .onAppear { if picture == nil { picture = readPicture(address) } }
+    }
+}
+
 /// An image in a text: drawn where it is part of the text itself, asked for
 /// where it is on another server.
 private struct MarkedImage: View {
@@ -385,12 +410,17 @@ private struct MarkedImage: View {
     let description: String
 
     @Environment(\.look) private var look
-    @Environment(ChatModel.self) private var chat
+    /// None on the page of a routine's run.
+    @Environment(ChatModel.self) private var chat: ChatModel?
 
     var body: some View {
         switch source {
         case .load(let address):
-            if let picture = chat.picture(address, { address }) { Picture(picture, says: description) }
+            if let chat {
+                if let picture = chat.picture(address, { address }) { Picture(picture, says: description) }
+            } else {
+                KeptPicture(address: address, says: description)
+            }
         case .ask(let url, let host):
             let name = "Load image from \(host)"
             Press(name, radius: 6, hint: description.isEmpty ? nil : description) {

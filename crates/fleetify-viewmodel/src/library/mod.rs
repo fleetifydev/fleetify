@@ -13,7 +13,7 @@ use fleetify_client::ClientError;
 use serde_json::Value;
 
 pub use self::form::{
-    agents_for, cut_about, name_of_file, slug_of, HookForm, ItemForm, Names, RuleForm,
+    agents_for, cut_about, name_of_file, seconds_of, slug_of, HookForm, ItemForm, Names, RuleForm,
     LONGEST_ABOUT,
 };
 pub use self::hooks::{command_for, Trigger, GATEWAY_EVENTS};
@@ -111,7 +111,7 @@ pub fn kind_name(kind: LibraryKind) -> &'static str {
 }
 
 /// What is known of the library.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Library {
     /// Nothing until they are read.
     items: Option<Vec<LibraryItem>>,

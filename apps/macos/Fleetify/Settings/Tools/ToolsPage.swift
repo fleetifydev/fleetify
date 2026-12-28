@@ -126,27 +126,8 @@ private struct HeadButton: View {
 
     private var mark: some View {
         Group {
-            if turns { GoingRound(icon: icon) } else { Icon(icon, 14) }
+            if turns { GoingRound(icon: icon, size: 14, takes: 0.8) } else { Icon(icon, 14) }
         }
         .frame(width: 28, height: 28)
-    }
-}
-
-/// An icon that goes round while something goes on: `spin 0.8s linear infinite`.
-private struct GoingRound: View {
-    let icon: Glyph
-
-    @State private var start = Date.now
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if reduceMotion {
-            Icon(icon, 14)
-        } else {
-            TimelineView(.animation) { time in
-                let turns = time.date.timeIntervalSince(start) / 0.8
-                Icon(icon, 14).rotationEffect(.degrees(360 * turns.truncatingRemainder(dividingBy: 1)))
-            }
-        }
     }
 }

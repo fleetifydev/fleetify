@@ -145,13 +145,10 @@ impl RoutinesPage {
 
     /// The routines that fit what is looked for.
     fn active(&self, room: f32, scene: &Scene, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let query = self.query.read(cx).value().trim().to_lowercase();
-        let has = |text: &str| text.to_lowercase().contains(&query);
-        let fits = |routine: &Routine| has(&routine.name) || has(&routine.description);
-        let shown = scene.book.routines.iter();
-        let shown: Vec<_> = shown.filter(|routine| fits(routine)).collect();
+        let query = self.query.read(cx).value();
+        let shown = scene.book.found(&query);
         if shown.is_empty() {
-            return if query.is_empty() {
+            return if query.trim().is_empty() {
                 Self::nothing(scene.palette, window, cx)
             } else {
                 empty(

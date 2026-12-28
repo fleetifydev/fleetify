@@ -10,7 +10,7 @@ use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::chat::Outgoing;
 use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::navigation::Page;
-use fleetify_viewmodel::palette::{commands, matching, Command, Does, Standing};
+use fleetify_viewmodel::palette::{commands, matching, Command, Does, Picked, Standing};
 use gpui::{
     canvas, deferred, div, prelude::*, px, relative, svg, Animation, AnimationExt as _, AnyElement,
     App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
@@ -69,10 +69,8 @@ pub struct CommandPalette {
     state: Entity<AppState>,
     field: Entity<InputState>,
     task: Option<Task>,
-    /// The row that Enter runs, and what it does: the list changes as the
-    /// agents go on.
-    at: usize,
-    lit: Option<Does>,
+    /// The row that Enter runs.
+    picked: Picked,
     list: SmoothScroll,
     /// The row is to be brought in sight.
     reveals: Rc<Cell<bool>>,
@@ -92,7 +90,7 @@ impl CommandPalette {
         let field = field("Find a session or run a command…", window, cx);
         cx.subscribe(&field, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                (this.at, this.lit) = (0, None);
+                this.picked = Picked::default();
                 this.reveals.set(true);
                 cx.notify();
             }
@@ -102,8 +100,7 @@ impl CommandPalette {
             state,
             field,
             task: None,
-            at: 0,
-            lit: None,
+            picked: Picked::default(),
             list: SmoothScroll::default(),
             reveals: Rc::default(),
         }
@@ -126,26 +123,9 @@ impl CommandPalette {
         matching(&self.field.read(cx).value(), commands(&standing))
     }
 
-    /// Where the row is now that Enter runs. None once it is gone: what took
-    /// its place wasn't picked.
-    fn place(&self, rows: &[Command]) -> Option<usize> {
-        let Some(lit) = &self.lit else {
-            return (!rows.is_empty()).then_some(0);
-        };
-        rows.iter().position(|row| key(&row.does) == key(lit))
-    }
-
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
-        let last = rows.len().saturating_sub(1);
-        self.at = match (self.place(&rows), down) {
-            (Some(at), true) => (at + 1).min(last),
-            (Some(at), false) => at.saturating_sub(1),
-            // The row that took its place is the next one.
-            (None, true) => self.at.min(last),
-            (None, false) => self.at.saturating_sub(1).min(last),
-        };
-        self.lit = rows.into_iter().nth(self.at).map(|row| row.does);
+        self.picked.step(down, &rows);
         self.reveals.set(true);
         cx.notify();
     }
@@ -155,7 +135,7 @@ impl CommandPalette {
             return self.send(cx);
         }
         let mut rows = self.rows(cx);
-        if let Some(at) = self.place(&rows) {
+        if let Some(at) = self.picked.place(&rows) {
             self.run(rows.swap_remove(at), window, cx);
         }
     }
@@ -344,13 +324,12 @@ impl CommandPalette {
 
     fn row(
         &self,
-        nth: usize,
         command: Command,
+        is_lit: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let id = key(&command.does);
-        let is_lit = self.lit.as_ref().is_some_and(|lit| key(lit) == id);
+        let id = SharedString::from(command.does.key());
         let is_on = self.task.is_none() && is_lit;
         let red = colored(RED);
         let theme = self.state.read(cx).remembered.get().theme;
@@ -384,7 +363,7 @@ impl CommandPalette {
         let title = SharedString::from(&command.title);
         let about = SharedString::from(&command.about);
         let is_danger = command.is_danger;
-        let does = command.does.clone();
+        let own = id.clone();
         div()
             // Not its number: the list may change while the button is down.
             .id(id)
@@ -406,8 +385,12 @@ impl CommandPalette {
             })
             .when(!is_on && self.task.is_none(), |row| {
                 row.on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    (this.at, this.lit) = (nth, Some(does.clone()));
-                    cx.notify();
+                    let rows = this.rows(cx);
+                    let at = rows.iter().position(|row| own == row.does.key());
+                    if let Some(at) = at {
+                        this.picked.pick(at, &rows);
+                        cx.notify();
+                    }
                 }))
             })
             // The keyboard stays in the field.
@@ -475,6 +458,7 @@ impl CommandPalette {
             let typed = self.field.read(cx).value();
             parts.push(nothing(&typed, palette).into_any_element());
         }
+        let lit = self.picked.place(&rows);
         for (nth, row) in rows.into_iter().enumerate() {
             if row.section != section {
                 let apart = if section.is_empty() { 0.0 } else { APART };
@@ -486,7 +470,10 @@ impl CommandPalette {
                 parts.push(heading(section, apart, high, palette).into_any_element());
             }
             height += ROW;
-            parts.push(self.row(nth, row, palette, cx).into_any_element());
+            parts.push(
+                self.row(row, lit == Some(nth), palette, cx)
+                    .into_any_element(),
+            );
         }
         let area = self.list.area("list", window, cx).role(Role::ListBox);
         let area = area.p(px(AROUND)).children(parts);
@@ -541,15 +528,6 @@ impl CommandPalette {
                     .justify_end()
                     .child(label(says).cut()),
             )
-    }
-}
-
-/// What a row is known by while the list changes.
-fn key(does: &Does) -> SharedString {
-    match does {
-        // Which ones run changes.
-        Does::StopAll(_) => "stop all".into(),
-        does => format!("{does:?}").into(),
     }
 }
 
@@ -668,10 +646,7 @@ impl Render for CommandPalette {
         let whole = window.viewport_size();
         let (wide, high) = (f32::from(whole.width), f32::from(whole.height));
         let rows = self.rows(cx);
-        if let Some(at) = self.place(&rows) {
-            self.at = at;
-            self.lit = Some(rows[at].does.clone());
-        }
+        self.picked.settle(&rows);
         let count = rows.len();
         let task = self.task(palette, cx);
         let others = 2.0 + TOP + FOOT + if task.is_some() { TASK } else { 0.0 };

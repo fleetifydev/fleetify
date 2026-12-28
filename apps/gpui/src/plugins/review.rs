@@ -174,7 +174,7 @@ impl Dialog for ReviewDialog {
             let review = store.known().review().filter(|review| review.id == id);
             let agreed = review.map(|review| review.found.fingerprint.clone());
             if agreed.is_some() && !store.is_updating(&id) {
-                store.update(id, agreed, cx);
+                store.update(&id, agreed, cx);
             }
         });
     }
