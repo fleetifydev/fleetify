@@ -1,8 +1,11 @@
 //! Markdown, read for Swift to draw.
 
+use std::collections::HashMap;
+
 use fleetify_content::diagram::{self, Part};
 use fleetify_content::links::ImagePolicy;
 use fleetify_content::markdown::{Content, Kind};
+use fleetify_content::math::{self, ForeignSize, Formula, MathFont};
 
 /// One node of a text. Nodes stand in the order they are read in, each before
 /// what it holds.
@@ -42,6 +45,43 @@ fn nodes(text: &str, images: ImagePolicy) -> Vec<MarkdownNode> {
                 .collect(),
         })
         .collect()
+}
+
+/// Sets a formula ([`math::typeset`]).
+#[uniffi::export]
+pub fn typeset_math(
+    tex: &str,
+    is_block: bool,
+    foreign: HashMap<String, ForeignSize>,
+) -> Option<Formula> {
+    math::typeset(tex, is_block, &foreign)
+}
+
+/// The name of a font of KaTeX's ([`MathFont::name`]).
+#[uniffi::export]
+pub fn math_font_name(font: MathFont) -> Option<String> {
+    font.name().map(str::to_owned)
+}
+
+/// What is the same for each formula. See `fleetify_content::math`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct MathLook {
+    pub scale: f32,
+    pub line_above: f32,
+    pub line_below: f32,
+    pub stroke: f32,
+    pub unread: u32,
+}
+
+#[uniffi::export]
+pub fn math_look() -> MathLook {
+    MathLook {
+        scale: math::SCALE,
+        line_above: math::LINE_ABOVE,
+        line_below: math::LINE_BELOW,
+        stroke: math::STROKE,
+        unread: math::UNREAD,
+    }
 }
 
 /// A part of a diagram's line.

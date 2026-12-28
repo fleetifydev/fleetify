@@ -3,7 +3,7 @@
 pub mod account;
 pub mod agents;
 pub mod chat;
-mod clock;
+pub mod clock;
 mod collation;
 pub mod container;
 pub mod draft;

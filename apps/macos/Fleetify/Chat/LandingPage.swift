@@ -34,6 +34,7 @@ struct LandingPage: View, Animatable {
                     app: app, composer: chat.composer, draft: chat.draft ?? chat.moving, page: page.size,
                     room: Docking.room(in: page.size.width, wide: docked), column: app.chatReads.style.column
                 )
+                .onChange(of: chat.status.isUnset, initial: true) { chat.showPlace(in: app) }
                 .id(ObjectIdentifier(chat))
                 .onChange(of: chat.composer.open) { _, open in
                     if open != .source { chat.endPicking() }

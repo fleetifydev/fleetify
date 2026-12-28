@@ -6,8 +6,8 @@
 //! signed out.
 
 mod backdrop;
+mod banners;
 mod drag;
-mod not_kept;
 mod setup;
 mod spring;
 mod stage;
@@ -26,10 +26,11 @@ use fleetify_host::github::GitHubSetup;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::{Routines, Running};
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::updates::{Standing as UpdateStanding, Updates};
 use fleetify_host::Link;
 use fleetify_viewmodel::account::Account;
 use gpui::{
-    px, size, AppContext as _, Bounds, Context, SharedString, Task, WindowBounds,
+    px, size, App, AppContext as _, Bounds, Context, SharedString, Task, WindowBounds,
     WindowDecorations, WindowOptions,
 };
 use gpui_base::Root;
@@ -37,7 +38,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-pub use self::not_kept::warning;
+pub use self::banners::{update, warning};
 use self::stage::Stage;
 use self::way_in::CENTRES;
 use crate::state::Core;
@@ -76,6 +77,8 @@ pub struct Parts {
     /// What the pulls of models say.
     pub pulls: broadcast::Sender<Value>,
     pub sign_ins: mpsc::UnboundedReceiver<SignInEvent>,
+    /// Tells of each time that the app is started while it runs.
+    pub starts: Option<mpsc::UnboundedReceiver<Vec<String>>>,
 }
 
 /// What was asked of the core. It ends with whoever waits for the answer.
@@ -114,6 +117,8 @@ pub struct Launch {
     /// The system's keychain didn't take the sign-in, and the user hasn't put
     /// that aside.
     is_not_kept: bool,
+    /// How the app's own updates stand.
+    pub updates: UpdateStanding,
     /// When the first window opened: the light behind the screens moves on from
     /// one to the next.
     since: Instant,
@@ -123,6 +128,14 @@ pub struct Launch {
     /// Waits until the app can show.
     entering: Task<()>,
     _sign_ins: Task<()>,
+}
+
+/// Shows the window to who started the app again.
+fn come_forward(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx.windows().first() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
 }
 
 /// Whether somebody went through the first set-up on this computer.
@@ -139,7 +152,35 @@ impl Launch {
             remembered,
             pulls,
             mut sign_ins,
+            starts,
         } = parts;
+        if let Some(mut starts) = starts {
+            cx.spawn(async move |_, cx| {
+                while starts.recv().await.is_some() {
+                    cx.update(come_forward);
+                }
+            })
+            .detach();
+        }
+        let mut changes = link.updates().standing();
+        let standing = changes.borrow_and_update().clone();
+        cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                let updates = changes.borrow_and_update().clone();
+                let told = this.update(cx, |this, cx| {
+                    // The new version starts once this one is gone.
+                    if updates.is_leaving {
+                        cx.quit();
+                    }
+                    this.updates = updates;
+                    cx.notify();
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         // Somebody was signed in, so they most likely are.
         let is_known = is_no_auth() || remembered.get().account != Account::default();
         let is_next = is_known && is_set_up(&link);
@@ -172,6 +213,7 @@ impl Launch {
             is_on_way_in: false,
             is_sync_answered: false,
             is_not_kept: false,
+            updates: standing,
             since: Instant::now(),
             starting: Task::ready(()),
             signing_in: Task::ready(()),
@@ -248,6 +290,11 @@ impl Launch {
                 }
             });
         });
+    }
+
+    /// The app's own updates.
+    pub fn updater(&self) -> Updates {
+        self.link.updates().clone()
     }
 
     /// Signs the user out. The screen changes once that is done, as it does
@@ -412,7 +459,9 @@ impl Launch {
             // The app draws its own.
             titlebar: None,
             window_decorations: Some(WindowDecorations::Client),
-            app_id: Some("com.fleetify.app".to_owned()),
+            // By this the desktop finds the menu entry, and so the icon. It is what
+            // the Tauri app has, whose entries and pins are still there.
+            app_id: Some("fleetify-app".to_owned()),
             ..WindowOptions::default()
         };
         let launch = cx.entity();

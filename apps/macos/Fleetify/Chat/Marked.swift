@@ -137,12 +137,14 @@ private struct Writer {
         while let first = rest.first {
             let inline = rest.prefix { $0.kind.isInline }
             if inline.isEmpty {
-                if let flow = block(first) { flows.append(noted(flow, first)) }
+                let leads = around == .item && flows.isEmpty
+                if let flow = block(first, around, leads: leads) { flows.append(noted(flow, first)) }
                 rest = rest.dropFirst()
             } else {
                 // Text that stands in no paragraph has no space around it.
                 let color = around == .quote ? look.low : type.color(look)
-                flows.append(Flow { paragraph(Array(inline), color) })
+                let leads = around == .item && flows.isEmpty
+                flows.append(Flow { paragraph(Array(inline), color, leads: leads) })
                 rest = rest.dropFirst(inline.count)
             }
         }
@@ -155,9 +157,10 @@ private struct Writer {
         return Flow(top: flow.top, bottom: flow.bottom) { flow.view.modifier(NotePlace(anchors: node.anchors)) }
     }
 
-    private func block(_ node: Marked) -> Flow? {
+    /// `leads`: an item's marker stands beside it.
+    private func block(_ node: Marked, _ around: Around, leads: Bool) -> Flow? {
         switch node.kind {
-        case .paragraph: return Flow(bottom: type.gap) { paragraph(node.inside, type.color(look)) }
+        case .paragraph: return Flow(bottom: type.gap) { paragraph(node.inside, type.color(look), leads: leads) }
         case .heading(let level): return heading(node, level)
         case .quote:
             let inside = Stacked(flows: blocks(node.inside, .quote))
@@ -173,11 +176,30 @@ private struct Writer {
             return Flow(top: 12, bottom: 12) {
                 if isDiagram { Diagram(text: text) } else { CodeBlock(language: language, text: text) }
             }
-        case .math(let tex, _): return Flow(top: 12, bottom: 12) { CodeBlock(language: "tex", text: tex) }
+        case .math(let tex, _): return math(tex, around)
         case .table: return Flow(top: 12, bottom: 12) { table(node) }
         case .rule: return Flow(top: 16, bottom: 16) { Rectangle().fill(look.cardLine).frame(height: 1) }
         default: return nil
         }
+    }
+
+    /// A formula in a block of its own.
+    private func math(_ tex: String, _ around: Around) -> Flow {
+        // Only a list gives it the size and colour of the text.
+        let (size, leading, color) =
+            switch around {
+            case .item: (type.size, type.leading, type.color(look))
+            case .quote: (Typography.Body.size, Typography.Body.leading, look.low)
+            case .page: (Typography.Body.size, Typography.Body.leading, look.high)
+            }
+        guard let formula = Maths.formula(tex, isBlock: true) else {
+            let tex = tex.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let run = TextRun(text: tex, look: .unread(TextLook(color: color)))
+            return Flow {
+                RichText(content: RichContent(runs: [run], size: size, leading: leading, isSerif: type.isSerif))
+            }
+        }
+        return Flow(top: size, bottom: size) { MathBlock(formula: formula, size: size, color: color) }
     }
 
     private func heading(_ node: Marked, _ level: UInt8) -> Flow {
@@ -230,7 +252,11 @@ private struct Writer {
             let flow = Flow(top: whole.top, bottom: max(whole.bottom, 5)) {
                 whole
                     .padding(.leading, Self.indent)
-                    .overlay(alignment: .topLeading) { marker(start.map { Int($0) + nth }) }
+                    .overlayPreferenceValue(FirstLine.self, alignment: .topLeading) { lower in
+                        marker(start.map { Int($0) + nth }).padding(.top, lower ?? 0)
+                    }
+                    // This item may be in another.
+                    .transformPreference(FirstLine.self) { $0 = nil }
             }
             return noted(flow, item)
         }
@@ -268,16 +294,19 @@ private struct Writer {
 
     /// A task with its box, which can't be ticked here.
     private func task(_ isDone: Bool, _ text: [Marked]) -> some View {
-        paragraph(text, type.color(look))
+        paragraph(text, type.color(look), leads: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, TaskBox.side + 4)
-            .overlay(alignment: .topLeading) { TaskBox(isDone: isDone).padding(.top, 6) }
+            .overlayPreferenceValue(FirstLine.self, alignment: .topLeading) { lower in
+                TaskBox(isDone: isDone).padding(.top, 6 + (lower ?? 0))
+            }
     }
 
     // MARK: Text
 
-    /// Text, with the images between it below each other.
-    private func paragraph(_ nodes: [Marked], _ color: Color) -> some View {
+    /// Text, with the images between it below each other. `leads`: an item's
+    /// marker stands beside it.
+    private func paragraph(_ nodes: [Marked], _ color: Color, leads: Bool = false) -> some View {
         var pieces: [Piece] = []
         var text: [Marked] = []
         for node in nodes {
@@ -295,12 +324,12 @@ private struct Writer {
                 case .text(let nodes):
                     let runs = runs(nodes, TextLook(color: color))
                     if !runs.isEmpty {
-                        RichText(
-                            content: RichContent(
-                                runs: runs, size: type.size, leading: type.leading, isSerif: type.isSerif
-                            )
+                        let content = RichContent(
+                            runs: runs, size: type.size, leading: type.leading, isSerif: type.isSerif
                         )
-                        .place(nth)
+                        RichText(content: content)
+                            .modifier(TellsFirstLine(content: leads && nth == 0 ? content : nil))
+                            .place(nth)
                     }
                 case .image(let source, let description): MarkedImage(source: source, description: description)
                 }
@@ -330,8 +359,10 @@ private struct Writer {
             style.frame = TextFrame(fill: look.srf, line: look.line, radius: 5, beside: 6, above: 2)
             return [TextRun(text: text, look: style)]
         case .math(let tex, _):
-            style.isCode = true
-            style.scale = 0.86
+            guard let formula = Maths.formula(tex, isBlock: false) else {
+                return [TextRun(text: tex, look: .unread(style))]
+            }
+            style.math = formula
             return [TextRun(text: tex, look: style)]
         case .image(_, let description, _): return [TextRun(text: description, look: style)]
         case .emphasis: style.isItalic = true
@@ -367,7 +398,7 @@ private struct Writer {
         }
         let runs = runs.map { run in
             var run = run
-            run.text = run.text.uppercased()
+            if run.look.math == nil { run.text = run.text.uppercased() }
             return run
         }
         return RichContent(
@@ -385,6 +416,80 @@ extension MarkdownKind {
         case .math(_, let isBlock): !isBlock
         default: false
         }
+    }
+}
+
+// MARK: Formulas
+
+extension TextLook {
+    /// How a formula looks that can't be read, which shows as it is written.
+    @MainActor
+    fileprivate static func unread(_ look: TextLook) -> TextLook {
+        var look = look
+        look.color = rgb(Maths.look.unread)
+        return look
+    }
+}
+
+/// How much lower a formula makes the first line of an item, for what stands
+/// beside that.
+private struct FirstLine: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = value ?? nextValue() }
+}
+
+/// Tells how low the first line of a text is, of the one whose `content` it has.
+private struct TellsFirstLine: ViewModifier {
+    let content: RichContent?
+
+    func body(content view: Content) -> some View {
+        view.background {
+            if let content, content.runs.contains(where: { $0.look.math != nil }) {
+                GeometryReader { space in
+                    Color.clear.preference(key: FirstLine.self, value: SetText(content).lowered(at: space.size.width))
+                }
+            }
+        }
+    }
+}
+
+/// A formula in the middle, with the numbers of its rows at the edge. One that
+/// is wider than the text scrolls sideways.
+private struct MathBlock: View {
+    let formula: SetMath
+    let size: CGFloat
+    let color: Color
+
+    var body: some View {
+        let numbers = formula.numbers.map(content)
+        // As much on both sides, so that the formula stays in the middle.
+        let beside = numbers.map { SetText($0).most + em } ?? 0
+        ViewThatFits(in: .horizontal) {
+            RichText(content: content(formula))
+                .place(0)
+                .padding(.horizontal, beside)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) { shown(numbers) }
+            HStack(spacing: em) {
+                WideText(content: content(formula), isOnSurface: false).place(0)
+                shown(numbers)
+            }
+        }
+    }
+
+    private var em: CGFloat { size * CGFloat(Maths.look.scale) }
+
+    /// Its line is as high as the formula, whatever the text's are.
+    private func content(_ formula: SetMath) -> RichContent {
+        let run = TextRun(text: formula.tex, look: TextLook(color: color, math: formula))
+        return RichContent(runs: [run], size: size, leading: 0, wrap: .never)
+    }
+
+    /// They aren't part of what can be selected.
+    @ViewBuilder
+    private func shown(_ numbers: RichContent?) -> some View {
+        if let numbers { RichText(content: numbers).fixedSize().environment(\.pageTexts, nil) }
     }
 }
 

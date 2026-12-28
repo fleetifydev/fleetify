@@ -66,6 +66,7 @@ file, never silently.
 | [0011](adr/0011-identity-and-secrets.md) | OIDC in `fleetify-desktop`; the platform only opens the browser; secrets stay in the OS store |
 | [0012](adr/0012-telemetry.md) | Product events move into the core; consent gates and ANALYTICS.md unchanged |
 | [0013](adr/0013-minimum-os.md) | macOS 14+, Windows 10/11, Linux on Wayland or X11 with Vulkan or GLES |
+| [0014](adr/0014-settings-of-the-tauri-app.md) | The Tauri app writes down what its page keeps; a native app takes it into `ui-state.json` once |
 
 ## Target architecture
 
@@ -164,9 +165,10 @@ the plan and the inventory were taken from (`9790702`).
 - **One lock for both apps,** taken before the database opens
   ([ADR-0010](adr/0010-packaging-signing-updates.md)), and a home and port of
   their own for native development instances ([ADR-0003](adr/0003-process-model.md)).
-- **Commands:** 149 now. New: `browser_embed_snapshot`, `browser_save_png`,
+- **Commands:** 150 now. New: `browser_embed_snapshot`, `browser_save_png`,
   `remote_open_terminal`, `wallpaper_tint`, `window_request_attention`,
-  `window_set_appearance`.
+  `window_set_appearance`, and `settings_hand_over`
+  ([ADR-0014](adr/0014-settings-of-the-tauri-app.md)).
 - **Shell modules:** new `wallpaper`, `traffic_lights` and `ipc/remote`.
 - **WebSocket frames:** new `agent_message_injected`, `remote_refusal` and
   `subscription_ended`; `cursor_ask_question` and `cursor_create_plan` are gone
@@ -369,9 +371,9 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - The sign-in screen signs in and out through `Link`, which tells the backend of it,
   and drops the last user's view models: that closes their socket, and the next
   one opens with the new user's token.
-- The home's lock refuses a second app. It doesn't yet hand the second launch's
-  arguments to the first, and the Tauri app doesn't take it
-  ([ADR-0010](adr/0010-packaging-signing-updates.md)).
+- The home's lock refuses a second app, which hands what it was started with to the
+  first and ends. The Tauri app takes the lock too
+  ([ADR-0010](adr/0010-packaging-signing-updates.md#one-app-per-home)).
 
 ## M3 progress
 
@@ -499,7 +501,8 @@ FLEETIFY_HOME=~/.fleetify-native-1 FLEETIFY_BACKEND_PORT=8866 FLEETIFY_NOAUTH=1 
     cargo run -p fleetify-gpui
 ```
 
-`FLEETIFY_HOME` has to be set: the app must not open the installed one's
+`FLEETIFY_HOME` has to be set, unless the app came from a package
+([ADR-0010](adr/0010-packaging-signing-updates.md#the-packages)): it must not open the installed one's
 database. Its settings and its log are in that folder too. Linking on Linux needs
 `libxkbcommon-x11`'s development package (`libxkbcommon-x11-dev` on Debian and
 Ubuntu) besides the ones in
@@ -940,7 +943,7 @@ on Windows and everything on a Mac.
 13. **Builds that compose these crates elsewhere** must repeat the root's
     `[patch.crates-io]`, profiles and lockfile changes; every milestone that
     touches them says so in its PR.
-14. **Counts in the planning brief** (as of `9790702`; there are 149 commands
+14. **Counts in the planning brief** (as of `9790702`; there are 150 commands
     now). The brief speaks of 145 Tauri commands.
     There are 143 (`src-tauri/src/app_commands.rs` and `generate_handler!`
     agree, and no commit ever had 145); 145 is the number of preload API members
@@ -951,28 +954,21 @@ on Windows and everything on a Mac.
 ## Open questions
 
 - How many users are on macOS ([ADR-0001](adr/0001-ui-per-platform.md)).
-- What replaces KaTeX ([ADR-0007](adr/0007-content-processing.md)).
 - How the Linux Browser panel embeds ([ADR-0008](adr/0008-webview-strategy.md)).
 - Whether client/backend contract tests may be added later (risk 7).
-- When the legacy app takes the home's lock, which it must before a native app
-  ships, and how it hands it over when it restarts itself after an update
-  ([ADR-0010](adr/0010-packaging-signing-updates.md)).
 - Whether the host keeps pushing keys to the backend over loopback HTTP
   (`/api/internal/*`, as the shell does today) or calls it directly.
 - Whether a macOS app signed differently from the Tauri build reads the
   existing keychain items without a prompt ([ADR-0011](adr/0011-identity-and-secrets.md)).
 - Whether file I/O is allowed in `fleetify-viewmodel` (the window size and the
   close policy would need it), or stays in desktop services.
-- Whether the values the renderer keeps in `localStorage` (about 15 modules:
-  routines, Fleet modes, theme and look, sidebar order, voice preferences…)
-  migrate. Where they live natively is settled: in `ui-state.json`, next to the
-  app's settings (`crates/fleetify-host/src/ui_state.rs`), each with its screen.
 - Whether the backend's pure helpers that the renderer mirrors in TypeScript
   (URL policy, directive neutralising, terminal-session rules, branch names)
   move into a shared crate the view models can link, instead of being ported.
 - The parity standard for highlighting (tokens and colours rather than HTML).
 - Whether the native apps need the Fleet "looks", the demo fleet and Studio
-  (flagged off today).
+  (flagged off today). For now the map has one look, today's default "Metro". Today's
+  other five, and the command that switches between them, can be added later.
 - From when the Tauri app gets fixes only, and what a native app must cover on a
   platform before it replaces the Tauri app there. This is the plan's largest
   risk: the renderer grew from about 105k to 118k lines between 2026-12-07 and

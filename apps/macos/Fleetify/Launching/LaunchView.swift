@@ -6,6 +6,7 @@ struct LaunchView: View {
     let launch: LaunchModel
 
     @Environment(\.look) private var look
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -26,6 +27,7 @@ struct LaunchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MainWindow(model: launch.screen == .main ? launch.app : nil, setUp: launch.setUp, isLarge: launch.isLarge))
         .ignoresSafeArea()
+        .onAppear { launch.openWindow = { openWindow(id: MainWindow.id) } }
     }
 
     /// It lies over the app at first, and goes once that had a moment to draw.

@@ -17,6 +17,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - scripts/build-sidecars.mjs
+      - scripts/native/package.mjs
       - .github/workflows/gpui-app.yml
   push:
     branches: [main]
@@ -26,6 +28,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - scripts/build-sidecars.mjs
+      - scripts/native/package.mjs
       - .github/workflows/gpui-app.yml
   workflow_dispatch:
 
@@ -112,6 +116,27 @@ jobs:
           done
           xwininfo -name Fleetify
           kill "$app"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # Of the debug build, and kept nowhere. The oldest system has every library
+      # that the .deb asks for, and the app starts from there without being told of
+      # a home.
+      - name: The .deb installs and starts, and the .rpm builds
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils rpm
+          node scripts/native/package.mjs rpm --debug
+          rpm -qp --requires --list target/native-packages/*.rpm
+          node scripts/native/package.mjs deb --debug
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./target/native-packages/*.deb
+          export DISPLAY=:99
+          fleetify &
+          app=$!
+          curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
+          test -e ~/.fleetify/app.lock
+          kill "$app"
+          apt-get remove -y fleetify
+          test ! -e /usr/lib/fleetify
 
   windows:
     name: GPUI app (windows)
@@ -166,3 +191,47 @@ jobs:
           $null = $app.CloseMainWindow()
           if (-not $app.WaitForExit(30000)) { throw 'The app still runs 30 s after its window closed.' }
           if ($app.ExitCode -ne 0) { throw "The app ended with exit code $($app.ExitCode)." }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # Of the debug build, and kept nowhere. The app starts from there without
+      # being told of a home.
+      - name: The installer installs, updates and uninstalls
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (-not (Test-Path "$nsis\makensis.exe")) {
+            Write-Output '::warning::This machine has no NSIS, so the installer was not built.'
+            exit 0
+          }
+          $env:PATH = "$nsis;$env:PATH"
+          node scripts/native/package.mjs nsis --debug
+          if ($LASTEXITCODE -ne 0) { throw 'The installer was not built.' }
+          $setup = (Get-Item target/native-packages/*-setup.exe).FullName
+          $folder = "$env:LOCALAPPDATA\Fleetify"
+          function Answers {
+            curl.exe -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$env:FLEETIFY_BACKEND_PORT/healthz"
+            if ($LASTEXITCODE -ne 0) { throw "The app's backend doesn't answer." }
+          }
+          $done = Start-Process $setup '/S' -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "The installer ended with exit code $($done.ExitCode)." }
+          $app = Start-Process "$folder\Fleetify.exe" -NoNewWindow -PassThru
+          $null = $app.Handle
+          Answers
+          # As the updater does it: the installer starts while the app still ends.
+          $update = Start-Process $setup '/P /UPDATE /R' -PassThru
+          Start-Sleep -Seconds 3
+          if ($update.HasExited) { throw 'The update did not wait for the app.' }
+          $app.Refresh()
+          $null = $app.CloseMainWindow()
+          if (-not $app.WaitForExit(30000)) { throw 'The app still runs 30 s after its window closed.' }
+          if (-not $update.WaitForExit(120000)) { throw 'The update did not end.' }
+          Answers
+          Get-Process Fleetify | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          Start-Process "$folder\uninstall.exe" '/S' -Wait
+          foreach ($second in 1..60) {
+            if (-not (Test-Path "$folder\Fleetify.exe")) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (Test-Path "$folder\Fleetify.exe") { throw 'The app is still there.' }

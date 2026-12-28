@@ -56,7 +56,8 @@ session() {
     -d "{\"title\":\"$1\",\"project_path\":\"$2\",\"tool\":\"claude-code\",\"use_worktree\":false}" > /dev/null
 }
 
-# Puts the sample messages into the chat of the session with this title.
+# Puts sample messages into the chat of the session with this title: those of the
+# file that follows, or chat.json's.
 messages() {
   sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
     INSERT INTO messages (id, session_id, role, content, model, timestamp)
@@ -67,7 +68,7 @@ messages() {
       value -> 'content',
       CASE value ->> 'role' WHEN 'assistant' THEN 'claude-sonnet-5-6' END,
       strftime('%Y-%m-%dT%H:%M:', 'now') || printf('%02d', key) || '.000000000+00:00'
-    FROM json_each(readfile('$here/chat.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
+    FROM json_each(readfile('$here/${2:-chat}.json')), (SELECT id FROM sessions WHERE title = '$1') AS session;"
 }
 
 if [ "$theme" = setup ]; then
@@ -143,7 +144,7 @@ if [ "$theme" = map ]; then
   hand key 49
   sleep 2
   # "H" leads to the hub.
-  hand key 4
+  hand key h
   picture map-hub 2
   # The island's button for the activity. Elsewhere the island opens.
   hand over 820 60
@@ -211,7 +212,7 @@ if [ "$theme" = map ]; then
   # session's page, its menu, what Fleet knows of the user and a question.
   hand click 206 53
   sleep 2
-  hand key 4
+  hand key h
   sleep 2
   hand click 390 634
   hand click 410 267
@@ -249,6 +250,10 @@ if [ "$theme" = light ]; then
   hand click 300 673
   picture light-run-panel
   hand key escape
+  hand key 3 cmd
+  picture light-formulas 3
+  hand key 1 cmd
+  sleep 1
   hand key , cmd
   picture light-settings 2
   hand key escape
@@ -565,6 +570,11 @@ hand click 994 53
 sleep 1
 hand click 120 328
 sleep 1
+# That one had no messages, so it introduced itself, and its folder named it. Its
+# own name is looked for further down.
+named_id=$(sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "SELECT id FROM sessions WHERE title = 'tmp';")
+[ -z "$named_id" ] || curl -fsS -X PATCH "$sessions/$named_id" -H "Content-Type: application/json" \
+  -d '{"title":"Write the upgrade guide"}' > /dev/null
 mkdir -p /tmp/.claude/skills/changelog /tmp/.claude/skills/flaky-tests
 printf -- '---\nname: changelog\ndescription: Writes the changelog of the week.\n---\n' \
   > /tmp/.claude/skills/changelog/SKILL.md
@@ -868,6 +878,27 @@ picture waiting
 hand over 120 328
 picture session-card 2
 waits idle
+
+# Formulas, in a chat that nothing else shows.
+messages "Review the new sidebar" formulas
+hand key 3 cmd
+# Away from the list, whose card would lie over them.
+hand over 640 560
+picture formulas 3
+hand scroll 640 400 -500
+picture formulas-up
+
+# A session that has no folder yet, with the row to pick one over its composer. The
+# list reads anew only once in a while.
+session "No folder yet" /tmp
+unset_id=$(sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
+  UPDATE sessions SET project_path = '' WHERE title = 'No folder yet';
+  SELECT id FROM sessions WHERE title = 'No folder yet';")
+sleep 12
+hand key 4 cmd
+hand over 640 400
+picture unset-folder 3
+curl -fsS -X DELETE "$sessions/$unset_id" > /dev/null
 
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""

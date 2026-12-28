@@ -58,13 +58,9 @@ so the skeletons are shaped for it.
   turns in flight as interrupted before it binds the port, so a second app that
   got that far would cut off the first one's turns. The legacy app takes the
   same lock, in release builds, besides its Tauri plugin; the two share a home,
-  and neither's own mechanism sees the other. M2 made the lock
-  (`fleetify_desktop::single_instance`) and the host takes it. Two parts are
-  open: the hand-off of the arguments, and the legacy app, whose restart after an
-  update starts the new process before the old one has let go of the lock. The
-  legacy app has to take it before a native app ships. On macOS the app also
+  and neither's own mechanism sees the other. On macOS the app also
   relies on LaunchServices' one-instance behaviour, which doesn't stop a second
-  copy started from a terminal.
+  copy started from a terminal. How it works is [below](#one-app-per-home).
 - **Deep links:** none are needed for sign-in. If a later feature needs one
   (for example opening a session from fleetify.dev), it is registered per
   platform (`CFBundleURLTypes`, a registry entry from the installer, a
@@ -78,3 +74,100 @@ so the skeletons are shaped for it.
   model surface: "update available, downloading, ready on restart".
 - Release tooling changes are a later phase; nothing in Phase 1 publishes a
   native build.
+
+## One app per home
+
+`fleetify_desktop::single_instance` has the lock and the hand-off, for both apps:
+
+- **The lock** is one of the system on `app.lock` in the home. It goes with the process,
+  however that ends, so a crash leaves nothing to clean up.
+- **The door.** The app that has the lock listens on the loopback interface, and `app.door`
+  in the home says at which port and with which key. Only the user can read that file. A
+  second start hands over what it was started with, the first app shows its window, and the
+  second one ends. It takes a few milliseconds. A named pipe or a Unix socket would need
+  code of its own on each system, and a Unix socket's path may be no longer than about
+  100 letters.
+- **An app that ends** closes its door first, and keeps the lock until its process is gone. A
+  start waits for that, for 20 seconds at most. So an app that restarts itself after an
+  update gets its home, although the new process begins before the old one is gone.
+- **An app that has the lock but doesn't answer** isn't worked around. The second start says
+  that Fleetify is already running, and ends.
+- **The legacy app** does the same in release builds, before it opens its log, and goes on
+  without the lock where the home can't be locked at all, as it does today. A Tauri release
+  with this has to be out before a native app ships.
+
+## The updater for Windows and Linux
+
+It is in `fleetify_desktop::updater`, and has the Tauri app's rules: a check 10 seconds after
+the start and then every six hours, unless the settings say otherwise; a download in the
+background; and nothing put in before the user picks Restart to update.
+
+- **Where updates come from** is behind the trait `Source`. A build names its channel, the
+  endpoints and the release key, as it starts the app (`fleetify_gpui::run`). A build from
+  this repository names none, and has no updates.
+- **What is taken:** a file that the release key signed, under the version that was
+  announced, and that matches the one line for it in the `SHA256SUMS` beside it. Today's app
+  doesn't look at the checksums. All three are checked before the update is offered.
+- **How the app knows its package:** each package puts a file `package-format` beside the
+  program, with `deb`, `rpm`, `appimage` or `nsis` in it. Without that file there are no
+  updates, so nothing that was built on one's own computer replaces itself.
+- **How an update gets in:** `pkexec` with the package manager that `install.sh` takes
+  (`apt-get`, `dnf` or `zypper`); a new AppImage in the place of the old one, in one step; or
+  the NSIS installer, which starts after the app has ended. Today's app runs `dpkg -i` or
+  `rpm -U`, which bring no package that the new version needs besides.
+  Where `pkexec` doesn't work, today's app asks for the password in a window of its own and
+  hands it to `sudo`. This one doesn't: Fleetify is not to see that password. The update stays
+  ready then, and the install scripts still work.
+- **Then** the app ends as it does otherwise, and starts the new version as the last thing.
+  That one waits for the home ([above](#one-app-per-home)).
+
+The names in `latest.json` are today's (`linux-x86_64-deb` and so on), so whichever app a
+release has under them is what users get. Pointing them at the native packages is the switch
+of the release workflows, which is a later step.
+
+On macOS nothing of this runs. Sparkle does its part there, once there is a key for it.
+
+## The packages
+
+`node scripts/native/package.mjs <deb|rpm|appimage|nsis|dmg>` makes one from a release build,
+on the system it is for. The definitions are in `apps/gpui/packaging`. It signs nothing with a
+key, installs nothing and downloads nothing, and says which tool is missing.
+
+| Package | Made with |
+|---|---|
+| `.deb` | `dpkg-deb`, and `readelf` from binutils |
+| `.rpm` | `rpmbuild` |
+| AppImage | `appimagetool`, and the runtime that goes in front ([type2-runtime](https://github.com/AppImage/type2-runtime)) |
+| NSIS installer | `makensis`, NSIS 3 |
+| `.dmg` | Xcode and XcodeGen; `codesign` and `hdiutil` come with macOS |
+
+- **They take the place of the Tauri app's packages**, with the same names, the same package
+  name on Linux, and the same folder and registry keys on Windows. The menu entry keeps its
+  name, and the window its class, so what a user pinned stays.
+- **On Linux** all is in `/usr/lib/fleetify`, with a link in `/usr/bin`. The Tauri app has its
+  MCP servers in `/usr/bin`. They have to be beside the program and are nobody else's to
+  start.
+- **What a `.deb` depends on** is read from its programs: the libraries and the oldest glibc.
+  What is loaded only as the app runs, as EGL and Wayland are, is named in the script.
+- **The AppImage takes its libraries from the system** and sets no `LD_LIBRARY_PATH`, which
+  the agents would inherit. So it needs what the `.deb` depends on, where the Tauri app's
+  brings WebKitGTK along. It is smaller by about that.
+- **The Windows installer waits** until the app and its MCP servers have ended. If they don't,
+  an update gives up after half a minute and starts the version that is there.
+- **An installed app uses the system's folders**: the home, the settings and the log of the
+  Tauri app, which it takes over from. As there, `FLEETIFY_HOME` moves only the home. Any
+  other build still has to be given one, and has its settings and log in it, as before. The
+  file `package-format` tells them apart.
+- **CI** packs its debug build on each pull request that can change the app, and installs,
+  starts and removes it there: the `.deb` on Ubuntu 22.04 and the installer on Windows, with
+  an update in between. It also builds the `.rpm`. Nothing of it is kept.
+
+**The step from the Tauri app** is made by that app's updater, with `dpkg -i` or `rpm -U`.
+Where a library is missing that only the native app needs (`libxkbcommon-x11-0` is the likely
+one, though GNOME and KDE have it), `dpkg` would leave the app half installed, and `rpm` would
+refuse. So a Tauri release before the switch has to depend on what the native packages need.
+
+What a release still needs, which is the switch of the release workflows: building on Ubuntu
+22.04, `THIRD-PARTY-NOTICES` for the crates of the native apps (`--notices`), the signatures
+of the updates, and on macOS the Developer ID, notarization and Sparkle.
+

@@ -1,0 +1,38 @@
+[
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "How far apart are the runs?"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "The mean of $n$ runs is $\\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i$, and the line stays readable with $a \\neq b$ and $e^{i\\pi} + 1 = 0$ in it.\n\n$$\n\\sigma = \\sqrt{\\frac{1}{n} \\sum_{i=1}^{n} \\left( x_i - \\bar{x} \\right)^2} \\tag{1}\n$$\n\n1. $\\left( \\frac{a}{b} \\right)^2$ first\n2. A matrix: $\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$\n\n- [x] Checked with $\\frac{1}{2}$\n\n> $$\n> \\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n> $$\n\n| Name | Formula |\n|---|---|\n| Area | $\\pi r^2$ |\n| Speed | $\\text{hız} = \\frac{\\text{yol}}{\\text{süre}}$ |"
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "And what doesn't fit, or can't be read?"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "A long one goes on after its operators: $a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} = \\sum_{i=1}^{15} a_i$.\n\n$$\na_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} + a_{16} + a_{17} + a_{18} + a_{19} + a_{20} + a_{21} + a_{22} + a_{23}\n$$\n\n$$\nf(x) = \\begin{cases} 1 & \\text{if } x > 0 \\\\ 0 & \\text{otherwise} \\end{cases} \\qquad \\det A = \\left| \\begin{matrix} a & b \\\\ c & d \\end{matrix} \\right|\n$$\n\n### A heading with $E = mc^2$\n\n$$\n\\textcolor{#d97706}{x} \\in \\mathbb{R} \\quad \\boxed{y = 1} \\quad \\widehat{abc} \\quad \\underbrace{c + d}_{m} \\quad \\left\\langle \\frac{\\frac{a}{b}}{c} \\right\\rangle \\quad \\text{日本語 шум} \\quad \\cancel{z}\n$$\n\nAn unknown $\\foo + 1$ and a broken $\\frac{a}{$ show as they are written."
+      }
+    ]
+  }
+]

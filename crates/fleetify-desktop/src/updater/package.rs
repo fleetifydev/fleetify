@@ -1,0 +1,242 @@
+//! What this app was installed from, and how a newer one of that kind gets in
+//! its place.
+//!
+//! The package says so itself, in the file [`MARK`] beside the program. A build
+//! that no package put there has none. So it never updates, and never opens the
+//! folders of the installed app by itself.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use anyhow::{ensure, Context as _};
+use fleetify_core::process::command;
+
+/// Holds the kind of the package: `deb`, `rpm`, `appimage` or `nsis`, and `app`
+/// on macOS (`scripts/native/package.mjs`).
+const MARK: &str = "package-format";
+
+/// What the package says it is, if this app came from one.
+fn mark() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    // Nothing but programs belongs beside one in a Mac app.
+    let mark = if cfg!(target_os = "macos") {
+        program.parent()?.with_file_name("Resources").join(MARK)
+    } else {
+        program.with_file_name(MARK)
+    };
+    std::fs::read_to_string(mark).ok()
+}
+
+/// Whether this app was installed, and isn't a build of one's own.
+pub fn is_installed() -> bool {
+    mark().is_some()
+}
+
+/// What the app starts as it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Next {
+    program: PathBuf,
+    args: Vec<OsString>,
+    /// Started when that doesn't: the app as it still is.
+    otherwise: Option<PathBuf>,
+}
+
+impl Next {
+    pub fn new(program: PathBuf, args: Vec<OsString>) -> Self {
+        Self {
+            program,
+            args,
+            otherwise: None,
+        }
+    }
+
+    /// Has `app` start when this can't be started, so that the user isn't left
+    /// without one.
+    pub fn or_else(mut self, app: PathBuf) -> Self {
+        self.otherwise = Some(app);
+        self
+    }
+
+    /// Starts it. A new Fleetify waits for this process to end
+    /// ([`crate::single_instance`]).
+    pub fn start(self) {
+        let Err(error) = command(&self.program).args(&self.args).spawn() else {
+            return;
+        };
+        tracing::error!(%error, "couldn't start the new version");
+        let Some(app) = self.otherwise else {
+            return;
+        };
+        if let Err(error) = command(app).args(own_args()).spawn() {
+            tracing::error!(%error, "couldn't start the app again");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Deb,
+    Rpm,
+    AppImage,
+    Nsis,
+}
+
+/// The package this app came from.
+#[derive(Debug, Clone)]
+pub struct Package {
+    kind: Kind,
+    /// What starts the app: the program, or the AppImage around it. As it was
+    /// at the start, since a program that was replaced has no path any more.
+    program: PathBuf,
+}
+
+impl Package {
+    /// `None` for one that wasn't installed.
+    pub(super) fn of_this_app() -> Option<Self> {
+        let program = std::env::current_exe().ok()?;
+        let kind = match mark()?.trim() {
+            "deb" if cfg!(target_os = "linux") => Kind::Deb,
+            "rpm" if cfg!(target_os = "linux") => Kind::Rpm,
+            "appimage" if cfg!(target_os = "linux") => Kind::AppImage,
+            "nsis" if cfg!(windows) => Kind::Nsis,
+            other => {
+                tracing::warn!(kind = other, "no updates: an unknown kind of package");
+                return None;
+            }
+        };
+        let program = match kind {
+            // Its runtime says where it is. Unpacked, it can't be replaced.
+            Kind::AppImage => PathBuf::from(std::env::var_os("APPIMAGE")?),
+            _ => program,
+        };
+        Some(Self { kind, program })
+    }
+
+    /// As the releases call it.
+    pub(super) fn name(&self) -> &'static str {
+        match self.kind {
+            Kind::Deb => "deb",
+            Kind::Rpm => "rpm",
+            Kind::AppImage => "appimage",
+            Kind::Nsis => "nsis",
+        }
+    }
+
+    /// The system, as the releases call it.
+    pub(super) fn system(&self) -> &'static str {
+        match self.kind {
+            Kind::Deb | Kind::Rpm | Kind::AppImage => "linux",
+            Kind::Nsis => "windows",
+        }
+    }
+
+    /// Whether the releases also have it without its kind.
+    pub(super) fn is_plain(&self) -> bool {
+        matches!(self.kind, Kind::AppImage | Kind::Nsis)
+    }
+
+    /// Puts `file`, the package of `version`, in this one's place.
+    pub(super) fn install(&self, version: &str, file: &[u8]) -> anyhow::Result<Next> {
+        ensure!(self.kind.is_of(file), "the update is no {}", self.name());
+        match self.kind {
+            Kind::Deb => with_manager(DEB_MANAGERS, "update.deb", file)?,
+            Kind::Rpm => with_manager(RPM_MANAGERS, "update.rpm", file)?,
+            Kind::AppImage => replace(&self.program, file)?,
+            Kind::Nsis => {
+                let next = installer(version, file)?;
+                return Ok(next.or_else(self.program.clone()));
+            }
+        }
+        Ok(Next::new(self.program.clone(), own_args()))
+    }
+}
+
+impl Kind {
+    /// Whether `file` begins as such a package does.
+    fn is_of(self, file: &[u8]) -> bool {
+        match self {
+            Self::Deb => file.starts_with(b"!<arch>\ndebian-binary"),
+            Self::Rpm => file.starts_with(&[0xed, 0xab, 0xee, 0xdb]),
+            Self::AppImage => file.starts_with(b"\x7fELF") && file.get(8..11) == Some(b"AI\x02"),
+            Self::Nsis => file.starts_with(b"MZ"),
+        }
+    }
+}
+
+fn own_args() -> Vec<OsString> {
+    std::env::args_os().skip(1).collect()
+}
+
+/// A new folder that only the user gets into: nobody else may change what is in
+/// there before it is put in, with more rights than theirs.
+fn own_folder() -> std::io::Result<tempfile::TempDir> {
+    let mut folder = tempfile::Builder::new();
+    folder.prefix("fleetify-update-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        folder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    folder.tempdir()
+}
+
+/// What puts a package in, the first that is there. The last of each brings no
+/// other package that the new version needs: `dpkg` would even leave it half
+/// installed then. The others are what `scripts/release/install.sh` takes, and
+/// they change nothing if something is missing.
+const DEB_MANAGERS: &[&[&str]] = &[&["apt-get", "install", "--yes"], &["dpkg", "-i"]];
+const RPM_MANAGERS: &[&[&str]] = &[
+    &["dnf", "install", "--assumeyes"],
+    &[
+        "zypper",
+        "--non-interactive",
+        "install",
+        "--allow-unsigned-rpm",
+    ],
+    &["rpm", "-U"],
+];
+
+/// Has the system's package manager put `file` in. The system asks the user for
+/// that; Fleetify itself never takes a password.
+fn with_manager(managers: &[&[&str]], name: &str, file: &[u8]) -> anyhow::Result<()> {
+    let is_there = |manager: &&&[&str]| which::which(manager[0]).is_ok();
+    let manager = managers.iter().find(is_there);
+    let manager = manager.context("the system has no package manager for it")?;
+    let folder = own_folder()?;
+    let package = folder.path().join(name);
+    std::fs::write(&package, file)?;
+    let mut asks = command("pkexec");
+    let ended = asks.args(*manager).arg(&package).status();
+    let ended = ended.context("pkexec couldn't be started")?;
+    ensure!(ended.success(), "{} ended with {ended}", manager[0]);
+    Ok(())
+}
+
+/// Puts `file` where the AppImage `app` is, in one step: who starts it meanwhile
+/// gets the old one or the new one.
+fn replace(app: &Path, file: &[u8]) -> anyhow::Result<()> {
+    // It may be a link, which stays.
+    let app = app.canonicalize()?;
+    let folder = app.parent().context("the AppImage is in no folder")?;
+    let next = tempfile::Builder::new()
+        .prefix(".fleetify-update-")
+        .tempfile_in(folder)?;
+    std::fs::write(next.path(), file)?;
+    next.as_file()
+        .set_permissions(app.metadata()?.permissions())?;
+    next.as_file().sync_all()?;
+    next.persist(&app)?;
+    Ok(())
+}
+
+/// The installer has to wait until the app is gone, so it starts last. It shows
+/// how far it is, asks nothing, and starts the new version.
+fn installer(version: &str, file: &[u8]) -> anyhow::Result<Next> {
+    let folder = own_folder()?;
+    let installer = folder.path().join(format!("Fleetify_{version}_setup.exe"));
+    std::fs::write(&installer, file)?;
+    // It runs from there after this process.
+    let _ = folder.keep();
+    let args = ["/P", "/UPDATE", "/R"];
+    Ok(Next::new(installer, args.map(OsString::from).to_vec()))
+}

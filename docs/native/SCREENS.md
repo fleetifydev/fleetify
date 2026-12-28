@@ -56,11 +56,13 @@ on its own.
 | `apps/gpui/src/state.rs` | What the views share, and the commands on the core's runtime |
 | `crates/fleetify-viewmodel/src/navigation.rs` | Pages, and the way back and forward |
 | `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
+| `crates/fleetify-host/src/old_settings.rs` | The same from today's app, taken over once ([ADR-0014](adr/0014-settings-of-the-tauri-app.md)) |
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |
 | `crates/fleetify-host/src/other_devices.rs`, `apps/gpui/src/sidebar/devices.rs` | "On other devices": the sessions that are open on the account's other installs |
-| `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
+| `scripts/native/gpui-icons.mjs`, `geist-fonts.py`, `math-fonts.py` | Write `apps/gpui/assets` |
+| `crates/fleetify-content/src/math.rs`, `apps/gpui/src/ui/math.rs`, `apps/macos/Fleetify/UI/Maths.swift` | A formula's letters and lines in their places, and drawing them |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
 restart, reset and fork a session, search, sort, group and fold, drag to reorder
@@ -86,9 +88,6 @@ it away, which is kept.
 - **An agent that waits** is named also while the settings or the library lie over its chat.
 - **Renaming and resetting** ask in the app's own dialog; today the web view's
   `prompt` and `confirm` do.
-- **The session menu and the delete dialog show whole.** Today they are cut off at
-  the sidebar's edge on Windows and Linux: `.shell-sidebar` has a
-  `backdrop-filter`, which makes it the frame for what is fixed inside it.
 - **Fleet's three lines** are crisp while an agent works. Chromium blurs them
   while they are animated.
 - **"Open in" names the system's own app** for folders: File Explorer on Windows
@@ -328,19 +327,26 @@ window's thread, and a block that is still being written keeps those that it has
 sides of an edit are coloured by the theme that is on, where today they have the dark
 theme's colours in the light one too.
 
+**A session without messages introduces itself,** as today: once it has a folder and its
+chat shows, two lines are written, its agent takes a quick look at the project, and the
+session gets the name that the agent finds. Whoever writes first is quicker than that. Which
+sessions are past it is kept in `ui-state.json`, so one that was cleared doesn't start its
+agent by itself. One without a folder has the row of a new session over its composer to pick
+one. (`crates/fleetify-host/src/introduction.rs`)
+
+**Math is set as KaTeX does it,** in a line and in a block of its own, with KaTeX's fonts
+([ADR-0007](adr/0007-content-processing.md#math), which also says where it differs). What is
+copied is its TeX. A README shows math as it is written, as today.
+
 ### What it leaves out
 
 These say that they aren't here yet where the user can reach them.
 
-- **In the transcript:** math.
 - **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
   couldn't be made. That one never works in today's app either. Why it couldn't is in the
   chat.
-- **The introduction** that an empty session writes itself. Today's app keeps in its web
-  view which sessions are past that, also those whose chat was cleared. Without this, a
-  cleared session would start its agent by itself.
 - **An SVG image that names another file** doesn't show, and an SVG that is attached has
   its icon in the composer. An agent's text must not make the app open any file.
 
@@ -402,8 +408,6 @@ These say that they aren't here yet where the user can reach them.
 - **`/effort` names the levels.** Today it prints `[object Object]`.
 - **The levels of effort** are those of the session's own agent, where another one
   has a model of the same ID. Today the run panel shows the first agent's.
-- **Dictation ends with its chat:** the microphone closes when another chat opens.
-  Today it stays open, and no other dictation starts until the app does.
 - **The menu of microphones scrolls** when it is higher than the window, as a sound
   system can list dozens. Today it goes out of the window.
 - **Why a dictation failed** stays in the window. Today the end of the line is cut
@@ -639,9 +643,8 @@ first is in
 
 ### What it leaves out
 
-- **The row over the composer** of a session that was started but holds no message. It hangs
-  on what [the introduction](#what-it-leaves-out-2) does. Today
-  it shows there too, and changes the folder of a session.
+- **The row in an empty session of a terminal.** Today it shows there, but nothing in it can
+  be changed.
 
 ### What differs on purpose
 
@@ -1607,11 +1610,6 @@ fields, the keyboard's ring, and VoiceOver.
 source's menu of a new session. Fleetify brings the plugin for GitHub itself: its page says
 "Setting up…" meanwhile, and why it didn't work.
 
-### What it leaves out
-
-- **What was chosen in today's app.** It is kept in that app's web view, so the user
-  chooses once more.
-
 ### What differs on purpose
 
 - **A sign-in that waits goes on** when the dialog closes, and shows again when it opens.
@@ -1702,7 +1700,6 @@ is deleted lies over the page alone, as today: the sidebar stays in use beside i
 
 ### What it leaves out
 
-- **The routines of today's app.** They are kept in that app's web view.
 - **"Filter"** says that it isn't there yet. Today nothing happens.
 
 ### What differs on purpose
@@ -1938,7 +1935,7 @@ dialog that comes up over the palette, and VoiceOver.
 | `apps/gpui/src/launch/mod.rs` | Which screen the app is at, and the window for it |
 | `apps/gpui/src/launch/stage.rs`, `backdrop.rs` | What a window holds, and the drifting light behind the screens before the app |
 | `apps/gpui/src/launch/welcome.rs`, `spring.rs` | The sign-in screen with the launch's motion |
-| `apps/gpui/src/launch/not_kept.rs` | The bar that says that the keychain didn't take the sign-in |
+| `apps/gpui/src/launch/banners.rs` | The bars that say that the keychain didn't take the sign-in and that an update is ready |
 
 The splash is the light alone. It stays until it is known who is signed in, for ten
 seconds at most, and on the way into the app also until the agents' models are here,
@@ -1954,7 +1951,6 @@ window's state are made at the sign-in and dropped at the sign-out.
 - **Growing and blurring:** GPUI can do neither to an element. The mark of the launch's
   motion does both, since it is a picture; the parts of the page after it only fade in,
   each in its turn. The pressed button gets smaller, but not its words.
-- **The bar about an update** over the sign-in screen, which comes with the updates.
 
 ### What differs on purpose
 
@@ -1991,7 +1987,7 @@ screen, and "Sign out of all" asks first.
 
 ### What it leaves out
 
-- **The bar about an update** over the sign-in screen, as in [the GPUI app](#splash-and-signing-in).
+- **The bar about an update.** It comes with Sparkle, which updates this app.
 
 ### What differs on purpose
 
@@ -2198,11 +2194,11 @@ and Escape leave them.
 
 ### What they leave out
 
-- **Remote:** the hosts that a much older version kept in the web view and today's app
-  still takes over.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
-- **Updates** are off in this build: "Check now" is disabled and says so.
+- **Updates** work in an app that came from a package of a build with a channel of
+  releases ([ADR-0010](adr/0010-packaging-signing-updates.md#the-updater-for-windows-and-linux)).
+  Elsewhere "Check now" is disabled and says so.
 
 ### What differs on purpose
 
@@ -2357,8 +2353,8 @@ back, and the row says why.
 
 - **Remote:** the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
-- **Updates,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
-  section, which that one doesn't.
+- **Updates,** which come with Sparkle. "Check now" is disabled and says that they are off.
+  The app has General's Window section, which [the GPUI app](#what-they-leave-out) doesn't.
 
 ### What differs on purpose
 

@@ -28,6 +28,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "backend_api_token",
     "config_get",
     "config_set",
+    "settings_hand_over",
     "telemetry_get_config",
     "telemetry_set_posthog_enabled",
     "telemetry_set_cloud_enabled",

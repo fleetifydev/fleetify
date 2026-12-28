@@ -42,6 +42,9 @@ use crate::sessions::SessionList;
 /// Why there is no running core. `reason` is for people.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
+    /// The app runs already, and shows itself now. This process is to end.
+    #[error("Fleetify is already running")]
+    HandedOver,
     /// It didn't boot: another app runs on its home, or the home can't be used.
     #[error("{reason}")]
     NotBooted { reason: String },
@@ -257,7 +260,7 @@ impl Core {
     /// A window on the chat of a session. It starts with what the chat showed
     /// last, and the messages are fetched.
     pub fn chat(&self, session_id: String) -> Arc<Chat> {
-        Arc::new(Chat::open(self, &session_id))
+        Arc::new(Chat::on_page(self, &session_id))
     }
 
     /// What the agent `agent_id` does that the one of `session_id` started, as a

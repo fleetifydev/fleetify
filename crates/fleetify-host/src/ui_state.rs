@@ -23,7 +23,9 @@ use fleetify_viewmodel::workspace::shells::{SIZES, USUAL_SIZE};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
-const FILE: &str = "ui-state.json";
+use crate::old_settings;
+
+pub(crate) const FILE: &str = "ui-state.json";
 
 /// Which theme the user picked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +109,13 @@ pub struct UiState {
     pub shows_details: bool,
     /// The sessions on the account's other devices are folded away.
     pub folds_other_devices: bool,
+    /// The sessions whose chat began, the latest first. One that was cleared
+    /// since isn't new again.
+    pub begun: Vec<String>,
 }
+
+/// How many of them are kept.
+pub(crate) const MOST_BEGUN: usize = 500;
 
 /// Something shared, as what it is of.
 mod shared {
@@ -248,22 +256,13 @@ struct Kept {
 }
 
 impl UiStateStore {
-    /// Reads the state kept in `dir`. A file that is missing or can't be read
-    /// gives the defaults. Writes run on `runtime`.
+    /// Reads the state kept in `dir`, with what the Tauri app left for it. A file
+    /// that is missing or can't be read gives the defaults. Writes run on
+    /// `runtime`.
     pub fn open(dir: &Path, runtime: Handle) -> Self {
+        let taken_over = old_settings::take_over(dir);
         let file = dir.join(FILE);
-        let state = match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                tracing::warn!(%error, "couldn't understand {FILE}; using defaults");
-                UiState::default()
-            }),
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!(%error, "couldn't read {FILE}; using defaults");
-                }
-                UiState::default()
-            }
-        };
+        let state = taken_over.unwrap_or_else(|| Self::read(&file));
         Self {
             kept: Arc::new(Kept {
                 state: Mutex::new(state),
@@ -274,8 +273,45 @@ impl UiStateStore {
         }
     }
 
+    fn read(file: &Path) -> UiState {
+        match std::fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::warn!(%error, "couldn't understand {FILE}; using defaults");
+                UiState::default()
+            }),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(%error, "couldn't read {FILE}; using defaults");
+                }
+                UiState::default()
+            }
+        }
+    }
+
     pub fn get(&self) -> UiState {
         lock(&self.kept.state).clone()
+    }
+
+    /// Whether something was said in the chat of `session` before.
+    pub fn has_begun(&self, session: &str) -> bool {
+        lock(&self.kept.state).begun.iter().any(|id| id == session)
+    }
+
+    /// Notes that. False if it was noted already.
+    pub fn note_begun(&self, session: &str) -> bool {
+        // Without a copy of all the rest, as nearly always.
+        if self.has_begun(session) {
+            return false;
+        }
+        let mut is_new = false;
+        self.update(|state| {
+            is_new = !state.begun.iter().any(|id| id == session);
+            if is_new {
+                state.begun.insert(0, session.to_owned());
+                state.begun.truncate(MOST_BEGUN);
+            }
+        });
+        is_new
     }
 
     /// Keeps what is used of the agents' plans, and how they ran, for the next
@@ -329,7 +365,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Fills a file next to `file`, then puts it in its place, so a crash leaves
 /// one of the two whole.
-fn write(file: &Path, state: &UiState) -> std::io::Result<()> {
+pub(crate) fn write(file: &Path, state: &UiState) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
