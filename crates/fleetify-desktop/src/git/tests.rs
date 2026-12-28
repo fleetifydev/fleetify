@@ -829,6 +829,9 @@ fn rev(repo: &Path, rev: &str) -> String {
 /// restoring checkout would carry onto the feature branch.
 #[tokio::test]
 async fn sync_runs_the_repos_own_filter_and_finishes() {
+    // Without the line endings that git changes on Windows: the check below
+    // doesn't know that setting.
+    fleetify_core::git::trap::isolate_process();
     let tmp = tempfile::tempdir().unwrap();
     let repo = repo_with_its_own_filter_behind_origin(tmp.path(), "e.secret");
     let r = sync_main(&repo, "main").await;
