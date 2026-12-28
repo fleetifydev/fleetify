@@ -22,7 +22,7 @@ use serde_json::Value;
 use tauri::{AppHandle, CloseRequestApi, Manager, RunEvent, Window};
 
 use crate::shell::startup_window::{self, MAIN_WINDOW};
-use crate::shell::{config, head_watcher, logging, pty, tray};
+use crate::shell::{config, head_watcher, home_lock, logging, pty, tray};
 
 /// The desktop platforms, as [`close_action`] tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +189,7 @@ pub fn quit(app: &AppHandle, from: &str) {
 /// is killed (Task Manager, SIGKILL) skips it, which is what makes the flag a
 /// crash signal.
 pub fn on_exit() {
+    home_lock::leaves();
     head_watcher::shutdown();
     pty::kill_piped();
     close_shared_browser();

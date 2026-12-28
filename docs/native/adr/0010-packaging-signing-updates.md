@@ -58,13 +58,9 @@ so the skeletons are shaped for it.
   turns in flight as interrupted before it binds the port, so a second app that
   got that far would cut off the first one's turns. The legacy app takes the
   same lock, in release builds, besides its Tauri plugin; the two share a home,
-  and neither's own mechanism sees the other. M2 made the lock
-  (`fleetify_desktop::single_instance`) and the host takes it. Two parts are
-  open: the hand-off of the arguments, and the legacy app, whose restart after an
-  update starts the new process before the old one has let go of the lock. The
-  legacy app has to take it before a native app ships. On macOS the app also
+  and neither's own mechanism sees the other. On macOS the app also
   relies on LaunchServices' one-instance behaviour, which doesn't stop a second
-  copy started from a terminal.
+  copy started from a terminal. How it works is [below](#one-app-per-home).
 - **Deep links:** none are needed for sign-in. If a later feature needs one
   (for example opening a session from fleetify.dev), it is registered per
   platform (`CFBundleURLTypes`, a registry entry from the installer, a
@@ -78,3 +74,24 @@ so the skeletons are shaped for it.
   model surface: "update available, downloading, ready on restart".
 - Release tooling changes are a later phase; nothing in Phase 1 publishes a
   native build.
+
+## One app per home
+
+`fleetify_desktop::single_instance` has the lock and the hand-off, for both apps:
+
+- **The lock** is one of the system on `app.lock` in the home. It goes with the process,
+  however that ends, so a crash leaves nothing to clean up.
+- **The door.** The app that has the lock listens on the loopback interface, and `app.door`
+  in the home says at which port and with which key. Only the user can read that file. A
+  second start hands over what it was started with, the first app shows its window, and the
+  second one ends. It takes a few milliseconds. A named pipe or a Unix socket would need
+  code of its own on each system, and a Unix socket's path may be no longer than about
+  100 letters.
+- **An app that ends** closes its door first, and keeps the lock until its process is gone. A
+  start waits for that, for 20 seconds at most. So an app that restarts itself after an
+  update gets its home, although the new process begins before the old one is gone.
+- **An app that has the lock but doesn't answer** isn't worked around. The second start says
+  that Fleetify is already running, and ends.
+- **The legacy app** does the same in release builds, before it opens its log, and goes on
+  without the lock where the home can't be locked at all, as it does today. A Tauri release
+  with this has to be out before a native app ships.

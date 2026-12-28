@@ -6,6 +6,7 @@ pub mod browser_embed;
 #[cfg(test)]
 mod bundle_config;
 pub mod desktop_host;
+pub mod home_lock;
 pub mod ipc;
 pub mod lifecycle;
 pub mod providers_setup;

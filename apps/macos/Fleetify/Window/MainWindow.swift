@@ -5,6 +5,8 @@ import SwiftUI
 /// behind it, with its buttons in the sidebar's top row, and with the keys and
 /// presses that are the window's.
 struct MainWindow: NSViewRepresentable {
+    static let id = "main"
+
     /// `MAIN_SIZE` in ui/src/App.tsx.
     static let size = CGSize(width: 1500, height: 960)
 

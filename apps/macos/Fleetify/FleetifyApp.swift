@@ -8,7 +8,7 @@ struct FleetifyApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        Window("Fleetify", id: "main") {
+        Window("Fleetify", id: MainWindow.id) {
             switch delegate.launch {
             case .success(let launch):
                 LaunchView(launch: launch)
@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let launch = Result { LaunchModel(core: try boot(locale: Locale.preferredLanguages.first ?? "en-US")) }
 
     func applicationWillFinishLaunching(_: Notification) {
+        // The one that runs shows itself.
+        if case .failure(CoreError.HandedOver) = launch { exit(0) }
         (try? launch.get())?.start()
     }
 

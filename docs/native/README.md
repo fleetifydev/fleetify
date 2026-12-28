@@ -371,9 +371,9 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 - The sign-in screen signs in and out through `Link`, which tells the backend of it,
   and drops the last user's view models: that closes their socket, and the next
   one opens with the new user's token.
-- The home's lock refuses a second app. It doesn't yet hand the second launch's
-  arguments to the first, and the Tauri app doesn't take it
-  ([ADR-0010](adr/0010-packaging-signing-updates.md)).
+- The home's lock refuses a second app, which hands what it was started with to the
+  first and ends. The Tauri app takes the lock too
+  ([ADR-0010](adr/0010-packaging-signing-updates.md#one-app-per-home)).
 
 ## M3 progress
 
@@ -955,9 +955,6 @@ on Windows and everything on a Mac.
 - How many users are on macOS ([ADR-0001](adr/0001-ui-per-platform.md)).
 - How the Linux Browser panel embeds ([ADR-0008](adr/0008-webview-strategy.md)).
 - Whether client/backend contract tests may be added later (risk 7).
-- When the legacy app takes the home's lock, which it must before a native app
-  ships, and how it hands it over when it restarts itself after an update
-  ([ADR-0010](adr/0010-packaging-signing-updates.md)).
 - Whether the host keeps pushing keys to the backend over loopback HTTP
   (`/api/internal/*`, as the shell does today) or calls it directly.
 - Whether a macOS app signed differently from the Tauri build reads the
