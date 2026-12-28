@@ -9,7 +9,6 @@ use std::time::Duration;
 use fleetify_client::protocol::{AgentMode, Session, SessionChange};
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
-use fleetify_viewmodel::agents::models::effort_label;
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, Outgoing, Role};
 use fleetify_viewmodel::draft::{self, Source, FLEET_ID};
 use fleetify_viewmodel::fleet::plan::{is_goal, PLANS_NEXT};
@@ -731,8 +730,11 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_open = self.is_run_panel_open();
+        let routed = self.choices.routed.as_ref();
+        let routed = routed.map(|routed| routed.turn.agent.clone());
         let tool = self.choices.session().map(|session| session.tool.clone());
-        let effort = effort_label(self.choices.effort()).to_owned();
+        let tool = routed.or(tool);
+        let effort = self.choices.effort_word();
         let button = window.with_id("fleet-model", |window| {
             let hover = Hover::of("hover", window, cx);
             let on = is_open || hover.is_on(cx);
@@ -747,7 +749,9 @@ impl Composer {
             let button = if is_open {
                 button
             } else {
-                titled(button, "Scroll to change the effort")
+                let routed = self.choices.routed.as_ref();
+                let says = routed.map_or("Scroll to change the effort", |routed| &routed.title);
+                titled(button, says.to_owned())
             };
             // Where there is too little room, its name gives way.
             ringed(button, "focus", 7.0, window, cx)

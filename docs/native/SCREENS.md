@@ -242,6 +242,11 @@ branch, and does what was picked. Git itself refuses what would lose work.
 Shift+Tab. The panel says why the others are off. `remote/run.rs` in the view models knows
 what a server allows; the backend decides it again.
 
+**What the next message uses up** is in the run panel: the room in the chat, and the windows of
+the plan that the agent runs on, each with when it starts over. The ring and the figure under
+the composer are the tightest one's. `chat/limits.rs` in the view models puts them together. For
+a session on "Auto" the model and the effort are those that its last turn ran with.
+
 **What an agent can reach is in the row** beside "Servers", for one that can be told: "Sandbox"
 for what its commands can reach, and "Tools" for which of its tools it may use, asks for, or
 never gets. A session that isn't started yet keeps both for its start. `agents/reach.rs` in
@@ -307,8 +312,7 @@ These say that they aren't here yet where the user can reach them.
 
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **In the composer:** the model that routing picked, the account's limits, and the
-  dashed line that runs around the field while a draft is written better. This
+- **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
   couldn't be made. That one never works in today's app either. Why it couldn't is in the

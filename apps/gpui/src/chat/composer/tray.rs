@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use fleetify_tokens::typography::size as sizes;
-use fleetify_viewmodel::agents::models::effort_label;
 use gpui::{div, prelude::*, px, Context, MouseButton, ScrollEvent, Window};
 
 use super::run_panel::usage_ring;
@@ -50,11 +49,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_here = self.hub.is_none();
-        let percent = if is_here {
-            self.context(cx).percent()
-        } else {
-            0
-        };
+        let limits = self.limits(cx).filter(|_| is_here);
         let is_open = self.is_run_panel_open();
         window.with_id("runs-with", |window| {
             let quick = Duration::from_millis(150);
@@ -69,7 +64,7 @@ impl Composer {
             let dot = || div().opacity(0.5).child(label("·"));
             let mode = self.choices.mode().filter(|_| is_here);
             let mode = mode.map(|mode| mode.word().into_owned());
-            let effort = effort_label(self.choices.effort()).to_owned();
+            let effort = self.choices.effort_word();
             let title = "Model, effort, permissions and usage";
             let button = pressable("runs-with", title);
             // With the panel open, its name would lie over it.
@@ -100,11 +95,11 @@ impl Composer {
                         .into_iter()
                         .flatten(),
                 )
-                .when(percent > 0, |button| {
+                .when_some(limits, |button, limits| {
                     button
                         .child(dot())
-                        .child(usage_ring(percent, 11.0, palette))
-                        .child(label(format!("{percent}%")))
+                        .child(usage_ring(&limits, 11.0, palette))
+                        .child(label(format!("{}%", limits.peak)))
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_run_panel(cx)))

@@ -55,6 +55,7 @@ mod details;
 mod dictating;
 mod files;
 pub(crate) mod hub;
+mod limits;
 mod picking;
 mod prompts;
 pub(crate) mod sending;
@@ -285,6 +286,7 @@ impl Composer {
         let looks_at_branches = self.links.runtime.spawn(branches);
         let looks_at_models = self.links.runtime.spawn(self.models_change());
         let looks_at_servers = self.links.runtime.spawn(self.servers_change());
+        let looks_at_limits = self.links.runtime.spawn(self.limits_change());
         Arc::new(ComposerUpdates {
             chat: Updates::of(self.links.chat.transcript()),
             sessions: Updates::of(self.links.sessions.sessions()),
@@ -293,6 +295,7 @@ impl Composer {
             looks_at_branches,
             looks_at_models,
             looks_at_servers,
+            looks_at_limits,
         })
     }
 
@@ -597,6 +600,7 @@ impl Now {
         let says = self.invites().unwrap_or(says);
         let context = self.context();
         let percent = context.percent();
+        let limits = self.limits(context);
         let running = self.seen.turn.running;
         let is_written = std::mem::take(&mut self.is_written);
         let does = self.does();
@@ -624,8 +628,7 @@ impl Now {
             enhanced: self.enhanced.shown(),
             can_enhance: self.can_enhance(),
             dictation: self.dictation(does),
-            context_percent: percent,
-            context: context.words(),
+            limits,
             can_compact: percent >= COMPACTS_FROM
                 && !running
                 && self.answering.is_none()
@@ -751,6 +754,7 @@ pub struct ComposerUpdates {
     looks_at_branches: JoinHandle<()>,
     looks_at_models: JoinHandle<()>,
     looks_at_servers: JoinHandle<()>,
+    looks_at_limits: JoinHandle<()>,
 }
 
 #[uniffi::export]
@@ -800,6 +804,7 @@ impl ComposerUpdates {
         self.looks_at_branches.abort();
         self.looks_at_models.abort();
         self.looks_at_servers.abort();
+        self.looks_at_limits.abort();
         self.chat.close();
         self.sessions.close();
         self.lineup.close();
@@ -819,5 +824,6 @@ impl Drop for ComposerUpdates {
         self.looks_at_branches.abort();
         self.looks_at_models.abort();
         self.looks_at_servers.abort();
+        self.looks_at_limits.abort();
     }
 }

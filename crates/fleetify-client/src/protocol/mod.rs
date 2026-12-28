@@ -91,6 +91,6 @@ pub use settings::{AgentMode, ElsewhereQuestion, ElsewhereSwitch};
 pub(crate) use settings::{ElsewhereSwitches, KeptAgentMode, Rules, Switched};
 pub(crate) use usage::AgentAccounts;
 pub use usage::{
-    AccountPlan, AgentAccount, AgentSetup, Billing, ModelTokens, PlanWindow, SetupServer,
-    TurnReport, WindowStatus,
+    AccountPlan, AgentAccount, AgentSetup, Billing, ModelTokens, PlanWindow, RoutedTurn,
+    SetupServer, TurnReport, WindowStatus,
 };

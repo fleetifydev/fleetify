@@ -9,10 +9,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use fleetify_client::protocol::{
-    AgentAccount, AgentSetup, Billing, PlanWindow, Session, SetupServer, TurnReport, WindowStatus,
+    AgentAccount, AgentSetup, Billing, PlanWindow, RoutedTurn, Session, SetupServer, TurnReport,
+    WindowStatus,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::agents::models::AUTO;
 use crate::js;
 use crate::observe::Snapshot;
 
@@ -48,6 +50,8 @@ pub struct Run {
     pub turns: Vec<TurnReport>,
     /// How full its chat was after the last answer.
     pub held: Option<Held>,
+    /// What its last turn was routed to, for one on "Auto".
+    pub routed: Option<RoutedTurn>,
 }
 
 /// How many tokens a chat holds.
@@ -243,6 +247,21 @@ impl Usage {
         run.and_then(|run| run.held).unwrap_or_default()
     }
 
+    /// Takes in what a turn of `session` runs with.
+    pub(crate) fn route(&mut self, session: &str, turn: RoutedTurn) {
+        if turn.agent.is_empty() || turn.model.is_empty() {
+            return;
+        }
+        let runs = Arc::make_mut(&mut self.runs);
+        runs.entry(session.to_owned()).or_default().routed = Some(turn);
+    }
+
+    /// What the last turn of `session` ran with, while it is on "Auto".
+    pub fn routed(&self, session: &Session) -> Option<&RoutedTurn> {
+        let run = self.run(&session.id).filter(|_| session.tool == AUTO);
+        run.and_then(|run| run.routed.as_ref())
+    }
+
     /// Takes in how a turn of `session` went.
     pub(crate) fn add_turn(&mut self, session: &str, turn: TurnReport) {
         let runs = Arc::make_mut(&mut self.runs);
@@ -340,6 +359,15 @@ impl Usage {
         let mut windows: Vec<_> = windows.iter().map(|w| as_of(w, now)).collect();
         windows.sort_by_key(|window| window.minutes.unwrap_or(0));
         (plan, windows)
+    }
+
+    /// The plan of the account that `session` runs on, and its windows at `now`.
+    pub(crate) fn plan_behind(
+        &self,
+        session: &Session,
+        now: i64,
+    ) -> (Option<String>, Vec<PlanWindow>) {
+        self.plan_of(&self.key_of(session), now)
     }
 
     /// What `sessions` cost of those that are paid for by use, in dollars.
