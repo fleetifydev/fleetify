@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::settings::Tab;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::terminal::{self, Ended};
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::button::pressable;
@@ -110,7 +110,11 @@ impl Refusal {
                 .state
                 .update(cx, |state, cx| state.open_settings(Tab::Remote, cx)),
             Fix::PickFolder => {
-                not_here_yet(&self.state, "Another folder for a session", window, cx);
+                let session = self.card.session_id.clone();
+                self.state.update(cx, |state, cx| {
+                    state.to_move = Some(session);
+                    cx.notify();
+                });
             }
             Fix::ServerSignIn => {
                 let remote = self.state.read(cx).remote.clone();

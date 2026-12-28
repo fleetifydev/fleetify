@@ -16,6 +16,8 @@ final class ChatModel {
     let session: String
     /// What the session is going to be, while it isn't started yet.
     @ObservationIgnored let draft: DraftModel?
+    /// Where it is to work instead, while the user picks that.
+    private(set) var moving: DraftModel?
     @ObservationIgnored let core: Chat
     @ObservationIgnored let scroll = PageScroll()
     @ObservationIgnored let texts = PageTexts()
@@ -95,6 +97,38 @@ final class ChatModel {
         scroll.nearStart = { [weak self] in self?.loadOlder() }
         texts.scroll = { [weak self] in self?.scroll.move(by: $0) }
         texts.order = { [weak self] in self?.order() ?? [:] }
+    }
+
+    // MARK: Another place to work
+
+    /// Has the user pick another place for the session: the row over the
+    /// composer comes back until something was picked in it.
+    func pickPlace(in app: AppModel) {
+        guard draft == nil, let place = app.core.placeOf(sessionId: session) else { return }
+        endPicking()
+        let model = DraftModel(core: place)
+        model.composer = composer
+        model.picked = { [weak self, weak app] what in
+            guard let self else { return }
+            endPicking()
+            switch what {
+            case .place(let question): app?.askToMove(place, question)
+            case .tools(let server, let folder): composer.act { $0.attachServerIn(id: server, folder: folder) }
+            }
+        }
+        moving = model
+        Task { await model.follow() }
+        model.act { $0.lookAt(tab: .remote) }
+        model.show(.source)
+    }
+
+    /// The row goes again.
+    func endPicking() {
+        guard let model = moving else { return }
+        moving = nil
+        model.leave()
+        // Another menu of the row opened in its place.
+        if [.source, .branches, .history].contains(composer.open) { composer.close() }
     }
 
     // MARK: What shows

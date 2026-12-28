@@ -83,8 +83,9 @@ pub use remote::{
 };
 pub(crate) use remote::{ServerInUse, ServerStands, TestAnswer};
 pub use session::{
-    is_display_only, AgentMessage, Cloned, GitDiff, KeptConversation, Message, NewSession,
-    NextRound, RemoteBranches, RunsAt, Session, SessionChange, StatusChange, Stopped, TaskOutput,
+    is_display_only, AgentMessage, Cloned, GitDiff, KeptConversation, Message, NewPlace,
+    NewSession, NextRound, RemoteBranches, RunsAt, Session, SessionChange, StatusChange, Stopped,
+    TaskOutput,
 };
 pub use settings::{AgentMode, ElsewhereQuestion, ElsewhereSwitch};
 pub(crate) use settings::{ElsewhereSwitches, KeptAgentMode, Rules, Switched};

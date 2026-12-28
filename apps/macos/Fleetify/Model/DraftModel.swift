@@ -28,6 +28,9 @@ final class DraftModel {
     @ObservationIgnored weak var composer: ComposerModel?
     /// Does what follows once its start came to an end.
     @ObservationIgnored var ended: (DraftStart) -> Void = { _ in }
+    /// Does what follows once something was picked for a session that is there
+    /// already.
+    @ObservationIgnored var picked: (DraftPicked) -> Void = { _ in }
     /// The window shows it. One that is being started is followed without that.
     @ObservationIgnored private var isShown = true
     @ObservationIgnored private var updates: DraftUpdates?
@@ -63,6 +66,7 @@ final class DraftModel {
         changes += 1
         let (before, now) = (state, core.look())
         if now != before { state = now }
+        if let what = now.picked, before.picked == nil { picked(what) }
         guard now.start != before.start else { return }
         switch now.start {
         case .started, .failed: ended(now.start)
