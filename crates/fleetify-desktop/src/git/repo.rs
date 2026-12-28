@@ -539,17 +539,22 @@ pub async fn ensure_repo(folder: &Path, name: Option<&str>, email: Option<&str>)
     // seed a placeholder. A non-empty value here means the repo already
     // carries an identity of its own that we must never overwrite. (Global
     // scope is excluded on purpose: a global identity is a fine fallback
-    // and isn't ours to replace at the repo level.)
-    let had_name = !git(&["config", "--local", "--get", "user.name"], folder)
-        .await
-        .1
-        .trim()
-        .is_empty();
-    let had_email = !git(&["config", "--local", "--get", "user.email"], folder)
-        .await
-        .1
-        .trim()
-        .is_empty();
+    // and isn't ours to replace at the repo level.) A folder without a repo
+    // of its own has none: inside another repo, such as a home folder kept
+    // in git, `--local` would name that one's.
+    let is_repo = fleetify_backend::services::worktree::has_own_git(&path);
+    let had_name = is_repo
+        && !git(&["config", "--local", "--get", "user.name"], folder)
+            .await
+            .1
+            .trim()
+            .is_empty();
+    let had_email = is_repo
+        && !git(&["config", "--local", "--get", "user.email"], folder)
+            .await
+            .1
+            .trim()
+            .is_empty();
 
     // Delegate to the backend's auto-init (init -b main +
     // identity seed + .gitignore + initial commit).
