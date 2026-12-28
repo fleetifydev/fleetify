@@ -16,6 +16,7 @@ permissions = [
   "allow-backend-api-token",
   "allow-config-get",
   "allow-config-set",
+  "allow-settings-hand-over",
   "allow-telemetry-get-config",
   "allow-telemetry-set-posthog-enabled",
   "allow-telemetry-set-cloud-enabled",

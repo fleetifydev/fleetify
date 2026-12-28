@@ -162,6 +162,7 @@ pub fn run_with(parts: AppParts) {
             shell::ipc::auth::backend_api_token,
             shell::ipc::settings::config_get,
             shell::ipc::settings::config_set,
+            shell::ipc::settings::settings_hand_over,
             shell::ipc::settings::telemetry_get_config,
             shell::ipc::settings::telemetry_set_posthog_enabled,
             shell::ipc::settings::telemetry_set_cloud_enabled,
@@ -542,7 +543,8 @@ pub fn run_with(parts: AppParts) {
             // onDragDropEvent. Nothing in the app consumes the native event, so
             // turning the handler off is safe and restores DnD. (No-op on macOS.)
             .disable_drag_drop_handler()
-            .initialization_script(PRELOAD);
+            .initialization_script(PRELOAD)
+            .initialization_script(shell::ipc::settings::hand_over_script());
 
             // Open in the middle of the main display. Without a position Tauri
             // falls back to the OS WM's default placement (Windows lands
