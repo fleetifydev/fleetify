@@ -5,6 +5,15 @@ use serde_json::Value;
 
 use super::docker::ContainerRecipe;
 
+/// The end of what a command wrote that an agent left running.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskOutput {
+    pub text: String,
+    /// There was more of it before.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// Whether another backend runs the session, and this one only passes on what
 /// it says.
 pub fn is_display_only(session_id: &str) -> bool {

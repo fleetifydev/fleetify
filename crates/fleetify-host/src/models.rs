@@ -14,6 +14,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::backend_ready::wait_until_bound;
+use crate::session_tasks::SessionTasks;
 use crate::side_chat::SideChats;
 use crate::{Host, Link};
 
@@ -25,6 +26,7 @@ pub struct ViewModels {
     pub chats: ChatsVm,
     pub agents: AgentsVm,
     pub side_chats: SideChats,
+    pub tasks: SessionTasks,
     /// Whether the agents' models have been asked for once. They are no longer
     /// once nobody has this.
     pub prepared: watch::Receiver<bool>,
@@ -64,9 +66,16 @@ impl Link {
                 () = is_prepared.closed() => false,
             };
         });
+        let tasks = SessionTasks::new(
+            client.clone(),
+            self.handle().clone(),
+            chats.clone(),
+            sessions.clone(),
+        );
         ViewModels {
             sessions,
             chats,
+            tasks,
             agents,
             side_chats: SideChats::new(client.clone(), self.handle().clone()),
             prepared,

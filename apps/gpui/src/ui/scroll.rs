@@ -127,6 +127,13 @@ impl SmoothScroll {
         self.keeps_end.set(true);
     }
 
+    /// How high the area is, how much more there is, and how much of that is
+    /// above, for a [`thumb`].
+    pub fn place(&self) -> (Pixels, Pixels, Pixels) {
+        let page = self.handle.bounds().size.height;
+        (page, self.handle.max_offset().y, -self.handle.offset().y)
+    }
+
     /// To put after the area, whose content grows.
     pub fn keeper(&self) -> impl IntoElement {
         let scroll = self.clone();

@@ -388,6 +388,12 @@ hand key ';' cmd
 picture side-chat 2
 hand key . cmd shift
 sleep 1
+# What goes on beside it, from the menu of the views.
+hand click 1001 53
+hand click 804 214
+picture tasks 2
+hand key . cmd shift
+sleep 1
 
 # A new session, whose composer is in the middle of the page.
 hand key n cmd

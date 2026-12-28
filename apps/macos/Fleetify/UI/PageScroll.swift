@@ -64,10 +64,11 @@ final class PageScroll {
     let place = PagePlace()
     /// Whether the page is being written to at its end.
     var isGrowing = false { didSet { if isGrowing { frames.start() } } }
-    private(set) var isAway = false
+    private(set) var isAway: Bool
     /// The user came near the start of the page.
     var nearStart: () -> Void = {}
 
+    private let startsAtEnd: Bool
     private weak var view: NSScrollView?
     private var watches: [any NSObjectProtocol] = []
     private var width: CGFloat = 0
@@ -80,6 +81,13 @@ final class PageScroll {
     private var growsAboveFor = 0.0
     private var revealed: Revealed?
     private lazy var frames = Frames { [weak self] in self?.goOn($0) ?? false }
+
+    /// One that doesn't start at its end begins at its top, and only stays at the
+    /// end once the user is there.
+    init(startsAtEnd: Bool = true) {
+        self.startsAtEnd = startsAtEnd
+        isAway = !startsAtEnd
+    }
 
     /// What was just opened, which is brought into view as it unfolds.
     private struct Revealed {
@@ -109,7 +117,7 @@ final class PageScroll {
             watch(NSView.frameDidChangeNotification, of: page) { $0.resized() },
         ]
         resized()
-        goToEnd(for: 0.5)
+        if startsAtEnd { goToEnd(for: 0.5) }
     }
 
     private func watch(

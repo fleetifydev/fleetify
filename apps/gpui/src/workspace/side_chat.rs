@@ -14,24 +14,23 @@ use fleetify_viewmodel::workspace::side_chat::{
     hint, intro, SideChat, SideState, SideTurn, SUGGESTIONS,
 };
 use gpui::{
-    canvas, div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, ClipboardItem,
-    Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Task, Window,
+    div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, Context, Div, Entity,
+    Focusable as _, FontWeight, Hsla, MouseButton, SharedString, Task, Window,
 };
 use gpui_base::input::{Escape, InputEditorStyle, InputEvent, TextareaState};
 
 use super::head_button;
+use super::selecting::Selecting;
+use super::tasks::measured;
 use crate::assets::{mono, Icon};
 use crate::chat::ink::{whole, Ink, Kept, Measure};
 use crate::chat::markdown::markdown;
-use crate::chat::transcript::CopySelection;
 use crate::state::AppState;
 use crate::theme::{cast, curve, hsla, palette, Palette};
 use crate::ui::button::pressable;
 use crate::ui::field::{area, show_area};
 use crate::ui::icon::icon;
 use crate::ui::scroll::SmoothScroll;
-use crate::ui::selection::Texts;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
@@ -52,10 +51,7 @@ pub struct SideChatView {
     /// The chat that it is beside.
     chat: Shown<Transcript>,
     field: Entity<TextareaState>,
-    /// On the turns, while something of them is selected.
-    focus: FocusHandle,
-    texts: Texts,
-    is_selecting: bool,
+    selecting: Selecting,
     kept: Rc<Kept>,
     scroll: SmoothScroll,
     width: f32,
@@ -106,9 +102,7 @@ impl SideChatView {
             now,
             chat: Shown::default(),
             field,
-            focus: cx.focus_handle(),
-            texts: Texts::default(),
-            is_selecting: false,
+            selecting: Selecting::new(cx),
             kept: Rc::default(),
             scroll,
             width: 0.0,
@@ -149,39 +143,9 @@ impl SideChatView {
         let again = head_button("New side chat", Icon::RotateCcw, 15.0, false, palette);
         Some(again.on_click(cx.listener(|this, _, window, cx| {
             this.chats.clear(&this.session);
-            this.texts.clear();
+            this.selecting.texts.clear();
             this.focus(window, cx);
         })))
-    }
-
-    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if window.default_prevented() {
-            return;
-        }
-        window.prevent_default();
-        self.focus.focus(window, cx);
-        self.texts.press(event.position, event.click_count);
-        self.is_selecting = true;
-        cx.notify();
-    }
-
-    fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !self.is_selecting {
-            return;
-        }
-        // The release was somewhere it wasn't heard.
-        if event.pressed_button != Some(MouseButton::Left) {
-            return self.release(cx);
-        }
-        self.texts.drag(event.position);
-        cx.notify();
-    }
-
-    fn release(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.is_selecting) {
-            self.texts.release();
-            cx.notify();
-        }
     }
 
     fn is_working(&self) -> bool {
@@ -353,7 +317,7 @@ impl SideChatView {
         let ink = Ink::new(
             palette,
             mono(cx),
-            self.texts.clone(),
+            self.selecting.texts.clone(),
             self.kept.clone(),
             self.state.clone(),
             self.session.as_str().into(),
@@ -617,27 +581,9 @@ fn pulsing(name: &'static str, takes: u64, size: f32, color: Hsla, is_still: boo
 
 impl Render for SideChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.texts.begin();
+        self.selecting.texts.begin();
         let palette = palette(window, cx);
-        let this = cx.weak_entity();
-        // Lines are broken by the width, which is only known once it is laid out.
-        let measured = canvas(
-            move |bounds, _, cx| {
-                let width = f32::from(bounds.size.width);
-                let _ = this.update(cx, |this, cx| {
-                    if this.width != width {
-                        this.width = width;
-                        let this = cx.weak_entity();
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        });
-                    }
-                });
-            },
-            |_, (), _, _| (),
-        )
-        .absolute()
-        .inset_0();
+        let measured = measured(cx.weak_entity(), |this: &mut Self| &mut this.width);
         if self.width <= 0.0 {
             return div().relative().size_full().child(measured);
         }
@@ -654,29 +600,12 @@ impl Render for SideChatView {
         let list = self
             .scroll
             .with_thumb("side chat", list, palette)
-            .key_context("Transcript")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
-                if let Some(text) = this.texts.selected() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event, window, cx| this.press(event, window, cx)),
-            )
-            .on_mouse_move(cx.listener(|this, event, _, cx| this.drag(event, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)),
-            )
             .flex_1()
             .min_h_0()
             .child(self.scroll.keeper());
+        let list = self
+            .selecting
+            .in_area(list, |this: &mut Self| &mut this.selecting, cx);
         div()
             .relative()
             .flex()

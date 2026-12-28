@@ -14,6 +14,7 @@ use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
+use fleetify_host::session_tasks::SessionTasks;
 use fleetify_host::side_chat::SideChats;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::account::Account;
@@ -64,6 +65,7 @@ pub struct Core {
     pub chats: ChatsVm,
     pub agents: AgentsVm,
     pub side_chats: SideChats,
+    pub tasks: SessionTasks,
     /// The agents' models are asked for while somebody has this.
     pub prepared: watch::Receiver<bool>,
     pub client: Client,
@@ -95,6 +97,8 @@ pub struct AppState {
     pub agents: AgentsVm,
     /// What is asked about the sessions beside their chats.
     pub side_chats: SideChats,
+    /// What goes on beside the chats.
+    pub tasks: SessionTasks,
     pub setup: AgentSetup,
     /// Reads the services that route, and changes them.
     pub routing: RouterServices,
@@ -190,6 +194,7 @@ impl AppState {
             chats,
             agents,
             side_chats,
+            tasks,
             prepared,
             client,
             services,
@@ -208,7 +213,7 @@ impl AppState {
         let mut routers = routing.routers();
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
-        let tasks = [
+        let own_tasks = [
             // Fleetify brings the plugin for GitHub as soon as the user signs in.
             // Its server may be there already, and shows how it stood before.
             crate::github::when_changed(&github, cx, |this, cx| {
@@ -267,6 +272,7 @@ impl AppState {
             chats,
             agents,
             side_chats,
+            tasks,
             setup,
             routing,
             github,
@@ -313,7 +319,7 @@ impl AppState {
             usage: Shown::default(),
             accounts_read: None,
             servers: HashMap::new(),
-            _tasks: tasks,
+            _tasks: own_tasks,
             _prepared: prepared,
             deleting: HashSet::new(),
         };

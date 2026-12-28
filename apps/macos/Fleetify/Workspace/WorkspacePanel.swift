@@ -35,6 +35,18 @@ struct WorkspacePanel: View {
                             app.sessions.facts(sessionId: $0) == nil
                         }
                     }
+                case .tasks:
+                    Group {
+                        if let tasks = workspace.tasks, tasks.session == chat.session {
+                            TasksPane(app: app, chat: chat, tasks: tasks)
+                                .onDisappear { workspace.letGo(of: tasks) }
+                                .id(ObjectIdentifier(tasks))
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .modifier(ViewComes())
+                    .onChange(of: chat.session, initial: true) { workspace.needTasks(of: chat.session) }
                 case .sideChat:
                     Group {
                         if let side = workspace.side, side.session == chat.session {
@@ -104,6 +116,9 @@ private struct WorkspaceBar: View {
             }
             Spacer(minLength: 0)
             if now.front == .terminal { TerminalOptions(app: app) }
+            if now.front == .tasks, let tasks = app.workspace.tasks, !tasks.now.finished.isEmpty {
+                WorkspaceButton(name: "Clear finished", icon: .trash, size: 15) { tasks.clearFinished() }
+            }
             if now.front == .sideChat, let side = app.workspace.side, !side.turns.isEmpty {
                 WorkspaceButton(name: "New side chat", icon: .rotateBack, size: 15) { side.clear() }
             }
