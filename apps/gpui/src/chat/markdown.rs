@@ -7,8 +7,8 @@ use fleetify_content::links::{ImageSource, LinkTarget};
 use fleetify_content::markdown::{Content, Kind};
 use fleetify_tokens::typography::{size as sizes, tracking, weight};
 use gpui::{
-    div, img, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla,
-    SharedString, Stateful, Window,
+    div, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla, SharedString,
+    Stateful, Window,
 };
 
 use crate::assets::{serif, Icon};
@@ -18,7 +18,7 @@ use crate::state::follow_link;
 use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
-use crate::ui::picture::Fetched;
+use crate::ui::picture::{fitted, Fetched};
 use crate::ui::rich::{Frame, Look, Wrap};
 use crate::ui::scroll::Sideways;
 use crate::ui::text::label;
@@ -417,7 +417,7 @@ impl Writer<'_> {
                 Piece::Image {
                     source,
                     description,
-                } => body.children(self.image(&source, description, window, cx)),
+                } => body.children(self.image(&source, description, width, window, cx)),
             };
         }
         body.into_any_element()
@@ -427,20 +427,24 @@ impl Writer<'_> {
         &self,
         source: &ImageSource,
         description: String,
+        width: f32,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
         let ink = self.ink;
+        // The text is a column, so it needs a box (`fitted`).
+        let shown = |picture, window: &mut Window, cx: &mut App| {
+            let shown = fitted(picture, width, None, window, cx);
+            Some(div().child(shown).into_any_element())
+        };
         match source {
             ImageSource::Load(src) => {
                 let picture = ink.kept.picture(src)?;
-                Some(img(picture).max_w_full().into_any_element())
+                shown(picture, window, cx)
             }
             ImageSource::Ask { url, host } => {
                 match ink.kept.fetched(url) {
-                    Some(Fetched::Here(picture)) => {
-                        return Some(img(picture).max_w_full().into_any_element())
-                    }
+                    Some(Fetched::Here(picture)) => return shown(picture, window, cx),
                     Some(Fetched::Missing) => {
                         return Some(ink.plain(description, ink.palette.med()).into_any_element())
                     }

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use fleetify_content::links::{ImagePolicy, ImageSource, LinkTarget};
 use fleetify_content::markdown::{Align, Content, Kind};
 use gpui::{
-    div, img, prelude::*, px, relative, AnyElement, App, Context, Div, ElementId, FontWeight,
+    div, prelude::*, px, relative, AnyElement, App, Context, Div, ElementId, FontWeight,
     SharedString, Stateful, TextStyleRefinement, Window,
 };
 use tokio::runtime::Handle;
@@ -20,7 +20,7 @@ use super::kit::{button, edge, words, Skin};
 use crate::assets::mono;
 use crate::chat::markdown::{shared, task_box, BOX};
 use crate::theme::{hsla, Palette};
-use crate::ui::picture::{fetch, picture_at, Fetched};
+use crate::ui::picture::{fetch, fitted, picture_at, Fetched};
 use crate::ui::rich::{rich, Look, Rich, Wrap};
 use crate::ui::scroll::Sideways;
 use crate::ui::selection::Texts;
@@ -396,7 +396,9 @@ impl Writer<'_> {
                 Piece::Text(line) => {
                     body.child(self.selectable(line.trimmed().show()).within(px(width)))
                 }
-                Piece::Picture(at, link) => body.children(self.picture(at, link, window, cx)),
+                Piece::Picture(at, link) => {
+                    body.children(self.picture(at, link, width, window, cx))
+                }
             };
         }
         body.into_any_element()
@@ -462,6 +464,7 @@ impl Writer<'_> {
         &self,
         at: usize,
         link: Option<LinkTarget>,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<DetailPage>,
     ) -> Option<AnyElement> {
@@ -485,8 +488,7 @@ impl Writer<'_> {
             }
             (None | Some(Fetched::Underway), _) => return None,
             (Some(Fetched::Missing), _) => instead(),
-            (Some(Fetched::Here(picture)), _) => img(picture.clone())
-                .max_w_full()
+            (Some(Fetched::Here(picture)), _) => fitted(picture.clone(), width, None, window, cx)
                 .with_fallback(instead)
                 .into_any_element(),
         };

@@ -5,8 +5,8 @@ use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::steps::detail::{picture_of, worth_showing, FileLines};
 use fleetify_viewmodel::steps::{self, short_path, shorten_paths, without_wrapper};
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, AnyElement,
-    App, FontWeight, SharedString, Window,
+    div, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, AnyElement, App,
+    FontWeight, SharedString, Window,
 };
 
 use crate::chat::code::{coloured, language_of, lines_of};
@@ -14,6 +14,7 @@ use crate::chat::ink::{Ink, Pictured};
 use crate::chat::markdown::wide;
 use crate::chat::steps::Call;
 use crate::state::open_file;
+use crate::ui::picture::fitted;
 use crate::ui::rich::{Look, Wrap};
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
@@ -73,7 +74,10 @@ pub fn detail(call: &Call<'_>, ink: &Ink, window: &mut Window, cx: &mut App) -> 
                         .border_color(ink.card_line())
                         .px(px(12.0))
                         .py(px(8.0))
-                        .child(img(picture).max_w_full().max_h(px(320.0)).rounded(px(6.0))),
+                        .child(
+                            fitted(picture, ink.width - BESIDE, Some(320.0), window, cx)
+                                .rounded(px(6.0)),
+                        ),
                 )
                 .into_any_element();
         }

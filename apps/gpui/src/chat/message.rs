@@ -14,7 +14,7 @@ use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::steps;
 use gpui::{
-    div, img, prelude::*, px, relative, rgb, svg, AnyElement, App, FontWeight, Hsla, SharedString,
+    div, prelude::*, px, relative, rgb, svg, AnyElement, App, FontWeight, Hsla, SharedString,
     TextStyleRefinement, Window,
 };
 use gpui_base::motion::transition;
@@ -29,6 +29,7 @@ use crate::ui::button::pressable;
 use crate::ui::icon::icon;
 use crate::ui::light::{glowing_mark, lit};
 use crate::ui::motion::{over, Hover};
+use crate::ui::picture::fitted;
 use crate::ui::rich::{Frame, Look};
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
@@ -199,7 +200,7 @@ fn users(
         div().flex().flex_wrap().gap(px(8.0)).mb(px(gap)).children(
             pictures
                 .into_iter()
-                .map(|picture| img(picture).max_w_full().max_h(px(240.0)).rounded(px(7.0))),
+                .map(|picture| fitted(picture, most, Some(240.0), window, cx).rounded(px(7.0))),
         )
     });
     let is_command = is_command(&text);

@@ -11,8 +11,8 @@ use fleetify_tokens::typography::{size as sizes, weight};
 use fleetify_viewmodel::chat::reading::{host_of, size_of};
 use fleetify_viewmodel::chat::{Block, Page, PageKind};
 use gpui::{
-    div, img, prelude::*, px, relative, rgb, AnyElement, App, ClipboardItem, Div, Entity,
-    FontWeight, Hsla, SharedString, Stateful, Subscription, Window,
+    div, prelude::*, px, relative, rgb, AnyElement, App, ClipboardItem, Div, Entity, FontWeight,
+    Hsla, SharedString, Stateful, Subscription, Window,
 };
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_base::motion::transition;
@@ -28,6 +28,7 @@ use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
 use crate::ui::motion::{over, Hover};
+use crate::ui::picture::fitted;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
@@ -307,7 +308,7 @@ fn artifact(made: &Artifact, ink: &Ink, window: &mut Window, cx: &mut App) -> Fl
             div()
                 .px(px(16.0))
                 .py(px(12.0))
-                .child(img(picture).max_w_full().rounded(px(6.0)))
+                .child(fitted(picture, inside.width, None, window, cx).rounded(px(6.0)))
                 .into_any_element()
         }),
         _ => None,
