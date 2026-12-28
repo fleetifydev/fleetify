@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use fleetify_content::directives::{clean_user_text, strip_directives};
 use fleetify_tokens::motion::easing;
-use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::typography::{message as own, size as sizes, weight};
 use fleetify_viewmodel::chat::notes::{self, Input};
-use fleetify_viewmodel::chat::reading::{agent_task, is_command, starts_agent};
+use fleetify_viewmodel::chat::reading::{agent_task, compact_summary, is_command, starts_agent};
+use fleetify_viewmodel::chat::turns::{thoughts_of, Part, Thought};
 use fleetify_viewmodel::chat::{Block, Message, Role, SubagentStatus, Transcript};
 use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::sessions::list::folder_name;
@@ -48,13 +48,10 @@ pub fn message(
             Some(input) => note(message, &input, ink, window, cx),
             None => users(message, mentions, ink, window, cx),
         },
-        Role::Assistant => {
-            let text = message.first_text().trim_start();
-            match text.strip_prefix("[fleet:compact-summary]") {
-                Some(summary) => Some(compacted(message, summary, ink, window, cx)),
-                None => Some(assistants(message, transcript, ink, window, cx)),
-            }
-        }
+        Role::Assistant => Some(match compact_summary(message) {
+            Some(summary) => compacted(message, summary, ink, window, cx),
+            None => agents(message, transcript, ink, window, cx),
+        }),
         Role::System => Some(systems(message, ink, window, cx)),
     }
 }
@@ -207,7 +204,7 @@ fn users(
     let parts = with_mentions(&text, mentions, is_command, ink);
     let text = (!text.is_empty()).then(|| {
         let style = TextStyleRefinement {
-            font_size: Some(px(clean::OWN_SIZE).into()),
+            font_size: Some(px(ink.measure.own_size).into()),
             line_height: Some(relative(own::LEADING)),
             ..TextStyleRefinement::default()
         };
@@ -218,7 +215,7 @@ fn users(
             text.within(natural.min(px(most)))
         });
         div()
-            .text_size(px(clean::OWN_SIZE))
+            .text_size(px(ink.measure.own_size))
             .line_height(relative(own::LEADING))
             .child(text)
     });
@@ -310,30 +307,30 @@ fn result<'a>(blocks: &'a [Block], id: &str) -> Option<(&'a str, bool)> {
 #[derive(Default)]
 struct Body {
     flows: Vec<Flow>,
-    last: Option<Part>,
+    last: Option<Last>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Part {
+enum Last {
     Text,
     Rows,
 }
 
 impl Body {
     fn text(&mut self, mut flow: Flow) {
-        if self.last == Some(Part::Rows) {
+        if self.last == Some(Last::Rows) {
             flow.top = flow.top.max(12.0);
         }
         self.flows.push(flow);
-        self.last = Some(Part::Text);
+        self.last = Some(Last::Text);
     }
 
     fn row(&mut self, mut flow: Flow) {
-        if self.last == Some(Part::Text) {
+        if self.last == Some(Last::Text) {
             flow.top = -2.0;
         }
         self.flows.push(flow);
-        self.last = Some(Part::Rows);
+        self.last = Some(Last::Rows);
     }
 }
 
@@ -359,22 +356,41 @@ fn agent_row(
     agent(title, status, ink, window, cx)
 }
 
-/// What an agent wrote and did.
-fn assistants(
+/// A turn's work, folded, under its answer.
+pub struct Fold<'a> {
+    pub chip: AnyElement,
+    pub panel: Option<AnyElement>,
+    /// What the agent thought in it.
+    pub thoughts: &'a [Thought],
+}
+
+/// What an agent wrote, and what it did.
+pub fn agents(
     message: &Arc<Message>,
     transcript: &Transcript,
     ink: &Ink,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let blocks = &message.content;
-    let has_text = blocks
-        .iter()
-        .filter_map(Block::text)
-        .any(|text| !text.trim().is_empty());
+    let whole = Part {
+        message: message.clone(),
+        blocks: 0..message.content.len(),
+    };
+    answer(&whole, None, transcript, ink, window, cx)
+}
+
+/// The blocks of `part`, without what is under a message.
+pub fn slim(
+    part: &Part,
+    transcript: &Transcript,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Flow> {
+    let blocks = &part.message.content;
     let mut body = Body::default();
     let mut run: Vec<Call<'_>> = Vec::new();
-    for block in blocks {
+    for block in &blocks[part.blocks.clone()] {
         match block {
             Block::ToolUse {
                 tool_id,
@@ -412,21 +428,36 @@ fn assistants(
         }
     }
     rows(&mut run, &mut body, ink, window, cx);
+    body.flows
+}
+
+/// The blocks of `part`, and under them what the agent thought, the turn's
+/// `fold` and what can be done with the text.
+pub fn answer(
+    part: &Part,
+    fold: Option<Fold<'_>>,
+    transcript: &Transcript,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let message = &part.message;
+    let mut flows = slim(part, transcript, ink, window, cx);
+    let texts = message.content.iter().filter_map(Block::text);
+    let has_text = texts.into_iter().any(|text| !text.trim().is_empty());
 
     let hover = Hover::of("message", window, cx);
-    let thoughts: Vec<_> = blocks
-        .iter()
-        .filter_map(|block| match block {
-            Block::Thinking { text, duration_ms } if !text.trim().is_empty() => {
-                Some((SharedString::from(text), duration_ms.unwrap_or(0)))
-            }
-            _ => None,
-        })
-        .collect();
-    if has_text || !thoughts.is_empty() {
+    let thoughts = if ink.reads.is_summary() {
+        Vec::new()
+    } else {
+        let before = fold.iter().flat_map(|fold| fold.thoughts).cloned();
+        before.chain(thoughts_of(message)).collect()
+    };
+    if has_text || !thoughts.is_empty() || fold.is_some() {
         let hovered = hover.is_on(cx);
-        let stats = stats(message, &thoughts, hovered, ink, window, cx);
-        body.flows.push(Flow::new(6.0, 0.0, stats));
+        let above = if fold.is_some() { 10.0 } else { 6.0 };
+        let stats = stats(message, &thoughts, hovered, fold, ink, window, cx);
+        flows.push(Flow::new(above, 0.0, stats));
     }
     let below = if has_text { own::GAP } else { 6.0 };
     let arrival = ink.arrival(&message.id, Duration::from_millis(380), window, cx);
@@ -437,13 +468,31 @@ fn assistants(
         .opacity(arrival)
         .w_full()
         .on_hover(hover.listen())
-        .child(whole(body.flows, below, ink.palette.scale))
+        .child(whole(flows, below, ink.palette.scale))
         .into_any_element()
+}
+
+/// The fold of a turn without an answer, which has a place of its own.
+pub fn alone(
+    message: &Arc<Message>,
+    fold: Fold<'_>,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let thoughts = fold.thoughts;
+    let above = if thoughts.is_empty() { 0.0 } else { 10.0 };
+    let stats = stats(message, thoughts, false, Some(fold), ink, window, cx);
+    let stats = div().w_full().pt(px(above)).mb(px(22.0)).child(stats);
+    stats.into_any_element()
 }
 
 /// Puts the calls made in a row into lines.
 fn rows(run: &mut Vec<Call<'_>>, body: &mut Body, ink: &Ink, window: &mut Window, cx: &mut App) {
     let calls = std::mem::take(run);
+    if ink.reads.is_summary() {
+        return;
+    }
     let kinds: Vec<_> = calls
         .iter()
         .map(|call| steps::kind(call.tool, call.kind))
@@ -458,15 +507,16 @@ fn rows(run: &mut Vec<Call<'_>>, body: &mut Body, ink: &Ink, window: &mut Window
 /// Below a message: the agent's thoughts, and what to do with the message.
 fn stats(
     message: &Message,
-    thoughts: &[(SharedString, i64)],
+    thoughts: &[Thought],
     hovered: bool,
+    fold: Option<Fold<'_>>,
     ink: &Ink,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let palette = ink.palette;
     let key = SharedString::from(format!("thoughts {}", message.id));
-    let is_open = ink.kept.is_open(&key);
+    let is_open = ink.reads.opens_thoughts() || ink.kept.is_open(&key);
     let texts: Vec<_> = message
         .content
         .iter()
@@ -518,11 +568,20 @@ fn stats(
         .flex()
         .items_center()
         .gap(px(9.0))
-        .w_full()
+        .flex_1()
+        .min_w_0()
         .min_h(px(22.0))
         .opacity(opacity)
         .children(thought)
         .children(buttons);
+    let (chip, panel) = fold.map(|fold| (fold.chip, fold.panel)).unzip();
+    let row = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .w_full()
+        .children(chip)
+        .child(row);
     let folding = Folding {
         height: Duration::from_millis(200),
         along: easing::EASE,
@@ -552,7 +611,7 @@ fn stats(
                     ..Look::default()
                 };
                 let text = ink
-                    .text(vec![(thought.clone(), look)], false)
+                    .text(vec![(thought.clone().into(), look)], false)
                     .within(px(width));
                 let above = if nth == 0 { 0.0 } else { 8.0 };
                 all = all.child(div().mt(px(above)).child(text));
@@ -560,7 +619,12 @@ fn stats(
             all.into_any_element()
         },
     );
-    div().w_full().child(row).children(below).into_any_element()
+    div()
+        .w_full()
+        .child(row)
+        .children(below)
+        .children(panel.flatten())
+        .into_any_element()
 }
 
 fn thought_button(
@@ -843,9 +907,15 @@ pub fn live(
             .iter()
             .find_map(|block| result(std::slice::from_ref(&**block), id))
     };
+    // What a turn folds away in the end isn't there while it goes on either.
+    let folds = ink.reads.folds();
+    let hides_steps = folds || ink.reads.is_summary();
     let mut body = Body::default();
     for (nth, block) in blocks.iter().enumerate() {
         if let Some(text) = block.text() {
+            if folds && Some(nth) != last_text {
+                continue;
+            }
             let text = if Some(nth) == last_text {
                 typed.to_owned()
             } else {
@@ -861,6 +931,9 @@ pub fn live(
             input,
         } = &**block
         {
+            if hides_steps {
+                continue;
+            }
             let result = result(tool_id);
             let running = result.is_none();
             let one = Call {
@@ -874,7 +947,8 @@ pub fn live(
             body.row(call(&one, ink, window, cx));
         }
     }
-    for (id, running) in transcript.calls.iter() {
+    let running = transcript.calls.iter().filter(|_| !hides_steps);
+    for (id, running) in running {
         let is_done = blocks
             .iter()
             .any(|block| matches!(&**block, Block::ToolUse { tool_id, .. } if tool_id == id));

@@ -313,6 +313,23 @@ sleep 1
 hand click 140 390
 picture export 3
 hand key escape
+# How the chat reads: "⋯", then Reading and Focused, and Clean again for the rest.
+hand scroll 640 400 2000
+hand click 942 631
+sleep 1
+picture chat-menu
+hand click 713 590
+hand key escape
+picture chat-reading 2
+hand click 924 631
+sleep 1
+hand click 880 590
+hand key escape
+picture chat-focused 2
+hand click 942 631
+sleep 1
+hand click 805 590
+hand key escape
 
 # The composer, whose field is at the end of the page.
 hand click 600 633

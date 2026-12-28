@@ -16,11 +16,11 @@ struct ComposerView: View {
     /// How large the page is, and how much of its width there is for this.
     let page: CGSize
     let room: CGFloat
+    /// The widest that it is.
+    var column = Typography.Chat.Clean.column
     /// How much of the page's height is for what else stands over and under it.
     var beside: CGFloat = 0
 
-    /// The widest that it is.
-    private static let most: CGFloat = 780
     /// What is free around it.
     private static let side: CGFloat = 16
 
@@ -29,7 +29,7 @@ struct ComposerView: View {
     @Environment(\.look) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var width: CGFloat { max(0, min(room - 2 * Self.side, Self.most)) }
+    private var width: CGFloat { max(0, min(room - 2 * Self.side, column)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

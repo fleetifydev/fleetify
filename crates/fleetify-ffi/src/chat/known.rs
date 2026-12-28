@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use fleetify_client::protocol::{Attachment, Session};
+use fleetify_viewmodel::chat::turns::Reads;
 use fleetify_viewmodel::chat::Transcript;
 use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::sessions::list::folder_name;
@@ -20,6 +21,8 @@ pub(super) struct Known {
     pub agents: Vec<KnownAgent>,
     /// The names of the attached servers, by their slugs.
     servers: Vec<(String, String)>,
+    /// How the user wants to read them.
+    pub reads: Reads,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +40,12 @@ pub(super) struct KnownAgent {
 }
 
 impl Known {
-    pub fn of(transcript: &Transcript, sessions: &Sessions, servers: &[Attachment]) -> Self {
+    pub fn of(
+        transcript: &Transcript,
+        sessions: &Sessions,
+        servers: &[Attachment],
+        reads: Reads,
+    ) -> Self {
         let folder = |session: &Session| folder_name(&session.project_path).to_owned();
         let names = sessions
             .0
@@ -67,6 +75,7 @@ impl Known {
                     })
                 })
                 .collect(),
+            reads,
             servers: servers
                 .iter()
                 .map(|server| (server.slug.clone(), server.server.name.clone()))

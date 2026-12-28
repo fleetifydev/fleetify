@@ -15,6 +15,7 @@ mod message;
 mod notices;
 mod steps;
 pub(crate) mod transcript;
+mod turn;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -58,6 +59,8 @@ pub struct ChatPage {
     is_measured: bool,
     composer_height: Rc<Cell<Pixels>>,
     width: f32,
+    /// How wide the column is that the messages and the composer are in.
+    column: f32,
     /// It is inside of another page, which has a header of its own.
     is_inside: bool,
 }
@@ -183,6 +186,7 @@ impl ChatPage {
             is_measured: false,
             composer_height: Rc::default(),
             width: 0.0,
+            column: 0.0,
             is_inside,
         }
     }
@@ -265,11 +269,12 @@ impl Render for ChatPage {
         let is_landing = self.is_landing(cx);
         let landing = self.landing.now(Place::of_chat(is_landing), window, cx);
         let width = landing.composer_room(page);
-        if self.width != width {
-            self.width = width;
+        let column = ink::column(self.state.read(cx).reads().style);
+        if (self.width, self.column) != (width, column) {
+            (self.width, self.column) = (width, column);
             self.is_measured = false;
             self.composer
-                .update(cx, |composer, cx| composer.set_width(width, cx));
+                .update(cx, |composer, cx| composer.set_width(width, column, cx));
         }
         let palette = palette(window, cx);
         let composer = self.composer.read(cx);

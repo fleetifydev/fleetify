@@ -15,6 +15,7 @@ struct MessageView: View, Equatable {
             Mine(id: message.id, text: text, isCommand: isCommand, pictures: pictures)
         case .answer(let pieces, let text, let hasText, let thoughts, let thought):
             Answer(id: message.id, pieces: pieces, text: text, hasText: hasText, thoughts: thoughts, thought: thought)
+        case .turn(let turn): TurnFold(turn: turn)
         case .summary(let text, let written): Summary(id: message.id, text: text, written: written)
         case .system(let icon, let text): SystemLine(icon: icon, text: text)
         case .failure(let why): Failure(title: "ERROR", why: why).fadesIn()
@@ -35,6 +36,7 @@ private struct Mine: View {
     let pictures: [Int]
 
     @Environment(\.look) private var look
+    @Environment(\.chatType) private var type
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
@@ -72,7 +74,7 @@ private struct Mine: View {
         mention.frame = TextFrame(fill: blue.opacity(0.12), line: nil, radius: 4, beside: 3)
         return RichContent(
             runs: text.map { TextRun(text: $0.text, look: $0.isMention ? mention : plain) },
-            size: Typography.Chat.Clean.ownSize,
+            size: type.ownSize,
             leading: Typography.Message.leading,
             spacing: -0.004
         )
@@ -152,6 +154,7 @@ private struct FromAgent: View {
     let text: String
 
     @Environment(\.look) private var look
+    @Environment(\.chatType) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -166,7 +169,7 @@ private struct FromAgent: View {
             .foregroundStyle(look.dim)
             .padding(EdgeInsets(top: 8, leading: 12, bottom: 7, trailing: 12))
             Rectangle().fill(look.line).frame(height: 1)
-            Whole(flows: [markdown(text, look)])
+            Whole(flows: [markdown(text, look, type)])
                 .padding(EdgeInsets(top: 9, leading: 12, bottom: 10, trailing: 12))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,19 +185,19 @@ private struct FromAgent: View {
 /// Lays text and rows below each other, with the space that CSS gives them where
 /// they meet (`.step-wrap + .md-body`).
 @MainActor
-private struct Pieces {
+struct Pieces {
     private enum Last { case text, rows }
 
     private(set) var flows: [Flow] = []
     private var last: Last?
 
     /// `typed` is what shows of the piece that grows.
-    init(_ pieces: [ChatPiece], _ look: Look, growing: Int? = nil, typed: String = "") {
+    init(_ pieces: [ChatPiece], _ look: Look, _ type: ChatType, growing: Int? = nil, typed: String = "") {
         for (nth, piece) in pieces.enumerated() {
             switch piece {
             case .text(let all):
                 let text = nth == growing ? typed : all
-                if !text.isEmpty { add(text: markdown(text, look, isKept: nth != growing)) }
+                if !text.isEmpty { add(text: markdown(text, look, type, isKept: nth != growing)) }
             case .step(let step): add(row: Flow(top: 1, bottom: 1) { StepRow(step: step) })
             case .steps(let icon, let summary, let failed, let steps):
                 add(row: Flow(top: 1, bottom: 1) {
@@ -235,12 +238,13 @@ private struct Answer: View {
 
     @State private var isHovered = false
     @Environment(\.look) private var look
+    @Environment(\.chatType) private var type
 
     var body: some View {
-        var flows = Pieces(pieces, look).flows
+        var flows = Pieces(pieces, look, type).flows
         if hasText || !thoughts.isEmpty {
             flows.append(Flow(top: 6) {
-                Stats(id: id, text: text, thoughts: thoughts, thought: thought, isHovered: isHovered)
+                Stats(id: id, text: text, thoughts: thoughts, thought: thought, isHovered: isHovered) {}
             })
         }
         return Whole(flows: flows, below: hasText ? Typography.Message.gap : 6)
@@ -249,23 +253,29 @@ private struct Answer: View {
     }
 }
 
-/// Below a message: the agent's thoughts, and what to do with the message.
-private struct Stats: View {
+/// Below a message: what it `lead`s with, the agent's thoughts, and what to do with
+/// the message.
+struct Stats<Lead: View>: View {
     let id: String
     let text: String
     let thoughts: [String]
     let thought: String
     let isHovered: Bool
+    @ViewBuilder let lead: Lead
 
     @Environment(\.look) private var look
+    @Environment(\.chatReads) private var reads
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
         let state = chat.state(of: "thoughts \(id)")
+        let isOpen = state.isOpen || reads.opensThoughts
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
+                lead
+                HStack(spacing: 9) {
                 if !thoughts.isEmpty {
-                    ThoughtButton(says: thought, isOpen: state.isOpen) { chat.turn(state) }
+                    ThoughtButton(says: thought, isOpen: isOpen) { chat.turn(state) }
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 2) {
@@ -278,7 +288,8 @@ private struct Stats: View {
             .frame(minHeight: 22)
             .opacity(isHovered ? 1 : thoughts.isEmpty ? 0 : 0.5)
             .moves(Motion.Easing.ease.animation(0.2), with: isHovered)
-            Unfold(isOpen: state.isOpen, height: Motion.Easing.ease.animation(0.2)) {
+            }
+            Unfold(isOpen: isOpen, height: Motion.Easing.ease.animation(0.2)) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(thoughts.enumerated()), id: \.offset) { nth, thought in
                         RichText(
@@ -347,10 +358,11 @@ struct LiveAnswerView: View {
     let answer: LiveAnswer
 
     @Environment(\.look) private var look
+    @Environment(\.chatType) private var type
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
-        let pieces = Pieces(answer.pieces, look, growing: answer.growing, typed: chat.typed)
+        let pieces = Pieces(answer.pieces, look, type, growing: answer.growing, typed: chat.typed)
         Whole(flows: pieces.flows, below: Typography.Message.gap).fadesIn()
     }
 }
@@ -364,6 +376,7 @@ private struct Summary: View {
     let written: Int64?
 
     @Environment(\.look) private var look
+    @Environment(\.chatType) private var type
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
@@ -390,7 +403,7 @@ private struct Summary: View {
                 .padding(.vertical, 2)
             }
             Unfold(isOpen: state.isOpen, height: Motion.Easing.arrive.animation(0.26)) {
-                Whole(flows: [markdown(text, look)])
+                Whole(flows: [markdown(text, look, type)])
                     .padding(.leading, 21)
                     .padding(.top, 6)
             }

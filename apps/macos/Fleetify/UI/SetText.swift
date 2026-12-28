@@ -14,6 +14,8 @@ struct RichContent: Equatable {
     var wrap = Wrap.words
     /// Its lines have the height of code, whatever font its runs are in.
     var isCode = false
+    /// In the serif font of a chat that is read like a book.
+    var isSerif = false
 
     /// How it goes on after a full line.
     enum Wrap {
@@ -131,7 +133,7 @@ final class SetText {
 
     init(_ content: RichContent) {
         self.content = content
-        let base = TextFonts.font(content.size, .regular, isCode: content.isCode)
+        let base = TextFonts.font(content.size, .regular, isCode: content.isCode, isSerif: content.isSerif)
         let (above, below) = (CTFontGetAscent(base).rounded(), CTFontGetDescent(base).rounded())
         lineHeight = content.size * content.leading
         baseline = ((lineHeight - above - below) / 2 + above).rounded()
@@ -143,7 +145,9 @@ final class SetText {
         for run in content.runs where !run.text.isEmpty {
             let look = run.look
             let size = content.size * look.scale
-            let font = TextFonts.font(size, look.weight, isCode: look.isCode, isItalic: look.isItalic)
+            let font = TextFonts.font(
+                size, look.weight, isCode: look.isCode, isItalic: look.isItalic, isSerif: content.isSerif
+            )
             var attributes: [NSAttributedString.Key: Any] = [
                 .font: font,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): NSColor(look.color).cgColor,
@@ -477,13 +481,26 @@ enum TextFonts {
         let weight: Font.Weight
         let isCode: Bool
         let isItalic: Bool
+        let isSerif: Bool
     }
+
+    /// The first of the design's that this Mac has.
+    static let serif: String? = {
+        let there = Set(NSFontManager.shared.availableFontFamilies)
+        return Typography.Chat.Reading.family.first(where: there.contains)
+    }()
 
     private static var made: [Key: CTFont] = [:]
 
-    static func font(_ size: CGFloat, _ weight: Font.Weight, isCode: Bool, isItalic: Bool = false) -> CTFont {
-        let key = Key(size: size, weight: weight, isCode: isCode, isItalic: isItalic)
+    static func font(
+        _ size: CGFloat, _ weight: Font.Weight, isCode: Bool, isItalic: Bool = false, isSerif: Bool = false
+    ) -> CTFont {
+        let key = Key(size: size, weight: weight, isCode: isCode, isItalic: isItalic, isSerif: isSerif)
         if let known = made[key] { return known }
+        if isSerif, !isCode, let font = serif(size, weight, isItalic: isItalic) {
+            made[key] = font
+            return font
+        }
         var font: CTFont
         if isCode {
             font = NSFont.monospacedSystemFont(ofSize: size, weight: weight == .regular ? .regular : .medium) as CTFont
@@ -498,5 +515,19 @@ enum TextFonts {
         }
         made[key] = font
         return font
+    }
+
+    private static func serif(_ size: CGFloat, _ weight: Font.Weight, isItalic: Bool) -> CTFont? {
+        guard let serif else { return nil }
+        // AppKit's own scale, on which 5 is regular and 9 is bold.
+        let weight =
+            switch weight {
+            case .bold: 9
+            case .semibold: 8
+            case .medium: 6
+            default: 5
+            }
+        let traits: NSFontTraitMask = isItalic ? .italicFontMask : []
+        return NSFontManager.shared.font(withFamily: serif, traits: traits, weight: weight, size: size)
     }
 }

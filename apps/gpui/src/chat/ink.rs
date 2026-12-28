@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use fleetify_content::links::ImagePolicy;
 use fleetify_content::markdown::Content;
 use fleetify_tokens::motion::easing;
-use fleetify_tokens::typography::chat::clean;
+use fleetify_tokens::typography::chat::{clean, focused, reading};
 use fleetify_tokens::CubicBezier;
+use fleetify_viewmodel::chat::turns::{self, Reads};
 use gpui::{
     canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Bounds, ClipboardItem,
     ContentMask, Div, Element, ElementId, Entity, GlobalElementId, Hsla, Image, InspectorElementId,
@@ -203,6 +204,18 @@ pub struct Measure {
     pub mark_top: f32,
     /// Whether the bullets are paler than the text.
     pub has_pale_marks: bool,
+    /// The size of the user's own messages.
+    pub own_size: f32,
+    pub tone: Tone,
+    pub is_serif: bool,
+}
+
+/// The colour of what is written.
+#[derive(Clone, Copy)]
+pub enum Tone {
+    /// All of the text's own, or so much of it.
+    High(f32),
+    Med,
 }
 
 impl Measure {
@@ -213,8 +226,11 @@ impl Measure {
         headings: [clean::H1, clean::H2, clean::H3],
         mark_top: 11.0,
         has_pale_marks: true,
+        own_size: clean::OWN_SIZE,
+        tone: Tone::High(1.0),
+        is_serif: false,
     };
-    /// Outside a chat.
+    /// Text that was made elsewhere, without a chat around it.
     pub const PLAIN: Self = Self {
         size: 14.0,
         leading: 1.65,
@@ -222,7 +238,49 @@ impl Measure {
         headings: [18.0, 15.5, 14.0],
         mark_top: 9.0,
         has_pale_marks: false,
+        ..Self::CHAT
     };
+    const READING: Self = Self {
+        size: reading::SIZE,
+        leading: reading::LEADING,
+        gap: reading::GAP,
+        headings: [reading::H1, reading::H2, reading::H3],
+        mark_top: 12.0,
+        own_size: reading::OWN_SIZE,
+        tone: Tone::High(0.92),
+        is_serif: true,
+        ..Self::CHAT
+    };
+    const FOCUSED: Self = Self {
+        has_pale_marks: false,
+        ..Self::CHAT
+    };
+    /// What an agent wrote between its steps, in a turn that is folded.
+    pub const SLIM: Self = Self {
+        size: 13.5,
+        leading: 1.6,
+        gap: 8.0,
+        mark_top: 8.5,
+        tone: Tone::Med,
+        ..Self::CHAT
+    };
+
+    fn of(style: turns::Style) -> Self {
+        match style {
+            turns::Style::Reading => Self::READING,
+            turns::Style::Clean => Self::CHAT,
+            turns::Style::Focused => Self::FOCUSED,
+        }
+    }
+}
+
+/// How wide a chat's messages and its composer are at most.
+pub fn column(style: turns::Style) -> f32 {
+    match style {
+        turns::Style::Reading => reading::COLUMN,
+        turns::Style::Clean => clean::COLUMN,
+        turns::Style::Focused => focused::COLUMN,
+    }
 }
 
 /// What the parts of one item of a transcript are drawn with.
@@ -243,6 +301,8 @@ pub struct Ink {
     /// How many places a part has that isn't always there.
     room: u64,
     pub measure: Measure,
+    /// How the user wants to read it.
+    pub reads: Reads,
     /// How large markdown is, of its usual size.
     zoom: f32,
 }
@@ -270,7 +330,25 @@ impl Ink {
             next: Rc::default(),
             room: 1 << 40,
             measure: Measure::CHAT,
+            reads: Reads::default(),
             zoom: 1.0,
+        }
+    }
+
+    /// As the user wants to read the chats.
+    pub fn read_as(self, reads: Reads) -> Self {
+        Self {
+            measure: Measure::of(reads.style),
+            reads,
+            ..self
+        }
+    }
+
+    /// The colour of the text.
+    pub fn color(&self) -> Hsla {
+        match self.measure.tone {
+            Tone::High(part) => self.palette.high().opacity(part),
+            Tone::Med => self.palette.med(),
         }
     }
 

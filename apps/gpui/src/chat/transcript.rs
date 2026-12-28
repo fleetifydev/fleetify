@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fleetify_content::directives::strip_streaming;
 use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::typography::size as sizes;
+use fleetify_viewmodel::chat::turns::{self, Item, Reads};
 use fleetify_viewmodel::chat::{reading, ChatTranscriptVm, CompactionState, Message, Transcript};
 use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::observe::{Observable, Shown};
@@ -19,9 +20,10 @@ use gpui::{
 };
 
 use crate::assets::mono;
-use crate::chat::ink::{Ink, Kept};
+use crate::chat::ink::{column, Ink, Kept};
 use crate::chat::menu;
 use crate::chat::message::{live, message, progress};
+use crate::chat::turn::turn;
 use crate::overlays::Overlays;
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
@@ -65,6 +67,8 @@ enum Row {
     Top,
     /// A message, by its ID.
     Message(SharedString),
+    /// An agent's turn, its work folded.
+    Turn(SharedString),
     /// The answer that is being written.
     Live,
     /// What else goes on.
@@ -82,6 +86,12 @@ pub struct TranscriptView {
     shown: Shown<Transcript>,
     /// The messages to show, made of `source`.
     messages: Vec<Arc<Message>>,
+    /// What shows of them as the user reads it, each with the place of its first
+    /// message.
+    items: Vec<(usize, Item)>,
+    /// Those are to be made anew.
+    is_stale: bool,
+    reads: Reads,
     source: Arc<Vec<Arc<Message>>>,
     /// How many of them show.
     window: usize,
@@ -166,6 +176,7 @@ impl TranscriptView {
     ) -> Self {
         let follows = follow(chat.transcript().clone(), cx);
         cx.observe(&state, |this, state, cx| {
+            this.read_as(state.read(cx).reads(), cx);
             let mentions = Mentions::new(state.read(cx).names());
             if *this.mentions != mentions {
                 this.mentions = Rc::new(mentions);
@@ -176,6 +187,7 @@ impl TranscriptView {
         cx.on_release(|this, cx| this.kept.drop_pictures(cx))
             .detach();
         let mentions = Mentions::new(state.read(cx).names());
+        let reads = state.read(cx).reads();
         let rows = vec![Row::Top, Row::Bottom];
         let list = ListState::new(rows.len(), ListAlignment::Top, px(800.0)).measure_all();
         Self {
@@ -184,6 +196,9 @@ impl TranscriptView {
             chat,
             shown: Shown::default(),
             messages: Vec::new(),
+            items: Vec::new(),
+            is_stale: false,
+            reads,
             source: Arc::default(),
             window: WINDOW,
             rows,
@@ -274,6 +289,7 @@ impl TranscriptView {
                 self.window = self.window.max(shown);
             }
             self.keep_places(&had);
+            self.is_stale = true;
         }
         let last = now.answer.iter().rev().find_map(|block| block.text());
         self.typing
@@ -294,8 +310,7 @@ impl TranscriptView {
         cx.notify();
     }
 
-    /// Forgets what was kept by a message's place when the places changed,
-    /// and measures again what changed.
+    /// Forgets what was kept by a message's place when the places changed.
     fn keep_places(&mut self, had: &[Arc<Message>]) {
         let same = had
             .iter()
@@ -306,13 +321,27 @@ impl TranscriptView {
             self.kept.moved();
             self.texts.clear();
         }
-        let start = self.start();
-        for at in start..same {
-            if had[at] != self.messages[at] {
-                let row = at - start + 1;
-                self.list.remeasure_items(row..row + 1);
-            }
+    }
+
+    /// Takes over how the user wants to read the chats.
+    fn read_as(&mut self, reads: Reads, cx: &mut Context<Self>) {
+        if self.reads == reads {
+            return;
         }
+        self.reads = reads;
+        self.is_stale = true;
+        self.texts.clear();
+        if self.is_away {
+            self.keep_place(Self::lay_out);
+        } else {
+            self.lay_out();
+        }
+        self.list.remeasure();
+        self.settling = 2;
+        if !self.is_away {
+            self.list.scroll_to_end();
+        }
+        cx.notify();
     }
 
     /// The first message that shows.
@@ -320,8 +349,20 @@ impl TranscriptView {
         self.messages.len().saturating_sub(self.window)
     }
 
+    /// Makes the items anew where they may have changed: not with every part of an
+    /// answer that is written. Gives those before.
+    fn read_items(&mut self) -> Option<Vec<(usize, Item)>> {
+        std::mem::take(&mut self.is_stale).then(|| {
+            let start = self.start();
+            let items = turns::items(&self.messages[start..], self.reads);
+            let items = items.into_iter().map(|(at, item)| (start + at, item));
+            std::mem::replace(&mut self.items, items.collect())
+        })
+    }
+
     /// Makes the rows anew, and tells the list which ones changed.
     fn lay_out(&mut self) {
+        let had = self.read_items();
         let now = &self.shown.snapshot;
         let is_compacting = now
             .compaction
@@ -329,12 +370,10 @@ impl TranscriptView {
             .is_some_and(|compaction| compaction.state == CompactionState::Running);
         let has_answer = !now.answer.is_empty() || !now.calls.is_empty();
         let mut rows = vec![Row::Top];
-        let shown = &self.messages[self.start()..];
-        rows.extend(
-            shown
-                .iter()
-                .map(|message| Row::Message(message.id.clone().into())),
-        );
+        rows.extend(self.items.iter().map(|(_, item)| match item {
+            Item::Message(message) => Row::Message(message.id.clone().into()),
+            Item::Turn(turn) => Row::Turn(turn.id.to_string().into()),
+        }));
         if self.is_working() && has_answer && !is_compacting {
             rows.push(Row::Live);
         }
@@ -350,11 +389,23 @@ impl TranscriptView {
                     self.kept.left("live");
                     self.kept.arrives("live");
                 }
-                Row::Top | Row::Progress | Row::Bottom => {}
+                Row::Turn(_) | Row::Top | Row::Progress | Row::Bottom => {}
             }
         }
         if !range.is_empty() || count > 0 {
-            self.list.splice(range, count);
+            self.list.splice(range.clone(), count);
+        }
+        // A row that stays may show something else, and be higher or lower.
+        let before = (1..range.start).map(|at| (at, at));
+        let ends = range.start + count;
+        let after = (range.end..self.rows.len()).zip(ends..);
+        for (was, now) in before.chain(after).filter(|_| had.is_some()) {
+            let had = had.as_deref().unwrap_or_default();
+            let was = was.checked_sub(1).and_then(|at| had.get(at));
+            let shown = self.items.get(now - 1);
+            if was.zip(shown).is_some_and(|(was, now)| was.1 != now.1) {
+                self.list.remeasure_items(now..now + 1);
+            }
         }
         self.rows = rows;
     }
@@ -362,6 +413,7 @@ impl TranscriptView {
     fn show_earlier(&mut self, cx: &mut Context<Self>) {
         self.keep_place(|this| {
             this.window += MORE;
+            this.is_stale = true;
             this.lay_out();
         });
         cx.notify();
@@ -392,12 +444,13 @@ impl TranscriptView {
             same.or_else(|| match row {
                 // What was being written is a message now. The card of an
                 // error may have come after it.
-                Row::Live => self
-                    .rows
-                    .iter()
-                    .position(|one| matches!(one, Row::Message(_)) && !had.contains(one)),
+                Row::Live => self.rows.iter().position(|one| {
+                    matches!(one, Row::Message(_) | Row::Turn(_)) && !had.contains(one)
+                }),
                 // A message gets another ID when it is stored.
-                Row::Message(_) => (self.rows.len() + top.item_ix).checked_sub(had.len()),
+                Row::Message(_) | Row::Turn(_) => {
+                    (self.rows.len() + top.item_ix).checked_sub(had.len())
+                }
                 Row::Top | Row::Progress | Row::Bottom => None,
             })
         });
@@ -543,7 +596,7 @@ impl TranscriptView {
     }
 
     fn column(&self) -> f32 {
-        (self.width - THUMB).min(clean::COLUMN + 2.0 * BESIDE) - 2.0 * BESIDE
+        (self.width - THUMB).min(column(self.reads.style) + 2.0 * BESIDE) - 2.0 * BESIDE
     }
 
     fn ink(&self, window: &Window, cx: &App) -> Ink {
@@ -556,6 +609,7 @@ impl TranscriptView {
             self.session.clone(),
             self.column(),
         )
+        .read_as(self.reads)
     }
 
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -563,18 +617,19 @@ impl TranscriptView {
             return div().into_any_element();
         };
         let ink = self.ink(window, cx);
-        let first = self.start();
         let content = match &row {
             Row::Top => Some(self.top(ink.palette, cx)),
-            Row::Message(id) => {
-                let at = first + ix - 1;
-                let shown = self.messages.get(at).cloned();
-                shown.and_then(|shown| {
-                    let ink = ink.of_item(at, Some(&**id));
+            Row::Message(id) | Row::Turn(id) => {
+                let shown = self.items.get(ix - 1).cloned();
+                shown.and_then(|(at, shown)| {
                     let (transcript, mentions) =
                         (self.shown.snapshot.clone(), self.mentions.clone());
-                    window.with_id(id.clone(), |window| {
-                        message(&shown, &transcript, &mentions, &ink, window, cx)
+                    let ink = ink.of_item(at, Some(&**id));
+                    window.with_id(id.clone(), |window| match shown {
+                        Item::Message(shown) => {
+                            message(&shown, &transcript, &mentions, &ink, window, cx)
+                        }
+                        Item::Turn(shown) => Some(turn(&shown, &transcript, &ink, window, cx)),
                     })
                 })
             }

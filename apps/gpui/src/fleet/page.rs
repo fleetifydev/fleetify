@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::motion::easing;
+use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::fleet::cockpit::fleet_says;
 use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::layout::Size;
@@ -34,6 +35,7 @@ use super::welcome::{self, greeting, Welcome};
 use super::wires::Wires;
 use crate::assets::{system_ui, Icon};
 use crate::chat::header::{cover, HEIGHT};
+use crate::chat::ink::column;
 use crate::chat::landing::{self, Landing, Place};
 use crate::chat::transcript::TranscriptView;
 use crate::chat::{Composer, Leaves, Unsent};
@@ -775,8 +777,9 @@ impl FleetPage {
         if self.width != room {
             self.width = room;
             self.is_measured = false;
-            self.composer
-                .update(cx, |composer, cx| composer.set_width(room, cx));
+            self.composer.update(cx, |composer, cx| {
+                composer.set_width(room, column(Style::Clean), cx)
+            });
         }
         let height = self.composer_height.clone();
         let scale = window.scale_factor();

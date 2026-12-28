@@ -43,6 +43,8 @@ extension View {
         environment(app)
             .environment(chat)
             .environment(\.pageTexts, chat.texts)
+            .environment(\.chatReads, app.chatReads)
+            .environment(\.chatType, app.chatReads.style.type)
             .environment(\.followLink) { [weak app] link in
                 switch link {
                 case .external(let address):
@@ -56,15 +58,19 @@ extension View {
     }
 }
 
-/// The widest that a chat's column is, with what is free beside it.
-private let column = Typography.Chat.Clean.column + 64
-
 extension View {
     /// Puts this in the middle of the page, where the messages are. The page's
     /// bar has 4 points of its own.
-    fileprivate func inColumn() -> some View {
-        padding(.horizontal, 32)
-            .frame(maxWidth: column)
+    fileprivate func inColumn() -> some View { modifier(InColumn()) }
+}
+
+private struct InColumn: ViewModifier {
+    @Environment(\.chatReads) private var reads
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 32)
+            .frame(maxWidth: reads.style.column + 64)
             .frame(maxWidth: .infinity)
             .padding(.trailing, 4)
     }

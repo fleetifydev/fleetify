@@ -59,6 +59,12 @@ pub fn shown(messages: &[Arc<Message>]) -> Vec<Arc<Message>> {
     shown
 }
 
+/// What is left of a conversation that was compacted, if `message` says it.
+pub fn compact_summary(message: &Message) -> Option<&str> {
+    let text = message.first_text().trim_start();
+    text.strip_prefix("[fleet:compact-summary]")
+}
+
 fn is_intro(message: &Message) -> bool {
     message.role == Role::User && message.first_text().starts_with("[fleet:auto-intro]")
 }
