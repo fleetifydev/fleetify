@@ -12,7 +12,7 @@ npm run build:sidecars                                  # stage the MCP sidecars
 cargo fmt --all -- --check                              # format check                  (HARD gate)
 cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings # compile + lint, deny-warnings (HARD gate)
 cargo run -p fleetify-tokens -- --check                 # the design files are current     (HARD gate)
-cargo test --workspace --exclude fleetify-gpui --no-fail-fast   # rust unit + integration       (advisory)
+cargo test --workspace --exclude fleetify-gpui --exclude fleetify-app --no-fail-fast   # rust unit + integration (HARD gate)
 npm run lint                                            # eslint                        (HARD gate)
 npx tsc -b ui/tsconfig.build.json --noEmit                 # type-check                    (HARD gate)
 npm test                                                # vitest (renderer)             (advisory)
@@ -26,6 +26,11 @@ plus `cargo audit` and `npm audit --omit=dev`, both advisory. The Rust steps run
 on Windows in CI, and clippy runs on Linux and macOS as well, so code behind one
 OS's `cfg`, such as `cfg(windows)`, is compiled and linted even when your machine
 skips it.
+
+The Rust tests leave out `fleetify-gpui`, which has a workflow of its own, and
+the Tauri app's own tests, `fleetify-app`: their program doesn't start on CI's
+Windows. `cargo test -p fleetify-app` runs them on Linux and macOS. Tests behind
+`cfg(unix)` don't run in CI at all: run them on your machine.
 
 The script tests read YAML with Python 3 and PyYAML (`python3-yaml` on Debian and
 Ubuntu, `pip install pyyaml` elsewhere). Without PyYAML those checks skip on your

@@ -39,7 +39,7 @@ jobs:
     name: Rust (fmt + clippy + test)
     runs-on: windows-latest
     # The default build compiles whisper.cpp (cmake/C++) — heavy. Bound the job
-    # so a hung advisory test or a pathological compile can't run for hours.
+    # so a pathological compile can't run for hours.
     timeout-minutes: 35
     # Cargo colours its output only on a terminal, which a job's log isn't.
     env:
@@ -103,14 +103,21 @@ jobs:
       # ones their sources give (docs/native/adr/0009-design-and-motion-tokens.md).
       - name: Design tokens are current
         run: cargo run -p fleetify-tokens -- --check
-      # Test stays ADVISORY (continue-on-error) and runs on the Windows runner.
-      # Bounded so a test that hangs (binds a port / spawns a process and waits)
-      # can't wedge the job — continue-on-error keeps a timeout non-blocking.
+      # HARD GATE, in two steps, since compiling takes four to ten minutes, by
+      # what the cache holds, and running three to four: the limit of the second
+      # is for a test that hangs (binds a port / spawns a process and waits), and
+      # a slow compile must not use it up.
+      # Without the Tauri app's own tests (fleetify-app). Their program doesn't
+      # start on Windows (STATUS_ENTRYPOINT_NOT_FOUND: a test program gets no
+      # application manifest), so none of them ever ran here, and the native apps
+      # take that app's place (docs/native/adr/0001-ui-per-platform.md). Clippy
+      # above compiles them all the same.
       # --no-fail-fast: a failing test target must not stop the rest from running.
-      - name: Test (advisory)
-        continue-on-error: true
+      - name: Compile the tests
+        run: cargo test --workspace --exclude fleetify-gpui --exclude fleetify-app --no-run
+      - name: Test
         timeout-minutes: 12
-        run: cargo test --workspace --exclude fleetify-gpui --no-fail-fast
+        run: cargo test --workspace --exclude fleetify-gpui --exclude fleetify-app --no-fail-fast
       # Prebuilt cargo-audit binary — `cargo install --locked` compiles it from
       # source (several minutes) and pushed the job past its timeout. This pulls
       # a release binary in seconds. Bounded + continue-on-error so a slow or

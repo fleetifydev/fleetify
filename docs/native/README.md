@@ -920,10 +920,10 @@ on Windows and everything on a Mac.
    `shell/updater.rs`. Moving code breaks or narrows them, and the rules forbid
    changing tests without approval: M1 and M2 list each affected test and stop
    for a decision before touching it.
-9. **Test baseline.** CI's test step is advisory (`continue-on-error`), and at
-   least one test can't pass at this commit as written
-   (`updater::tests::the_updater_asks_fleetify_dev_then_github` expects two
-   endpoints, and `tauri.conf.json` lists none). M1 recorded the full
+9. **Test baseline.** CI's test step was advisory (`continue-on-error`) until all
+   of this phase was in `main`, and at least one test can't pass at this commit
+   as written (`updater::tests::the_updater_asks_fleetify_dev_then_github` expects
+   two endpoints, and `tauri.conf.json` lists none). M1 recorded the full
    [test baseline](#m1-progress) before it moved anything, so "the existing
    tests pass unchanged" is measured against it.
 10. **One runtime.** Settled in M2: `fleetify-host`'s modules spawn on the runtime
