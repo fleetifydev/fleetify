@@ -24,6 +24,7 @@ use gpui_base::motion::transition;
 
 use crate::assets::Icon;
 use crate::chat::cards::CodeField;
+use crate::chat::code::Colored;
 use crate::state::AppState;
 use crate::theme::{curve, hsla, Palette};
 use crate::ui::button::{fading, Fades};
@@ -48,6 +49,8 @@ pub struct Kept {
     pictures: RefCell<HashMap<u64, Pictured>>,
     /// The fields for the codes of sign-ins, by the address of each.
     codes: RefCell<HashMap<String, Rc<CodeField>>>,
+    /// The colours of code.
+    pub(super) colored: RefCell<HashMap<TextKey, Colored>>,
     /// What was opened last, to bring it into view.
     revealed: RefCell<Option<Revealed>>,
 }

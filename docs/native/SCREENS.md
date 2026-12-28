@@ -227,6 +227,12 @@ Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focu
 the Normal view, the steps of each turn are folded into "Worked for 42s · 3 steps" under
 its answer. Both choices are kept in `ui-state.json`.
 
+**Code has today's colours:** the grammars and themes are Shiki's own
+([ADR-0007](adr/0007-content-processing.md#what-changed)). They are found beside the
+window's thread, and a block that is still being written keeps those that it has. The two
+sides of an edit are coloured by the theme that is on, where today they have the dark
+theme's colours in the light one too.
+
 ### What it leaves out
 
 These say that they aren't here yet where the user can reach them.
@@ -252,8 +258,6 @@ These say that they aren't here yet where the user can reach them.
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
 - **A footnote's number** doesn't scroll to its note.
-- **Code has no colours yet.** ADR-0007 settles how; the crates come with a change
-  of their own.
 - **How full the context is** isn't kept over a restart. It shows again with the
   next turn.
 - **Motion:** the light that runs over a line's words while an agent is at it, and
@@ -2331,6 +2335,7 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
 - **Another than today:** a view's key brings it to the front and leaves the others open,
   where today it closes them, which ends what runs in them. A view that is open already
   comes to the front.
+- **The tab in front** is brought in sight where there is no room for all of them.
 
 **Left out:** changes, the browser and files, which say so in their place; a dev server that
 was started in a terminal; how many lines the branch changed, how many agents work and the

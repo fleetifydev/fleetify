@@ -71,6 +71,7 @@ struct TextLook: Equatable {
     /// Its own `letter-spacing`, in em.
     var spacing: CGFloat?
     var isItalic = false
+    var isUnderlined = false
     var isStruck = false
     /// How far it is above the line, in em of the text's size.
     var raised: CGFloat = 0
@@ -181,7 +182,7 @@ final class SetText {
             } else {
                 whole.append(NSAttributedString(string: run.text, attributes: attributes))
             }
-            if look.isStruck || look.link != nil {
+            if look.isStruck || look.isUnderlined || look.link != nil {
                 let range = NSRange(location: start, length: whole.length - start)
                 marked.append(Marked(range: range, look: look, size: size))
             }
@@ -354,7 +355,7 @@ final class SetText {
                     let y = top + baseline - (part.size * 0.3).rounded()
                     context.fill(CGRect(x: from, y: y, width: to - from, height: 1))
                 }
-                if let link = part.look.link, link == lit {
+                if part.look.isUnderlined || (part.look.link != nil && part.look.link == lit) {
                     let y = top + baseline + (part.size * 0.12).rounded()
                     context.fill(CGRect(x: from, y: y, width: to - from, height: 1))
                 }

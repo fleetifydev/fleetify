@@ -335,6 +335,7 @@ struct CodeBlock: View {
     let language: String
     let text: String
 
+    @State private var colors = CodeColors()
     @Environment(\.look) private var look
 
     var body: some View {
@@ -349,8 +350,8 @@ struct CodeBlock: View {
             .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
             WideText(
                 content: RichContent(
-                    text, Typography.Size.s12_5, TextLook(color: look.high, isCode: true),
-                    leading: 1.6, wrap: .never
+                    runs: colors.runs(of: text, in: language, look), size: Typography.Size.s12_5,
+                    leading: 1.6, wrap: .never, isCode: true
                 ),
                 beside: 12
             )

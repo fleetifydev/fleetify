@@ -11,9 +11,15 @@ publish.workspace = true
 # What a program writes to a terminal, as lines of letters. Its own programs and
 # files aren't used.
 alacritty_terminal = { version = "0.26", default-features = false }
+# The patterns of the grammars that colour code, which look around, and what
+# those are packed with.
+fancy-regex = "0.22"
+flate2 = "1"
 markdown = "1"
 percent-encoding = "2"
 regex = "1"
+serde.workspace = true
+serde_json.workspace = true
 url = "2"
 # What the tree needs to cross over to Swift. Only fleetify-ffi turns it on
 # (docs/native/adr/0002-crate-boundaries.md).
@@ -21,7 +27,3 @@ uniffi = { workspace = true, optional = true }
 
 [features]
 uniffi = ["dep:uniffi"]
-
-[dev-dependencies]
-serde.workspace = true
-serde_json.workspace = true

@@ -225,7 +225,7 @@ fn terminal(
         ..Look::default()
     };
     let mut parts = vec![("$".into(), sign.clone()), ("\u{a0}".into(), sign)];
-    parts.extend(coloured(&command.into(), "shell", ink));
+    parts.extend(coloured(&command.into(), "shell", ink, window, cx));
     let copy = ink.copy_button(copied, window, cx);
     let group = SharedString::from(format!("terminal {:?}", ink.key()));
     let command = div()
@@ -433,7 +433,7 @@ fn change(
     for (lines, sign, color, wash, before) in sides {
         let shown = lines.len().min(SHOWN.saturating_sub(before));
         let wash = gpui::Hsla::from(rgb(color)).opacity(wash);
-        let coloured = lines_of(&lines.join("\n"), language, ink);
+        let coloured = lines_of(&lines.join("\n").into(), language, ink, window, cx);
         for (nth, parts) in coloured.into_iter().take(shown).enumerate() {
             let number = (before + nth + 1).to_string();
             rows = rows.child(
@@ -514,7 +514,7 @@ fn read(output: &str, path: &str, ink: &Ink, window: &mut Window, cx: &mut App) 
     });
     let text = ink
         .text(
-            coloured(&lines.join("\n").into(), language_of(path), ink),
+            coloured(&lines.join("\n").into(), language_of(path), ink, window, cx),
             true,
         )
         .wrap(Wrap::Never);

@@ -607,11 +607,8 @@ moved=$(curl -fsS "$sessions" -H "Content-Type: application/json" -d "{\"title\"
   \"tool\":\"claude-code\",\"exec_mode\":\"ssh\",\"remote_connection_id\":\"$server\",
   \"remote_workdir\":\"/srv/shop\",\"use_worktree\":false}" | sed 's/^{"id":"\([^"]*\)".*/\1/')
 sleep 12
-hand key 40 cmd
-sleep 1
-hand type "Move the shop"
-sleep 1
-hand key 36
+# From the list: on the page of the plugins ⌘K looks for one of those.
+hand click 88 511
 sleep 2
 hand click 600 633
 hand type "Hello"

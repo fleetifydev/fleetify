@@ -26,6 +26,7 @@ pub struct Look {
     /// Its own `letter-spacing`, in ems.
     pub spacing: Option<f32>,
     pub italic: bool,
+    pub underlined: bool,
     pub struck: bool,
     /// How far it is above the line, in ems of the text's size.
     pub raised: f32,
@@ -604,6 +605,22 @@ impl Rich {
                 &StrikethroughStyle {
                     thickness: px(1.0),
                     color: Some(font.color),
+                },
+            );
+        }
+        for (part, nths) in stretches(letters, line, |part| look(part).underlined.then_some(part)) {
+            let font = &letters.fonts[part];
+            let (from, to) = (
+                left(letters.all[nths.start].start),
+                left(letters.end_of(nths.end - 1)),
+            );
+            window.paint_underline(
+                point(from, baseline + font.size * 0.12),
+                to - from,
+                &UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(font.color),
+                    ..UnderlineStyle::default()
                 },
             );
         }
