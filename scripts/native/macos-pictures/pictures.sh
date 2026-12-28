@@ -550,6 +550,19 @@ hand key . cmd shift
 sleep 1
 hand click 952 53
 sleep 1
+# Another session at the chat's right edge: where it goes, and the two chats.
+hand hold 120 377 950 400
+picture split-drop 1
+hand let 950 400
+picture split 3
+hand key d cmd shift
+picture split-changes 3
+hand key . cmd shift
+sleep 1
+hand click 994 53
+sleep 1
+hand click 120 328
+sleep 1
 mkdir -p /tmp/.claude/skills/changelog /tmp/.claude/skills/flaky-tests
 printf -- '---\nname: changelog\ndescription: Writes the changelog of the week.\n---\n' \
   > /tmp/.claude/skills/changelog/SKILL.md

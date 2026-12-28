@@ -24,6 +24,7 @@ mod launch;
 mod library;
 mod mcp;
 mod overlays;
+mod panes;
 mod plugins;
 mod remote;
 mod routines;

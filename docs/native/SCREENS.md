@@ -205,6 +205,7 @@ the pointer and the keyboard do in a window. What to look at first is in
 | Where | What |
 |---|---|
 | `apps/gpui/src/chat/mod.rs`, `header.rs`, `menu.rs` | The page of an open session: its head, the transcript, the composer over its end |
+| `crates/fleetify-viewmodel/src/panes.rs`, `apps/gpui/src/panes.rs` | Several chats side by side, and what a session does that is dragged over one |
 | `apps/gpui/src/chat/transcript.rs`, `message.rs` | The list of messages: which show, how it scrolls and follows, and one message |
 | `apps/gpui/src/chat/markdown.rs`, `code.rs`, `ui/rich.rs`, `ui/selection.rs` | Text: markdown, code, tables, and selecting over all of them |
 | `apps/gpui/src/chat/steps.rs`, `details.rs` | What an agent did, in rows that open |
@@ -260,6 +261,11 @@ plugins, to search and to send one. `/prompts <slug>` sends one at once.
 pointer the marks list the last sixteen, and a press goes there, or to the start.
 `chat/outline.rs` in the view models says what counts.
 
+**Up to four chats stand side by side:** a session that is dragged from the sidebar to a
+chat's edge goes beside it, and one in its middle takes its place. Each has its own
+workspace, a cross in its header, and an edge to drag. `panes.rs` in the view models has the
+rules, and `panes.rs` in the GPUI app and `Chat/PaneGrid.swift` draw them.
+
 **The list button in the header shows the session's details:** where its agent works, with
 the user's own rules for it, how full the context is, how the MCP servers stand, the agents
 that it started, how long it worked, its dev servers, what it left running, its tools with
@@ -285,8 +291,6 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, and split
-  panes.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
   its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
@@ -328,6 +332,10 @@ These say that they aren't here yet where the user can reach them.
   under it. It also lists `/compact` and `/context` for Claude Code and `/compact` for
   Codex, what an agent says itself that it takes when it isn't one of the six listed, and
   says of `/memory` what the app does with it.
+- **Beside other chats:** a session that is open already gets the keyboard when it is opened
+  from the sidebar, where today it shows twice. The details are a card in a chat that would
+  have no room for its messages beside them, and a press in a chat gives its composer the
+  keyboard. The edge between two follows the pointer; today it runs ahead of it.
 - **The session's details** say "A server" for a session that works on one, where today's say
   "This Mac" everywhere, and leave out the folder on this computer that it hasn't. What was
   read from the cache and written to it is one number, as the backend counts it. "Create PR"
@@ -409,6 +417,8 @@ and calls tools on command.
   that open, rules that are written and saved, the context before and after a turn, and an
   agent that begins and ends; a server's error, a dev server, a command under its program,
   the menu of the changes and "Create PR".
+- **Dark only:** two, three and four chats side by side: dragged to each edge and the middle,
+  also over the details, the edge between two, changes beside one of them, and closing one.
 - **Dark only:** the outline of a chat with nine messages of the user's: the mark that is
   on, the list, the first one, one in the middle, the last but one and the start.
 - **Dark only:** the saved prompts in a chat and in a draft: the keys, a search that finds

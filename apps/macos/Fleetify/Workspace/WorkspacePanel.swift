@@ -7,23 +7,22 @@ struct WorkspacePanel: View {
     let chat: ChatModel
     /// How high the window is.
     let window: CGFloat
+    let workspace: WorkspaceModel
 
     @Environment(\.look) private var look
-
-    private var workspace: WorkspaceModel { app.workspace }
 
     var body: some View {
         let card = look.theme.color.surface.card
         VStack(spacing: 0) {
-            WorkspaceBar(app: app)
+            WorkspaceBar(app: app, workspace: workspace)
             Group {
                 switch workspace.now.front {
                 case nil: LaunchList(app: app, window: window)
-                case .agent: AgentPane(app: app, chat: chat).modifier(ViewComes())
+                case .agent: AgentPane(app: app, chat: chat, workspace: workspace).modifier(ViewComes())
                 case .terminal:
                     Group {
-                        if let shells = app.shells {
-                            TerminalsPane(app: app, shells: shells).id(shells.session)
+                        if let shells = workspace.shells[chat.session] {
+                            TerminalsPane(app: app, shells: shells, letters: workspace.letters).id(shells.session)
                         } else {
                             Color.clear
                         }
@@ -115,19 +114,20 @@ private struct ViewComes: ViewModifier {
 /// The tabs, and what is done with all of it.
 private struct WorkspaceBar: View {
     let app: AppModel
+    let workspace: WorkspaceModel
 
     @State private var more = CGRect.zero
     @Environment(\.look) private var look
 
     var body: some View {
-        let now = app.workspace.now
+        let now = workspace.now
         let isMenu = if case .views = app.menu { true } else { false }
         HStack(spacing: 4) {
             ScrollViewReader { place in
                 ScrollView(.horizontal) {
                     HStack(spacing: 4) {
                         ForEach(now.views, id: \.self) { view in
-                            WorkspaceTab(workspace: app.workspace, view: view, isFront: now.front == view)
+                            WorkspaceTab(workspace: workspace, view: view, isFront: now.front == view)
                         }
                     }
                 }
@@ -152,27 +152,28 @@ private struct WorkspaceBar: View {
             }
             Spacer(minLength: 0)
             if now.front == .terminal { TerminalOptions(app: app) }
-            if now.front == .memories, let memories = app.workspace.memories, memories.look != nil {
+            if now.front == .memories, let memories = workspace.memories, memories.look != nil {
                 WorkspaceButton(
                     name: "New memory", icon: .plus, size: 16, isOn: memories.editors[MemoriesModel.new] != nil
                 ) { memories.turnNew() }
                 ReadAgain(memories: memories)
             }
-            if now.front == .tasks, let tasks = app.workspace.tasks, !tasks.now.finished.isEmpty {
+            if now.front == .tasks, let tasks = workspace.tasks, !tasks.now.finished.isEmpty {
                 WorkspaceButton(name: "Clear finished", icon: .trash, size: 15) { tasks.clearFinished() }
             }
-            if now.front == .sideChat, let side = app.workspace.side, !side.turns.isEmpty {
+            if now.front == .sideChat, let side = workspace.side, !side.turns.isEmpty {
                 WorkspaceButton(name: "New side chat", icon: .rotateBack, size: 15) { side.clear() }
             }
-            // Inside of an agent on Fleet's map there is no more room.
-            if now.inside == nil {
+            // Inside of an agent on Fleet's map there is no more room, nor beside one
+            // of several chats.
+            if now.inside == nil, !app.isSplit {
                 WorkspaceButton(
                     name: now.isWide ? "Back to the side" : "Full size", icon: now.isWide ? .minimize : .maximize,
                     size: 15, isOn: now.isWide
-                ) { app.workspace.change { $0.turnWide() } }
+                ) { workspace.change { $0.turnWide() } }
             }
             WorkspaceButton(name: "Hide panel", icon: .panelRight, size: 16, isOn: true) {
-                app.workspace.change { $0.close() }
+                workspace.change { $0.close() }
             }
         }
         .padding(.leading, 10)

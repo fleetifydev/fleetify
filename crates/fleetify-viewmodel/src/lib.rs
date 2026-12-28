@@ -19,6 +19,7 @@ pub mod mentions;
 pub mod navigation;
 pub mod observe;
 pub mod palette;
+pub mod panes;
 pub mod plugins;
 pub mod remote;
 pub mod routines;

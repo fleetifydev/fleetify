@@ -126,6 +126,7 @@ extension AppModel {
             details.rules = nil
             return true
         }
+        if !isCovered { turnToPane(with: event.window?.firstResponder as? NSView) }
         if event.window?.firstResponder is TerminalSurface, menu == nil {
             // Every key is the terminal's, Escape among them, but the app's own.
             guard held.contains(.command), !["a", "c", "k", "v"].contains(key) else { return false }
@@ -513,6 +514,7 @@ extension AppModel {
     func pressed(at point: CGPoint, count: Int = 1) {
         if isOnMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
         if isOnMap, !isAway { fleetMap?.dock.pressed(at: point) }
+        if !isCovered { turnToPane(at: point) }
         if !isAway {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }
