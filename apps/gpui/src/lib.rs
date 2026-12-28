@@ -24,6 +24,7 @@ mod launch;
 mod library;
 mod mcp;
 mod overlays;
+mod panes;
 mod plugins;
 mod remote;
 mod routines;
@@ -38,6 +39,7 @@ mod theme;
 mod title_bar;
 mod tour;
 mod ui;
+mod waiting;
 mod workspace;
 
 use std::sync::Arc;

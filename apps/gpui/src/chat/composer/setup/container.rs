@@ -200,6 +200,7 @@ impl Setup {
         self.drop_check(cx);
         self.container.docker.close();
         self.set(|draft| draft.attach_container(id, path), cx);
+        self.settle();
     }
 
     fn start_container(&mut self, cx: &mut Context<Self>) {
@@ -214,6 +215,7 @@ impl Setup {
         let recipe = self.container.form.recipe(&self.tool());
         self.close(cx);
         self.set(|draft| draft.run_in_container(recipe), cx);
+        self.settle();
     }
 
     fn leave_container(&mut self, cx: &mut Context<Self>) {

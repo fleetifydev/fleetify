@@ -85,6 +85,13 @@ final class ChangesModel {
         if look?.isLoading == false { read() }
     }
 
+    /// Shows what the branch changed, unless the user picked something else for
+    /// good.
+    func showBranch() {
+        core?.readBranch()
+        catchUp()
+    }
+
     func compare(_ scope: ChangesScope) {
         core?.compare(scope: scope)
         catchUp()
@@ -311,4 +318,14 @@ struct ChangePlace {
 
     /// With the line under it.
     var end: CGFloat { top + Self.head + height + 1 }
+}
+
+extension AppModel {
+    /// Shows what the branch of the session that is open changed beside its chat.
+    func showBranchChanges() {
+        guard let session = beside?.session else { return }
+        workspace.needChanges(of: session)
+        workspace.changes?.showBranch()
+        workspace.open(.changes)
+    }
 }

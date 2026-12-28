@@ -11,6 +11,8 @@ pub struct MarkdownNode {
     pub kind: Kind,
     /// How many of the nodes that follow are inside this one.
     pub inside: usize,
+    /// The anchors by which footnotes lead here.
+    pub anchors: Vec<String>,
 }
 
 /// Reads an agent's text. Its images are loaded only once the user agrees.
@@ -28,11 +30,16 @@ pub fn read_plugin_markdown(text: String) -> Vec<MarkdownNode> {
 
 fn nodes(text: &str, images: ImagePolicy) -> Vec<MarkdownNode> {
     let content = Content::parse(text, images);
-    let nodes = content.nodes.into_iter();
+    let mut anchors = content.notes();
+    let nodes = content.nodes.into_iter().enumerate();
     nodes
-        .map(|node| MarkdownNode {
+        .map(|(at, node)| MarkdownNode {
             kind: node.kind,
             inside: node.inside,
+            anchors: anchors
+                .extract_if(.., |(block, _)| *block == at)
+                .map(|(_, name)| name)
+                .collect(),
         })
         .collect()
 }

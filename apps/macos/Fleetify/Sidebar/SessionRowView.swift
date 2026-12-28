@@ -79,7 +79,8 @@ struct SessionRowView: View {
     private var drag: some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named(Shell.space))
             .onChanged { drag in
-                rows.drag(row, from: drag.startLocation, to: drag.location) { target in
+                let pane = model.paneTarget(at: drag.location)
+                rows.drag(row, from: drag.startLocation, to: drag.location, pane: pane) { target in
                     model.sessions.canDrop(dragged: row.id, target: target)
                 }
             }
@@ -88,6 +89,7 @@ struct SessionRowView: View {
                 switch place {
                 case .on(let target): model.sessions.dropOn(dragged: dragged.id, target: target)
                 case .onPinZone: model.sessions.pin(sessionId: dragged.id, pinned: !dragged.pinned)
+                case .onPane(let target): model.drop(dragged.id, on: target)
                 }
             }
     }
@@ -164,10 +166,14 @@ private struct UnderPointer: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        // It has the shortcut's place.
+        let amount = model.core.sessionUsed(sessionId: row.id, isWhole: false)?.amount
         HStack(spacing: 6) {
             Group {
                 Logo(tool: row.tool, size: 12).foregroundStyle(look.high)
-                if let key = row.shortcut {
+                if let amount {
+                    Text(verbatim: amount).font(.code(10.5)).foregroundStyle(look.dim)
+                } else if let key = row.shortcut {
                     Words("⌘\(key)", 10).foregroundStyle(look.ghost)
                 }
             }

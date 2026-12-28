@@ -10,7 +10,7 @@ use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::chat::turns::{self, Item, Reads};
 use fleetify_viewmodel::chat::{
-    reading, ChatTranscriptVm, CompactionState, Message, Subagent, Transcript,
+    outline, reading, ChatTranscriptVm, CompactionState, Message, Subagent, Transcript,
 };
 use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::observe::{Observable, Shown};
@@ -25,6 +25,7 @@ use crate::assets::mono;
 use crate::chat::ink::{column, Ink, Kept};
 use crate::chat::menu;
 use crate::chat::message::{live, message, progress};
+use crate::chat::outline::{Ask, Outline};
 use crate::chat::turn::turn;
 use crate::overlays::Overlays;
 use crate::state::AppState;
@@ -55,6 +56,11 @@ const NEAR_START: Pixels = px(200.0);
 /// what an answer grows by.
 const WHEEL_RATE: f32 = 0.1;
 const FOLLOW_RATE: f32 = 0.16;
+/// The same of the way to a message of the outline.
+const JUMP_RATE: f32 = 0.24;
+const JUMPS_FOR: Duration = Duration::from_millis(1100);
+/// How far under the page's top such a message comes: the header lies over it.
+const UNDER_HEADER: f32 = 44.0;
 /// A browser's 100 px for a notch of three lines.
 const LINE: f32 = 100.0 / 3.0;
 const REVEALS_FOR: Duration = Duration::from_millis(650);
@@ -118,6 +124,10 @@ pub struct TranscriptView {
     has_header: bool,
     /// The agent whose run it shows, in place of the chat.
     run: Option<Run>,
+    /// What the user said, to go back to.
+    outline: Outline,
+    /// The message that it goes to, or the start.
+    jump: Option<Jump>,
     selecting: Option<gpui::Point<Pixels>>,
     /// Draws the seconds of a compaction as they pass.
     ticks: Option<Task<()>>,
@@ -186,6 +196,15 @@ impl Typing {
 
 impl EventEmitter<Compose> for TranscriptView {}
 
+/// The way to a message of the outline.
+struct Jump {
+    /// The start without one.
+    to: Option<SharedString>,
+    /// How many frames until what shows anew is laid out.
+    waits: u8,
+    since: Instant,
+}
+
 impl Focusable for TranscriptView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -240,6 +259,8 @@ impl TranscriptView {
             width: 0.0,
             has_header: true,
             run: None,
+            outline: Outline::default(),
+            jump: None,
             selecting: None,
             ticks: None,
             focus: cx.focus_handle(),
@@ -319,7 +340,7 @@ impl TranscriptView {
     /// Goes to the end and stays there.
     pub fn go_to_end(&mut self, cx: &mut Context<Self>) {
         self.is_away = false;
-        self.wheel = px(0.0);
+        (self.wheel, self.jump) = (px(0.0), None);
         self.lift = None;
         self.list.scroll_to_end();
         self.settling = 2;
@@ -362,6 +383,13 @@ impl TranscriptView {
             }
             self.keep_places(&had);
             self.is_stale = true;
+            let asks = self.messages.iter().filter_map(|message| {
+                outline::ask(message).map(|text| Ask {
+                    id: message.id.clone().into(),
+                    text: text.into(),
+                })
+            });
+            self.outline.asks = asks.collect();
         }
         let last = now.answer.iter().rev().find_map(|block| block.text());
         self.typing
@@ -491,6 +519,72 @@ impl TranscriptView {
         cx.notify();
     }
 
+    pub(super) fn outline(&mut self) -> &mut Outline {
+        &mut self.outline
+    }
+
+    /// Goes to the user's message `id`, or to the start of all.
+    pub(super) fn jump(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let at = id.map(|id| self.messages.iter().position(|message| message.id == id));
+        let from = match at {
+            None => 0,
+            Some(Some(at)) => at,
+            Some(None) => return,
+        };
+        self.kept.stop_revealing();
+        self.wheel = px(0.0);
+        if from < self.start() {
+            self.keep_place(|this| {
+                this.window = this.messages.len() - from;
+                this.is_stale = true;
+                this.lay_out();
+            });
+        }
+        self.jump = Some(Jump {
+            to: id.map(|id| id.to_owned().into()),
+            waits: 2,
+            since: Instant::now(),
+        });
+        cx.notify();
+    }
+
+    /// How far it is to the row with the message `id`, or to the start.
+    fn way_to(&self, id: Option<&SharedString>) -> Pixels {
+        let Some(id) = id else { return -self.above() };
+        let row = Row::Message(id.clone());
+        let Some(item_ix) = self.rows.iter().position(|one| *one == row) else {
+            return px(0.0);
+        };
+        // The list tells where a row is only by going there.
+        let (top, before) = (self.list.logical_scroll_top(), self.above());
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.0),
+        });
+        let way = self.above() - before;
+        self.list.scroll_to(top);
+        way - px(UNDER_HEADER)
+    }
+
+    /// The place of the last of the user's messages that is passed.
+    fn passed(&self) -> usize {
+        let top = self.list.logical_scroll_top().item_ix;
+        let edge = self.list.viewport_bounds().top() + px(outline::PASSED);
+        let is_passed = |ask: &Ask| {
+            let row = self
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Message(id) if *id == ask.id));
+            // One that doesn't show is above all that does.
+            row.is_none_or(|ix| {
+                let below = || self.list.bounds_for_item(ix);
+                ix < top || below().is_some_and(|bounds| bounds.top() <= edge)
+            })
+        };
+        let asks = &self.outline.asks;
+        asks.iter().rposition(is_passed).unwrap_or_default()
+    }
+
     /// Changes the rows while what is on screen stays where it is.
     fn keep_place(&mut self, change: impl FnOnce(&mut Self)) {
         let top = self.list.logical_scroll_top();
@@ -553,6 +647,7 @@ impl TranscriptView {
             return;
         }
         self.kept.stop_revealing();
+        self.jump = None;
         cx.stop_propagation();
         // Down is positive from here on.
         let to = (self.wheel - way).clamp(-self.above(), self.below());
@@ -589,7 +684,23 @@ impl TranscriptView {
             self.settling = 2;
             goes_on = true;
         }
-        if self.wheel != px(0.0) {
+        if let Some(mut jump) = self.jump.take() {
+            // Asked anew in each frame: what comes into sight may turn out to be
+            // higher than it was taken for.
+            let way = self.way_to(jump.to.as_ref());
+            let way = way.clamp(-self.above(), self.below());
+            let is_near = way.abs() < px(1.0) || jump.since.elapsed() > JUMPS_FOR;
+            if jump.waits > 0 {
+                jump.waits -= 1;
+                self.jump = Some(jump);
+            } else if is_near {
+                self.scroll_by(way);
+            } else {
+                self.scroll_by(way * part(JUMP_RATE));
+                self.jump = Some(jump);
+            }
+            goes_on = true;
+        } else if self.wheel != px(0.0) {
             let step = if self.wheel.abs() < px(0.5) {
                 self.wheel
             } else {
@@ -599,7 +710,11 @@ impl TranscriptView {
             self.scroll_by(step);
             goes_on = true;
         } else if let Some(step) = self.reveal(part(0.2)) {
-            self.list.scroll_by(step);
+            if self.kept.revealed().is_some_and(|one| one.is_goal) {
+                self.scroll_by(step);
+            } else {
+                self.list.scroll_by(step);
+            }
             goes_on = true;
         } else if self.is_working() && !self.is_away {
             let rest = self.below();
@@ -644,9 +759,17 @@ impl TranscriptView {
             return None;
         }
         let page = self.list.viewport_bounds();
-        let step = revealed.bounds.map_or(px(0.0), |bounds| {
+        let bounds = if revealed.is_goal {
+            self.kept.take_bounds()
+        } else {
+            revealed.bounds
+        };
+        let step = bounds.map_or(px(0.0), |bounds| {
             let below = bounds.bottom() - (page.bottom() - px(28.0));
             let room = bounds.top() - (page.top() + px(84.0));
+            if revealed.is_goal {
+                return room.clamp(-self.above(), self.below().max(px(0.0)));
+            }
             below.min(room).max(px(0.0))
         });
         Some(step * part)
@@ -874,6 +997,11 @@ impl Render for TranscriptView {
         )
         .size_full()
         .pr(px(THUMB));
+        // Only over a page of its own.
+        let has_outline = self.has_header && self.run.is_none();
+        let active = if has_outline { self.passed() } else { 0 };
+        let outline = has_outline.then(|| self.outline.draw(active, palette, window, cx));
+        let outline = outline.flatten();
         let page = self.list.viewport_bounds().size.height;
         let more = self.list.max_offset_for_scrollbar().y;
         div()
@@ -910,6 +1038,7 @@ impl Render for TranscriptView {
             .child(messages)
             .child(fade)
             .children(above)
+            .children(outline)
             .children(thumb("transcript", page, more, self.above(), palette))
     }
 }

@@ -238,22 +238,28 @@ pub fn too_short_to_compact(messages: &[Arc<Message>]) -> Option<String> {
 }
 
 /// How many tokens the last answer was given, all that the chat held by then.
-/// 0 before the first answer, and once the chat was made shorter.
-pub fn context_used(messages: &[Arc<Message>]) -> u64 {
-    let mut used = 0;
+/// 0 once the chat was made shorter. `None` when they don't say it: before the
+/// first answer, and for those that were written before the app started.
+pub fn context_used(messages: &[Arc<Message>]) -> Option<u64> {
+    let mut used = None;
     for message in messages {
         let is_summary = message.content.iter().any(
             |block| matches!(block, Block::Text { text } if text.contains("[fleet:compact-summary]")),
         );
         if is_summary {
-            used = 0;
+            used = Some(0);
             continue;
         }
-        let (Role::Assistant, Some(usage)) = (message.role, &message.usage) else {
+        if message.role != Role::Assistant {
+            continue;
+        }
+        let Some(usage) = &message.usage else {
+            // It took something that isn't known.
+            used = used.filter(|used| *used > 0);
             continue;
         };
         let of = |key: &str| usage[key].as_u64().unwrap_or_default();
-        used = of("input_tokens") + of("cache_read_tokens") + of("cache_write_tokens");
+        used = Some(of("input_tokens") + of("cache_read_tokens") + of("cache_write_tokens"));
     }
     used
 }

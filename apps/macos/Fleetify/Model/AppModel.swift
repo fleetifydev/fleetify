@@ -16,8 +16,11 @@ final class AppModel {
 
     let list = SessionListModel()
     let servers: ServersModel
-    /// What is open beside the chats.
-    let workspace: WorkspaceModel
+    /// What is open beside the chats, one at a time.
+    @ObservationIgnored private let chats: WorkspaceModel
+    /// What is open beside the chat that the user is in: each of several has its
+    /// own.
+    var workspace: WorkspaceModel { pane?.workspace ?? chats }
     /// What Fleet does for the user's goals.
     let planner: FleetPlannerModel
 
@@ -35,9 +38,20 @@ final class AppModel {
     private(set) var routines: RoutinesModel?
     /// The chat of the session that is open, or of one that isn't started yet.
     private(set) var chat: ChatModel?
+    /// The MCP servers that failed, or wait for the user to sign in.
+    private(set) var troubles: [ServerTrouble] = []
+    /// The app is the one that the user works in.
+    private(set) var isInFront = true
+    /// The chats that are side by side, `chat` among them. None while that one has
+    /// all of the page.
+    private(set) var panes: [PaneModel] = []
+    /// Where that is then, in the window.
+    @ObservationIgnored var chatFrame = CGRect.zero
     /// Follows that chat's composer, also while the window is closed.
     @ObservationIgnored private var composing: Task<Void, Never>?
-    private(set) var activity = FleetActivity(agents: 0, isWorking: false, isOnMap: false, hasFleet: true)
+    private(set) var activity = FleetActivity(
+        agents: 0, isWorking: false, waiting: [], isOnMap: false, hasFleet: true
+    )
     private(set) var account: Account
     private(set) var theme: ThemeMode
     /// How the user wants to read the chats.
@@ -76,6 +90,18 @@ final class AppModel {
     private(set) var palette: PaletteModel?
     /// Where the user writes to the people behind Fleetify, over all of it.
     private(set) var feedback: FeedbackModel?
+    /// The pull request that the user writes.
+    private(set) var pullForm: PullFormModel?
+    /// What an agent says of a branch's changes.
+    private(set) var review: ReviewModel?
+    /// The details of a session show beside its chat.
+    var showsDetails: Bool { didSet { core.showDetails(shows: showsDetails) } }
+    /// Those that show, for the window's keys.
+    @ObservationIgnored weak var details: DetailsModel?
+    /// What `/help` lists.
+    private(set) var help: HelpModel?
+    /// The saved prompts, to pick one from.
+    private(set) var prompts: PromptsModel?
     /// Who can see a session, over all of it.
     private(set) var sharing: ShareModel?
     /// A terminal on a server, over all of it.
@@ -87,8 +113,8 @@ final class AppModel {
     private(set) var syncQuestion: SetUpSyncQuestion?
     /// One of these has the keyboard.
     var isUnderForm: Bool {
-        gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil
-            || tour != nil || syncQuestion != nil
+        gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil || pullForm != nil
+            || review != nil || help != nil || prompts != nil || tour != nil || syncQuestion != nil
     }
     /// The way from the first set-up into the app, while it takes.
     var wayIn: WayIn?
@@ -116,8 +142,9 @@ final class AppModel {
         theme = core.theme()
         chatReads = core.chatReads()
         fleetView = core.fleetView()
+        showsDetails = core.showsDetails()
         servers = ServersModel(core: core)
-        workspace = WorkspaceModel(core: core)
+        chats = WorkspaceModel(core: core)
         planner = FleetPlannerModel(core: core)
         servers.asks = { [weak self] in self?.put($0) }
         planner.tells = { [weak self] in self?.tell($0, $1) }
@@ -137,9 +164,36 @@ final class AppModel {
             group.addTask { await self.servers.follow() }
             group.addTask { await self.planner.follow() }
             group.addTask { await self.waitForTour() }
+            group.addTask { await self.watchFront() }
+            group.addTask { await self.followTroubles() }
         }
         // The window is closed. The next one waits for the tour anew.
         tour = nil
+    }
+
+    /// Knows which MCP servers need the user.
+    private func followTroubles() async {
+        let updates = core.serverTroubles()
+        await withTaskCancellationHandler {
+            while let now = await updates.next() { troubles = now }
+        } onCancel: {
+            // Rust doesn't hear of the cancellation: this ends the wait.
+            updates.close()
+        }
+    }
+
+    /// Knows whether the app is the one that the user works in.
+    private func watchFront() async {
+        let center = NotificationCenter.default
+        let names = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification]
+        let watches = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.isInFront = name == NSApplication.didBecomeActiveNotification }
+            }
+        }
+        // Until the window closes.
+        while (try? await Task.sleep(for: .seconds(3600))) != nil {}
+        for watch in watches { center.removeObserver(watch) }
     }
 
     /// Opens the tour of the first launch once the sessions show and nothing lies
@@ -228,7 +282,7 @@ final class AppModel {
     private func lookAround() {
         let (before, now) = (here, navigation.here())
         if now != before { here = now }
-        if now.session != before.session || now.page != before.page { showChat() }
+        if now.session != before.session || now.page != before.page || now.panes != before.panes { showChat() }
     }
 
     /// Goes somewhere, also from a session that isn't started yet.
@@ -238,9 +292,41 @@ final class AppModel {
         showChat()
     }
 
+    /// The same, among the chats that are side by side.
+    func move(_ way: (Navigation) -> Void) { go(way) }
+
     private func showChat() {
-        guard chat?.draft != nil || chat?.session != here.session else { return }
-        enter(here.session.map { ChatModel(core: core, session: $0) })
+        let wasSplit = !panes.isEmpty
+        // The last one of several goes on.
+        let left = panes.first { $0.id == here.session }?.chat
+        followPanes()
+        let isIt = chat?.draft == nil && chat?.session == here.session
+        if isIt, wasSplit == !panes.isEmpty, pane == nil || pane?.chat === chat { return }
+        enter(
+            here.session.map { session in
+                // One that was among others, or is now, goes on.
+                pane?.chat ?? left ?? (isIt ? chat : nil) ?? ChatModel(core: core, session: session)
+            }
+        )
+    }
+
+    /// Has a model for each of the chats that are side by side.
+    private func followPanes() {
+        let sessions = here.panes.sessions
+        guard sessions != panes.map(\.id) else { return }
+        // On another page they wait.
+        if here.session == nil { return }
+        let next = sessions.map { session in
+            if let had = panes.first(where: { $0.id == session }) { return had }
+            let alone = panes.isEmpty && chat?.draft == nil && chat?.session == session ? chat : nil
+            if alone != nil { composing?.cancel() }
+            let pane = PaneModel(chat: alone ?? ChatModel(core: core, session: session), core: core)
+            prepare(pane.chat.composer) { [weak chat = pane.chat] in chat?.scroll.goToEnd() }
+            return pane
+        }
+        let gone = panes.filter { pane in !next.contains { $0 === pane } }
+        panes = next
+        for pane in gone { pane.close() }
     }
 
     private func enter(_ next: ChatModel?) {
@@ -252,8 +338,12 @@ final class AppModel {
         chat = next
         draft?.leave()
         if let chat { prepare(chat.composer) { [weak chat] in chat?.scroll.goToEnd() } }
+        // Of several that appear at once only this one has the keyboard.
+        for pane in panes { pane.chat.composer.startsFocused = false }
+        chat?.composer.startsFocused = true
         composing?.cancel()
-        composing = (chat?.composer).map { composer in Task { await composer.follow() } }
+        // Each of several is followed as it is.
+        composing = pane != nil ? nil : (chat?.composer).map { composer in Task { await composer.follow() } }
     }
 
     /// Does for a composer what that can't do itself. `sent` is for its page.
@@ -264,7 +354,8 @@ final class AppModel {
             case .heard: composer?.focus()
             case .newSession: self?.newSession()
             case .openRunPanel: composer?.show(.run)
-            case .notHere(let what): self?.notHereYet(what)
+            case .openHelp(let help): self?.open(help)
+            case .openPrompts: if let composer { self?.openPrompts(for: composer) }
             }
         }
         composer.leadsToBypass = { [weak self] in self?.openSettings(pointsAtBypass: true) }
@@ -336,6 +427,11 @@ final class AppModel {
     var shownChat: ChatModel? { chat ?? (showsFleet ? fleetMap?.shownChat : nil) }
 
     // MARK: How it looks
+
+    /// How large the letters of all terminals are.
+    func setLetters(_ size: UInt8) {
+        for workspace in [chats] + panes.map(\.workspace) { workspace.setLetters(size) }
+    }
 
     func setTheme(_ mode: ThemeMode) {
         core.setTheme(mode: mode)
@@ -605,6 +701,50 @@ final class AppModel {
         }
     }
 
+    /// Opens the dialog in which the user writes a pull request.
+    func open(_ form: PullForm, isDraft: Bool) {
+        closeMenu()
+        rows.closeCard()
+        pullForm = PullFormModel(core: form, isDraft: isDraft, tell: { [weak self] in self?.tell($0, $1) }) {
+            [weak self] in
+            self?.pullForm = nil
+            self?.dialogClosed()
+        }
+    }
+
+    /// Has `agent` review what a session's branch changes.
+    func open(_ form: ReviewForm, by agent: String) {
+        closeMenu()
+        rows.closeCard()
+        review = ReviewModel(core: form, asked: agent) { [weak self] in
+            self?.review = nil
+            self?.dialogClosed()
+        }
+    }
+
+    func open(_ help: Help) {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        self.help = HelpModel(help: help) { [weak self] in
+            self?.help = nil
+            self?.dialogClosed()
+        }
+    }
+
+    /// Has the user pick a saved prompt, which goes out from `composer`.
+    private func openPrompts(for composer: ComposerModel) {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer.givesKeyboardAway()
+        prompts = PromptsModel(composer: composer) { [weak self] in
+            self?.prompts = nil
+            self?.dialogClosed()
+        }
+    }
+
     /// Shows who can see a session, and copies of it.
     func share(_ session: String) {
         guard !isUnderForm else { return }
@@ -670,9 +810,21 @@ final class AppModel {
         draft.show(.source)
     }
 
+    /// Moves a session to the place that was picked, once the user agrees.
+    func askToMove(_ place: SessionDraft, _ question: MoveQuestion) {
+        ask(Dialog(title: question.title, message: question.message, agree: question.confirm) { [weak self] _ in
+            Task {
+                if let why = await place.moveSession() { self?.tell("Couldn't move the session", why) }
+            }
+        })
+    }
+
     private func open(_ draft: SessionDraft) {
+        navigation.leavePanes()
         navigation.show(page: .fleet)
         here = navigation.here()
+        for pane in panes { pane.close() }
+        panes = []
         let before = chat?.draft == nil ? nil : chat?.composer.core
         let next = ChatModel(draft: draft)
         enter(next)
@@ -737,6 +889,9 @@ final class AppModel {
             }
         )
     }
+
+    /// Stops all agents that work on this computer, but for Fleet's own. At once.
+    func stopEverything() { sessions.stopEverything() }
 
     /// Archives these, which nobody touched for a day, once the user agrees.
     func archiveIdle(_ ids: [String]) {
@@ -971,6 +1126,9 @@ enum Menu: Equatable {
     /// What can be done with the changes beside the chat, by the button that is
     /// here.
     case changes(ChangesMenu.Which, by: CGRect)
+    /// What a row of the open session's details has more of, by the button that
+    /// is here.
+    case details([DetailButton], by: CGRect)
     /// What can be done with the files beside the chat, by the button that is
     /// here.
     case files(by: CGRect)
@@ -1004,7 +1162,7 @@ enum Menu: Equatable {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
             .serverOf(_, let button), .views(let button, _), .terminal(let button),
-            .changes(_, let button), .files(let button), .browser(_, let button, _),
+            .changes(_, let button), .details(_, let button), .files(let button), .browser(_, let button, _),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button
@@ -1033,7 +1191,9 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        terminal ?? sharing ?? feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+        let overAll: [(any PageForm)?] = [terminal, sharing, feedback, pullForm, review, help, prompts, gitHub]
+        if let form = overAll.compactMap({ $0 }).first { return form }
+        return remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }
 }
 

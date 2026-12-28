@@ -86,6 +86,7 @@ struct Logo: View {
         case "router/requesty": .image("routers/requesty.png")
         case "router/portkey": .image("routers/portkey.png")
         case "router/weave": .image("routers/weave.png")
+        case let brand where brand.hasPrefix("brand/"): .mask("brands/\(brand.dropFirst(6)).svg")
         default: .image("drawn/custom.svg")
         }
     }

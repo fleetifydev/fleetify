@@ -31,6 +31,9 @@ final class ComposerModel {
     /// open.
     var group: String?
     var row: RunRow?
+    /// The field for the name of another base shows, and what is in it.
+    private(set) var namesBase = false
+    var newBase = ""
 
     /// Files are held over the unit, or over the field in it.
     var isOverUnit = false
@@ -38,7 +41,7 @@ final class ComposerModel {
     var isDropping: Bool { isOverUnit || isOverField }
     /// The pointer or the keyboard is on the button at the end, or on its arrow.
     var isNearMic = false
-    /// How much of the row the button of the servers takes.
+    /// How much of the row the button of the servers takes, where there is one.
     var serversWidth: CGFloat = 0
     /// Counts how often the keys went to another row of what is picked from.
     private(set) var steps = 0
@@ -67,6 +70,11 @@ final class ComposerModel {
     @ObservationIgnored var runsWithFrame = CGRect.zero
     /// The other button that says what runs the next message, under Fleet's map.
     @ObservationIgnored var chipFrame = CGRect.zero
+    @ObservationIgnored var branchesFrame = CGRect.zero
+    @ObservationIgnored var pullFrame = CGRect.zero
+    @ObservationIgnored var checksFrame = CGRect.zero
+    @ObservationIgnored var mergeFrame = CGRect.zero
+    @ObservationIgnored var makingFrame = CGRect.zero
     @ObservationIgnored var place = CGRect.zero
     /// How far the wheel turned since it last changed the effort.
     @ObservationIgnored private var turned: CGFloat = 0
@@ -74,7 +82,7 @@ final class ComposerModel {
     @ObservationIgnored private var asks: Task<Void, Never>?
     @ObservationIgnored private var pictures: [UInt64: NSImage?] = [:]
 
-    enum Open {
+    enum Open: Equatable {
         case attach, more, microphones, run
         /// What the agent does and did.
         case agent
@@ -84,6 +92,13 @@ final class ComposerModel {
         case mode
         /// The menus of the row over a composer whose session isn't started yet.
         case source, branches, history
+        /// Those of the branches that a session works on.
+        case workBranches
+        /// The open pull requests, the checks of the one that shows, and whether
+        /// that is to be merged.
+        case pulls, checks, merging(UInt64)
+        /// Whether one is to be made, and how else that can be done.
+        case making, moreMaking
     }
 
     enum Stands {
@@ -133,6 +148,17 @@ final class ComposerModel {
         }
         if next.choicesNumber != state.choicesNumber { choices = core.choices() }
         if next != state { state = next }
+        // What was picked is done.
+        if open == .workBranches, next.place?.menu == nil { close() }
+        // What it is about is gone.
+        let pulls = next.place?.pulls
+        if open == .pulls, pulls?.chip == nil { close() }
+        if open == .checks, pulls?.cluster?.checks == nil { close() }
+        if case .merging(let number) = open {
+            let cluster = pulls?.cluster
+            if cluster?.number != number || cluster?.button.canPress != true { close() }
+        }
+        if open == .making || open == .moreMaking, pulls?.making?.button.canPress != true { close() }
         // The agents that are written to have their own models, and Fleet's mode
         // isn't theirs.
         if next.onMap?.hasTarget == true, open == .run || open == .mode { open = nil }
@@ -231,8 +257,37 @@ final class ComposerModel {
     /// Closes what is open. False when nothing is.
     @discardableResult
     func close() -> Bool {
-        guard open != nil else { return false }
+        guard let was = open else { return false }
         open = nil
+        if was == .workBranches {
+            act { $0.closeBranches() }
+            leaveBase()
+        }
+        return true
+    }
+
+    /// Opens the menu of a branch, or closes it.
+    func turnBranches(_ side: BranchSide) {
+        if open == .workBranches, state.place?.menu?.side == side {
+            close()
+            return
+        }
+        namesBase = false
+        act { $0.openBranches(side: side) }
+        open = .workBranches
+    }
+
+    func nameBase() { (namesBase, newBase) = (true, "") }
+
+    func pinBase() { act { $0.pinBase(name: newBase) } }
+
+    /// Takes the field for another base away, and the keyboard from it. False
+    /// when there is none.
+    @discardableResult
+    func leaveBase() -> Bool {
+        guard namesBase else { return false }
+        namesBase = false
+        focus()
         return true
     }
 

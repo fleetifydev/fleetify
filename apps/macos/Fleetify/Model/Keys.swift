@@ -12,6 +12,11 @@ extension AppModel {
         // While a word is being composed, its keys are the input method's.
         let field = event.window?.firstResponder as? NSTextView
         if field?.hasMarkedText() == true { return false }
+        // Whatever lies over the page.
+        if held == [.command, .shift], key == "a" {
+            if !event.isARepeat { stopEverything() }
+            return true
+        }
 
         if let dialog {
             // Return, or Enter on a number pad.
@@ -54,6 +59,11 @@ extension AppModel {
             if !event.isARepeat { feedback.send() }
             return true
         }
+        if let pullForm, held == .command, event.keyCode == 36 || event.keyCode == 76 {
+            if !event.isARepeat { pullForm.make() }
+            return true
+        }
+        if let prompts, held.isEmpty, takes(event, in: prompts) { return true }
         if let form = pageForm {
             if isEscape, held.isEmpty {
                 form.close()
@@ -111,10 +121,17 @@ extension AppModel {
                 return true
             }
         }
+        if isEscape, held.isEmpty, composer?.leaveBase() == true { return true }
         if isEscape, held.isEmpty, let shells, shells.renamed != nil, field != nil {
             shells.leaveName()
             return true
         }
+        if isEscape, held.isEmpty, let details, details.rules != nil, composer?.holds(field) != true {
+            // It is for nothing in the chat beside.
+            details.rules = nil
+            return true
+        }
+        if !isCovered { turnToPane(with: event.window?.firstResponder as? NSView) }
         if event.window?.firstResponder is TerminalSurface, menu == nil {
             // Every key is the terminal's, Escape among them, but the app's own.
             guard held.contains(.command), !["a", "c", "k", "v"].contains(key) else { return false }
@@ -235,6 +252,19 @@ extension AppModel {
         default:
             guard isEscape else { return false }
             if !palette.leaveTask() { closePalette() }
+        }
+        return true
+    }
+
+    /// Return and the arrows are the list's. The rest is the field's.
+    private func takes(_ event: NSEvent, in prompts: PromptsModel) -> Bool {
+        switch event.keyCode {
+        case 36, 76: if !event.isARepeat { prompts.send() }
+        case 126: prompts.step(down: false)
+        case 125: prompts.step(down: true)
+        // The keyboard stays in the field.
+        case 48: break
+        default: return false
         }
         return true
     }
@@ -455,6 +485,11 @@ extension AppModel {
             if !isRepeat { toggleSidebar() }
             return true
         }
+        if held == [.command, .shift], let chat, chat.draft == nil, let does = gitKey(letter: key) {
+            closeMenu()
+            if !isRepeat { press(does, in: chat.composer) }
+            return true
+        }
         guard held == .command else { return false }
         if let digit = UInt8(key), (1...9).contains(digit) {
             guard let id = sessions.byShortcut(digit: digit) else { return false }
@@ -485,10 +520,28 @@ extension AppModel {
         return true
     }
 
+    /// Does what a key of git means for the folder of the open session.
+    private func press(_ key: GitKey, in composer: ComposerModel) {
+        switch key {
+        case .pull: composer.core.pullBase()
+        case .openPull: composer.core.openPullPage()
+        case .merge: if let number = composer.core.merges() { composer.show(.merging(number)) }
+        case .push:
+            guard let asked = composer.core.pushQuestion() else { return }
+            composer.givesKeyboardAway()
+            ask(
+                Dialog(title: asked.title, message: asked.says, agree: asked.agrees) { [core = composer.core] _ in
+                    core.commitAndPush()
+                }
+            )
+        }
+    }
+
     /// A press somewhere in the window, before it reaches what is there.
     func pressed(at point: CGPoint, count: Int = 1) {
         if isOnMap, !isCovered, count == 1, let fleetMap, fleetMap.place.contains(point) { fleetMap.forgetClick() }
         if isOnMap, !isAway { fleetMap?.dock.pressed(at: point) }
+        if !isCovered { turnToPane(at: point) }
         if !isAway {
             // What is pressed doesn't take the keyboard from the name's field.
             if let chat, chat.isRenaming, !chat.head.contains(point) { keepName() }

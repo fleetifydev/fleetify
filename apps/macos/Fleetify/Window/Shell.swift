@@ -60,6 +60,22 @@ struct Shell: View {
                     FeedbackDialog(feedback: feedback, window: window.size.height)
                         .id(ObjectIdentifier(feedback))
                 }
+                if let form = model.pullForm {
+                    PullDialog(form: form, window: window.size.height)
+                        .id(ObjectIdentifier(form))
+                }
+                if let review = model.review {
+                    ReviewDialog(app: model, review: review, window: window.size.height)
+                        .id(ObjectIdentifier(review))
+                }
+                if let help = model.help {
+                    HelpDialog(help: help, window: window.size.height)
+                        .id(ObjectIdentifier(help))
+                }
+                if let prompts = model.prompts {
+                    PromptsDialog(app: model, prompts: prompts, window: window.size.height)
+                        .id(ObjectIdentifier(prompts))
+                }
                 if let share = model.sharing {
                     ShareDialog(app: model, share: share, window: window.size.width)
                         .id(ObjectIdentifier(share))
@@ -68,6 +84,9 @@ struct Shell: View {
                     ServerTerminalView(form: terminal, window: window.size)
                         .id(ObjectIdentifier(terminal))
                 }
+                WaitingNotice(app: model)
+                    // The keyboard stays in what is over it.
+                    .disabled(model.isUnderForm)
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
                 }
@@ -178,8 +197,8 @@ private struct PageArea: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.trailing, 8)
-            DragArea()
-                .frame(height: 44)
+            // Each of several has its own.
+            if !model.isSplit { DragArea().frame(height: 44) }
             if !model.showsSidebar {
                 Press("Show sidebar", radius: 5, hint: "Show sidebar") {
                     model.toggleSidebar()
@@ -191,21 +210,10 @@ private struct PageArea: View {
                 .padding(.leading, chat == nil && !model.showsFleet ? 84 : 100)
                 .frame(height: 44)
             }
-            if let chat {
-                HStack(spacing: 4) {
-                    ChatHeader(app: model, chat: chat, window: window)
-                    Spacer(minLength: 0)
-                    ServerChipView(app: model, chat: chat).layoutPriority(1)
-                    if chat.draft == nil {
-                        WorkspaceButton(
-                            name: "Share session", icon: .share, size: 16, isOn: model.sharing != nil
-                        ) { model.share(chat.session) }
-                    }
-                    if !model.showsWorkspace { WorkspaceButtons(app: model) }
-                }
-                .padding(.leading, model.showsSidebar ? 16 : 136)
-                .padding(.trailing, 10)
-                .id(ObjectIdentifier(chat))
+            if let chat, !model.isSplit {
+                ChatHead(app: model, chat: chat, window: window, workspace: model.workspace)
+                    .padding(.leading, model.showsSidebar ? 16 : 136)
+                    .id(ObjectIdentifier(chat))
             }
             if model.showsFleet {
                 FleetHeader(app: model)
@@ -239,8 +247,14 @@ private struct PageArea: View {
         case .failed(let why):
             Notice(title: "Fleetify's core didn't start", message: why)
         case .up:
-            if let chat = model.chat {
+            if model.isSplit {
+                PaneGrid(app: model, window: window)
+            } else if let chat = model.chat {
                 ChatPage(app: model, chat: chat)
+                    .overlay { DropPlace(app: model, session: chat.session) }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                        model.chatFrame = $0
+                    }
             } else {
                 switch model.here.page {
                 case .routines: if let routines = model.routines { RoutinesPage(app: model, routines: routines) }

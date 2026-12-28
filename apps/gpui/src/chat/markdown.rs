@@ -29,6 +29,8 @@ pub fn markdown(text: &SharedString, ink: &Ink, window: &mut Window, cx: &mut Ap
     let content = ink.read(text);
     let writer = Writer {
         content: &content,
+        notes: content.notes(),
+        source: text,
         ink,
     };
     let top: Vec<_> = content.blocks().map(|(at, _)| at).collect();
@@ -51,6 +53,10 @@ enum Around {
 
 struct Writer<'a> {
     content: &'a Content,
+    /// The blocks that footnotes lead to.
+    notes: Vec<(usize, String)>,
+    /// The text itself, which tells its footnotes from another's.
+    source: &'a SharedString,
     ink: &'a Ink,
 }
 
@@ -86,7 +92,26 @@ fn is_inline(kind: &Kind) -> bool {
     }
 }
 
+/// What a footnote of the text `source` goes by in the transcript: the start of
+/// that stays the same while the rest is still being written.
+fn note_in(source: &str, name: &str) -> SharedString {
+    const START: usize = 120;
+    let start: String = source.chars().take(START).collect();
+    format!("{name} {start}").into()
+}
+
 impl Writer<'_> {
+    /// Has the page find `flow`, the block at `at`, if a footnote leads there.
+    fn noted(&self, at: usize, flow: Flow) -> Flow {
+        let names = self.notes.iter().filter(|(block, _)| *block == at);
+        let watched = names
+            .filter_map(|(_, name)| self.ink.kept.watch(&note_in(self.source, name)))
+            .next();
+        let Some(watched) = watched else { return flow };
+        let body = div().relative().w_full().child(flow.body).child(watched);
+        Flow::new(flow.top, flow.bottom, body)
+    }
+
     fn blocks(
         &self,
         nodes: &[usize],
@@ -113,7 +138,8 @@ impl Writer<'_> {
                 rest = &rest[inline..];
                 continue;
             }
-            flows.extend(self.block(first, width, window, cx));
+            let block = self.block(first, width, window, cx);
+            flows.extend(block.map(|flow| self.noted(first, flow)));
             rest = others;
         }
         flows
@@ -256,11 +282,8 @@ impl Writer<'_> {
                 .pl(px(indent))
                 .child(marker)
                 .child(inside.body);
-            flows.push(Flow::new(
-                inside.top,
-                inside.bottom.max(self.ink.sized(5.0)),
-                body,
-            ));
+            let flow = Flow::new(inside.top, inside.bottom.max(self.ink.sized(5.0)), body);
+            flows.push(self.noted(item, flow));
         }
         let all = stacked(flows, scale);
         Flow::new(
@@ -514,10 +537,14 @@ impl Writer<'_> {
         }
         let links = Rc::new(inline.links);
         let (state, session) = (self.ink.state.clone(), self.ink.session.clone());
-        text.on_link(move |nth, window, cx| {
-            if let Some(target) = links.get(nth) {
-                follow_link(&state, &session, target, window, cx);
+        let (kept, source) = (self.ink.kept.clone(), self.source.clone());
+        text.on_link(move |nth, window, cx| match links.get(nth) {
+            Some(LinkTarget::Anchor(name)) => {
+                kept.go_to(note_in(&source, name));
+                window.refresh();
             }
+            Some(target) => follow_link(&state, &session, target, window, cx),
+            None => {}
         })
     }
 

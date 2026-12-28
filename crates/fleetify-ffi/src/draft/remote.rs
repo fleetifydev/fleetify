@@ -9,6 +9,7 @@ use fleetify_viewmodel::remote::attached::Change;
 use fleetify_viewmodel::remote::folders::{above, inside, trail, Browsing, Doing};
 use fleetify_viewmodel::remote::{destination, retry_note, run, standing};
 
+use super::state::DraftPicked;
 use super::{Drafting, SessionDraft};
 use crate::settings::providers::ProviderStanding;
 use crate::settings::remote::ServerMode;
@@ -303,6 +304,14 @@ impl SessionDraft {
             protocol::ServerMode::Run => {
                 self.own.drop_check();
                 self.own.set(|draft| draft.run_on(&server, path));
+                self.own.settle();
+            }
+            protocol::ServerMode::Attach if self.own.moves.is_some() => {
+                self.own.now().picked = Some(DraftPicked::Tools {
+                    server_id: server.id.clone(),
+                    folder: path.to_owned(),
+                });
+                self.own.tell();
             }
             protocol::ServerMode::Attach => {
                 self.own.set(|draft| draft.attach(&server.id, Some(path)));

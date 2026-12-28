@@ -62,6 +62,8 @@ pub struct Revealed {
     pub since: Instant,
     /// Where it was drawn last.
     pub bounds: Option<Bounds<Pixels>>,
+    /// The page goes there, up or down, not only until all of it shows.
+    pub is_goal: bool,
 }
 
 impl Kept {
@@ -72,13 +74,29 @@ impl Kept {
             what,
             since: Instant::now(),
             bounds: None,
+            is_goal: false,
         });
         *self.revealed.borrow_mut() = revealed;
+    }
+
+    /// Has the page go to `what`.
+    pub fn go_to(&self, what: SharedString) {
+        *self.revealed.borrow_mut() = Some(Revealed {
+            what,
+            since: Instant::now(),
+            bounds: None,
+            is_goal: true,
+        });
     }
 
     /// What is to be brought into view, if it is still.
     pub fn revealed(&self) -> Option<Revealed> {
         self.revealed.borrow().clone()
+    }
+
+    /// Forgets where that was drawn: it counts once, until it is drawn again.
+    pub fn take_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.revealed.borrow_mut().as_mut()?.bounds.take()
     }
 
     pub fn stop_revealing(&self) {

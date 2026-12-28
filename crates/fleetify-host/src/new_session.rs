@@ -61,6 +61,25 @@ pub async fn start(client: &Client, draft: &Draft) -> Result<Session, String> {
     Ok(session)
 }
 
+/// Has the session `id` work where `draft` says, once what is to be cloned is,
+/// and gives it as it is then.
+///
+/// # Errors
+///
+/// When either doesn't work, with the reason for the user.
+pub async fn move_to(client: &Client, id: &str, draft: &Draft) -> Result<Session, String> {
+    let cloned = match draft.to_clone() {
+        Some(draft::Clone { url, .. }) => {
+            let cloned = client.clone_repository(&url, None).await;
+            Some(cloned.map_err(said)?.path)
+        }
+        None => None,
+    };
+    let place = draft.new_place(cloned.as_deref());
+    let place = place.ok_or("Pick a folder for the session.")?;
+    client.move_session(id, &place).await.map_err(said)
+}
+
 /// What went wrong, in the backend's own words if it has any.
 pub fn said(error: ClientError) -> String {
     match error {

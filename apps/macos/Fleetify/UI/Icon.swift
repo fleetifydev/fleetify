@@ -9,6 +9,7 @@ enum Glyph: String {
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
+    case bookBookmark = "book-bookmark"
     case bookOpen = "book-open"
     case bookmark
     case bookmarkCheck = "bookmark-check"
@@ -38,6 +39,7 @@ enum Glyph: String {
     case cloud
     case code
     case codeXml = "code-xml"
+    case command
     case copy
     case cornerDownLeft = "corner-down-left"
     case cpu
@@ -51,6 +53,7 @@ enum Glyph: String {
     case fileBraces = "file-braces-corner"
     case fileCode = "file-code"
     case fileImage = "file-image"
+    case filePen = "file-pen"
     case fileText = "file-text"
     case foldVertical = "arrows-to-axis-dashed-horizontal"
     case folder
@@ -61,10 +64,14 @@ enum Glyph: String {
     case gauge
     case gitBranch = "git-branch"
     case gitFork = "git-fork"
+    case gitMerge = "git-merge"
+    case gitPullRequestDraft = "git-pull-request-draft"
+    case gitPullRequest = "git-pull-request"
     case github
     case globe
     case history = "rotate-ccw-clock"
     case hardDrive = "hard-drive"
+    case hourglass
     case info
     case keyboard
     case keyRound = "key-round"
@@ -73,12 +80,14 @@ enum Glyph: String {
     case layoutTemplate = "layout-template"
     case library
     case link
+    case lightbulb
     case list
     case listChecks = "list-checks"
     case loaderCircle = "loader-circle"
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
+    case laptop
     case layers
     case linkHorizontal = "link-horizontal"
     case listTodo = "list-todo"
@@ -109,6 +118,7 @@ enum Glyph: String {
     case refresh = "refresh-cw"
     case `repeat`
     case rotate = "rotate-cw"
+    case scanEye = "scan-eye"
     case rotateBack = "rotate-ccw"
     case route
     case scissors
@@ -120,6 +130,7 @@ enum Glyph: String {
     case settings2 = "settings-2"
     case shieldAlert = "shield-exclamation-point"
     case share
+    case shield
     case shieldCheck = "shield-check"
     case sparkles
     case square
@@ -130,6 +141,7 @@ enum Glyph: String {
     case sun
     case terminal
     case terminalFrame = "square-terminal"
+    case timer
     case trash
     case triangleAlert = "triangle-exclamation-point"
     case type

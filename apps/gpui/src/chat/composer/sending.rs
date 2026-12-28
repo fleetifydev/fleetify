@@ -4,18 +4,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleetify_client::protocol::SessionChange;
+use fleetify_client::protocol::{SavedPrompt, SessionChange};
 use fleetify_viewmodel::chat::composer::{
     apart, context_used, enhanced_text, joined, name_after, put, too_short_to_compact, File,
     MOST_FILES,
 };
 use fleetify_viewmodel::chat::orders::{self, Order};
+use fleetify_viewmodel::chat::saved_prompts;
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
-use gpui::{Context, Focusable as _, Task, Window};
+use fleetify_viewmodel::help::Help;
+use gpui::{App, Context, Focusable as _, Task, Window};
 
 use super::files::Added;
-use super::{Composer, Enhanced, Open, Unsent};
-use crate::state::not_here_yet;
+use super::{help, prompts, Composer, Enhanced, Open, Unsent};
 
 /// How long what became of an enhanced draft shows.
 const SAYS_ENHANCED: Duration = Duration::from_secs(6);
@@ -153,7 +154,10 @@ impl Composer {
                 queued.text = joined(&queued.text, &text);
                 queued.files.extend(files);
             }
-            None => self.queued = Some(Unsent { text, files }),
+            None => {
+                self.queued = Some(Unsent { text, files });
+                self.queues_prompt = false;
+            }
         }
         self.set_text("", window, cx);
     }
@@ -198,7 +202,12 @@ impl Composer {
         let Some(Unsent { text, files }) = self.queued.take() else {
             return;
         };
-        if !self.send(&text, files.clone(), true, window, cx) {
+        let is_sent = if self.queues_prompt {
+            self.send_out(&text, files.clone(), true, window, cx)
+        } else {
+            self.send(&text, files.clone(), true, window, cx)
+        };
+        if !is_sent {
             let text = joined(&text, &self.text);
             self.files.splice(0..0, files);
             self.set_text(&text, window, cx);
@@ -207,7 +216,7 @@ impl Composer {
 
     /// Asks the agent to make the conversation shorter, and keeps what is
     /// being written.
-    pub(super) fn compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send("/compact", Vec::new(), true, window, cx);
     }
 
@@ -238,6 +247,9 @@ impl Composer {
         if let Some(order) = orders::order(text).filter(is_known) {
             self.carry_out(text, &order, window, cx);
             self.sent_it(keeps, window, cx);
+            // It takes no files: they are still there for the next message.
+            self.files.splice(0..0, files);
+            self.files.truncate(MOST_FILES);
             return true;
         }
         if self.order_fleet(text, cx) {
@@ -245,6 +257,19 @@ impl Composer {
             self.sent_it(keeps, window, cx);
             return true;
         }
+        self.send_out(text, files, keeps, window, cx)
+    }
+
+    /// Sends what is no command of the app's.
+    fn send_out(
+        &mut self,
+        text: &str,
+        files: Vec<Added>,
+        keeps: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_draft = self.choices.is_draft();
         if self.plan(text, window, cx) {
             self.sent.add(text);
             self.sent_it(keeps, window, cx);
@@ -390,30 +415,110 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let what = match order {
-            Order::Models => return self.open_run_panel(cx),
-            Order::Help => "Help",
-            Order::Prompts(_) => "The saved prompts",
-            Order::List(_) => "This list",
+        match order {
+            Order::Models => self.open_run_panel(cx),
+            Order::Help => {
+                let tool = self.choices.session().map_or("", |session| &session.tool);
+                let is_mac = cfg!(target_os = "macos");
+                let help = Help::of(is_mac, tool, &self.seen.commands);
+                help::open(&self.state, help, window, cx);
+            }
+            Order::Prompts(name) if name.is_empty() => {
+                prompts::open(&self.state, cx.entity().downgrade(), window, cx);
+            }
+            Order::Prompts(name) => self.send_named(name.clone(), window, cx),
             _ => {
-                let context = self.context();
+                let context = self.context(cx);
                 if let Some(session) = self.choices.session() {
                     let lineup = self.state.read(cx).lineup();
                     self.chat
                         .answer_order(text, order, session, lineup, context);
+                    // The answer is to be seen, like that to a message.
+                    self.transcript
+                        .update(cx, |transcript, cx| transcript.go_to_end(cx));
                 }
-                return;
+                if matches!(order, Order::List("mcp")) {
+                    // The next answer says how they are by then.
+                    let mcp = self.state.read(cx).mcp.clone();
+                    mcp.update(cx, |mcp, cx| mcp.refresh(cx));
+                }
             }
+        }
+    }
+
+    /// Sends the saved prompt that is called `name`.
+    fn send_named(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let client = state.client.clone();
+        let read = state
+            .runtime
+            .spawn(async move { client.saved_prompts().await });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(read) = read.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let why = match read {
+                    Ok(all) => match saved_prompts::named(&all, &name) {
+                        Some(prompt) => return this.send_prompt(prompt, window, cx),
+                        None => saved_prompts::not_named(&name),
+                    },
+                    Err(why) => format!("Couldn't load prompts: {why}"),
+                };
+                this.say_enhanced(Enhanced::Says(why.into()), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Sends a saved prompt as a message, and leaves what is being written. No
+    /// command of the app's is read from it.
+    pub(super) fn send_prompt(
+        &mut self,
+        prompt: &SavedPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = saved_prompts::is_empty(prompt) {
+            return self.say_enhanced(Enhanced::Says(why.into()), cx);
+        }
+        let text = prompt.body.trim();
+        let unsent = || Unsent {
+            text: text.to_owned(),
+            files: Vec::new(),
         };
-        not_here_yet(&self.state, what, window, cx);
+        if self.answering.is_some() || self.is_locked() {
+            // The agent waits for something else.
+            self.put_back(unsent(), window, cx);
+        } else if self.has_target() {
+            self.tell_target(text, &[], cx);
+        } else if self.seen.turn.running {
+            match &mut self.queued {
+                Some(queued) => queued.text = joined(&queued.text, text),
+                None => {
+                    self.queued = Some(unsent());
+                    self.queues_prompt = true;
+                }
+            }
+            cx.notify();
+        } else if !self.send_out(text, Vec::new(), true, window, cx) {
+            self.put_back(unsent(), window, cx);
+        }
     }
 
     /// How full the chat's context is.
-    pub(super) fn context(&self) -> orders::Context {
-        self.seen.context.unwrap_or_else(|| orders::Context {
-            used: context_used(&self.seen.messages),
-            most: self.choices.context_window,
-        })
+    pub fn context(&self, cx: &App) -> orders::Context {
+        if let Some(told) = self.seen.context {
+            return told;
+        }
+        let most = self.choices.context_window;
+        if let Some(used) = context_used(&self.seen.messages) {
+            return orders::Context { used, most };
+        }
+        // As it was when the app was open last.
+        let held = self.state.read(cx).usage().held(self.chat.session_id());
+        orders::Context {
+            used: held.tokens,
+            most: held.most.unwrap_or(most),
+        }
     }
 
     /// Shows the message sent before, if the caret is in the first line.
@@ -466,7 +571,7 @@ impl Composer {
             return;
         }
         if self.choices.is_draft() {
-            return self.say_enhanced(Enhanced::Says("No active session"), cx);
+            return self.say_enhanced(Enhanced::Says("No active session".into()), cx);
         }
         let draft = self.text.trim().to_owned();
         let written = self.chat.enhance(&draft);
@@ -499,10 +604,10 @@ impl Composer {
                     self.set_text(text, window, cx);
                     Enhanced::Instead(draft)
                 }
-                None => Enhanced::Says("Looks good as is"),
+                None => Enhanced::Says("Looks good as is".into()),
             },
-            Err(EnhanceError::TimedOut) => Enhanced::Says("Enhance timed out"),
-            Err(_) => Enhanced::Says("Enhance unavailable, try again"),
+            Err(EnhanceError::TimedOut) => Enhanced::Says("Enhance timed out".into()),
+            Err(_) => Enhanced::Says("Enhance unavailable, try again".into()),
         };
         self.say_enhanced(enhanced, cx);
     }

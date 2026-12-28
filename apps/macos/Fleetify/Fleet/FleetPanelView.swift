@@ -149,7 +149,8 @@ struct WorkspaceBeside<Page: View>: View {
     }
 
     var body: some View {
-        let turn = Turn(isFleets: app.showsFleet, isOpen: app.showsWorkspace)
+        // Each of several chats has its own beside it.
+        let turn = Turn(isFleets: app.showsFleet, isOpen: app.showsWorkspace && !app.isSplit)
         WorkspaceSlides(app: app, window: window, page: page, isOpen: turn.isOpen, slid: slid, shows: shows)
             .onChange(of: Inside(app: app), initial: true) { _, now in
                 app.workspace.follow(now.agent, isThere: now.isThere)
@@ -179,7 +180,7 @@ private struct Agents: Equatable {
     @MainActor
     init(app: AppModel) {
         // Beside an agent on Fleet's map they wait until the user looks, as today.
-        let shown = app.showsFleet ? nil : app.chat
+        let shown = app.showsFleet || app.isSplit ? nil : app.chat
         chat = shown.map(ObjectIdentifier.init)
         isKnown = shown?.status.loaded ?? false
         count = shown?.status.agents ?? 0
@@ -206,7 +207,7 @@ private struct WorkspaceSlides<Page: View>: View, Animatable {
             hasEdge: isOpen && !app.hasWideWorkspace, slid: slid, shows: shows
         ) {
             if slid > 0, let chat = app.beside {
-                WorkspacePanel(app: app, chat: chat, window: window)
+                WorkspacePanel(app: app, chat: chat, window: window, workspace: app.workspace)
             }
         }
     }

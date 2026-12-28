@@ -339,6 +339,14 @@ sleep 1
 hand click 805 590
 hand key escape
 
+# The outline: the list of what the user said, and the page at the first of it.
+hand over 286 100
+picture outline 2
+hand click 380 128
+hand over 640 500
+picture outline-first 2
+hand scroll 640 400 8000
+
 # The composer, whose field is at the end of the page.
 hand click 600 633
 hand type "Look at the outbox once more, and at what closes it"
@@ -367,7 +375,7 @@ picture microphones
 hand key escape
 
 # Who can see the session.
-hand click 952 53
+hand click 920 53
 picture share
 hand key escape
 
@@ -437,6 +445,8 @@ hand key f cmd
 sleep 1
 picture files-find
 hand key escape
+# The bar takes its time to go, and the keyboard with it.
+sleep 1
 hand key p cmd
 sleep 1
 hand type SHOP
@@ -444,7 +454,150 @@ sleep 2
 hand key down
 hand key return
 picture files-page 3
-rm -rf /tmp/.git
+# The branches under the composer: one with a commit of its own, whose base is a
+# commit behind a remote in a folder.
+hand key . cmd shift
+remote=$(mktemp -d)
+sample switch -qc fix/the-queue
+sample commit -qam "Keep the order"
+git init -q --bare "$remote"
+sample remote add origin "$remote"
+ahead=$(sample commit-tree -p main -m "News" "main^{tree}")
+sample push -q origin "$ahead:refs/heads/main" "main:refs/heads/release-1"
+sample fetch -q origin
+sleep 6
+hand click 480 673
+picture branch-menu 2
+hand key escape
+hand click 557 673
+sleep 1
+hand click 560 637
+sleep 1
+hand type release-2
+picture branch-base
+hand key escape
+hand key escape
+hand click 600 673
+picture branch-changes 3
+hand key . cmd shift
+# Its pull request, once the user is signed in to GitHub's CLI and comes back.
+touch /tmp/gh-signed-in
+hand front Finder
+sleep 1
+hand front Fleetify
+sleep 12
+picture pull
+hand click 470 673
+picture pull-list
+hand key escape
+hand click 959 673
+picture pull-checks
+hand key escape
+hand click 983 673
+picture pull-merge
+hand key escape
+# One is made for a branch that has none: the question, and the dialog to write it.
+sample switch -qc fix/the-prices
+echo "Two kinds of bread." >> /tmp/SHOP.md
+sample commit -qam "Name the kinds of bread"
+sleep 12
+hand click 956 673
+picture pull-create
+hand key escape
+hand click 980 673
+sleep 1
+hand click 900 612
+picture pull-dialog 2
+hand key escape
+# There is no agent here to review the changes, which the dialog says.
+hand click 922 673
+picture pull-review 4
+hand key escape
+# What the app answers to its own commands.
+order() {
+  hand click 600 633
+  hand type "$1 "
+  hand key 36
+}
+echo "Rye bread, on Fridays." >> /tmp/SHOP.md
+order /diff
+picture order-diff 3
+# The details of the session: a column, and a card beside its changes.
+hand click 952 53
+picture details 3
+hand click 770 353
+picture details-context 2
+hand click 770 353
+sleep 1
+# Its end: the menu of the changes, and a command under its program.
+hand scroll 860 500 3000
+sleep 1
+hand click 994 653
+picture details-menu 2
+hand key escape
+hand click 760 344
+sleep 1
+hand click 780 380
+sleep 1
+hand click 800 407
+picture details-tools 2
+hand click 760 344
+hand scroll 860 500 -3000
+sleep 1
+hand key . cmd shift
+picture details-floating 3
+hand key . cmd shift
+sleep 1
+hand click 952 53
+sleep 1
+# Another session at the chat's right edge: where it goes, and the two chats.
+hand hold 120 377 950 400
+picture split-drop 1
+hand let 950 400
+picture split 3
+hand key d cmd shift
+picture split-changes 3
+hand key . cmd shift
+sleep 1
+hand click 994 53
+sleep 1
+hand click 120 328
+sleep 1
+mkdir -p /tmp/.claude/skills/changelog /tmp/.claude/skills/flaky-tests
+printf -- '---\nname: changelog\ndescription: Writes the changelog of the week.\n---\n' \
+  > /tmp/.claude/skills/changelog/SKILL.md
+printf -- '---\nname: flaky-tests\ndescription: Finds the tests that fail only now and then.\n---\n' \
+  > /tmp/.claude/skills/flaky-tests/SKILL.md
+printf '# The shop\n\n- Prices are in whole pounds.\n- Ask before a new supplier.\n' > /tmp/CLAUDE.md
+order /skills
+picture order-skills 3
+order /memory
+picture order-memory 3
+order /mcp
+picture order-mcp 3
+order /help
+picture help 2
+hand click 560 137
+picture help-commands 2
+hand key escape
+# Two of the user's own prompts.
+for prompt in "Weekly changelog" "Review my branch"; do
+  slug=$(tr 'A-Z ' 'a-z-' <<< "$prompt")
+  mkdir -p "$FLEETIFY_HOME/library/items/$slug" "$FLEETIFY_HOME/prompts"
+  cat > "$FLEETIFY_HOME/library/items/$slug/meta.json" <<JSON
+{"id": "$slug", "kind": "prompt", "name": "$prompt", "slug": "$slug", "description": "A sample to send",
+ "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+JSON
+  echo "Say hello." > "$FLEETIFY_HOME/prompts/$slug.md"
+done
+order /prompts
+picture prompts 3
+hand type "week"
+picture prompts-found 2
+hand key escape
+rm -rf "$FLEETIFY_HOME"/library/items/{weekly-changelog,review-my-branch}
+rm -f "$FLEETIFY_HOME"/prompts/{weekly-changelog,review-my-branch}.md
+rm -rf "$remote" /tmp/.git /tmp/gh-signed-in /tmp/.claude /tmp/CLAUDE.md
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)
 cat > "$site/index.html" <<'HTML'
@@ -465,21 +618,21 @@ hand click 1004 97
 picture browser-menu 2
 hand key escape
 # An element of it is picked for the chat, and the page is marked up.
-hand click 944 97
+hand click 928 90
 sleep 1
-hand click 730 250
+hand click 724 264
 sleep 1
 hand type "Make it green"
 picture browser-pick
 hand key return
 picture browser-picked 2
-hand click 944 97
+hand click 928 90
 sleep 1
 hand click 683 674
 sleep 2
 hand drag 680 160 900 200
 picture browser-marked
-hand click 944 97
+hand click 928 90
 kill $server
 rm -rf "$site"
 hand key . cmd shift
@@ -698,10 +851,21 @@ hand click 600 633
 hand type "Hello"
 hand key 36
 picture server-refusal 8
-hand click 892 53
+hand click 860 53
 picture server-chip
 hand key escape
 curl -fsS -X DELETE "$sessions/$moved" > /dev/null
+
+# An agent that waits while another chat shows, and the card beside a row. The list
+# reads anew only once in a while.
+waits() { sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "UPDATE sessions SET status = '$1' WHERE title = 'Write the upgrade guide';"; }
+waits waiting
+hand click 120 328
+sleep 12
+picture waiting
+hand over 120 328
+picture session-card 2
+waits idle
 
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""

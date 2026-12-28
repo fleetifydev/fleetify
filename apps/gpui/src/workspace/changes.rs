@@ -119,6 +119,20 @@ struct Painted {
     asked: Option<(usize, bool, bool)>,
 }
 
+/// What to compare, if the changes of the branch of `session` were asked for:
+/// the branch, this time, unless the user picked something else for good.
+fn asked_scope(state: &Entity<AppState>, session: &str, cx: &mut App) -> Option<Scope> {
+    let is_mine = |asked: &mut String| *asked == session;
+    let asked = state.update(cx, |state, _| state.for_changes.take_if(is_mine));
+    asked?;
+    let kept = state.read(cx).remembered.get().changes_scope;
+    Some(if kept == Scope::Auto {
+        Scope::Branch
+    } else {
+        kept
+    })
+}
+
 /// The place of a row among all of them, for what is selected.
 fn item(file: usize, row: usize) -> usize {
     (file << 32) | row
@@ -170,8 +184,18 @@ impl ChangesView {
         .detach();
         let chat = state.update(cx, |state, cx| state.chat(session, cx));
         let follows = cx.spawn(async move |this, cx| follow_chat(chat, this, cx).await);
+        cx.observe(&state, |this, _, cx| {
+            if let Some(scope) = asked_scope(&this.state, &this.session, cx) {
+                this.scope = scope;
+                this.read();
+                cx.notify();
+            }
+        })
+        .detach();
+        let scope = asked_scope(&state, session, cx);
         let own = state.read(cx);
-        let (viewed, scope) = (own.viewed.clone(), own.remembered.get().changes_scope);
+        let kept = own.remembered.get().changes_scope;
+        let (viewed, scope) = (own.viewed.clone(), scope.unwrap_or(kept));
         let changes = (session != draft::ID).then(|| {
             let (client, runtime) = (own.client.clone(), own.runtime.clone());
             SessionChanges::new(client, runtime, own.vm.clone(), session, scope)

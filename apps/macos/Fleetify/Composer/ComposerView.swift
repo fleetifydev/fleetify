@@ -68,7 +68,7 @@ struct ComposerView: View {
             upper(bar)
                 .modifier(Raised(isOn: isRaised))
                 .zIndex(1)
-            Tray(composer: composer)
+            Tray(app: app, composer: composer, width: width)
                 .background(isRaised ? look.theme.color.surface.sidebar : .clear)
                 .clipShape(UnevenRoundedRectangle(
                     bottomLeadingRadius: isRaised ? 11 : 0, bottomTrailingRadius: isRaised ? 11 : 0,
@@ -76,7 +76,8 @@ struct ComposerView: View {
                 ))
         }
         .padding(1)
-        .frame(width: width)
+        // In a very narrow pane it is cut at its end, not at both.
+        .frame(width: width, alignment: .leading)
         .background(box(12).fill(hasStroke ? look.theme.color.surface.sidebar : edge))
         .overlay {
             box(12)
@@ -100,6 +101,15 @@ struct ComposerView: View {
                     OverComposer(app: app, composer: composer, width: width, window: page.height)
                 }
         }
+        // The menu of a branch stands over its name, which is in the line below.
+        .overlay(alignment: .bottomLeading) {
+            if composer.open == .workBranches, let menu = composer.state.place?.menu {
+                let (names, unit) = (composer.branchesFrame, composer.place)
+                BranchMenuView(composer: composer, menu: menu)
+                    .offset(x: names.minX - unit.minX, y: names.minY - unit.maxY - 6)
+            }
+        }
+        .modifier(OverPulls(app: app, composer: composer, pulls: composer.state.place?.pulls))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
             composer.place = $0
             height = $0.height
@@ -132,7 +142,8 @@ struct ComposerView: View {
             PresenceButton(composer: composer)
                 .padding(.bottom, 2)
             let isOnMap = composer.isOnMap
-            let rest = (isOnMap ? 92 : 152) + composer.arrow + composer.serversWidth
+            let servers = composer.state.servers == nil ? 0 : composer.serversWidth
+            let rest = (isOnMap ? 92 : 152) + composer.arrow + servers
             ComposerField(composer: composer, width: max(0, width - rest))
             if !isOnMap {
                 if let servers = composer.state.servers { ServersButton(composer: composer, servers: servers) }
@@ -146,6 +157,7 @@ struct ComposerView: View {
                 Tool(composer: composer, which: .more, title: "More actions", icon: .ellipsis) {
                     MoreMenu(app: app, composer: composer)
                 }
+                .marked(app.troubles)
                 .padding(.bottom, 2)
             }
             EndButton(composer: composer, page: page, free: (page.width - width) / 2 + 9)

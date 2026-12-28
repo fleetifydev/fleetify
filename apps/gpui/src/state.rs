@@ -30,7 +30,9 @@ use fleetify_viewmodel::fleet::pace::ACCOUNTS_HOLD;
 use fleetify_viewmodel::fleet::{in_fleet, on_map, panel};
 use fleetify_viewmodel::navigation::{History, Location, Page};
 use fleetify_viewmodel::observe::{Observable, Shown, Snapshot};
+use fleetify_viewmodel::panes::{Panes, Zone};
 use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
+use fleetify_viewmodel::sessions::used::Used;
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
 use fleetify_viewmodel::usage::Usage;
@@ -134,7 +136,15 @@ pub struct AppState {
     pub workspaces: Workspaces,
     /// What goes into the message that is being written to this session.
     pub for_composer: Option<(String, String)>,
+    /// The session whose composer is to offer other places to work.
+    pub to_move: Option<String>,
+    /// How often a file was opened beside a chat, for what lies over it to go.
+    pub files_opened: usize,
+    /// The session whose branch's changes are to show.
+    pub for_changes: Option<String>,
     pub workspace_takes: f32,
+    /// The chats that are side by side.
+    pub panes: Panes,
     pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
     pub panel_takes: f32,
@@ -308,7 +318,11 @@ impl AppState {
             panel_open: false,
             workspaces: Workspaces::new(kept.is_shut_inside),
             for_composer: None,
+            to_move: None,
+            files_opened: 0,
+            for_changes: None,
             workspace_takes: 0.0,
+            panes: Panes::default(),
             panel_width: None,
             panel_takes: 0.0,
             search_open: false,
@@ -464,6 +478,25 @@ impl AppState {
         cx.notify();
     }
 
+    /// What a session has used. `is_whole`: with its replies.
+    pub fn used(&self, id: &str, is_whole: bool) -> Option<Used> {
+        let session = self.session(id)?;
+        let chat = is_whole.then(|| self.chats().known(id)).flatten();
+        let now = chrono::Utc::now().timestamp_millis();
+        Some(Used::of(session, chat.as_ref(), self.usage(), now))
+    }
+
+    /// Stops all agents that work on this computer, but for Fleet's own.
+    pub fn stop_everything(&self) {
+        let works = |session: &&Arc<Session>| {
+            let is_live = matches!(&*session.status, "running" | "waiting" | "starting");
+            is_live && !self.is_fleets(&session.id)
+        };
+        for session in self.sessions().filter(works) {
+            self.stop(&session.id);
+        }
+    }
+
     /// The servers attached to a session, as far as they were asked for.
     pub fn attached(&self, id: &str) -> &[Attachment] {
         self.servers.get(id).map_or(&[], |servers| &**servers)
@@ -558,8 +591,64 @@ impl AppState {
         }
     }
 
+    /// A session was dropped onto the chat of the session `over`.
+    pub fn drop_in(&mut self, over: &str, zone: Zone, session: &str, cx: &mut Context<Self>) {
+        // Fleet's own has its place on Fleet's page.
+        if self.is_fleets(session) {
+            return;
+        }
+        self.panes.drop_on(over, zone, session);
+        self.after_panes(cx);
+    }
+
+    /// Closes one of the chats that are side by side.
+    pub fn close_pane(&mut self, session: &str, cx: &mut Context<Self>) {
+        self.panes.close(session);
+        self.after_panes(cx);
+    }
+
+    /// Closes the chats beside others whose sessions are gone.
+    pub(crate) fn close_gone_panes(&mut self, cx: &mut Context<Self>) {
+        let known = &self.sessions.snapshot.0;
+        let is_there = |id: &str| known.iter().any(|session| session.id == id);
+        if self.panes.keep(is_there) {
+            if self.history.here().session.is_some() {
+                self.after_panes(cx);
+            } else {
+                self.keep_panes();
+            }
+        }
+    }
+
+    /// The user turns to one of the chats that are side by side.
+    pub fn focus_pane(&mut self, session: &str, cx: &mut Context<Self>) {
+        if self.panes.is_split() && self.panes.focused() != Some(session) {
+            self.panes.focus(session);
+            self.after_panes(cx);
+        }
+    }
+
+    /// Goes to the chat that is focused now.
+    fn after_panes(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.panes.focused().map(str::to_owned) {
+            if self.panes.is_split() && self.history.here().session.is_some() {
+                self.history.turn_to(&session);
+                self.moved(cx);
+            } else {
+                self.open_session(&session, cx);
+            }
+        }
+    }
+
     /// Leaves a session that is gone.
     pub fn leave_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.panes.sessions.iter().any(|session| session == id) {
+            self.panes.close(id);
+            if self.history.here().session.is_some() {
+                return self.after_panes(cx);
+            }
+            self.keep_panes();
+        }
         if self.history.here().session.as_deref() == Some(id) {
             self.show(Page::Fleet, cx);
         }
@@ -588,6 +677,18 @@ impl AppState {
         }
     }
 
+    /// The sessions whose chats show.
+    pub fn shown_sessions(&self) -> Vec<String> {
+        let Some(open) = self.open().filter(|_| self.draft().is_none()) else {
+            return Vec::new();
+        };
+        if self.panes.is_split() {
+            self.panes.sessions.clone()
+        } else {
+            vec![open.id.clone()]
+        }
+    }
+
     /// The page that shows, when no session does. A session that isn't started
     /// yet is Fleet's.
     pub fn page(&self) -> Option<Page> {
@@ -604,12 +705,38 @@ impl AppState {
         }
         // The other pages have no panel.
         self.panel_open &= here.page == Page::Fleet;
-        if here.session.is_none() && here.page != Page::Fleet {
+        if here.session.is_none() && here.page != Page::Fleet && !self.panes.is_split() {
             self.workspaces.change(Workspace::close);
         }
         let open = here.session.clone();
-        self.vm.set_open(open.into_iter().collect());
+        if let Some(open) = &open {
+            self.panes.open(open);
+        }
+        self.keep_panes();
+        let open = open.into_iter().collect::<Vec<_>>();
+        let is_split = self.panes.is_split() && !open.is_empty();
+        self.vm.set_open(if is_split {
+            self.panes.sessions.clone()
+        } else {
+            open
+        });
         cx.notify();
+    }
+
+    /// One chat alone isn't beside others, and each of several has what is open
+    /// beside it.
+    fn keep_panes(&mut self) {
+        if !self.panes.is_split() {
+            self.panes.leave();
+        }
+        self.workspaces
+            .split(&self.panes.sessions, self.panes.focused());
+    }
+
+    /// One chat has all of the page again.
+    pub(crate) fn leave_panes(&mut self) {
+        self.panes.leave();
+        self.keep_panes();
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -631,6 +758,30 @@ impl AppState {
         if is_shut != was_shut {
             self.remembered.update(|kept| kept.is_shut_inside = is_shut);
         }
+    }
+
+    /// Changes what is open beside the chat of a session, which the user may not
+    /// be in.
+    pub fn change_beside(
+        &mut self,
+        session: &str,
+        change: impl FnOnce(&mut Workspace),
+        cx: &mut Context<Self>,
+    ) {
+        if self.panes.is_split() {
+            if self.workspaces.change_beside(session, change) {
+                cx.notify();
+            }
+        } else {
+            self.change_workspace(change, cx);
+        }
+    }
+
+    /// Shows what the branch of a session changed beside its chat.
+    pub fn show_branch_changes(&mut self, session: String, cx: &mut Context<Self>) {
+        self.for_changes = Some(session);
+        self.change_workspace(|open| open.open(View::Changes), cx);
+        cx.notify();
     }
 
     /// The user is inside of the agent that works in this session, or of none.
@@ -814,6 +965,8 @@ pub fn open_file(
     state.update(cx, |state, cx| {
         state.files.of(session).open(path, line);
         state.change_workspace(|open| open.open(View::Files), cx);
+        state.files_opened += 1;
+        cx.notify();
     });
 }
 

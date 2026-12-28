@@ -459,6 +459,23 @@ pub async fn merge_pr(folder: &Path, pr_number: u64, method: &str) -> Value {
     }
 }
 
+/// Merges the PR on GitHub and touches nothing else: no checkout here, and
+/// its branch stays, there and here. For a caller that cleans up itself.
+pub async fn merge_pr_only(folder: &Path, pr_number: u64, method: &str) -> Value {
+    let flag = match method {
+        "rebase" => "--rebase",
+        "squash" => "--squash",
+        _ => "--merge",
+    };
+    let n = pr_number.to_string();
+    let (rc, _o, err) = gh(&["pr", "merge", &n, flag], folder).await;
+    if rc == 0 {
+        json!({ "ok": true })
+    } else {
+        json!({ "ok": false, "error": err.trim() })
+    }
+}
+
 /// True when a remote-branch delete failed only because the ref was already
 /// gone — the desired end state, so treat it as success (idempotent).
 pub fn remote_delete_is_noop(stderr: &str) -> bool {

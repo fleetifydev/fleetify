@@ -10,20 +10,20 @@ use serde_json::{json, Map, Value};
 use crate::events::{Event, Lines};
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
-    AgentInside, AgentMemory, AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment,
-    Attempted, CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder,
-    Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
-    ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetBatch,
-    FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama, FoundProviders, GitDiff,
-    GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem,
-    ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
-    OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict,
-    PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown,
-    PluginSource, Probe, ProjectNote, RemoteBranches, RoutingModels, RoutingSummary, Rules,
-    ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup,
-    ServerStands, ServerState, ServerTest, Session, SessionChange, SessionDetail, SideAnswered,
-    SideEvent, Stopped, Switched, TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck,
-    UserMemory,
+    AgentInside, AgentItem, AgentMemory, AgentMessage, AgentMode, AgentSignIn, AgentTemplate,
+    Attachment, Attempted, CatalogCheck, CatalogPlugin, ClaudeFile, Cloned, ComposeFile,
+    ConfigHost, ContainerFolder, Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage,
+    DockerImages, DockerStatus, ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features,
+    FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama,
+    FoundProviders, GitDiff, GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks,
+    LibraryDraft, LibraryItem, ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics,
+    NewAccount, NewPlace, NewSession, NextRound, OllamaModel, OllamaModels, Persona, PluginBackup,
+    PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall,
+    PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote,
+    RemoteBranches, RoutingModels, RoutingSummary, Rules, SavedPrompt, ScannedAgent, Server,
+    ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState,
+    ServerTest, Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched,
+    TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -148,6 +148,18 @@ impl Client {
         self.call(Method::Patch, path, vec![], Some(body)).await
     }
 
+    /// Has `session_id` work in `place` from its next message on, and gives it
+    /// as it is now.
+    pub async fn move_session(
+        &self,
+        session_id: &str,
+        place: &NewPlace,
+    ) -> Result<Session, ClientError> {
+        let body = serde_json::to_value(place)?;
+        let path = session_path(session_id);
+        self.call(Method::Patch, path, vec![], Some(body)).await
+    }
+
     /// How much `session_id` may spend, in dollars. `None` for as much as it
     /// takes.
     pub async fn set_budget(
@@ -177,6 +189,19 @@ impl Client {
     /// new conversation. The messages stay.
     pub async fn reset_session(&self, session_id: &str) -> Result<(), ClientError> {
         self.act_on(session_id, "reset").await.map(done)
+    }
+
+    /// Gives `session_id` a new worktree and branch, off `base`, for what comes
+    /// after a pull request that was merged. The worktree it had goes, **with
+    /// what is uncommitted there**, and so does that one's branch here.
+    pub async fn start_next_round(
+        &self,
+        session_id: &str,
+        base: &str,
+    ) -> Result<NextRound, ClientError> {
+        let path = format!("{}/worktree/next-round", session_path(session_id));
+        let body = json!({ "base": base });
+        self.call(Method::Post, path, vec![], Some(body)).await
     }
 
     /// Stops `session_id` and takes it off the list. It is kept.
@@ -380,6 +405,60 @@ impl Client {
         self.call(Method::Delete, path, vec![], None)
             .await
             .map(done)
+    }
+
+    /// What the agent of a session finds in its folders: its `skills`, `hooks` or
+    /// `commands`.
+    pub async fn agent_items(
+        &self,
+        session_id: &str,
+        what: &str,
+    ) -> Result<Vec<AgentItem>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Found {
+            #[serde(deserialize_with = "readable")]
+            items: Vec<AgentItem>,
+        }
+        let path = format!("{}/{what}", session_path(session_id));
+        let found: Found = self.call(Method::Get, path, vec![], None).await?;
+        Ok(found.items)
+    }
+
+    /// The CLAUDE.md files on this computer that the agent of a session reads.
+    pub async fn memory_files(&self, session_id: &str) -> Result<Vec<ClaudeFile>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Found {
+            files: Vec<ClaudeFile>,
+        }
+        let path = format!("{}/memory-files", session_path(session_id));
+        let found: Found = self.call(Method::Get, path, vec![], None).await?;
+        Ok(found.files)
+    }
+
+    /// The rules that the user gave this one session. Empty without any.
+    pub async fn session_rules(&self, session_id: &str) -> Result<String, ClientError> {
+        let path = format!("{}/rules", session_path(session_id));
+        let answer: Value = self.call(Method::Get, path, vec![], None).await?;
+        Ok(answer["rules"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Gives the session these rules in place of those it had, and gives back
+    /// what it has now.
+    pub async fn set_session_rules(
+        &self,
+        session_id: &str,
+        rules: &str,
+    ) -> Result<String, ClientError> {
+        let path = format!("{}/rules", session_path(session_id));
+        let body = json!({ "rules": rules });
+        let answer: Value = self.call(Method::Put, path, vec![], Some(body)).await?;
+        Ok(answer["rules"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// The prompts that can be sent, the user's own first.
+    pub async fn saved_prompts(&self) -> Result<Vec<SavedPrompt>, ClientError> {
+        self.call(Method::Get, "/api/prompts".to_owned(), vec![], None)
+            .await
     }
 
     /// What the agent of a session remembers by itself, and what it is told.

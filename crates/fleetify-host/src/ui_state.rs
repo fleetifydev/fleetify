@@ -103,6 +103,8 @@ pub struct UiState {
     pub browser: BrowserSettings,
     /// The user wants nothing open beside the agents on Fleet's map.
     pub is_shut_inside: bool,
+    /// The details of a session show beside its chat.
+    pub shows_details: bool,
 }
 
 /// Something shared, as what it is of.

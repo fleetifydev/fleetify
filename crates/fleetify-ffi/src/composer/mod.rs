@@ -6,22 +6,23 @@
 //! is being typed.
 
 use std::future::{poll_fn, Future as _};
-use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
-use fleetify_client::Client;
+use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, SavedPrompt, Session};
+use fleetify_client::{Client, ClientError};
+use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::voice::capture::VoiceDevice;
-use fleetify_host::branches;
+use fleetify_host::branches::SessionBranches;
+use fleetify_host::github::GitHubSetup;
+use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
-use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::element::Element;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Transcript};
@@ -47,12 +48,15 @@ use servers::Attaching;
 use state::{ComposerChoices, ComposerEffect, ComposerState, ComposerText};
 
 mod asking;
+mod branches;
 pub(crate) mod card;
 mod choices;
+mod details;
 mod dictating;
 mod files;
 pub(crate) mod hub;
 mod picking;
+mod prompts;
 pub(crate) mod sending;
 pub(crate) mod servers;
 pub(crate) mod state;
@@ -60,8 +64,6 @@ mod units;
 
 /// How long the field says how long a turn took.
 const SAYS_DONE: Duration = Duration::from_secs(5);
-/// How often git is asked for the branches.
-const ASKS_GIT: Duration = Duration::from_secs(5);
 
 /// The composer of a chat, for as long as a window shows it. A command takes
 /// effect at once: look at it afterwards.
@@ -89,6 +91,10 @@ pub(crate) struct Links {
     /// The user's servers.
     pub remote: RemoteServers,
     pub client: Client,
+    pub mcp: McpStore,
+    pub github: GitHubSetup,
+    /// Where the settings are.
+    pub services: Arc<dyn DesktopHost>,
     /// The settings of dictation, and what it can work with.
     pub remembered: UiStateStore,
     pub whisper: WhisperModels,
@@ -122,6 +128,8 @@ struct Now {
     mentioned: Vec<String>,
     /// It goes out when the turn that runs ends.
     queued: Option<Unsent>,
+    /// That one begins with a saved prompt, from which no command is read.
+    queues_prompt: bool,
 
     /// When the turn that runs began.
     began: Option<Instant>,
@@ -141,7 +149,7 @@ struct Now {
 
     enhanced: Enhanced,
     dictation: Dictation,
-    git: Git,
+    branches: Option<Arc<SessionBranches>>,
     effects: Vec<ComposerEffect>,
     /// What goes on with the attached servers.
     attaching: Attaching,
@@ -163,7 +171,11 @@ enum Came {
         draft: String,
         written: Result<String, EnhanceError>,
     },
-    Git(Git),
+    /// The saved prompts, to send the one called `name`.
+    Prompts {
+        name: String,
+        read: Result<Vec<SavedPrompt>, ClientError>,
+    },
     Microphones(Vec<VoiceDevice>),
     /// The servers that the session has from now on, or why it hasn't.
     Attached(Result<Vec<Attachment>, String>),
@@ -174,8 +186,8 @@ enum Came {
 struct Door {
     came: mpsc::UnboundedSender<Came>,
     changed: watch::Sender<()>,
-    /// Git is to be asked now.
-    asks_git: Arc<Notify>,
+    /// There are other branches to follow.
+    other_branches: Arc<Notify>,
 }
 
 impl Door {
@@ -213,7 +225,7 @@ impl Composer {
             // What changes of the draft, or on the map, changes the composer
             // too, and the other way round.
             changed,
-            asks_git: Arc::default(),
+            other_branches: Arc::default(),
         };
         let mut now = Now {
             links: links.clone(),
@@ -232,6 +244,7 @@ impl Composer {
             files_seen: 0,
             mentioned: Vec::new(),
             queued: None,
+            queues_prompt: false,
             began: None,
             done_in: None,
             answering: None,
@@ -242,7 +255,7 @@ impl Composer {
             plugins: Vec::new(),
             enhanced: Enhanced::default(),
             dictation: Dictation::default(),
-            git: Git::default(),
+            branches: None,
             effects: Vec::new(),
             attaching: Attaching::default(),
             counted: None,
@@ -267,30 +280,9 @@ impl Composer {
 impl Composer {
     /// Tells whenever there may be something new to look at.
     pub fn subscribe(self: Arc<Self>) -> Arc<ComposerUpdates> {
-        let (changed, asks) = {
-            let now = self.now();
-            (now.door.changed.subscribe(), now.door.asks_git.clone())
-        };
-        let asked = Arc::downgrade(&self);
-        let asks_git = self.links.runtime.spawn(async move {
-            loop {
-                let Some(composer) = asked.upgrade() else {
-                    return;
-                };
-                let (folder, door) = {
-                    let now = composer.now();
-                    (now.folder(), now.door.clone())
-                };
-                drop(composer);
-                if let Some(folder) = folder {
-                    door.leave(Came::Git(branches::of(&folder).await));
-                }
-                tokio::select! {
-                    () = sleep(ASKS_GIT) => {}
-                    () = asks.notified() => {}
-                }
-            }
-        });
+        let changed = self.now().door.changed.subscribe();
+        let branches = ComposerUpdates::follow_branches(Arc::downgrade(&self));
+        let looks_at_branches = self.links.runtime.spawn(branches);
         let looks_at_models = self.links.runtime.spawn(self.models_change());
         let looks_at_servers = self.links.runtime.spawn(self.servers_change());
         Arc::new(ComposerUpdates {
@@ -298,7 +290,7 @@ impl Composer {
             sessions: Updates::of(self.links.sessions.sessions()),
             lineup: Updates::of(self.links.agents.lineup()),
             others: Mutex::new((self.links.servers.subscribe(), changed)),
-            asks_git,
+            looks_at_branches,
             looks_at_models,
             looks_at_servers,
         })
@@ -574,13 +566,6 @@ impl Now {
         self.choices.session()
     }
 
-    /// The folder whose branches show.
-    fn folder(&self) -> Option<PathBuf> {
-        // Fleet works in no folder of the user's.
-        let session = self.session().filter(|_| self.links.map.is_none())?;
-        branches::folder_of(session)
-    }
-
     fn has_text(&self) -> bool {
         !self.text.trim().is_empty()
     }
@@ -658,7 +643,7 @@ impl Now {
                 Came::Found { typed, files } => self.take_found(&typed, files),
                 Came::Plugins(plugins) => self.plugins = plugins,
                 Came::Enhanced { draft, written } => self.take_enhanced(draft, written),
-                Came::Git(git) => self.git = git,
+                Came::Prompts { name, read } => self.send_named(&name, read),
                 Came::Microphones(listed) => self.take_microphones(listed),
                 Came::Attached(kept) => self.attached(kept),
             }
@@ -762,7 +747,7 @@ pub struct ComposerUpdates {
     sessions: Updates<Sessions>,
     lineup: Updates<Lineup>,
     others: Mutex<Others>,
-    asks_git: JoinHandle<()>,
+    looks_at_branches: JoinHandle<()>,
     looks_at_models: JoinHandle<()>,
     looks_at_servers: JoinHandle<()>,
 }
@@ -811,7 +796,7 @@ impl ComposerUpdates {
 
     /// Unsubscribes, and ends the wait of whoever waits.
     pub fn close(&self) {
-        self.asks_git.abort();
+        self.looks_at_branches.abort();
         self.looks_at_models.abort();
         self.looks_at_servers.abort();
         self.chat.close();
@@ -830,7 +815,7 @@ impl ComposerUpdates {
 
 impl Drop for ComposerUpdates {
     fn drop(&mut self) {
-        self.asks_git.abort();
+        self.looks_at_branches.abort();
         self.looks_at_models.abort();
         self.looks_at_servers.abort();
     }

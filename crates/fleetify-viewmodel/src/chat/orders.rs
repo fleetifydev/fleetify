@@ -1,14 +1,17 @@
 //! The slash commands the app answers itself (`handleSlashIntent` in
 //! `chat-input.tsx`, `lib/mode-commands.ts`). No agent gets them.
 
-use fleetify_client::protocol::{Session, SessionChange};
-use fleetify_client::Client;
+use fleetify_client::protocol::{
+    AgentItem, ClaudeFile, McpProbe, McpServer, McpStatus, Session, SessionChange,
+};
+use fleetify_client::{Client, ClientError};
 use serde_json::{json, Value};
 
 use super::message::Block;
 use crate::agents::modes::{is_allowed, permission_of, Preset};
 use crate::agents::Lineup;
 use crate::js;
+use crate::workspace::changes::Place;
 
 /// What a message that is one of these commands asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +36,8 @@ pub enum Order {
     Mode(Preset),
 }
 
+/// How many letters of a diff the chat shows.
+const MOST_OF_DIFF: usize = 100_000;
 /// The levels `/effort` knows.
 const EFFORTS: [&str; 6] = ["low", "medium", "high", "extra_high", "max", "ultra_code"];
 /// The modes `/permissions` knows.
@@ -250,6 +255,120 @@ pub(super) async fn usage(client: &Client, session: &str) -> Block {
         "model": own["last_model"].as_str(),
     });
     card("usage", data)
+}
+
+/// The card with what there is of `what` in `session`.
+pub(super) async fn list(client: &Client, session: &Session, what: &'static str) -> Block {
+    if session.exec_mode == "ssh" && !matches!(what, "mcp" | "diff") {
+        // The backend would answer for this computer.
+        let of_it = if what == "memory" {
+            "memory files"
+        } else {
+            what
+        };
+        return notice(
+            "This session works on a server",
+            &format!(
+                "Its {of_it} are on that server, and Fleetify only finds those on this computer."
+            ),
+            Tone::Info,
+        );
+    }
+    let data = match what {
+        "mcp" => servers(client).await,
+        "diff" => return changes(client, session).await,
+        "memory" => client.memory_files(&session.id).await.map(|files| {
+            let file = |file: ClaudeFile| {
+                json!({ "path": file.path, "scope": file.scope, "content": file.content })
+            };
+            json!({ "files": files.into_iter().map(file).collect::<Vec<_>>() })
+        }),
+        _ => client.agent_items(&session.id, what).await.map(|items| {
+            let item = |item: AgentItem| {
+                json!({
+                    "name": match item.namespace.filter(|space| !space.is_empty()) {
+                        Some(space) => format!("{space}:{}", item.name),
+                        None => item.name,
+                    },
+                    "source_tier": item.source_tier,
+                    "path": item.path,
+                    "description": item.description,
+                })
+            };
+            let items: Vec<_> = items.into_iter().map(item).collect();
+            json!({ "items": items, "provider": session.tool })
+        }),
+    };
+    match data {
+        Ok(data) => card(what, data),
+        Err(why) => notice("Request failed", &why.to_string(), Tone::Error),
+    }
+}
+
+/// The MCP servers, as they were found when they were looked at last.
+async fn servers(client: &Client) -> Result<Value, ClientError> {
+    let mut servers = client.mcp_servers().await?;
+    servers.sort_by(|one, other| one.name.cmp(&other.name));
+    let server = |server: McpServer| {
+        let McpProbe {
+            status,
+            tool_count,
+            error,
+            ..
+        } = server.status;
+        let status = match status {
+            McpStatus::Connected => Some("connected"),
+            McpStatus::AuthNeeded => Some("auth_needed"),
+            McpStatus::Failed => Some("failed"),
+            McpStatus::Checking => Some("checking"),
+            McpStatus::Unknown => None,
+        };
+        json!({
+            "name": server.name,
+            "status": status,
+            "tool_count": tool_count,
+            "error": error,
+        })
+    };
+    let servers: Vec<_> = servers.into_iter().map(server).collect();
+    Ok(json!({ "servers": servers }))
+}
+
+/// The card with what isn't committed in the session's folder: what is staged
+/// and the new files too, and on its server if it works there.
+async fn changes(client: &Client, session: &Session) -> Block {
+    let no_repository = || {
+        notice(
+            "Not a git repository",
+            "This session's working directory isn't a git repository.",
+            Tone::Info,
+        )
+    };
+    let Some(place) = Place::of(session) else {
+        return no_repository();
+    };
+    let on = place.session.as_deref();
+    match client.git_diff(&place.folder, Some("working"), on).await {
+        Ok(diff) if diff.diff.trim().is_empty() => notice(
+            "No changes",
+            "The working tree is clean — nothing to diff.",
+            Tone::Info,
+        ),
+        Ok(diff) => {
+            let files = diff.diff.lines();
+            let files = files.filter(|line| line.starts_with("diff --git ")).count();
+            let data = json!({
+                "files_changed": files + diff.untracked_left,
+                "diff": match diff.diff.char_indices().nth(MOST_OF_DIFF) {
+                    Some((end, _)) => format!("{}\n… (diff truncated)", &diff.diff[..end]),
+                    None => diff.diff,
+                },
+            });
+            card("diff", data)
+        }
+        Err(ClientError::Failed(why)) if why.starts_with("Not a git repository") => no_repository(),
+        Err(why) => notice("Request failed", &why.to_string(), Tone::Error),
+    }
 }
 
 /// The notice that a change to the session couldn't be made.

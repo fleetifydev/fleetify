@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_tokens::motion::easing;
+use fleetify_viewmodel::chat::branches::GitKey;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use fleetify_viewmodel::tour::Spot;
@@ -23,6 +24,7 @@ use crate::launch::way_in::{shows, Part, WayIn};
 use crate::launch::{self, sync_notice};
 use crate::library::LibraryPage;
 use crate::overlays::Overlays;
+use crate::panes::Panes;
 use crate::plugins::PluginsPage;
 use crate::remote::Prompts;
 use crate::routines::RoutinesPage;
@@ -40,6 +42,7 @@ use crate::ui::motion::over;
 use crate::ui::nudged;
 use crate::ui::text::{label, lettered, paragraph};
 use crate::ui::tooltip;
+use crate::waiting::WaitingNotice;
 use crate::workspace::{self, WorkspacePanel};
 
 actions!(
@@ -53,7 +56,9 @@ actions!(
         TogglePanel,
         NewSession,
         OpenPalette,
-        OpenSettings
+        OpenSettings,
+        /// Stops all agents, whatever lies over the page.
+        StopEverything
     ]
 );
 
@@ -66,6 +71,11 @@ pub struct OpenNth(pub u8);
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = fleetify, no_json)]
 pub struct OpenView(pub View);
+
+/// Does something with git in the folder of the open session.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = fleetify, no_json)]
+pub struct PressGit(pub GitKey);
 
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
@@ -85,6 +95,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f", OpenView(View::Files), None),
         KeyBinding::new("ctrl-`", OpenView(View::Terminal), None),
         KeyBinding::new("ctrl-;", OpenView(View::SideChat), None),
+        KeyBinding::new("ctrl-shift-y", PressGit(GitKey::Push), None),
+        KeyBinding::new("ctrl-shift-m", PressGit(GitKey::Merge), None),
+        KeyBinding::new("ctrl-shift-l", PressGit(GitKey::Pull), None),
+        KeyBinding::new("ctrl-shift-g", PressGit(GitKey::OpenPull), None),
+        KeyBinding::new("ctrl-shift-a", StopEverything, None),
         KeyBinding::new("escape", Cancel, Some("Shell")),
     ]);
     const NTHS: [&str; 9] = [
@@ -134,11 +149,15 @@ pub struct Shell {
     fleet_underway: Entity<FleetUnderway>,
     overlays: Entity<Overlays>,
     _prompts: Entity<Prompts>,
+    waiting: Entity<WaitingNotice>,
     _keys: Subscription,
     /// Waits for the moment to show the tour of the first launch.
     _tour: Task<()>,
-    /// The chat of the session that is open.
+    /// The chat of the session that is open: of several the one that the keys
+    /// are for.
     chat: Option<Entity<ChatPage>>,
+    /// They draw it, or all of them.
+    panes: Entity<Panes>,
     /// Fleet's page, while it is open.
     fleet: Option<Entity<FleetPage>>,
     /// The panel beside it, from when it is first open.
@@ -201,10 +220,12 @@ impl Shell {
             _tour: Self::wait_for_tour(&state, window, cx),
             _prompts: cx.new(|cx| Prompts::new(remote, overlays.clone(), window, cx)),
             title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
+            waiting: cx.new(|cx| WaitingNotice::new(state.clone(), window, cx)),
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
             overlays,
             chat: None,
+            panes: cx.new(|cx| Panes::new(state.clone(), cx)),
             fleet: None,
             panel: None,
             workspace: None,
@@ -331,6 +352,16 @@ impl Shell {
             let open = state.open().filter(|_| is_up);
             open.map(|session| (session.id.clone(), state.draft_number()))
         };
+        let is_split = {
+            let state = self.state.read(cx);
+            state.panes.is_split() && state.draft().is_none() && open.is_some()
+        };
+        if is_split {
+            let had = self.chat.take();
+            let panes = self.panes.clone();
+            self.chat = panes.update(cx, |panes, cx| panes.split(had, window, cx));
+            return self.chat.clone();
+        }
         let is_shown = match (&self.chat, &open) {
             (Some(chat), Some((id, draft))) => chat.read(cx).is_of(id, *draft),
             (chat, open) => chat.is_none() && open.is_none(),
@@ -338,9 +369,30 @@ impl Shell {
         if !is_shown {
             let before = self.chat.take();
             let state = self.state.clone();
-            self.chat =
-                open.map(|(id, _)| cx.new(|cx| ChatPage::new(state, &id, before, window, cx)));
+            // The last one of several goes on.
+            let left = open.as_ref().filter(|(_, draft)| draft.is_none());
+            let left = left.and_then(|(id, _)| self.panes.read(cx).left(id));
+            if let Some(left) = &left {
+                let composer = left.read(cx).composer_view().clone();
+                composer.focus_handle(cx).focus(window, cx);
+            }
+            self.chat = left.or_else(|| {
+                open.map(|(id, _)| cx.new(|cx| ChatPage::new(state, &id, before, window, cx)))
+            });
         }
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |chat, _| chat.set_room(None));
+        }
+        let shown = self.chat.clone().zip(self.state.read(cx).open());
+        let shown = shown.map(|(chat, session)| (chat, session.id.clone()));
+        let waits = shown.is_none() && self.state.read(cx).panes.is_split();
+        self.panes.update(cx, |panes, _| {
+            if waits {
+                panes.rest();
+            } else {
+                panes.show(shown);
+            }
+        });
         self.chat.clone()
     }
 
@@ -454,8 +506,15 @@ impl Shell {
             state.change_workspace(|workspace| workspace.open(view), cx);
         });
         if view == View::SideChat {
-            let workspace = self.workspace_of(&session, cx);
-            workspace.update(cx, |workspace, cx| workspace.ask_aside(window, cx));
+            let is_split = self.state.read(cx).workspaces.is_split();
+            let workspace = if is_split {
+                self.panes.update(cx, |panes, cx| panes.workspace(cx))
+            } else {
+                Some(self.workspace_of(&session, cx))
+            };
+            if let Some(workspace) = workspace {
+                workspace.update(cx, |workspace, cx| workspace.ask_aside(window, cx));
+            }
         }
     }
 
@@ -703,11 +762,19 @@ impl Render for Shell {
                     below.children(is_open.then(|| self.sidebar(width, palette, window, cx)));
                 let plugins = self.plugins(window, cx);
                 let routines = self.routines(window, cx);
-                if let Some(chat) = self.chat(window, cx) {
+                if self.chat(window, cx).is_some() {
                     self.fleet = None;
                     self.panel = None;
-                    let workspace = self.workspace("workspace", palette, window, cx);
-                    return below.child(chat).children(workspace);
+                    let is_split = self.state.read(cx).workspaces.is_split();
+                    // Each of several has its own beside it.
+                    let workspace = if is_split {
+                        self.state
+                            .update(cx, |state, _| state.workspace_takes = 0.0);
+                        None
+                    } else {
+                        self.workspace("workspace", palette, window, cx)
+                    };
+                    return below.child(self.panes.clone()).children(workspace);
                 }
                 if let Some(plugins) = plugins {
                     self.fleet = None;
@@ -841,6 +908,19 @@ impl Render for Shell {
             .on_action(cx.listener(|this, OpenView(view): &OpenView, window, cx| {
                 this.open_view(*view, window, cx);
             }))
+            .on_action(cx.listener(|this, PressGit(key): &PressGit, window, cx| {
+                // Held, it does so once.
+                if this.is_busy(cx) || this.state.read(cx).held.is_repeated() {
+                    return;
+                }
+                if let Some(chat) = &this.chat {
+                    let composer = chat.read(cx).composer_view().clone();
+                    composer.update(cx, |composer, cx| composer.git_key(*key, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StopEverything, _, cx| {
+                this.state.read(cx).stop_everything();
+            }))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 if !this.is_busy(cx) {
                     this.state.update(cx, |state, cx| state.new_session(cx));
@@ -905,6 +985,7 @@ impl Render for Shell {
                     .children(warning.flatten())
                     .child(below),
             )
+            .child(self.waiting.clone())
             .child(self.overlays.clone())
             .children(edges(window))
     }

@@ -13,7 +13,7 @@ use gpui::{
 use gpui_base::motion::transition;
 
 use super::{revealed, shortcut, Sidebar};
-use crate::assets::Icon;
+use crate::assets::{mono, Icon};
 use crate::theme::{palette, Palette};
 use crate::ui::button::{icon_button, pressable, ringed};
 use crate::ui::collapse::collapse;
@@ -26,7 +26,7 @@ use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
 /// A session that is dragged.
-struct Dragged(String);
+pub struct Dragged(pub String);
 
 /// What is under the pointer while a session is dragged.
 struct DraggedRow {
@@ -326,12 +326,15 @@ impl Sidebar {
         match entry {
             Entry::Session(row) => Some(self.session(row, look, window, cx)),
             Entry::Subagent { session_id, agent } => {
-                let id = session_id.clone();
+                let (id, run) = (session_id.clone(), agent.id.clone());
                 let state = self.state.clone();
                 Some(
                     subagent(agent, look.palette, window, cx)
                         .on_click(move |_, _, cx| {
-                            state.update(cx, |state, cx| state.open_session(&id, cx));
+                            state.update(cx, |state, cx| {
+                                state.open_session(&id, cx);
+                                state.chats().look_at(&id, &run);
+                            });
                         })
                         .into_any_element(),
                 )
@@ -520,13 +523,25 @@ impl Sidebar {
     /// Under the pointer: the agent, its key and the way to its menu.
     fn meta(&self, row: &Row, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let menu_of = row.clone();
+        let used = self.state.read(cx).used(&row.id, false);
+        let amount = used.and_then(|used| used.amount);
+        // It has the shortcut's place.
+        let shortcut_key = row.shortcut.filter(|_| amount.is_none());
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(6.0))
             .child(logo(&row.tool, 12.0))
-            .children(row.shortcut.map(|key| {
+            .children(amount.map(|amount| {
+                div()
+                    .flex_none()
+                    .font_family(mono(cx))
+                    .text_size(px(10.5))
+                    .text_color(palette.dim())
+                    .child(label(amount))
+            }))
+            .children(shortcut_key.map(|key| {
                 div()
                     .flex_none()
                     .text_size(px(10.0))

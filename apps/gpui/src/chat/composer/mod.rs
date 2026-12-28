@@ -2,15 +2,22 @@
 //! goes with a message, and what the agent asks of the user.
 
 mod asks;
+mod branches;
 mod card;
 mod choices;
 mod dictation;
 mod field;
 mod files;
+mod help;
 mod hub;
 mod menus;
+mod moving;
 mod picking;
 mod presence;
+mod prompts;
+mod pull_dialog;
+mod pulls;
+mod review_dialog;
 mod run_panel;
 mod sending;
 pub(in crate::chat) mod servers;
@@ -25,7 +32,6 @@ use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::PluginCommand;
 use fleetify_viewmodel::chat::asking::Answering;
-use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
@@ -46,6 +52,7 @@ use crate::ui::strut;
 use crate::ui::text::label;
 
 use asks::{Asking, Own};
+use branches::Branches;
 use card::Card;
 use choices::Choices;
 use dictation::{Dictation, Wave};
@@ -97,8 +104,8 @@ enum Enhanced {
     #[default]
     No,
     Underway,
-    /// What to say about it.
-    Says(&'static str),
+    /// What to say about it, or about a prompt that wasn't sent.
+    Says(gpui::SharedString),
     /// It took the place of this one.
     Instead(String),
 }
@@ -124,6 +131,8 @@ pub struct Composer {
     mentioned: Vec<String>,
     /// It goes out when the turn that runs ends.
     queued: Option<Unsent>,
+    /// That one begins with a saved prompt, from which no command is read.
+    queues_prompt: bool,
     dragging: bool,
 
     mark: Entity<Mark>,
@@ -165,12 +174,7 @@ pub struct Composer {
     /// The warning that is being written into the chat.
     _warns: Task<()>,
 
-    git: Git,
-    /// The folder git is asked about.
-    git_folder: String,
-    _asks_git: Task<()>,
-    /// The branch whose name was just copied.
-    copied: Option<(String, Task<()>)>,
+    branches: Branches,
     /// What it has more of under Fleet's map.
     hub: Option<Hub>,
     /// Escape goes back to Fleet's map: it neither stops the agent nor says no.
@@ -213,6 +217,13 @@ impl Composer {
             if let Some((_, words)) = words {
                 this.put_in_heard(&words, window, cx);
             }
+            let mine = |session: &mut String| *session == this.session;
+            if state
+                .update(cx, |state, _| state.to_move.take_if(mine))
+                .is_some()
+            {
+                this.pick_place(window, cx);
+            }
             // The settings take the window's place, and what is open here goes.
             if state.read(cx).is_covered() {
                 this.open = None;
@@ -231,6 +242,10 @@ impl Composer {
         .detach();
         let remote = state.read(cx).remote.clone();
         cx.observe(&remote, |_, _, cx| cx.notify()).detach();
+        // The servers that need the user are in the "…".
+        let mcp = state.read(cx).mcp.clone();
+        cx.observe(&mcp, |_, _, cx| cx.notify()).detach();
+        mcp.update(cx, |mcp, cx| mcp.read_quietly(cx));
         let models = state.read(cx).voice.clone();
         cx.observe(&models, |this, _, cx| this.look_at_voice(false, cx))
             .detach();
@@ -238,6 +253,7 @@ impl Composer {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.look_at_voice(true, cx);
+                this.branches.look_again();
             }
         })
         .detach();
@@ -257,6 +273,7 @@ impl Composer {
             files: Vec::new(),
             mentioned: Vec::new(),
             queued: None,
+            queues_prompt: false,
             dragging: false,
             mark,
             place,
@@ -280,10 +297,7 @@ impl Composer {
             attaching: Attaching::default(),
             setup: None,
             _warns: Task::ready(()),
-            git: Git::default(),
-            git_folder: String::new(),
-            _asks_git: Task::ready(()),
-            copied: None,
+            branches: Branches::default(),
             hub: None,
             only_leaves: false,
             state,
@@ -293,7 +307,6 @@ impl Composer {
         this.look_at_chat(window, cx);
         this.speak(cx);
         this.ask_for_plugins(cx);
-        this._asks_git = this.ask_git(cx);
         if this.choices.is_draft() && !this.is_new_fleet() {
             let setup = cx.new(|cx| Setup::new(this.state.clone(), window, cx));
             cx.observe(&setup, |_, _, cx| cx.notify()).detach();
@@ -349,6 +362,10 @@ impl Composer {
     }
 
     /// Whether the agent waits for a yes or no: nothing else goes out then.
+    pub fn chat(&self) -> &ChatTranscriptVm {
+        &self.chat
+    }
+
     fn is_locked(&self) -> bool {
         self.seen.permission.is_some()
     }
@@ -448,7 +465,7 @@ impl Composer {
         if self.hub.is_some() {
             return self.escape_here(cx);
         }
-        if self.dismiss_picking(cx) || self.close_open(cx) {
+        if self.dismiss_picking(cx) || self.stop_naming(cx) || self.close_open(cx) {
             return true;
         }
         let setup = self.setup.as_ref();
@@ -553,6 +570,7 @@ impl Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_naming(window, cx);
         let palette = palette(window, cx);
         let line = if self.dragging {
             palette.fg(0.3)

@@ -166,12 +166,16 @@ impl Workspace {
 
 /// What is open beside the chats, and beside the agents that the user is inside
 /// of on Fleet's map: each of those has views of its own (`useDetailsPanel` in
-/// `fleet/cockpit.tsx`).
+/// `fleet/cockpit.tsx`). So has each of several chats side by side.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Workspaces {
     chats: Workspace,
     agents: HashMap<String, Workspace>,
     inside: Option<Inside>,
+    /// Those of the chats that are side by side, by their sessions.
+    panes: HashMap<String, Workspace>,
+    /// The one of them that the user is in.
+    pane: Option<String>,
     /// The user wants none beside agents.
     is_shut_inside: bool,
 }
@@ -206,7 +210,37 @@ impl Workspaces {
     /// What is beside the page that shows.
     pub fn now(&self) -> &Workspace {
         let agent = self.inside().and_then(|session| self.agents.get(session));
-        agent.unwrap_or(&self.chats)
+        let pane = self.pane.as_ref().filter(|_| self.inside.is_none());
+        let pane = pane.and_then(|session| self.panes.get(session));
+        agent.or(pane).unwrap_or(&self.chats)
+    }
+
+    /// What is beside the chat of `session`, or beside its agent.
+    pub fn beside(&self, session: &str) -> &Workspace {
+        let pane = self.panes.get(session).filter(|_| self.inside.is_none());
+        pane.unwrap_or_else(|| self.now())
+    }
+
+    pub fn is_open_beside(&self, session: &str) -> bool {
+        match self.panes.get(session) {
+            Some(pane) if self.inside.is_none() => pane.is_open(),
+            _ => self.is_open(),
+        }
+    }
+
+    /// Whether several chats are side by side.
+    pub fn is_split(&self) -> bool {
+        self.pane.is_some()
+    }
+
+    /// The chats of these sessions are side by side, and the user is in that of
+    /// `pane`. Nothing is open beside a new one.
+    pub fn split(&mut self, sessions: &[String], pane: Option<&str>) {
+        self.panes.retain(|session, _| sessions.contains(session));
+        for session in sessions {
+            self.panes.entry(session.clone()).or_default();
+        }
+        self.pane = pane.map(str::to_owned);
     }
 
     pub fn is_open(&self) -> bool {
@@ -218,16 +252,31 @@ impl Workspaces {
     pub fn change(&mut self, change: impl FnOnce(&mut Workspace)) -> bool {
         let inside = self.inside.as_ref();
         let agent = inside.and_then(|inside| self.agents.get_mut(&inside.session));
-        let is_inside = agent.is_some();
-        let now = agent.unwrap_or(&mut self.chats);
+        let pane = self.pane.as_ref().filter(|_| inside.is_none());
+        let pane = pane.and_then(|session| self.panes.get_mut(session));
+        let (is_inside, is_pane) = (agent.is_some(), pane.is_some());
+        let now = agent.or(pane).unwrap_or(&mut self.chats);
         let before = now.clone();
         change(now);
         if is_inside {
-            // An agent's has no room but its own.
-            now.is_wide = false;
             self.is_shut_inside = !now.is_open;
         }
+        // Neither has room but its own.
+        now.is_wide &= !is_inside && !is_pane;
         *now != before
+    }
+
+    /// Changes what is beside the chat of `session`, wherever the user is.
+    pub fn change_beside(&mut self, session: &str, change: impl FnOnce(&mut Workspace)) -> bool {
+        match self.panes.get_mut(session) {
+            Some(pane) if self.inside.is_none() => {
+                let before = pane.clone();
+                change(pane);
+                pane.is_wide = false;
+                *pane != before
+            }
+            _ => self.change(change),
+        }
     }
 
     /// The user is inside of the agent that works in this session, or inside of
@@ -264,14 +313,15 @@ impl Workspaces {
     /// Whether what a view has of a session goes on: the view is open beside the
     /// chats, or beside the agent that works in that session.
     pub fn keeps(&self, view: View, session: &str) -> bool {
-        let agent = self.agents.get(session);
-        let mut all = agent.into_iter().chain([&self.chats]);
+        let own = [self.agents.get(session), self.panes.get(session)];
+        let mut all = own.into_iter().flatten().chain([&self.chats]);
         all.any(|workspace| workspace.views.contains(&view))
     }
 
     /// Whether a view is open anywhere.
     pub fn has(&self, view: View) -> bool {
-        let mut all = self.agents.values().chain([&self.chats]);
+        let own = self.agents.values().chain(self.panes.values());
+        let mut all = own.chain([&self.chats]);
         all.any(|workspace| workspace.views.contains(&view))
     }
 }

@@ -58,24 +58,25 @@ on its own.
 | `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
+| `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |
 | `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
 restart, reset and fork a session, search, sort, group and fold, drag to reorder
-and to pin, change its width, and pick the theme.
+and to pin, change its width, and pick the theme. An agent that waits where no chat shows
+it is named at the window's bottom right, and the system says so while the user is elsewhere.
 
 ### What it leaves out
 
-- **In the sidebar:** the usage line and bars with their cost, the read-only
-  sections (sessions of other backends, "On other devices"), and the models' display
-  names: the card shows the model's ID.
-- **At the window's bottom right:** the notice that an agent waits.
+- **In the sidebar:** the read-only sections: sessions of other backends, "On other
+  devices".
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
 ### What differs on purpose
 
 - **Tooltips** are the app's own; today they are the browser's.
+- **An agent that waits** is named also while the settings or the library lie over its chat.
 - **Renaming and resetting** ask in the app's own dialog; today the web view's
   `prompt` and `confirm` do.
 - **The session menu and the delete dialog show whole.** Today they are cut off at
@@ -158,11 +159,8 @@ What isn't here yet says so.
 ### What it leaves out
 
 - **In the sidebar:** what [the GPUI app's](#what-it-leaves-out) leaves out.
-- **At the window's bottom right:** the notice that an agent waits.
 - **The desktop picture's colour** in the light at the window's corner. It is
   Fleetify's blue, as on Windows and Linux.
-- **Shortcuts** for what isn't here yet: ⇧⌘A, which stops all agents, and those of
-  the editor, the terminal and git.
 - **Scrolling the list by its bar.** The bar shows where the list is; the wheel and
   the trackpad move it.
 
@@ -205,6 +203,7 @@ the pointer and the keyboard do in a window. What to look at first is in
 | Where | What |
 |---|---|
 | `apps/gpui/src/chat/mod.rs`, `header.rs`, `menu.rs` | The page of an open session: its head, the transcript, the composer over its end |
+| `crates/fleetify-viewmodel/src/panes.rs`, `apps/gpui/src/panes.rs` | Several chats side by side, and what a session does that is dragged over one |
 | `apps/gpui/src/chat/transcript.rs`, `message.rs` | The list of messages: which show, how it scrolls and follows, and one message |
 | `apps/gpui/src/chat/markdown.rs`, `code.rs`, `ui/rich.rs`, `ui/selection.rs` | Text: markdown, code, tables, and selecting over all of them |
 | `apps/gpui/src/chat/steps.rs`, `details.rs` | What an agent did, in rows that open |
@@ -212,6 +211,8 @@ the pointer and the keyboard do in a window. What to look at first is in
 | `crates/fleetify-viewmodel/src/remote/attached.rs`, `apps/gpui/src/chat/composer/servers.rs` | The servers whose tools the agent gets: a button before "+", for who has servers, and its menu |
 | `crates/fleetify-viewmodel/src/chat/about.rs`, `apps/gpui/src/chat/composer/card.rs` | The card over the presence mark: what the agent did in this chat, how often the user was here lately, what to ask next |
 | `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
+| `crates/fleetify-viewmodel/src/chat/branches.rs`, `crates/fleetify-host/src/branches.rs`, `apps/gpui/src/chat/composer/branches.rs` | The branches under the composer, with their menus |
+| `crates/fleetify-viewmodel/src/chat/pulls.rs`, `crates/fleetify-host/src/branches/pulls.rs`, `apps/gpui/src/chat/composer/pulls.rs` | The pull requests beside them |
 | `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
 | `crates/fleetify-viewmodel/src/chat/`, `agents/`, `steps/`, `mentions.rs` | What all of that says, and what a send, an answer or a command does |
 | `crates/fleetify-content/` | Markdown as a tree |
@@ -221,6 +222,57 @@ questions) and stopped. A message can queue behind a turn. The composer has slas
 commands, `@` files, pasted and dropped files and images, the model, effort and
 permission line with its panel, earlier messages with the arrow keys, and dictation
 with a menu of microphones.
+
+**Under the composer are the branches** that the session works on. Each opens a menu: to
+another branch, to a new one for the session, or to another base for the repository's
+branches. Beside them are the lines that the branch's commits change, which open the
+workspace's changes, and "Sync main" once the base is behind its remote and can just be
+moved on. `chat/branches.rs` in the view models says what shows, and `branches.rs` in
+`fleetify-host` asks git every five seconds, and at once when the folder gets another
+branch, and does what was picked. Git itself refuses what would lose work.
+
+**With GitHub connected, the pull requests are there too:** a chip with the one that shows
+and the list of all that are open, a ring with its checks, which can be read and run again,
+and what can be done with it: open it, merge it, have the session's agent resolve its
+conflicts first, or start the next round once a worktree's was merged. Without one,
+"Create PR" makes it, with a title and a description that the session's agent writes, or the
+user in a dialog. "Review" has the agent read the branch's changes and say in a dialog what
+it finds, compared with the base that the row shows; today it is always `main`.
+`chat/pulls.rs` in the view models says what shows and when it can be merged, by the same
+rules as today, and `branches/pulls.rs` in `fleetify-host` asks GitHub every ten seconds. `making.rs`
+beside it makes them.
+
+**The app answers its own commands in the chat:** `/skills`, `/hooks` and `/commands`
+list what the agent finds in its folders, `/mcp` the servers as they were found when they
+were looked at last, `/diff` shows what isn't committed and `/memory` the CLAUDE.md files.
+No agent hears of them. The view models ask the backend (`chat/orders.rs`) and say what is
+in each card (`chat/notices.rs`).
+
+**`/help` opens a dialog** with the shortcuts that work in the app, what the user can tell
+Fleet, and the commands of each agent. `help.rs` in the view models has the lists.
+
+**`/prompts` opens the saved prompts,** the user's own from the Library and those of the
+plugins, to search and to send one. `/prompts <slug>` sends one at once.
+`chat/saved_prompts.rs` in the view models finds them.
+
+**At the page's top left is an outline,** a mark for each thing the user said. Under the
+pointer the marks list the last sixteen, and a press goes there, or to the start.
+`chat/outline.rs` in the view models says what counts.
+
+**Up to four chats stand side by side:** a session that is dragged from the sidebar to a
+chat's edge goes beside it, and one in its middle takes its place. Each has its own
+workspace, a cross in its header, and an edge to drag. `panes.rs` in the view models has the
+rules, and `panes.rs` in the GPUI app and `Chat/PaneGrid.swift` draw them.
+
+**The list button in the header shows the session's details:** where its agent works, with
+the user's own rules for it, how full the context is, how the MCP servers stand, the agents
+that it started, how long it worked, its dev servers, what it left running, its tools with
+every call, the shell's by their program, the files that it wrote and read, and its changes
+with their pull request. They are a column beside
+the chat, or a card over it while the workspace is open. `chat/details.rs` in the view models
+says what is in them, as rows that both apps draw, `programs.rs` and `brands.rs` have the
+programs' icons and the servers' logos, and `details.rs` in `fleetify-host` reads the rules,
+what the session has used and what changed in the folders of its nested sessions.
 
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
@@ -237,29 +289,20 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, the
-  details panel, split panes, the transcript's outline.
-- **In the sidebar:** the agents that a chat's own agent started, listed below
-  its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **Commands:** `/help`, the saved prompts, and the cards that list skills,
-  hooks, commands and MCP servers, a diff or memory files.
 - **In the composer:** sandbox and tools, the limits a server
-  sets on modes, the model that routing picked, the account's limits, the MCP
-  issues of the presence mark (the amber dot), and the dashed line that
-  runs around the field while a draft is written better. This build has nothing
-  that writes it better.
-- **Under the composer:** the branch menus, the counts of changes, and everything
-  about pull requests. The branches' names are there.
+  sets on modes, the model that routing picked, the account's limits, and the
+  dashed line that runs around the field while a draft is written better. This
+  build has nothing that writes it better.
+- **Under the composer:** the dialog in which an agent says what to do when a pull request
+  couldn't be made. That one never works in today's app either. Why it couldn't is in the
+  chat.
 - **The introduction** that an empty session writes itself.
 - **A session run elsewhere** has no line that says so over the composer.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
-- **A footnote's number** doesn't scroll to its note.
-- **How full the context is** isn't kept over a restart. It shows again with the
-  next turn.
 - **Motion:** the light that runs over a line's words while an agent is at it, and
   how a row for an agent comes in.
 
@@ -268,6 +311,35 @@ These say that they aren't here yet where the user can reach them.
 - **The composer's lines are 22 px high** instead of 21.7, and its text has no
   letter-spacing: GPUI's text area takes neither.
 - **Menus and the run panel** fade and shift as they open, without growing.
+- **The answers to the app's own commands** stay in the chat until the app is closed. Today
+  they go with every return to the chat. The titles have the agent's name, where today's
+  have its ID.
+- **`/diff`** also shows what is staged and the new files, as the workspace's changes do.
+  Today it says that there is nothing to diff while there are some. It works for a session on
+  a server too. `/skills`, `/hooks`, `/commands` and `/memory` say there that they can't
+  look, where today they show what is on this computer.
+- **`/help`** has the keyboard while it is open; today what is typed goes into the message
+  under it. It also lists `/compact` and `/context` for Claude Code and `/compact` for
+  Codex, what an agent says itself that it takes when it isn't one of the six listed, and
+  says of `/memory` what the app does with it.
+- **Commit & push and Merge** ask first when their keys are pressed, and say in the chat what
+  they did or why not. Today both happen at once, and a small notice tells of it.
+- **Beside other chats:** a session that is open already gets the keyboard when it is opened
+  from the sidebar, where today it shows twice. The details are a card in a chat that would
+  have no room for its messages beside them, and a press in a chat gives its composer the
+  keyboard. The edge between two follows the pointer; today it runs ahead of it.
+- **The session's details** say "A server" for a session that works on one, where today's say
+  "This Mac" everywhere, and leave out the folder on this computer that it hasn't. What was
+  read from the cache and written to it is one number, as the backend counts it. "Create PR"
+  asks first, as the button under the composer does, where today it starts at once, and it is
+  there when a pull request can be made. A menu without room under its button opens over it.
+- **The outline** brings a message under the header; today it ends up behind that.
+- **Files that were added** stay for the next message when a command of the app's is sent.
+  Today they are gone.
+- **A saved prompt** goes out like any other message: it waits behind a turn, and comes back
+  to the field when it can't be sent. An empty one says so. While the prompts are read, or
+  couldn't be, those of the last time aren't there for Return to send, as they are today.
+  The lit row is brought in sight.
 - **The presence mark's card** makes room for a suggestion with two lines, where today's
   second line runs into the next one. Its days and prompts also count the chats that
   Fleet's map opened.
@@ -293,6 +365,31 @@ These say that they aren't here yet where the user can reach them.
   system can list dozens. Today it goes out of the window.
 - **Why a dictation failed** stays in the window. Today the end of the line is cut
   off where the composer is near the window's edge.
+- **The branch can't change while the agent works,** nor is its base brought up then: the
+  agent's files would change under it. Today nothing stops that.
+- **A session on a server or in someone else's container** shows no branches. Today the app
+  looks for its folder on this computer, and offers to make a repository there.
+- **A folder with a commit checked out and no branch** says so. Today it shows the name of
+  a branch that isn't there.
+- **Merging asks first,** and names the pull request, its branches and what happens to the
+  folder. Today one press merges, also a pull request that somebody else made.
+- **Merging loses nothing on this computer.** The folder goes to the base as GitHub has it
+  then, and the merged branch stays here. Today that branch is deleted, with commits that
+  were never pushed, also after merging somebody else's.
+- **The next round starts only when it is pressed,** and only when all of the worktree is on
+  GitHub. Today it also starts by itself, and what isn't committed is lost.
+- **In a narrow chat the row under the composer fits:** the buttons are only icons then, and
+  at its narrowest only the session's branch, its pull request, the checks and merging are
+  there. Today the row runs out of the composer.
+- **No pull request is made unasked.** Today one is made in the background for any branch
+  with changes, with everything in the folder, and pushed.
+- **"Create PR" says what it commits.** Somebody else's pull request is no reason to hide it:
+  the buttons of that one give way until it is picked. It doesn't start from a base with
+  commits and no remote, where today's app replaces the history of `main`, nor from one
+  where everything is committed, where today's fails and leaves the folder on a new branch.
+  And it takes a new name where the branch is there already.
+- **"Resolve & merge" merges the pull request it was pressed for,** and only one of the
+  session's own branch. Today it merges whichever shows by then.
 - **The arrow of the microphone** also shows while the keyboard is on it or on the
   button, and both have a ring then. Today Tab stops at an arrow that nobody sees.
 
@@ -304,6 +401,22 @@ and calls tools on command.
 - **Both themes:** the page at rest, cards and tool rows, the command list, the
   run panel, the plus menu, the permission panel, the answers to `/usage`,
   `/context` and `/plan`.
+- **Dark only:** the lists of skills, hooks, commands and MCP servers, a diff that is wider
+  and higher than its card, two memory files, and all of them after another chat was open.
+- **Dark only:** `/help` in a chat and in a draft: its three parts, scrolled to the end,
+  closed by Escape and by a press beside it.
+- **Dark only:** the session's details as a column and as a card: a call and a pull request
+  that open, rules that are written and saved, the context before and after a turn, and an
+  agent that begins and ends; a server's error, a dev server, a command under its program,
+  the menu of the changes and "Create PR".
+- **Dark only:** the keys to commit and push, merge, pull, open a pull request's page and stop
+  all agents, the last one also under the settings.
+- **Dark only:** two, three and four chats side by side: dragged to each edge and the middle,
+  also over the details, the edge between two, changes beside one of them, and closing one.
+- **Dark only:** the outline of a chat with nine messages of the user's: the mark that is
+  on, the list, the first one, one in the middle, the last but one and the start.
+- **Dark only:** the saved prompts in a chat and in a draft: the keys, a search that finds
+  one and one that finds none, sending one, and slugs that aren't there or are empty.
 - **Dark only:** opened tool rows, the question panel, a queued message, the file
   list, tooltips, an answer as it streams, earlier messages, a pasted image.
 - **Dictation,** in both themes, with silence for a microphone and a stand-in for the
@@ -316,6 +429,14 @@ and calls tools on command.
 - **The styles and views,** dark only: Reading and Focused side by side with today's,
   with a turn opened and closed, and one that ended without an answer. Verbose, Summary
   and the cards in the settings without today's beside them.
+- **The branches,** dark only and without today's beside them: both menus, switching, also
+  where git refuses, a new branch, another base, syncing, a branch changed from outside,
+  a worktree, and the menu while the agent works.
+- **The pull requests,** the same way, with a stand-in for GitHub's CLI: the list, the
+  checks, running one again, merging, one with conflicts that the agent resolves, one of
+  another branch, and the next round, also where a file or a commit is only here. Making
+  one, from a branch and from the base, with the dialog and without. A review, with a
+  stand-in for the agent.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.
@@ -358,7 +479,8 @@ with Core Text, and one object knows them all, in their order.
 - **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
 - **"Show earlier messages"** counts a folded turn as one.
 - **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
-- **A tool row's background shows whole,** as in the GPUI app.
+- **A tool row's background shows whole,** and the answers to the app's own commands differ,
+  as in the GPUI app.
 
 ### Checked
 
@@ -368,7 +490,12 @@ sessions with 52 messages were opened one after another: their messages, the mar
 in them, what their tool rows open to, the earlier messages behind the first twelve,
 opening the same session twice, and renaming from the chat's menu. Later a session was read
 in every style and view: what is folded, what its steps open to, and that the choice is
-kept.
+kept. Then the app's own commands were given in a chat: what each card says, and that all
+of them are there after another chat was open. `/help` was opened there too, in a chat and
+in a draft, and closed by Escape. The saved prompts were searched and sent there as well,
+from their dialog and by their slug. The outline's list was read in a chat with sixteen
+messages, and what it opens of the earlier ones. The session's details were read there before
+and after a turn, with rules that were saved and a call that opened.
 
 **Fixed on the way:** the core ended the app when something changed in a chat after
 its servers had been told. It asked a finished question once more.
@@ -387,7 +514,9 @@ What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac
 | `apps/macos/Fleetify/Composer/PresenceCardView.swift` | The card over the mark: what the agent did in this chat, how often the user was here lately, what to ask next |
 | `apps/macos/Fleetify/Composer/ServersButton.swift` | The button for the servers whose tools the agent gets, with its menu |
 | `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
-| `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, the branches, and the panel that changes it |
+| `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, and the panel that changes it |
+| `apps/macos/Fleetify/Composer/BranchStrip.swift` | The branches the session works on, with their menus, what they change, and "Sync main" |
+| `apps/macos/Fleetify/Composer/PullStrip.swift` | The pull requests beside them: the chip with its list, the checks, and merging |
 | `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
 | `apps/macos/Fleetify/Composer/Dictating.swift` | Dictation: the arrow beside the microphone's button with its menu, the wave, and why it didn't work |
 | `apps/macos/Fleetify/Model/ComposerModel.swift` | What it shows: a copy of the core's, what is open over it, and its keys |
@@ -425,6 +554,9 @@ The app has the speech engine for this computer, whisper.cpp, as the other two d
   Why one failed stays in the window, and its menu scrolls when there are many
   microphones.
 - **The arrow beside the microphone** also shows when the keyboard is on the button.
+- **The branches** differ as in the GPUI app: they wait for the agent's turn, there are none
+  for a folder that isn't on this Mac, and a commit without a branch says so. So do the pull
+  requests: merging asks first and loses nothing here, and no round starts by itself.
 
 ### Checked
 
@@ -435,7 +567,10 @@ effort, attached files and images, sending, stopping, queueing, a permission tha
 allowed, two questions with an answer of the user's own, and earlier messages. And a
 dictation, with silence for a microphone and a stand-in for the service: into an empty
 field and into the middle of a text, picking a microphone and one that is gone, and
-closing the microphone while it opens, while it listens and with its chat.
+closing the microphone while it opens, while it listens and with its chat. The branches, in a
+sample repository with a remote: switching, also where git refuses, a new one, another
+base, syncing, and the changes that the counts open. The pull requests, with a stand-in for
+GitHub's CLI: the list, the checks, running one again and merging.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show. What it feels like
 to type, an input method for Chinese or Japanese, pasting and dropping, the wheel over
@@ -613,9 +748,6 @@ and four ways to start.
 - **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
   head of the overview, and the commands for the look, the island and the demo.
 - **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
-- **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
-  says so.
-- **In a project's head:** what its sessions cost.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
@@ -806,7 +938,7 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 ### What it leaves out
 
 - **In the control centre:** what the GPUI app leaves out there.
-- **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
+- **On the composer:** what the GPUI app leaves out on its bar.
 - **How the empty map comes in.** All of it is there at once.
 - **The blur** behind what lies over the map. It is solid instead.
 
@@ -2462,8 +2594,12 @@ button for each thing that can fix it.
 An agent's sign-in or install opens in [a terminal](#a-terminal), and the server is looked
 at again once that ended well.
 
-**Left out:** "Pick another folder", for a session whose folder is gone. It needs the row
-that a new session is set up with, under a session that has started.
+"Pick another folder", for a session whose folder is gone, brings the row back that a new
+session is set up with, with the servers open in it. Once a place was picked, the app asks
+whether the session is to run there: its agent starts a new conversation, and the chat's
+messages stay. The row goes with its menu. A repository is cloned after the user agreed,
+not before, and a container is told to the backend with its folder; when a move fails, a
+notice says why, where today only the log does.
 
 **Checked on Linux** with a stand-in for `ssh` that only says what it would run in a
 terminal. The GPUI app beside today's: the chip, its menu, and the card of an agent that

@@ -65,6 +65,45 @@ pub struct ListedModels {
     pub current: Option<String>,
 }
 
+/// Something that an agent finds in its folders: a skill, a hook or a command.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AgentItem {
+    pub name: String,
+    /// What the name is in, such as the plugin.
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// Where it comes from: `bundled`, `user`, `project`, `plugin` or `system`.
+    #[serde(default)]
+    pub source_tier: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// A prompt to send: the user's own from the library, or one of a plugin's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SavedPrompt {
+    pub id: String,
+    pub name: String,
+    /// What `/prompts` finds it by.
+    pub slug: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `user`, or the plugin's name.
+    pub source: String,
+    pub body: String,
+}
+
+/// A CLAUDE.md that an agent reads.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ClaudeFile {
+    pub path: String,
+    pub content: String,
+    /// `project`, or `user` for one that is for all of them.
+    pub scope: String,
+}
+
 /// Whether the shared model catalogue was found changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct CatalogCheck {

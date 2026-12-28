@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fleetify_client::protocol::{
-    ContainerRecipe, NewSession, RunsAt, Server, Session, SessionChange, ToAttach,
+    ContainerRecipe, NewPlace, NewSession, RunsAt, Server, Session, SessionChange, ToAttach,
 };
 
 use crate::agents::models::{self, Use, ASKED, AUTO};
@@ -80,6 +80,15 @@ pub enum Source {
     Remote,
     /// In a container.
     Container,
+}
+
+/// Asks whether a session is to work somewhere else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MoveQuestion {
+    pub title: String,
+    pub message: String,
+    pub confirm: String,
 }
 
 /// A session that isn't started yet.
@@ -154,6 +163,17 @@ impl Draft {
         session.use_worktree = false;
         session.effort = None;
         draft
+    }
+
+    /// Where `session` works, to pick another place for it.
+    pub fn of_session(session: &Session) -> Self {
+        Self {
+            session: Arc::new(session.clone()),
+            repository: None,
+            attached: Vec::new(),
+            recipe: None,
+            is_chosen: true,
+        }
     }
 
     pub fn session(&self) -> &Arc<Session> {
@@ -459,6 +479,48 @@ impl Draft {
                 (None, Some(recipe)) => Some(RunsAt::Container(recipe.clone())),
                 // The folder says that it runs in one of the user's.
                 (None, None) => None,
+            },
+        }
+    }
+
+    /// Where a session that is there already works from now on, if it is this.
+    /// `cloned` is the folder that its repository was cloned to.
+    pub fn new_place(&self, cloned: Option<&str>) -> Option<NewPlace> {
+        if let Some((id, folder)) = self.server() {
+            return Some(NewPlace::Server {
+                remote_connection_id: id.to_owned(),
+                remote_workdir: folder.to_owned(),
+            });
+        }
+        let project_path = cloned.or(self.folder())?.to_owned();
+        Some(match &self.recipe {
+            Some(recipe) => NewPlace::Container {
+                project_path,
+                recipe: recipe.clone(),
+            },
+            None if self.container().is_some() => NewPlace::InContainer { project_path },
+            None => NewPlace::Here { project_path },
+        })
+    }
+
+    /// What the user is asked before a session that has talked moves here:
+    /// `server` is what the server is called.
+    pub fn asks_to_move(&self, server: &str) -> MoveQuestion {
+        match self.server() {
+            Some((_, folder)) => MoveQuestion {
+                title: format!("Run this session on {server}?"),
+                message: format!(
+                    "The agent on {server} starts a new conversation in {folder}. This chat's \
+                     messages stay here."
+                ),
+                confirm: format!("Run on {server}"),
+            },
+            None => MoveQuestion {
+                title: "Run this session on this machine?".to_owned(),
+                message: "The agent here starts a new conversation. This chat's messages stay \
+                          here."
+                    .to_owned(),
+                confirm: "Run here".to_owned(),
             },
         }
     }

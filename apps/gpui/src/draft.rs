@@ -46,6 +46,7 @@ impl AppState {
             page: Page::Fleet,
             session: None,
         });
+        self.leave_panes();
         self.moved(cx);
         let draft = Draft::new(self.defaults(), self.agents_sessions());
         self.drafts += 1;
@@ -110,6 +111,7 @@ impl AppState {
     /// or models.
     pub(crate) fn look_at_draft(&mut self, cx: &mut Context<Self>) {
         self.heal_draft();
+        self.close_gone_panes(cx);
         // The session that was started from it may be there now.
         let Some(chat) = self.handed_over.take() else {
             return;

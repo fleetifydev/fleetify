@@ -3,7 +3,7 @@
 //! to run there or to use the server's tools.
 
 use fleetify_client::protocol::{
-    EntryKind, Server, ServerFolder, ServerMode, ServerPlace, ServerState,
+    EntryKind, Server, ServerFolder, ServerMode, ServerPlace, ServerState, ToAttach,
 };
 use fleetify_host::server_folders::ServerFolders;
 use fleetify_viewmodel::draft::{Draft, Source};
@@ -17,7 +17,7 @@ use gpui::{
 
 use super::parts::{quiet, words, TEXT};
 use super::source::WIDTH;
-use super::Setup;
+use super::{Picked, Setup};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{line, strong_line};
 use crate::settings::providers::kit::pill;
@@ -108,6 +108,13 @@ impl Setup {
             ServerMode::Run => {
                 self.drop_check(cx);
                 self.set(|draft| draft.run_on(server, path), cx);
+                self.settle();
+            }
+            ServerMode::Attach if let Some(moving) = &mut self.moving => {
+                moving.picked = Some(Picked::Tools(ToAttach {
+                    connection_id: server.id.clone(),
+                    workdir: Some(path.to_owned()),
+                }));
             }
             ServerMode::Attach => self.set(|draft| draft.attach(&server.id, Some(path)), cx),
         }

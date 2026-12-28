@@ -36,7 +36,6 @@ struct ServersButton: View {
         .fixedSize()
         // The field has what is left of the row.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { composer.serversWidth = $0 + 2 }
-        .onDisappear { composer.serversWidth = 0 }
     }
 }
 

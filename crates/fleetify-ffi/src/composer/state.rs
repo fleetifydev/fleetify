@@ -1,8 +1,11 @@
 //! What Swift sees of a composer.
 
 use fleetify_viewmodel::agents::modes::Tone;
+use fleetify_viewmodel::chat::branches::Side;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
+use fleetify_viewmodel::chat::pulls::{Outcome, Standing};
+use fleetify_viewmodel::help::Help;
 
 use super::hub::ComposerOnMap;
 use super::servers::ComposerServers;
@@ -72,10 +75,12 @@ pub enum ComposerEffect {
     /// The user wants another session.
     NewSession,
     OpenRunPanel,
-    /// The user asked for what the app doesn't have yet.
-    NotHere {
-        what: String,
+    /// What the app can do is to be listed.
+    OpenHelp {
+        help: Help,
     },
+    /// The user picks one of the saved prompts (`Composer::prompts`).
+    OpenPrompts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -254,13 +259,172 @@ pub struct Microphone {
 }
 
 /// Where a session works.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WorkPlace {
     /// Its own branch, if it has one, and the repository's.
     pub own: Option<WorkBranch>,
     pub base: WorkBranch,
     /// It works in a worktree.
     pub is_worktree: bool,
+    /// The branches can be pressed for their menus.
+    pub has_menus: bool,
+    pub counts: Option<WorkCounts>,
+    pub sync: Option<SyncButton>,
+    /// The one that is open.
+    pub menu: Option<WorkBranchMenu>,
+    pub pulls: WorkPulls,
+}
+
+/// What shows of the repository's pull requests.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WorkPulls {
+    /// The one that is picked, before the branches, and all that are open.
+    pub chip: Option<PullChip>,
+    pub rows: Vec<PullRow>,
+    /// It isn't known yet if the branch has one.
+    pub is_checking: bool,
+    /// What can be done with the one that shows.
+    pub cluster: Option<PullCluster>,
+    /// The branch's own, once it was merged.
+    pub merged: Option<MergedPull>,
+    /// The branch's own, once it was closed, if there is no other.
+    pub closed: Option<u64>,
+    /// One can be made for the branch.
+    pub making: Option<MakingPull>,
+    /// Who would review what the branch changes, if there is something.
+    pub reviewer: Option<String>,
+}
+
+/// What making a pull request does.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MakingPull {
+    pub button: PullButton,
+    pub branches: String,
+    /// The user can write it, or make a draft.
+    pub has_more: bool,
+    pub says: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullChip {
+    pub number: u64,
+    pub standing: Standing,
+    pub word: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRow {
+    pub number: u64,
+    pub name: String,
+    pub is_draft: bool,
+    pub standing: Standing,
+    pub is_shown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PullCluster {
+    pub number: u64,
+    /// `None` for one without any.
+    pub checks: Option<PullChecks>,
+    pub button: PullButton,
+    /// The agent is to resolve its conflicts before it is merged.
+    pub resolves: bool,
+    /// What the user is asked before.
+    pub asking: Option<MergeAsking>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PullChecks {
+    pub passed: usize,
+    pub failed: usize,
+    pub running: usize,
+    /// The part of them that is done.
+    pub done: f32,
+    pub title: String,
+    pub all: Vec<PullCheck>,
+    /// The page with them.
+    pub page: Option<String>,
+    /// Some that failed can run again.
+    pub can_run_again: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullCheck {
+    pub name: String,
+    pub outcome: Outcome,
+    pub url: Option<String>,
+    pub can_run_again: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullButton {
+    pub says: String,
+    pub hint: String,
+    pub is_busy: bool,
+    pub can_press: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MergeAsking {
+    pub title: String,
+    pub name: String,
+    pub branches: String,
+    pub says: String,
+    pub agrees: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MergedPull {
+    pub number: u64,
+    /// In a worktree, for what comes next.
+    pub starts: Option<PullButton>,
+}
+
+/// How many lines the branch adds, and how many it takes away.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkCounts {
+    pub added: Option<String>,
+    pub removed: Option<String>,
+    pub hint: String,
+}
+
+/// The button that brings the base up to its remote.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SyncButton {
+    pub says: String,
+    pub hint: String,
+    pub is_running: bool,
+    pub is_enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkBranchMenu {
+    pub side: Side,
+    pub title: String,
+    /// `None` until git said them.
+    pub rows: Option<Vec<WorkBranchRow>>,
+    /// What it says without any.
+    pub empty: String,
+    /// Why what was picked didn't work.
+    pub trouble: Option<String>,
+    /// Why no other can be checked out now.
+    pub waits: Option<String>,
+    /// Something is being done, and nothing else can be.
+    pub is_busy: bool,
+    pub is_creating: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkBranchRow {
+    pub name: String,
+    /// The others come from it.
+    pub is_base: bool,
+    pub is_current: bool,
+    /// It is being checked out.
+    pub is_coming: bool,
+    /// The open pull request that is from it.
+    pub pull: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

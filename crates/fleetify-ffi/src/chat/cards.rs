@@ -2,7 +2,7 @@
 //! for the user to do, and what the app answers to its own commands.
 
 use fleetify_client::protocol::Artifact;
-use fleetify_viewmodel::chat::notices::{Notice, Tone};
+use fleetify_viewmodel::chat::notices::{ListCard, MemoryText, Notice, Tone};
 use fleetify_viewmodel::chat::reading::{host_of, size_of};
 use fleetify_viewmodel::chat::{Block, Page, PageKind};
 
@@ -60,6 +60,20 @@ pub enum ChatCard {
     },
     Usage {
         sections: Vec<UsageSection>,
+    },
+    /// What the agent has, or the MCP servers.
+    List {
+        list: ListCard,
+    },
+    /// What isn't committed.
+    Diff {
+        /// "3 files changed"
+        files: String,
+        text: String,
+    },
+    /// The CLAUDE.md files that the agent reads.
+    Memory {
+        files: Vec<MemoryText>,
     },
 }
 
@@ -219,6 +233,9 @@ impl From<Notice> for ChatCard {
                     sections: sections.collect(),
                 }
             }
+            Notice::List(list) => Self::List { list },
+            Notice::Diff { files, text } => Self::Diff { files, text },
+            Notice::Memory(files) => Self::Memory { files },
         }
     }
 }

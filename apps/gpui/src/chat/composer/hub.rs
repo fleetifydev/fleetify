@@ -19,7 +19,7 @@ use fleetify_viewmodel::fleet::turn::{
 use gpui::{
     canvas, div, prelude::*, px, relative, rgba, Animation, AnimationExt as _, AnyElement,
     AsyncApp, Bounds, BoxShadow, Context, Div, ElementId, Entity, EventEmitter, FontWeight, Hsla,
-    MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Task, Window,
+    MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Window,
 };
 use gpui_base::motion::transition;
 
@@ -171,8 +171,7 @@ impl Composer {
             place: Rc::default(),
             chip: Rc::default(),
         });
-        // Fleet works in no folder of the user's.
-        this._asks_git = Task::ready(());
+        this.follow_branches(cx);
         this.look_at_map(cx);
         this.look_at_questions(window, cx);
         this.ask_for_access(cx);
@@ -267,17 +266,24 @@ impl Composer {
 
     /// Sends what was typed to the agents it is for, at once.
     pub(super) fn send_to_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text.trim().to_owned();
+        if !self.has_target() || text.is_empty() && self.files.is_empty() {
+            return;
+        }
+        let files = self.files.clone();
+        self.tell_target(&text, &files, cx);
+        self.sent_it(false, window, cx);
+    }
+
+    /// Sends a message to the agents that are selected.
+    pub(super) fn tell_target(&mut self, text: &str, files: &[Added], cx: &Context<Self>) {
         let target = self.hub.as_ref().and_then(|hub| hub.target.as_ref());
         let (Some(hub), Some(target)) = (&self.hub, target) else {
             return;
         };
-        let text = self.text.trim().to_owned();
-        if text.is_empty() && self.files.is_empty() {
-            return;
-        }
-        let images = self.files.iter().map(|added| added.file.content.clone());
+        let images = files.iter().map(|added| added.file.content.clone());
         let message = Outgoing {
-            text: text.clone(),
+            text: text.to_owned(),
             images: images.collect(),
             ..Outgoing::default()
         };
@@ -285,8 +291,7 @@ impl Composer {
         for id in &target.ids {
             scene.send(id, message.clone());
         }
-        self.sent.add(&text);
-        self.sent_it(false, window, cx);
+        self.sent.add(text);
     }
 
     /// Does what a message to Fleet says that the app carries out itself.

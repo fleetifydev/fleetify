@@ -22,8 +22,8 @@ mod settings;
 mod usage;
 
 pub use agents::{
-    AgentTemplate, CatalogCheck, Effort, Features, FolderEntry, FoundFile, GitState, ListedModel,
-    ListedModels, Persona, PluginCommand, TextHit,
+    AgentItem, AgentTemplate, CatalogCheck, ClaudeFile, Effort, Features, FolderEntry, FoundFile,
+    GitState, ListedModel, ListedModels, Persona, PluginCommand, SavedPrompt, TextHit,
 };
 pub(crate) use chat::readable;
 pub use chat::{
@@ -83,8 +83,9 @@ pub use remote::{
 };
 pub(crate) use remote::{ServerInUse, ServerStands, TestAnswer};
 pub use session::{
-    is_display_only, AgentMessage, Cloned, GitDiff, KeptConversation, Message, NewSession,
-    RemoteBranches, RunsAt, Session, SessionChange, StatusChange, Stopped, TaskOutput,
+    is_display_only, AgentMessage, Cloned, GitDiff, KeptConversation, Message, NewPlace,
+    NewSession, NextRound, RemoteBranches, RunsAt, Session, SessionChange, StatusChange, Stopped,
+    TaskOutput,
 };
 pub use settings::{AgentMode, ElsewhereQuestion, ElsewhereSwitch};
 pub(crate) use settings::{ElsewhereSwitches, KeptAgentMode, Rules, Switched};

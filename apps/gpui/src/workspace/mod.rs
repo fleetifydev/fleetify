@@ -8,8 +8,8 @@ mod files;
 mod launch;
 mod memories;
 mod menu;
-mod quick_menu;
-mod selecting;
+pub mod quick_menu;
+pub(crate) mod selecting;
 mod side_chat;
 mod tasks;
 mod terminals;
@@ -330,8 +330,9 @@ impl WorkspacePanel {
             self.browser = None;
         }
         // It is still drawn while it slides away.
-        let front = workspaces.now().front();
-        let is_there = workspaces.is_open() || state.workspace_takes > 0.0;
+        let front = workspaces.beside(&self.session).front();
+        let is_there = workspaces.is_open_beside(&self.session)
+            || !workspaces.is_split() && state.workspace_takes > 0.0;
         if !is_there || front.is_none() {
             self.shown = None;
         }
@@ -462,7 +463,8 @@ impl WorkspacePanel {
     }
 
     fn bar(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let workspace = self.state.read(cx).workspaces.now().clone();
+        let workspaces = &self.state.read(cx).workspaces;
+        let workspace = workspaces.beside(&self.session).clone();
         let front = workspace.front();
         if self.tab_in_sight != front {
             self.tab_in_sight = front;
@@ -534,7 +536,8 @@ impl WorkspacePanel {
             }
             _ => None,
         };
-        let is_beside_chat = self.state.read(cx).workspaces.inside().is_none();
+        let workspaces = &self.state.read(cx).workspaces;
+        let has_more_room = workspaces.inside().is_none() && !workspaces.is_split();
         let is_wide = workspace.is_wide();
         let (name, which) = if is_wide {
             ("Back to the side", Icon::Minimize)
@@ -572,8 +575,9 @@ impl WorkspacePanel {
             .children(more)
             .child(div().flex_1())
             .children(options)
-            // Inside of an agent on Fleet's map there is no more room.
-            .children(is_beside_chat.then_some(wide))
+            // Inside of an agent on Fleet's map there is no more room, nor beside
+            // one of several chats.
+            .children(has_more_room.then_some(wide))
             .child(hide)
     }
 
@@ -583,7 +587,8 @@ impl WorkspacePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(view) = self.state.read(cx).workspaces.now().front() else {
+        let workspaces = &self.state.read(cx).workspaces;
+        let Some(view) = workspaces.beside(&self.session).front() else {
             return launch::list(&self.state, palette, window, cx).into_any_element();
         };
         if self.shown.replace(view) != Some(view) {

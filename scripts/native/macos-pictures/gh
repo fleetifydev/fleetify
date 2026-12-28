@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Stands in for GitHub's CLI while the pictures are taken: signed in once
+# /tmp/gh-signed-in is there, with two sample pull requests.
+[ "$1" = --version ] && { echo "gh version 2.108.0"; exit; }
+[ -e /tmp/gh-signed-in ] || exit 1
+
+check() { echo "{\"name\":\"$1\",\"status\":\"COMPLETED\",\"conclusion\":$2,\"detailsUrl\":\"https://github.com/sample/shop/actions/runs/1/job/$3\"}"; }
+pull() { # number title branch checks
+  echo "{\"number\":$1,\"title\":\"$2\",\"headRefName\":\"$3\",\"baseRefName\":\"main\",\"state\":\"OPEN\",\"isDraft\":false,
+    \"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"UNSTABLE\",\"url\":\"https://github.com/sample/shop/pull/$1\",
+    \"comments\":[],\"additions\":12,\"deletions\":4,\"statusCheckRollup\":[$4]}"
+}
+own=$(pull 12 "Keep the order of the queue" fix/the-queue \
+  "$(check Build '"SUCCESS"' 1),$(check Tests '"FAILURE"' 2),$(check "macOS app" null 3)")
+other=$(pull 15 "A price for the bicycle bell" release-1 "$(check Build '"SUCCESS"' 4)")
+
+case "$1 $2 $3" in
+  "auth status "*) echo "Logged in" ;;
+  "api user "*) echo sample ;;
+  "pr list --head") [ "$4" = fix/the-queue ] && echo "[$own]" || echo "[]" ;;
+  "pr list "*) echo "[$other,$own]" ;;
+  "pr view 12") echo "$own" ;;
+  "pr view 15") echo "$other" ;;
+  *) exit 1 ;;
+esac

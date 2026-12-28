@@ -16,6 +16,8 @@ final class ChatModel {
     let session: String
     /// What the session is going to be, while it isn't started yet.
     @ObservationIgnored let draft: DraftModel?
+    /// Where it is to work instead, while the user picks that.
+    private(set) var moving: DraftModel?
     @ObservationIgnored let core: Chat
     @ObservationIgnored let scroll = PageScroll()
     @ObservationIgnored let texts = PageTexts()
@@ -97,6 +99,38 @@ final class ChatModel {
         texts.order = { [weak self] in self?.order() ?? [:] }
     }
 
+    // MARK: Another place to work
+
+    /// Has the user pick another place for the session: the row over the
+    /// composer comes back until something was picked in it.
+    func pickPlace(in app: AppModel) {
+        guard draft == nil, let place = app.core.placeOf(sessionId: session) else { return }
+        endPicking()
+        let model = DraftModel(core: place)
+        model.composer = composer
+        model.picked = { [weak self, weak app] what in
+            guard let self else { return }
+            endPicking()
+            switch what {
+            case .place(let question): app?.askToMove(place, question)
+            case .tools(let server, let folder): composer.act { $0.attachServerIn(id: server, folder: folder) }
+            }
+        }
+        moving = model
+        Task { await model.follow() }
+        model.act { $0.lookAt(tab: .remote) }
+        model.show(.source)
+    }
+
+    /// The row goes again.
+    func endPicking() {
+        guard let model = moving else { return }
+        moving = nil
+        model.leave()
+        // Another menu of the row opened in its place.
+        if [.source, .branches, .history].contains(composer.open) { composer.close() }
+    }
+
     // MARK: What shows
 
     /// How many earlier messages don't show.
@@ -129,6 +163,47 @@ final class ChatModel {
         scroll.growsAbove()
         window += Self.more
     }
+
+    /// What the user said, to go back to.
+    private(set) var asks: [Ask] = []
+    /// Where on the page the user's messages start that show.
+    @ObservationIgnored var places: [String: CGFloat] = [:]
+    @ObservationIgnored private var jump: Task<Void, Never>?
+
+    /// One of the user's messages, for the outline.
+    struct Ask: Equatable, Identifiable {
+        let id: String
+        let text: String
+    }
+
+    /// The place of the last of them that is above this height of the page. One
+    /// that doesn't show is above all that does.
+    func passed(at height: CGFloat) -> Int {
+        asks.lastIndex { places[$0.id].map { $0 <= height } ?? true } ?? 0
+    }
+
+    /// Goes to the user's message `id`, or to the start of all.
+    func go(to id: String?) {
+        let at = id.map { id in messages.firstIndex { $0.id == id } } ?? 0
+        guard let at else { return }
+        if at < hidden {
+            scroll.growsAbove()
+            window = messages.count - at
+        }
+        jump?.cancel()
+        jump = Task { [weak self] in
+            // What is new is laid out first.
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .milliseconds(34))
+                guard !Task.isCancelled, let self else { return }
+                guard let id else { return scroll.leave(to: 0) }
+                if let place = places[id] { return scroll.leave(to: place - Self.underHeader) }
+            }
+        }
+    }
+
+    /// How far under the page's top such a message comes: the header lies over it.
+    private static let underHeader: CGFloat = 44
 
     private func loadOlder() {
         if status.loaded, status.hasOlder, !status.loadingOlder { core.loadOlder() }
@@ -213,7 +288,11 @@ final class ChatModel {
                 let isOtherStart = start < next.count && next[start].id != first
                 if isOtherStart || start > 0 && !hadMore { scroll.growsAbove() }
             }
-            if hadMessages != next { messages = next }
+            if hadMessages != next {
+                messages = next
+                let now = next.compactMap { message in message.ask.map { Ask(id: message.id, text: $0) } }
+                if now != asks { asks = now }
+            }
         }
         changes += 1
         scroll.isGrowing = status.running

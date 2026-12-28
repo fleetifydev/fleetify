@@ -4,6 +4,8 @@
 //   hand type <text>
 //   hand click|double|right|over <x> <y>
 //   hand drag <x> <y> <to x> <to y>
+//   hand hold <x> <y> <to x> <to y>   the same, without letting go
+//   hand let <x> <y>
 //   hand scroll <x> <y> <points, down when positive>
 //   hand window <app>    waits for a window of the app; fails when none comes
 //   hand front <app>     asks for the app to be in front; fails unless it then is
@@ -62,7 +64,8 @@ case "right":
     mouse(.mouseMoved, point(0), .right)
     mouse(.rightMouseDown, point(0), .right)
     mouse(.rightMouseUp, point(0), .right)
-case "drag":
+// "hold" is a drag that goes on: "let" ends it where it is.
+case "drag", "hold":
     let (from, to) = (point(0), point(2))
     mouse(.mouseMoved, from)
     mouse(.leftMouseDown, from)
@@ -70,7 +73,8 @@ case "drag":
         let part = Double(step) / 10
         mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part))
     }
-    mouse(.leftMouseUp, to)
+    if given.first == "drag" { mouse(.leftMouseUp, to) }
+case "let": mouse(.leftMouseUp, point(0))
 case "scroll":
     mouse(.mouseMoved, point(0))
     var left = numbers[2]

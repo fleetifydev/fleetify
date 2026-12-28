@@ -104,7 +104,16 @@ final class PageScroll {
 
     // MARK: The scroll view
 
-    func hold(_ view: NSScrollView?) {
+    /// Moves `view` from now on, in place of the one before.
+    func hold(_ view: NSScrollView) { take(view) }
+
+    /// `view` goes away. A page that is drawn anew elsewhere is there before the
+    /// one it was goes: that one takes nothing from it.
+    func letGo(of view: NSScrollView?) {
+        if view === self.view { take(nil) }
+    }
+
+    private func take(_ view: NSScrollView?) {
         guard view !== self.view else { return }
         for watch in watches { NotificationCenter.default.removeObserver(watch) }
         watches = []
@@ -160,6 +169,7 @@ final class PageScroll {
         if abs(shown - place.shown) > 0.5 {
             place.shown = shown
             place.offset = offset
+            if startsAtEnd, most - place.offset < 1 { isAway = false }
             // The end stays in sight.
             if !isAway { move(to: most) }
             return
@@ -189,6 +199,9 @@ final class PageScroll {
         }
         guard !isAway else {
             place.offset = offset
+            // It got so much shorter, or its place so much higher, that its end is
+            // in sight again.
+            if startsAtEnd, most - place.offset < 1 { isAway = false }
             return
         }
         if isOtherWidth || ends > 0 {
@@ -219,6 +232,12 @@ final class PageScroll {
     func go(to offset: CGFloat) {
         goal = offset
         frames.start()
+    }
+
+    /// The same for the user, who may leave the end that way.
+    func leave(to offset: CGFloat) {
+        isAway = most - offset > Self.away
+        go(to: offset)
     }
 
     /// Moves as the user has it.

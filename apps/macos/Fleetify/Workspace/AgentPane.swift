@@ -6,6 +6,7 @@ import SwiftUI
 struct AgentPane: View {
     let app: AppModel
     let chat: ChatModel
+    let workspace: WorkspaceModel
 
     @Environment(\.look) private var look
 
@@ -42,7 +43,7 @@ struct AgentPane: View {
     @ViewBuilder
     private func run(of agent: AgentLook) -> some View {
         Group {
-            if let run = app.workspace.run, run.agent == agent.id {
+            if let run = workspace.run, run.agent == agent.id {
                 Transcript(chat: run.chat, isBare: true) {
                     task(agent)
                 } under: {
@@ -54,7 +55,7 @@ struct AgentPane: View {
                 Color.clear
             }
         }
-        .onChange(of: agent.id, initial: true) { app.workspace.show(agent.id, of: chat.session) }
+        .onChange(of: agent.id, initial: true) { workspace.show(agent.id, of: chat.session) }
     }
 
     private var red: Color { look.pick(dark: rgb(0xe5735f), light: rgb(0xc4432b)) }

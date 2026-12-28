@@ -15,9 +15,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, sleep_until, Instant};
 
 use super::board::Board;
+use super::composer::context_used;
 use super::context::{Effect, EnhanceError, Known, Rows, PAGE};
 use super::history::Messages;
-use super::message::{Attachment, Block, Message, Role};
+use super::message::{Attachment, Block, Message, Role, NOTE};
 use super::orders::{self, Context, Order};
 use super::send::Outgoing;
 use super::state::Chat;
@@ -27,7 +28,7 @@ use crate::clock;
 use crate::draft;
 use crate::observe::{Observable, Pace, Publisher, Subscription};
 use crate::sessions::{CommandError, SessionListVm, Sessions};
-use crate::usage::{AccountUse, Report, Runs, Usage};
+use crate::usage::{AccountUse, Held, Report, Runs, Usage};
 use crate::work::{Asks, Calls, Closed, Step};
 
 /// Every chat of the app. Cheap to clone; it ends once every clone and every
@@ -107,6 +108,19 @@ impl ChatsVm {
             usage,
         };
         (vm, core.run(asked, events, sessions))
+    }
+
+    /// What a chat showed last, if it was open.
+    pub fn known(&self, session_id: &str) -> Option<Transcript> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.get(session_id).cloned()
+    }
+
+    /// The attached server that a session's agent asks to use now.
+    pub fn asks_about(&self, session_id: &str) -> Option<String> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = latest.get(session_id)?.permission.as_ref()?;
+        Some(asked.server.as_ref()?.name.clone())
     }
 
     /// A window on `session_id`'s chat. It starts with what the chat showed
@@ -428,6 +442,18 @@ impl ChatTranscriptVm {
             });
             return;
         }
+        if let Order::List(what) = *order {
+            self.note(Role::User, echo);
+            let session = session.clone();
+            self.window.asks.tell(move |core| {
+                let client = core.client.clone();
+                let asked = async move { (orders::list(&client, &session, what).await, id) };
+                core.calls.start(asked, |core, (card, id)| {
+                    core.note(&id, Role::Assistant, card);
+                });
+            });
+            return;
+        }
         let Some(reply) = orders::reply(order, session, lineup, context) else {
             return;
         };
@@ -601,7 +627,7 @@ impl Core {
 
     fn note(&mut self, id: &str, role: Role, block: Block) {
         self.board.on(id, now(), |chat, cx| {
-            let id = cx.id();
+            let id = format!("{NOTE}{}", cx.id());
             chat.add(id, role, vec![block], clock::text(cx.now));
         });
     }
@@ -680,6 +706,7 @@ impl Core {
 
     fn publish(&mut self) {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut is_new = false;
         for id in self.board.changed() {
             let Some(chat) = self.board.chat(&id) else {
                 latest.remove(&id);
@@ -690,7 +717,29 @@ impl Core {
                 window.publish(chat.shown.clone());
             }
             self.list.set_chat(&id, Some(chat.shown.glance()));
+            if !chat.shown.turn.running {
+                let told = chat.shown.context.map(|told| Held {
+                    tokens: told.used,
+                    most: Some(told.most),
+                });
+                let read = || {
+                    // The user may have emptied it.
+                    let history = &chat.shown.history;
+                    let is_empty = history.loaded
+                        && history.trouble.is_none()
+                        && chat.shown.messages.is_empty()
+                        && self.usage.held(&id).tokens > 0;
+                    let tokens = context_used(&chat.shown.messages);
+                    let tokens = tokens.or(is_empty.then_some(0))?;
+                    Some(Held { tokens, most: None })
+                };
+                let held = told.or_else(read);
+                is_new |= held.is_some_and(|held| self.usage.hold(&id, held));
+            }
             latest.insert(id, chat.shown.clone());
+        }
+        if is_new {
+            self.told.publish(self.usage.clone());
         }
     }
 

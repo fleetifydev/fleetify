@@ -21,7 +21,7 @@ use crate::chat::server_chip::ServerChip;
 use crate::sidebar::menus::{open_session_menu, FromHeader, Opener};
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
-use crate::ui::button::{fading, Fades};
+use crate::ui::button::{fading, pressable, Fades};
 use crate::ui::field::{field, show};
 use crate::ui::icon::icon;
 use crate::ui::motion::Hover;
@@ -286,7 +286,43 @@ impl Render for Header {
             head_button("Share session", Icon::Share, 16.0, is_open, palette)
                 .on_click(cx.listener(|this, _, window, cx| this.share(window, cx)))
         });
-        let is_open = self.state.read(cx).workspaces.is_open();
+        // Nor are there any details of it.
+        let state = self.state.read(cx);
+        let details = state.session(&self.session).is_some().then(|| {
+            let shows = state.remembered.get().shows_details;
+            let name = if shows {
+                "Hide session details"
+            } else {
+                "Show session details"
+            };
+            let state = self.state.clone();
+            head_button(name, Icon::List, 16.0, shows, palette).on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state
+                        .remembered
+                        .update(|kept| kept.shows_details = !kept.shows_details);
+                    cx.notify();
+                });
+            })
+        });
+        let state = self.state.read(cx);
+        let is_open = state.workspaces.is_open_beside(&self.session);
+        let is_split = state.panes.is_split() && state.draft().is_none();
+        let close = is_split.then(|| {
+            let (state, session) = (self.state.clone(), self.session.clone());
+            let close = pressable("close pane", "Close pane")
+                .justify_center()
+                .size(px(22.0))
+                .rounded(px(5.0))
+                .text_color(palette.low())
+                .hover(|close| close.bg(palette.fg(0.08)).text_color(palette.high()))
+                .child(icon(Icon::X, 12.0).stroke(2.25))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |state, cx| state.close_pane(&session, cx));
+                });
+            titled(close, "Close pane")
+        });
         let panel = (!is_open).then(|| self.panel.clone());
         div()
             .absolute()
@@ -315,7 +351,9 @@ impl Render for Header {
                             .gap(px(4.0))
                             .child(self.server.clone())
                             .children(share)
-                            .children(panel),
+                            .children(details)
+                            .children(panel)
+                            .children(close),
                     ),
             )
     }

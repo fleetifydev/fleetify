@@ -6,6 +6,8 @@ import SwiftUI
 struct TerminalsPane: View {
     let app: AppModel
     let shells: ShellsModel
+    /// How large their letters are.
+    let letters: UInt8
 
     @Environment(\.look) private var look
 
@@ -13,7 +15,7 @@ struct TerminalsPane: View {
         VStack(spacing: 0) {
             if shells.all.count > 1 || shells.renamed != nil { strip }
             if let shown = shells.shown {
-                TerminalPane(terminal: shown, startsFocused: shells.takesKeyboard, letters: app.workspace.letters)
+                TerminalPane(terminal: shown, startsFocused: shells.takesKeyboard, letters: letters)
                     // Another session's doesn't take it from the composer.
                     .onAppear { shells.takesKeyboard = false }
                     .id(ObjectIdentifier(shown))
@@ -155,7 +157,7 @@ struct TerminalMenu: View {
                     ends: size == app.workspace.letters ? [.tick] : []
                 ) {
                     app.closeMenu()
-                    app.workspace.setLetters(size)
+                    app.setLetters(size)
                 }
             }
         }

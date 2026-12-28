@@ -148,6 +148,7 @@ impl Setup {
         self.open = None;
         self.drop_check(cx);
         self.set(|draft| draft.pick_repository(url), cx);
+        self.settle();
         cx.notify();
     }
 

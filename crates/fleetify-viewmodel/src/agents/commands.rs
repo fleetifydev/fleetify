@@ -33,8 +33,11 @@ impl Template {
     }
 }
 
+/// Commands with their slash, and what each does.
+pub(crate) type Table = &'static [(&'static str, &'static str)];
+
 /// What the app itself does for every agent.
-const OF_FLEET: &[(&str, &str)] = &[
+pub(crate) const OF_FLEET: Table = &[
     ("/new", "Launch a new agent"),
     ("/stop", "Stop an agent — /stop @name or /stop all"),
     ("/restart", "Restart an agent — /restart @name"),
@@ -50,12 +53,12 @@ const OF_FLEET: &[(&str, &str)] = &[
     ("/model", "Switch model — opens the model picker"),
 ];
 
-const OF_MODES: &[(&str, &str)] = &[
+pub(crate) const OF_MODES: Table = &[
     ("/plan", "Switch to plan mode (read-only)"),
     ("/yolo", "Bypass approvals (YOLO)"),
 ];
 
-const OF_CLAUDE_CODE: &[(&str, &str)] = &[
+pub(crate) const OF_CLAUDE_CODE: Table = &[
     ("/compact", "Summarize conversation to free context"),
     ("/context", "Show context window usage"),
     ("/review", "Review a pull request (or uncommitted changes)"),
@@ -79,12 +82,12 @@ const OF_CLAUDE_CODE: &[(&str, &str)] = &[
     ("/memory", "View CLAUDE.md memory files"),
 ];
 
-const OF_CODEX: &[(&str, &str)] = &[(
+pub(crate) const OF_CODEX: Table = &[(
     "/compact",
     "Summarize visible conversation (auto-confirmed)",
 )];
 
-const OF_EVERY_SESSION: &[(&str, &str)] = &[
+pub(crate) const OF_EVERY_SESSION: Table = &[
     ("/hooks", "Show configured lifecycle hooks for this session"),
     ("/skills", "Show installed skills available to this session"),
     ("/usage", "Show token usage and cost for this session"),

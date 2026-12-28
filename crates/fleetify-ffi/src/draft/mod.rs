@@ -40,7 +40,9 @@ use crate::core::Core;
 use crate::running::Running;
 use crate::updates::Updates;
 use container::Starting;
-use state::{AddressCheck, DraftChip, DraftFolder, DraftNotice, DraftStart, DraftState};
+use state::{
+    AddressCheck, DraftChip, DraftFolder, DraftNotice, DraftPicked, DraftStart, DraftState,
+};
 
 pub(crate) mod container;
 mod lists;
@@ -67,6 +69,9 @@ pub(crate) type LastDraft = Arc<Mutex<u64>>;
 pub(crate) struct Drafting {
     links: Links,
     pub chat: ChatTranscriptVm,
+    /// The session that is there already, whose place is picked anew. Without
+    /// it, this is one that isn't started yet.
+    moves: Option<String>,
     number: u64,
     last: LastDraft,
     now: Mutex<Now>,
@@ -95,6 +100,7 @@ struct Now {
     start: Start,
     /// The message that a draft before this one couldn't be started with.
     unsent: Option<Unsent>,
+    picked: Option<DraftPicked>,
 
     repos: Repos,
     reads_repos: Reading,
@@ -189,7 +195,21 @@ impl Core {
         let all = sessions.sessions().snapshot();
         let had = agents_sessions(sessions, &all).map(|session| &**session);
         let draft = Draft::new(defaults, had);
-        SessionDraft::of(self, draft, None)
+        SessionDraft::of(self, draft, None, None)
+    }
+
+    /// Another place to work for a session that is there already. `None` when
+    /// it isn't.
+    pub fn place_of(&self, session_id: &str) -> Option<Arc<SessionDraft>> {
+        let all = self.view_models.sessions.sessions().snapshot();
+        let session = all.0.iter().find(|session| session.id == session_id)?;
+        let draft = Draft::of_session(session);
+        Some(SessionDraft::of(
+            self,
+            draft,
+            None,
+            Some(session.id.clone()),
+        ))
     }
 
     /// The session that `draft` was going to be, once more: with the message
@@ -197,7 +217,7 @@ impl Core {
     pub fn reopen(&self, draft: Arc<SessionDraft>) -> Arc<SessionDraft> {
         let unsent = draft.own.take_failed().map(|(_, unsent)| unsent);
         let again = draft.own.now().draft.clone();
-        SessionDraft::of(self, again, unsent)
+        SessionDraft::of(self, again, unsent, None)
     }
 }
 
@@ -214,9 +234,12 @@ pub(crate) fn agents_sessions<'a>(
 }
 
 impl SessionDraft {
-    fn of(core: &Core, draft: Draft, unsent: Option<Unsent>) -> Arc<Self> {
+    fn of(core: &Core, draft: Draft, unsent: Option<Unsent>, moves: Option<String>) -> Arc<Self> {
         let models = &core.view_models;
-        let (chat, number) = {
+        // The chat of all drafts stays with the last one that is to be started.
+        let (chat, number) = if moves.is_some() {
+            (models.chats.open_draft(), 0)
+        } else {
             let mut last = core
                 .last_draft
                 .lock()
@@ -226,6 +249,7 @@ impl SessionDraft {
         };
         let own = Arc::new(Drafting {
             chat,
+            moves,
             number,
             last: core.last_draft.clone(),
             links: Links {
@@ -248,6 +272,7 @@ impl SessionDraft {
                 tab: Source::Local,
                 start: Start::No,
                 unsent,
+                picked: None,
                 repos: Repos::default(),
                 reads_repos: Reading::default(),
                 checks: 0,
@@ -389,6 +414,25 @@ impl Drafting {
         self.tell();
     }
 
+    /// The draft has its place now. A session that is there already moves to it
+    /// once the user agrees.
+    fn settle(&self) {
+        if self.moves.is_none() {
+            return;
+        }
+        let mut now = self.now();
+        let known = self.links.servers.watch();
+        let name = now.draft.server().map(|(id, _)| {
+            let known = known.borrow();
+            let server = known.servers.get(id);
+            server.map_or_else(|| id.to_owned(), |server| server.setup.name.clone())
+        });
+        let question = now.draft.asks_to_move(name.as_deref().unwrap_or_default());
+        now.picked = Some(DraftPicked::Place { question });
+        drop(now);
+        self.tell();
+    }
+
     /// As [`set`](Self::set), for what a session can change too.
     pub fn change(self: &Arc<Self>, change: &SessionChange) {
         self.set(|draft| draft.change(change));
@@ -512,7 +556,9 @@ impl Drafting {
             // That ends with reading them.
             return;
         }
-        let folder = now.draft.folder();
+        // This makes the folder a repository. One that is only thought of for a
+        // session that is there already stays as it is.
+        let folder = now.draft.folder().filter(|_| self.moves.is_none());
         let Some(folder) = folder.filter(|folder| is_on_this_machine(folder)) else {
             now.is_setting_up = false;
             now.reads_here.stop();
@@ -590,6 +636,7 @@ impl Drafting {
     fn clone_from(self: &Arc<Self>, url: &str) {
         self.drop_check();
         self.set(|draft| draft.pick_repository(url));
+        self.settle();
         self.tell();
     }
 }
@@ -637,7 +684,9 @@ impl SessionDraft {
     /// The draft as it is now.
     pub fn look(&self) -> DraftState {
         let links = &self.own.links;
-        self.own.session(&links.agents.lineup().snapshot());
+        if self.own.moves.is_none() {
+            self.own.session(&links.agents.lineup().snapshot());
+        }
         let sessions = links.sessions.sessions().snapshot();
         let had = agents_sessions(&links.sessions, &sessions);
         let last = last_folder(had.map(|session| &**session)).map(folder);
@@ -692,6 +741,24 @@ impl SessionDraft {
                 }
                 Start::Failed { why, .. } => DraftStart::Failed { why: why.clone() },
             },
+            picked: now.picked.clone(),
+        }
+    }
+
+    /// Has the session that is there already work where it was picked. Says why
+    /// that can't be, if it can't.
+    pub async fn move_session(&self) -> Option<String> {
+        let id = self.own.moves.clone()?;
+        let (links, draft) = (&self.own.links, self.own.now().draft.clone());
+        let client = links.client.clone();
+        let moved = async move { new_session::move_to(&client, &id, &draft).await };
+        match links.runtime.spawn(moved).await {
+            Ok(Ok(session)) => {
+                links.sessions.replace(session);
+                None
+            }
+            Ok(Err(why)) => Some(why),
+            Err(error) => Some(error.to_string()),
         }
     }
 
@@ -706,6 +773,7 @@ impl SessionDraft {
         self.own.now().tab = Source::Local;
         self.own.drop_check();
         self.own.set(|draft| draft.pick_folder(&path));
+        self.own.settle();
         self.own.tell();
     }
 
