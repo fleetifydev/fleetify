@@ -81,10 +81,12 @@ async fn ws_sessions_subscribe_and_ping() {
     // Create a real session via REST (needed for owned-subscribe). The
     // client sends the API token.
     let client = server.client();
+    // In a folder of its own: the session makes it a git repository.
+    let project = tempfile::tempdir().unwrap();
     let s: Value = client
         .post(format!("{base}/api/sessions"))
         .bearer_auth(&token)
-        .json(&json!({ "title":"T", "project_path": std::env::temp_dir().to_string_lossy() }))
+        .json(&json!({ "title":"T", "project_path": project.path().to_string_lossy() }))
         .send()
         .await
         .unwrap()
