@@ -60,6 +60,10 @@ struct Shell: View {
                     FeedbackDialog(feedback: feedback, window: window.size.height)
                         .id(ObjectIdentifier(feedback))
                 }
+                if let share = model.sharing {
+                    ShareDialog(app: model, share: share, window: window.size.width)
+                        .id(ObjectIdentifier(share))
+                }
                 if let terminal = model.terminal {
                     ServerTerminalView(form: terminal, window: window.size)
                         .id(ObjectIdentifier(terminal))
@@ -188,10 +192,15 @@ private struct PageArea: View {
                 .frame(height: 44)
             }
             if let chat {
-                HStack(spacing: 8) {
+                HStack(spacing: 4) {
                     ChatHeader(app: model, chat: chat, window: window)
                     Spacer(minLength: 0)
                     ServerChipView(app: model, chat: chat).layoutPriority(1)
+                    if chat.draft == nil {
+                        WorkspaceButton(
+                            name: "Share session", icon: .share, size: 16, isOn: model.sharing != nil
+                        ) { model.share(chat.session) }
+                    }
                     if !model.showsWorkspace { WorkspaceButtons(app: model) }
                 }
                 .padding(.leading, model.showsSidebar ? 16 : 136)

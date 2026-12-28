@@ -46,7 +46,7 @@ pub use chat::{
     server::{RefusalFix, RefusalLook, ServerChip, ServerChipRow, TurnRefusal},
     AgentLook, Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
-pub use chat_export::ExportFormat;
+pub use chat_export::{ExportFormat, SessionCopy};
 pub use composer::{
     card::PresenceCard,
     hub::{ComposerOnMap, FleetAccess, FleetLast, FleetModeRow, FleetSays},
