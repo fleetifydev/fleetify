@@ -286,6 +286,25 @@ impl Render for Header {
             head_button("Share session", Icon::Share, 16.0, is_open, palette)
                 .on_click(cx.listener(|this, _, window, cx| this.share(window, cx)))
         });
+        // Nor are there any details of it.
+        let state = self.state.read(cx);
+        let details = state.session(&self.session).is_some().then(|| {
+            let shows = state.remembered.get().shows_details;
+            let name = if shows {
+                "Hide session details"
+            } else {
+                "Show session details"
+            };
+            let state = self.state.clone();
+            head_button(name, Icon::List, 16.0, shows, palette).on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state
+                        .remembered
+                        .update(|kept| kept.shows_details = !kept.shows_details);
+                    cx.notify();
+                });
+            })
+        });
         let is_open = self.state.read(cx).workspaces.is_open();
         let panel = (!is_open).then(|| self.panel.clone());
         div()
@@ -315,6 +334,7 @@ impl Render for Header {
                             .gap(px(4.0))
                             .child(self.server.clone())
                             .children(share)
+                            .children(details)
                             .children(panel),
                     ),
             )

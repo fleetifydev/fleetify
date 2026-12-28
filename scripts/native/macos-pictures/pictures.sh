@@ -375,7 +375,7 @@ picture microphones
 hand key escape
 
 # Who can see the session.
-hand click 952 53
+hand click 920 53
 picture share
 hand key escape
 
@@ -522,6 +522,17 @@ order() {
 echo "Rye bread, on Fridays." >> /tmp/SHOP.md
 order /diff
 picture order-diff 3
+# The details of the session: a column, and a card beside its changes.
+hand click 952 53
+picture details 3
+hand click 770 325
+picture details-context 2
+hand key . cmd shift
+picture details-floating 3
+hand key . cmd shift
+sleep 1
+hand click 952 53
+sleep 1
 mkdir -p /tmp/.claude/skills/changelog /tmp/.claude/skills/flaky-tests
 printf -- '---\nname: changelog\ndescription: Writes the changelog of the week.\n---\n' \
   > /tmp/.claude/skills/changelog/SKILL.md
@@ -810,7 +821,7 @@ hand click 600 633
 hand type "Hello"
 hand key 36
 picture server-refusal 8
-hand click 892 53
+hand click 860 53
 picture server-chip
 hand key escape
 curl -fsS -X DELETE "$sessions/$moved" > /dev/null

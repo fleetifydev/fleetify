@@ -51,6 +51,7 @@ mod asking;
 mod branches;
 pub(crate) mod card;
 mod choices;
+mod details;
 mod dictating;
 mod files;
 pub(crate) mod hub;

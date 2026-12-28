@@ -14,6 +14,7 @@ mod menu;
 mod message;
 mod notices;
 mod outline;
+mod panel;
 mod refusal;
 mod server_chip;
 mod share;
@@ -24,9 +25,11 @@ mod turn;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use fleetify_host::session_removal::is_terminal_linked;
+use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Subagent, SubagentStatus};
 use fleetify_viewmodel::draft::{self, Draft};
 use fleetify_viewmodel::workspace::View;
@@ -34,14 +37,20 @@ use gpui::{
     canvas, div, prelude::*, px, App, Context, Entity, Focusable as _, Pixels, StyleRefinement,
     Window,
 };
+use gpui_base::motion::transition;
 
 use crate::state::{AppState, PAGE_GAP};
 use crate::theme::palette;
+use crate::ui::motion::over;
 use crate::ui::strut;
 pub(crate) use composer::{Composer, Leaves, Unsent};
 use header::{Clear, Header};
 use landing::{headline, Landing, Place};
+use panel::{DetailsPanel, Shows};
 use transcript::TranscriptView;
+
+/// How long the chat takes to make room for the details.
+const TAKES: Duration = Duration::from_millis(280);
 
 pub fn bind_keys(cx: &mut App) {
     transcript::bind_keys(cx);
@@ -69,6 +78,8 @@ pub struct ChatPage {
     column: f32,
     /// It is inside of another page, which has a header of its own.
     is_inside: bool,
+    /// The details of its session, while they show.
+    details: Option<Entity<DetailsPanel>>,
     /// How many agents the chat's own has started, once that is known.
     agents: Option<usize>,
 }
@@ -198,7 +209,35 @@ impl ChatPage {
             width: 0.0,
             column: 0.0,
             is_inside,
+            details: None,
         }
+    }
+
+    /// How the details of the session show, if they do: only beside a chat of
+    /// its own that has a session.
+    fn shows_details(&mut self, cx: &mut Context<Self>) -> Option<Shows> {
+        let state = self.state.read(cx);
+        let shows = !self.is_inside
+            && self.draft.is_none()
+            && state.remembered.get().shows_details
+            && state.session(&self.session).is_some();
+        let has_more = state.workspaces.is_open();
+        if !shows {
+            self.details = None;
+            return None;
+        }
+        if self.details.is_none() {
+            let (state, session) = (self.state.clone(), self.session.clone());
+            let (transcript, composer) = (self.transcript.clone(), self.composer.clone());
+            let panel = cx.new(|cx| DetailsPanel::new(state, &session, transcript, composer, cx));
+            cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+            self.details = Some(panel);
+        }
+        Some(if has_more {
+            Shows::Floating
+        } else {
+            Shows::Docked
+        })
     }
 
     /// Whether it is the chat of `session`, or of the draft `draft`.
@@ -299,6 +338,14 @@ impl Render for ChatPage {
             let whole = f32::from(window.viewport_size().width);
             whole - sidebar - PAGE_GAP - state.workspace_takes
         };
+        let shows = self.shows_details(cx);
+        let taken = if shows == Some(Shows::Docked) {
+            panel::WIDTH
+        } else {
+            0.0
+        };
+        let taken = transition("details", taken, over(TAKES, easing::SNAP), window, cx);
+        let page = page - taken;
         self.transcript
             .update(cx, |transcript, cx| transcript.set_width(page, cx));
         let is_landing = self.is_landing(cx);
@@ -321,6 +368,19 @@ impl Render for ChatPage {
                 .overflow_hidden()
                 .child(self.transcript.clone().cached(whole))
         });
+        let high = window.viewport_size().height;
+        let details = shows.zip(self.details.clone()).map(|(shows, panel)| {
+            // The title bar is over the page.
+            let most = (high - px(160.0 + crate::title_bar::HEIGHT)).max(px(200.0));
+            panel.update(cx, |panel, cx| panel.draw(shows, most, window, cx))
+        });
+        let is_docked = shows == Some(Shows::Docked);
+        let title = is_docked.then(|| panel::title(palette));
+        let (docked, floating) = if is_docked {
+            (details, None)
+        } else {
+            (None, details)
+        };
         div()
             .relative()
             .flex_1()
@@ -328,13 +388,17 @@ impl Render for ChatPage {
             .h_full()
             .flex()
             .flex_col()
+            .pr(px(taken))
             .children(landing.above(headline(palette, cx)).into_iter().flatten())
             .children(transcript)
             .child(self.composer(window.scale_factor()))
             .children(landing.below())
             .child(mark)
             .child(wave)
+            .children(docked)
             .children((!self.is_inside).then(|| self.header.clone()))
+            .children(title)
+            .children(floating)
     }
 }
 

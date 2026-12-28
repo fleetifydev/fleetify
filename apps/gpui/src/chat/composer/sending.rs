@@ -216,7 +216,7 @@ impl Composer {
 
     /// Asks the agent to make the conversation shorter, and keeps what is
     /// being written.
-    pub(super) fn compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send("/compact", Vec::new(), true, window, cx);
     }
 
@@ -505,7 +505,7 @@ impl Composer {
     }
 
     /// How full the chat's context is.
-    pub(super) fn context(&self) -> orders::Context {
+    pub fn context(&self) -> orders::Context {
         self.seen.context.unwrap_or_else(|| orders::Context {
             used: context_used(&self.seen.messages),
             most: self.choices.context_window,

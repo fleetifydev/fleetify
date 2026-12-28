@@ -350,6 +350,10 @@ impl Composer {
     }
 
     /// Whether the agent waits for a yes or no: nothing else goes out then.
+    pub fn chat(&self) -> &ChatTranscriptVm {
+        &self.chat
+    }
+
     fn is_locked(&self) -> bool {
         self.seen.permission.is_some()
     }

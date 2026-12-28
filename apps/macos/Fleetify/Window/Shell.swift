@@ -216,6 +216,10 @@ private struct PageArea: View {
                         WorkspaceButton(
                             name: "Share session", icon: .share, size: 16, isOn: model.sharing != nil
                         ) { model.share(chat.session) }
+                        WorkspaceButton(
+                            name: model.showsDetails ? "Hide session details" : "Show session details",
+                            icon: .list, size: 16, isOn: model.showsDetails
+                        ) { model.showsDetails.toggle() }
                     }
                     if !model.showsWorkspace { WorkspaceButtons(app: model) }
                 }

@@ -26,13 +26,27 @@ struct ChatPage: View {
     }
 
     var body: some View {
+        // Only a chat of its own that has a session has details.
+        let hasDetails = app.showsDetails && !isInside && chat.draft == nil
+        let floats = app.showsWorkspace
         LandingPage(app: app, chat: chat, isInside: isInside, docked: docked, greets: greets)
+            .padding(.trailing, hasDetails && !floats ? DetailsPanel.width : 0)
+            .moves(Motion.Easing.snap.animation(0.28), with: hasDetails && !floats)
             .onChange(of: chat.status.isLanding) { _, isLanding in
                 let ease = Motion.Easing.ease
                 withAnimation(reduceMotion ? nil : ease.animation(0.3)) { docked = isLanding ? 0 : 1 }
                 withAnimation(reduceMotion ? nil : ease.animation(0.25)) { greets = isLanding ? 1 : 0 }
             }
             .overlay(alignment: .top) { if !isInside { HeaderCover() } }
+            .overlay(alignment: .topTrailing) {
+                if hasDetails {
+                    GeometryReader { page in
+                        DetailsPanel(app: app, chat: chat, floats: floats, page: page.size.height)
+                            .id(ObjectIdentifier(chat))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    }
+                }
+            }
             .shows(chat, of: app)
     }
 }

@@ -80,6 +80,10 @@ final class AppModel {
     private(set) var pullForm: PullFormModel?
     /// What an agent says of a branch's changes.
     private(set) var review: ReviewModel?
+    /// The details of a session show beside its chat.
+    var showsDetails: Bool { didSet { core.showDetails(shows: showsDetails) } }
+    /// Those that show, for the window's keys.
+    @ObservationIgnored weak var details: DetailsModel?
     /// What `/help` lists.
     private(set) var help: HelpModel?
     /// The saved prompts, to pick one from.
@@ -124,6 +128,7 @@ final class AppModel {
         theme = core.theme()
         chatReads = core.chatReads()
         fleetView = core.fleetView()
+        showsDetails = core.showsDetails()
         servers = ServersModel(core: core)
         workspace = WorkspaceModel(core: core)
         planner = FleetPlannerModel(core: core)

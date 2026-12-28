@@ -72,6 +72,18 @@ impl Workspace {
 }
 
 #[uniffi::export]
+impl Core {
+    /// Whether the details of a session show beside its chat.
+    pub fn shows_details(&self) -> bool {
+        self.remembered.get().shows_details
+    }
+
+    pub fn show_details(&self, shows: bool) {
+        self.remembered.update(|state| state.shows_details = shows);
+    }
+}
+
+#[uniffi::export]
 impl Workspace {
     pub fn look(&self) -> WorkspaceLook {
         let own = self.own();

@@ -121,6 +121,11 @@ extension AppModel {
             shells.leaveName()
             return true
         }
+        if isEscape, held.isEmpty, let details, details.rules != nil, composer?.holds(field) != true {
+            // It is for nothing in the chat beside.
+            details.rules = nil
+            return true
+        }
         if event.window?.firstResponder is TerminalSurface, menu == nil {
             // Every key is the terminal's, Escape among them, but the app's own.
             guard held.contains(.command), !["a", "c", "k", "v"].contains(key) else { return false }
