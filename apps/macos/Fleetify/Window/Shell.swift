@@ -105,6 +105,7 @@ struct Shell: View {
                         .id(ObjectIdentifier(dialog))
                 }
             }
+            .environment(model)
             .coordinateSpace(.named(Self.space))
         }
         .ignoresSafeArea()

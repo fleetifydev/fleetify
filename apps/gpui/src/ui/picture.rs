@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use fleetify_desktop::pictures;
 use fleetify_viewmodel::plugins::names_no_file;
 use gpui::{div, img, prelude::*, px, App, Div, Image, ImageFormat, ObjectFit};
 
@@ -14,13 +15,6 @@ use crate::assets::Icon;
 use crate::theme::{hsla, Palette};
 use crate::ui::frames;
 use crate::ui::icon::icon;
-
-/// The image in `address`. Not an SVG: GPUI would read the files that one
-/// names, and what an agent writes must not make the app open any.
-pub fn picture(address: &str) -> Option<Arc<Image>> {
-    let (kind, data) = parts(address)?;
-    read_picture(kind, BASE64.decode(data).ok()?)
-}
 
 /// The image that these bytes of this `kind` are, unless it is an SVG.
 pub fn read_picture(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
@@ -49,18 +43,43 @@ pub fn image(format: ImageFormat, bytes: Vec<u8>) -> Option<Arc<Image>> {
 }
 
 /// The same for what a plugin shows, which may be an SVG that names no file.
-pub fn plugin_picture_at(address: &str) -> Option<Arc<Image>> {
+pub fn picture_at(address: &str) -> Option<Arc<Image>> {
     let (kind, data) = parts(address)?;
-    plugin_picture(kind, BASE64.decode(data).ok()?)
+    whole_picture(kind, BASE64.decode(data).ok()?)
 }
 
 /// The same from its bytes.
-pub fn plugin_picture(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
+fn whole_picture(kind: &str, bytes: Vec<u8>) -> Option<Arc<Image>> {
     if kind != "image/svg+xml" {
         return read_picture(kind, bytes);
     }
     let is_whole = std::str::from_utf8(&bytes).is_ok_and(names_no_file);
     is_whole.then(|| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)))
+}
+
+/// A picture of the web that a text names, as far as it was loaded.
+#[derive(Clone)]
+pub enum Fetched {
+    Underway,
+    Here(Arc<Image>),
+    /// There is none, or none that can be shown.
+    Missing,
+}
+
+/// Loads the picture at `address`, on the web.
+pub async fn fetch(address: String) -> Fetched {
+    let picture = match pictures::fetch(&address).await {
+        Ok(picture) => picture,
+        Err(why) => {
+            // The address may say who the user is.
+            tracing::debug!(why = why.reason(), "a picture didn't load");
+            return Fetched::Missing;
+        }
+    };
+    // Looking through a long GIF takes a moment.
+    let read = move || whole_picture(&picture.kind, picture.bytes);
+    let read = tokio::task::spawn_blocking(read).await;
+    read.ok().flatten().map_or(Fetched::Missing, Fetched::Here)
 }
 
 /// A plugin's icon, sharp in every size that it is shown in.
@@ -77,7 +96,7 @@ struct Sizes {
 
 impl PluginIcon {
     pub fn read(address: &str) -> Option<Self> {
-        let whole = plugin_picture_at(address)?;
+        let whole = picture_at(address)?;
         // An SVG in another one can't hold pictures itself.
         let is_scalable = whole.format() == ImageFormat::Svg
             && std::str::from_utf8(whole.bytes()).is_ok_and(|svg| !svg.contains("<image"));

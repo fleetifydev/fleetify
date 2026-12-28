@@ -18,6 +18,7 @@ use crate::state::follow_link;
 use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
+use crate::ui::picture::Fetched;
 use crate::ui::rich::{Frame, Look, Wrap};
 use crate::ui::scroll::Sideways;
 use crate::ui::text::label;
@@ -426,8 +427,8 @@ impl Writer<'_> {
         &self,
         source: &ImageSource,
         description: String,
-        _: &mut Window,
-        _: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Option<AnyElement> {
         let ink = self.ink;
         match source {
@@ -436,7 +437,20 @@ impl Writer<'_> {
                 Some(img(picture).max_w_full().into_any_element())
             }
             ImageSource::Ask { url, host } => {
-                let url = url.clone();
+                match ink.kept.fetched(url) {
+                    Some(Fetched::Here(picture)) => {
+                        return Some(img(picture).max_w_full().into_any_element())
+                    }
+                    Some(Fetched::Missing) => {
+                        return Some(ink.plain(description, ink.palette.med()).into_any_element())
+                    }
+                    Some(Fetched::Underway) => return None,
+                    None => {}
+                }
+                // Its host learns then that the user looks at this.
+                let (kept, url) = (ink.kept.clone(), url.clone());
+                let runtime = ink.state.read(cx).runtime.clone();
+                let view = window.current_view();
                 let text = format!("Load image from {host}");
                 let button = pressable(ink.id("image"), text.clone())
                     .px(px(9.0))
@@ -448,7 +462,7 @@ impl Writer<'_> {
                     .text_color(ink.palette.med())
                     .text_size(px(sizes::S12))
                     .child(label(text))
-                    .on_click(move |_, _, cx| cx.open_url(&url));
+                    .on_click(move |_, _, cx| kept.fetch(url.clone(), &runtime, view, cx));
                 let title = (!description.is_empty()).then_some(description);
                 Some(match title {
                     Some(title) => crate::ui::tooltip::titled(button, title).into_any_element(),
