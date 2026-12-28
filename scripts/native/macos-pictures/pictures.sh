@@ -163,6 +163,8 @@ if [ "$theme" = map ]; then
   hand key 124
   picture map-control-actions
   hand key 22 cmd
+  picture map-control-mode
+  hand key 125
   hand key 125
   picture map-control-rules
   hand type "zoom"

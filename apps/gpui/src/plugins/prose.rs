@@ -3,16 +3,15 @@
 //! with no space between the parts. Whoever makes a plugin writes them, so a
 //! link leads only to the web, and a picture is loaded apart from the app.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use fleetify_content::links::{ImagePolicy, ImageSource, LinkTarget};
 use fleetify_content::markdown::{Align, Content, Kind};
-use fleetify_desktop::pictures;
 use gpui::{
-    div, img, prelude::*, px, relative, AnyElement, App, Context, Div, ElementId, FontWeight,
-    Image, SharedString, Stateful, TextStyleRefinement, Window,
+    div, prelude::*, px, relative, AnyElement, App, Context, Div, ElementId, FontWeight,
+    SharedString, Stateful, TextStyleRefinement, Window,
 };
 use tokio::runtime::Handle;
 
@@ -20,9 +19,11 @@ use super::detail::DetailPage;
 use super::kit::{button, edge, words, Skin};
 use crate::assets::mono;
 use crate::chat::markdown::{shared, task_box, BOX};
-use crate::theme::Palette;
-use crate::ui::picture::{plugin_picture, plugin_picture_at};
+use crate::theme::{hsla, Palette};
+use crate::ui::picture::{fetch, fitted, picture_at, Fetched};
 use crate::ui::rich::{rich, Look, Rich, Wrap};
+use crate::ui::scroll::Sideways;
+use crate::ui::selection::Texts;
 use crate::ui::text::paragraph;
 use crate::ui::tooltip::titled;
 
@@ -37,14 +38,7 @@ pub fn read(text: &str) -> Content {
 /// The pictures of a page's texts, by their address.
 pub struct Pictures {
     runtime: Handle,
-    all: HashMap<String, Loaded>,
-}
-
-enum Loaded {
-    Underway,
-    Here(Arc<Image>),
-    /// There is none, or none that can be shown.
-    Missing,
+    all: HashMap<String, Fetched>,
 }
 
 impl Pictures {
@@ -74,27 +68,15 @@ impl Pictures {
         }
         let address = address.to_owned();
         if !address.starts_with("https:") {
-            let picture = plugin_picture_at(&address).map_or(Loaded::Missing, Loaded::Here);
+            let picture = picture_at(&address).map_or(Fetched::Missing, Fetched::Here);
             self.all.insert(address, picture);
             return;
         }
-        self.all.insert(address.clone(), Loaded::Underway);
-        let asked = address.clone();
-        let fetched = self.runtime.spawn(async move {
-            let picture = pictures::fetch(&asked).await;
-            // The address may say who the user is.
-            let picture = picture.inspect_err(|why| {
-                tracing::debug!(why = why.reason(), "a plugin's picture didn't load");
-            });
-            let picture = picture.ok()?;
-            // Looking through a long GIF takes a moment.
-            let read = move || plugin_picture(&picture.kind, picture.bytes);
-            tokio::task::spawn_blocking(read).await.ok().flatten()
-        });
+        self.all.insert(address.clone(), Fetched::Underway);
+        let fetched = self.runtime.spawn(fetch(address.clone()));
         cx.spawn(async move |this, cx| {
-            let picture = fetched.await.ok().flatten();
+            let picture = fetched.await.unwrap_or(Fetched::Missing);
             let _ = this.update(cx, |this, cx| {
-                let picture = picture.map_or(Loaded::Missing, Loaded::Here);
                 this.pictures.all.insert(address, picture);
                 cx.notify();
             });
@@ -105,7 +87,7 @@ impl Pictures {
     /// Lets go of what GPUI made of them.
     pub fn forget(&mut self, cx: &mut App) {
         for (_, picture) in self.all.drain() {
-            if let Loaded::Here(picture) = picture {
+            if let Fetched::Here(picture) = picture {
                 picture.remove_asset(cx);
             }
         }
@@ -120,6 +102,10 @@ pub struct Paper<'a> {
     pub width: f32,
     /// How high a line is, as part of its size.
     pub leading: f32,
+    /// The texts of the page, to select them.
+    pub texts: &'a Texts,
+    /// How many of them were drawn, which is where the next is among them.
+    pub drawn: &'a Cell<u64>,
 }
 
 /// `text` on `paper`. `name` is no other text's on the page.
@@ -135,6 +121,8 @@ pub fn prose(
         text,
         pictures: paper.pictures,
         palette: paper.palette,
+        texts: paper.texts,
+        drawn: paper.drawn,
         mono: mono(cx),
     };
     let top: Vec<_> = text.blocks().map(|(at, _)| at).collect();
@@ -154,6 +142,8 @@ struct Writer<'a> {
     text: &'a Content,
     pictures: &'a Pictures,
     palette: Palette,
+    texts: &'a Texts,
+    drawn: &'a Cell<u64>,
     mono: SharedString,
 }
 
@@ -252,6 +242,13 @@ impl Writer<'_> {
         self.text.children(at).map(|(at, _)| at).collect()
     }
 
+    /// Lets the user select `text`, after those that were drawn before it.
+    fn selectable(&self, text: Rich) -> Rich {
+        let nth = self.drawn.replace(self.drawn.get() + 1);
+        let wash = hsla(self.palette.theme.color.selection.soft);
+        text.selectable(self.texts, (0, nth), wash)
+    }
+
     /// The first of `nodes` that stand in a line.
     fn inline_part(&self, nodes: &[usize]) -> usize {
         let kinds = nodes.iter().map(|at| &self.text.nodes[*at].kind);
@@ -303,10 +300,10 @@ impl Writer<'_> {
             }
             Kind::CodeBlock { text, .. } => {
                 let text = text.strip_suffix('\n').unwrap_or(text);
-                vec![self.code(at, text.to_owned())]
+                vec![self.code(at, text.to_owned(), window, cx)]
             }
-            Kind::Math { tex, .. } => vec![self.code(at, format!("$$\n{tex}\n$$"))],
-            Kind::Table => vec![self.table(at, width, window)],
+            Kind::Math { tex, .. } => vec![self.code(at, format!("$$\n{tex}\n$$"), window, cx)],
+            Kind::Table => vec![self.table(at, width, window, cx)],
             Kind::Rule => {
                 let line = div().w_full().h(px(1.0)).bg(edge(self.palette));
                 vec![line.into_any_element()]
@@ -346,22 +343,37 @@ impl Writer<'_> {
     }
 
     /// Code as it is written. What is wider than the page scrolls sideways.
-    fn code(&self, at: usize, text: String) -> AnyElement {
+    fn code(
+        &self,
+        at: usize,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<DetailPage>,
+    ) -> AnyElement {
         let look = Look {
             family: Some(self.mono.clone()),
             ..Look::default()
         };
-        self.wide(at, rich(vec![(text.into(), look)]).wrap(Wrap::Never))
+        let text = rich(vec![(text.into(), look)]).wrap(Wrap::Never);
+        self.wide(at, self.selectable(text), window, cx)
     }
 
-    fn wide(&self, at: usize, content: impl IntoElement) -> AnyElement {
-        div()
-            .id(("wide", at))
+    fn wide(
+        &self,
+        at: usize,
+        content: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<DetailPage>,
+    ) -> AnyElement {
+        let kept = window.use_keyed_state(("wide kept", at), cx, |_, _| Sideways::default());
+        let kept = kept.read(cx).clone();
+        let area = kept
+            .area(("wide", at))
             .w_full()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
             .flex()
-            .child(div().flex_none().child(content))
+            .child(div().flex_none().child(content));
+        kept.with_thumb(("wide thumb", at), area, self.palette)
+            .w_full()
             .into_any_element()
     }
 
@@ -381,8 +393,12 @@ impl Writer<'_> {
         for piece in pieces {
             body = match piece {
                 Piece::Text(line) if line.is_blank() => body,
-                Piece::Text(line) => body.child(line.trimmed().show().within(px(width))),
-                Piece::Picture(at, link) => body.children(self.picture(at, link, window, cx)),
+                Piece::Text(line) => {
+                    body.child(self.selectable(line.trimmed().show()).within(px(width)))
+                }
+                Piece::Picture(at, link) => {
+                    body.children(self.picture(at, link, width, window, cx))
+                }
             };
         }
         body.into_any_element()
@@ -448,6 +464,7 @@ impl Writer<'_> {
         &self,
         at: usize,
         link: Option<LinkTarget>,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<DetailPage>,
     ) -> Option<AnyElement> {
@@ -469,10 +486,9 @@ impl Writer<'_> {
                 let button = self.asks(at, address, host, description, window, cx);
                 return Some(button);
             }
-            (None | Some(Loaded::Underway), _) => return None,
-            (Some(Loaded::Missing), _) => instead(),
-            (Some(Loaded::Here(picture)), _) => img(picture.clone())
-                .max_w_full()
+            (None | Some(Fetched::Underway), _) => return None,
+            (Some(Fetched::Missing), _) => instead(),
+            (Some(Fetched::Here(picture)), _) => fitted(picture.clone(), width, None, window, cx)
                 .with_fallback(instead)
                 .into_any_element(),
         };
@@ -523,7 +539,13 @@ impl Writer<'_> {
     }
 
     /// A table without lines, its columns as wide as what is in them.
-    fn table(&self, at: usize, width: f32, window: &mut Window) -> AnyElement {
+    fn table(
+        &self,
+        at: usize,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<DetailPage>,
+    ) -> AnyElement {
         let rows: Vec<_> = self
             .text
             .children(at)
@@ -570,7 +592,7 @@ impl Writer<'_> {
         });
         let table = div().flex().flex_col().children(rows);
         if widths.iter().sum::<f32>() > width {
-            return self.wide(at, table);
+            return self.wide(at, table, window, cx);
         }
         table.into_any_element()
     }

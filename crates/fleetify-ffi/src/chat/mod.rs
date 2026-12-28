@@ -13,9 +13,11 @@ use fleetify_host::github::GitHubSetup;
 use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::session_removal::is_terminal_linked;
+use fleetify_host::spawn_cards::SpawnCards;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::AgentsVm;
+use fleetify_viewmodel::chat::given::Progress as GivenProgress;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
 use fleetify_viewmodel::chat::turns::{self, Item, Reads};
 use fleetify_viewmodel::chat::{
@@ -38,13 +40,15 @@ use details::StepDetail;
 use known::Known;
 use messages::{AgentRun, Call, ChatMessage, LiveAnswer};
 
+pub(crate) mod agent_sign_in;
 pub(crate) mod cards;
 pub(crate) mod details;
-mod known;
+pub(crate) mod known;
 pub(crate) mod markdown;
 pub(crate) mod messages;
 pub(crate) mod reads;
 pub(crate) mod server;
+pub(crate) mod spawn;
 
 /// A window on the chat of a session, and what the user does in it. A command
 /// returns at once, and what it did comes with the updates.
@@ -61,6 +65,7 @@ pub struct Chat {
     servers: watch::Sender<Vec<Attachment>>,
     /// The user's servers.
     remote: RemoteServers,
+    spawns: SpawnCards,
     reads: watch::Receiver<Reads>,
     chats: ChatsVm,
     client: Client,
@@ -132,6 +137,7 @@ impl Chat {
             agents: models.agents.clone(),
             servers,
             remote: core.servers.clone(),
+            spawns: core.spawns.clone(),
             reads: core.reads.subscribe(),
             chats: models.chats.clone(),
             client: core.link.client().clone(),
@@ -226,6 +232,7 @@ impl Chat {
             mcp: self.mcp.clone(),
             services: self.services.clone(),
             runtime: self.runtime.clone(),
+            reads: self.reads.clone(),
         }))
     }
 
@@ -567,6 +574,8 @@ pub struct ChatStatus {
     pub can_clear: bool,
     /// What goes on below the messages.
     pub progress: Vec<ChatProgress>,
+    /// How far the sessions are that this one gave work, by their IDs.
+    pub given: HashMap<String, GivenProgress>,
     /// The agent whose run shows beside the chat: one that its own started.
     pub agent: Option<AgentLook>,
     /// How many it has started, and whether the last of them works.
@@ -658,6 +667,12 @@ impl ChatStatus {
                 && !session.is_some_and(is_terminal_linked),
             is_landing: is_draft && draft::is_landing(transcript),
             progress: container.into_iter().chain(compaction).collect(),
+            given: {
+                let given = transcript.dispatches.iter();
+                given
+                    .map(|(id, now)| (id.clone(), GivenProgress::of(now)))
+                    .collect()
+            },
         }
     }
 }

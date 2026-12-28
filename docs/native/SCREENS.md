@@ -59,6 +59,7 @@ on its own.
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |
+| `crates/fleetify-host/src/other_devices.rs`, `apps/gpui/src/sidebar/devices.rs` | "On other devices": the sessions that are open on the account's other installs |
 | `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
@@ -66,10 +67,16 @@ restart, reset and fork a session, search, sort, group and fold, drag to reorder
 and to pin, change its width, and pick the theme. An agent that waits where no chat shows
 it is named at the window's bottom right, and the system says so while the user is elsewhere.
 
+**Under the agents are those "On other devices":** the sessions that the account's other
+installs have open while they are online, with what they are at. They run there, so nothing
+here opens them; a device's name leads to its place in the settings. The list is read every
+30 seconds while the sidebar shows, and the search looks through it too. The user can fold
+it away, which is kept.
+
 ### What it leaves out
 
-- **In the sidebar:** the read-only sections: sessions of other backends, "On other
-  devices".
+- **In the sidebar:** the sections of other backends' sessions. This repository's build has
+  no such backends, so today's app doesn't show any either.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
@@ -161,8 +168,6 @@ What isn't here yet says so.
 - **In the sidebar:** what [the GPUI app's](#what-it-leaves-out) leaves out.
 - **The desktop picture's colour** in the light at the window's corner. It is
   Fleetify's blue, as on Windows and Linux.
-- **Scrolling the list by its bar.** The bar shows where the list is; the wheel and
-  the trackpad move it.
 
 ### What differs on purpose
 
@@ -231,6 +236,44 @@ moved on. `chat/branches.rs` in the view models says what shows, and `branches.r
 `fleetify-host` asks git every five seconds, and at once when the folder gets another
 branch, and does what was picked. Git itself refuses what would lose work.
 
+**On a server, only the modes that it allows can be picked,** from the run panel and with
+Shift+Tab. The panel says why the others are off. `remote/run.rs` in the view models knows
+what a server allows; the backend decides it again.
+
+**An agent that isn't signed in gets a card that signs it in,** where its turn stopped. Its
+own login starts by itself, once for each card, and the card shows what that asks of the user: the
+page in the browser, a code to confirm there, or a field for one. Agents that take a key get a
+field for it, and those that sign in only in their own window the command to run. Once the user is
+signed in, here or anywhere else in the app, every message that waited goes out again and the card
+folds away. `chat/agent_sign_in.rs` in the view models says what the card shows, and
+`agent_setup.rs` in `fleetify-host` runs the login. Neither writes an address or a code to the log.
+
+**Work that goes to another session shows in the chat it comes from:** that the session is at
+it, with the end of what it writes, uses or thinks right now, then what came of it, and what a
+session reports by itself. The mark of the session's agent stands beside each, and its name opens
+its own chat. `chat/given.rs` in the view models says what they show.
+
+**When Fleet can't tell where a new agent is to work, a card asks:** for one of the user's
+servers, for a folder on it, or for one on this computer. An agent that would have more
+permissions than the one that asked for it is made only once the user approves it, with all of
+its task to read. What was picked stays while the app runs, also when the chat is closed
+meanwhile. `chat/spawn.rs` in the view models knows the card, `spawn_cards.rs` in
+`fleetify-host` keeps it and makes the agent.
+
+**An image on the web loads once the user presses its button,** as today: its host learns
+then that somebody looks at it. `fleetify-desktop` fetches it, never from the user's own
+machine or network, and without saying where it is shown.
+
+**What the next message uses up** is in the run panel: the room in the chat, and the windows of
+the plan that the agent runs on, each with when it starts over. The ring and the figure under
+the composer are the tightest one's. `chat/limits.rs` in the view models puts them together. For
+a session on "Auto" the model and the effort are those that its last turn ran with.
+
+**What an agent can reach is in the row** beside "Servers", for one that can be told: "Sandbox"
+for what its commands can reach, and "Tools" for which of its tools it may use, asks for, or
+never gets. A session that isn't started yet keeps both for its start. `agents/reach.rs` in
+the view models says what shows.
+
 **With GitHub connected, the pull requests are there too:** a chip with the one that shows
 and the list of all that are open, a ring with its checks, which can be read and run again,
 and what can be done with it: open it, merge it, have the session's agent resolve its
@@ -289,22 +332,17 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **In the transcript:** the cards of Fleet's own chat, the full cards for a
-  sign-in, images from a host, and math.
-- **In the composer:** sandbox and tools, the limits a server
-  sets on modes, the model that routing picked, the account's limits, and the
-  dashed line that runs around the field while a draft is written better. This
+- **In the transcript:** math.
+- **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
   couldn't be made. That one never works in today's app either. Why it couldn't is in the
   chat.
-- **The introduction** that an empty session writes itself.
-- **A session run elsewhere** has no line that says so over the composer.
-- **SVG images** in an answer or a message don't show, and a file's chip has its
-  icon. GPUI reads the files that an SVG names, and an agent's text must not make
-  the app open any.
-- **Motion:** the light that runs over a line's words while an agent is at it, and
-  how a row for an agent comes in.
+- **The introduction** that an empty session writes itself. Today's app keeps in its web
+  view which sessions are past that, also those whose chat was cleared. Without this, a
+  cleared session would start its agent by itself.
+- **An SVG image that names another file** doesn't show, and an SVG that is attached has
+  its icon in the composer. An agent's text must not make the app open any file.
 
 ### What differs on purpose
 
@@ -314,6 +352,11 @@ These say that they aren't here yet where the user can reach them.
 - **The answers to the app's own commands** stay in the chat until the app is closed. Today
   they go with every return to the chat. The titles have the agent's name, where today's
   have its ID.
+- **The card for a new agent** has the light theme's colours in it. Today it is dark there too,
+  and hard to read. The agent is in the list at once.
+- **The result of work given to a session** has no "Reply" and no "Retry". Today's ask the backend
+  for something that it doesn't have, and nothing happens. Neither is there the card on which Fleet
+  says what it would do next: no session can be put in the mode for it.
 - **`/diff`** also shows what is staged and the new files, as the workspace's changes do.
   Today it says that there is nothing to diff while there are some. It works for a session on
   a server too. `/skills`, `/hooks`, `/commands` and `/memory` say there that they can't
@@ -478,7 +521,6 @@ with Core Text, and one object knows them all, in their order.
 - **The head** covers the text behind it without a blur, as in the GPUI app.
 - **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
 - **"Show earlier messages"** counts a folded turn as one.
-- **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
 - **A tool row's background shows whole,** and the answers to the app's own commands differ,
   as in the GPUI app.
 
@@ -597,7 +639,8 @@ first is in
 
 ### What it leaves out
 
-- **The row over the composer** of a session that was started but holds no message. Today
+- **The row over the composer** of a session that was started but holds no message. It hangs
+  on what [the introduction](#what-it-leaves-out-2) does. Today
   it shows there too, and changes the folder of a session.
 
 ### What differs on purpose
@@ -740,14 +783,13 @@ are picked, to every one that works, or, with none of them, to Fleet. The bar on
 who that is and what can be done with them, and what the keys do while they are used.
 `R` goes there from a card. What the user writes to Fleet first starts Fleet's own
 session, which is on neither the map nor the list; its last answer stands in the bar, and
-in full over it. Before there is an agent, the page shows the programs that were found
+in full over it, with what Fleet does and thinks while it still writes. Before there is an agent, the page shows the programs that were found
 and four ways to start.
 
 ### What it leaves out
 
-- **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
-  head of the overview, and the commands for the look, the island and the demo.
-- **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
+- **In the control centre:** the map's look, and the commands for the look, the island and the
+  demo.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
@@ -938,8 +980,8 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 ### What it leaves out
 
 - **In the control centre:** what the GPUI app leaves out there.
-- **On the composer:** what the GPUI app leaves out on its bar.
-- **How the empty map comes in.** All of it is there at once.
+- **On the composer:** what the GPUI app leaves out on its bar, and selecting text in Fleet's
+  last answer. It is drawn smaller there, and a press wouldn't find the letters under it.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
@@ -1014,7 +1056,6 @@ place of the empty map once something was said to Fleet.
 
 ### What it leaves out
 
-- **The transcript's outline,** as in the chat.
 - **The page's growing** from 94 % as it comes. GPUI can't scale an element. The map
   behind it does come closer.
 - **The blur** behind the header of Fleet's chat, which covers what is under it instead.
@@ -1074,7 +1115,6 @@ larger. The page of an agent grows from 94 % as it comes, as today.
 
 ### What it leaves out
 
-- **An agent's workspace** and **the transcript's outline,** as in the GPUI app.
 - **The blur** behind the header of Fleet's chat, as behind [a chat's](#chat-on-macos).
 
 ### What differs on purpose
@@ -1185,7 +1225,6 @@ that waits breathe.
 ### What it leaves out
 
 - **Decisions, reports and what Fleet itself spent,** as in the GPUI app.
-- **An agent's workspace.** Inside of an agent the panel goes away, and is back afterwards.
 
 ### What differs on purpose
 
@@ -1434,7 +1473,7 @@ waits for a press.
 
 ### What it leaves out
 
-- **Selecting text** in a README or a changelog.
+Nothing that today's page has.
 
 ### What differs on purpose
 
@@ -1518,7 +1557,7 @@ The page of a plugin, and what is typed for its secrets, stay while the window i
 
 ### What it leaves out
 
-- **Selecting text** in a README or a changelog, as in [the GPUI app](#plugins).
+Nothing that today's page has.
 
 ### What differs on purpose
 
@@ -1768,7 +1807,6 @@ runs them from its start until the app quits, also while no window is open.
 ### What it leaves out
 
 - **The routines of today's app** and **"Filter",** as in [the GPUI app](#routines).
-- **Selecting text** on the pages of a routine and a run.
 
 ### What differs on purpose
 
@@ -2165,8 +2203,6 @@ and Escape leave them.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.
-- **Rules, Voice and Tools & MCPs:** the fields for `FLEET.md`, for the vocabulary and
-  for a server's arguments can't be made larger by their corner.
 
 ### What differs on purpose
 
@@ -2306,6 +2342,7 @@ Of Tools & MCPs: a real service, and a client of the user's own.
 | `apps/macos/Fleetify/Model/ServersModel.swift` | The servers as the whole app knows them, and ssh's questions, which come over any screen (`UI/DialogView.swift` draws them) |
 | `apps/macos/Fleetify/Settings/Tools/`, `Model/ToolsModel.swift` | Tools & MCPs: the list of servers and the buttons over it (`ToolsPage.swift`), a server with its menu (`ToolCard.swift`), the form that adds or changes one (`ToolFormView.swift`), what a bundle asks for before it is installed (`ToolBundleView.swift`), both with `Model/ToolFormModel.swift`, and what they are made of (`ToolParts.swift`) |
 | `apps/macos/Fleetify/UI/CodeArea.swift` | The field for `FLEET.md`, the one for the vocabulary and the one for a server's arguments, an AppKit text view, so that macOS doesn't change the quotes and dashes in it |
+| `apps/macos/Fleetify/UI/HeightCorner.swift` | The corner that makes a field of several lines higher or lower |
 | `apps/macos/Fleetify/Model/SettingsModel.swift`, `GeneralModel.swift`, `AccountModel.swift` | What the pages show, and what is still being saved |
 | `crates/fleetify-ffi/src/settings/` | What Swift sees of it: reading and saving each setting, the devices, the logs |
 
@@ -2320,10 +2357,8 @@ back, and the row says why.
 
 - **Remote:** the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
-- **Updates and the corner of the fields for `FLEET.md`, the vocabulary and a server's
-  arguments,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
+- **Updates,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
   section, which that one doesn't.
-- **Selecting the text of `FLEET.md`** while it isn't being edited.
 
 ### What differs on purpose
 

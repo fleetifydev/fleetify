@@ -399,12 +399,13 @@ private struct ReadLines: View {
                                 of: lines.joined(separator: "\n"), in: codeLanguage(path: path), look
                             ),
                             size: Typography.Size.s11_5, leading: 1.6, wrap: .never, isCode: true
-                        )
+                        ),
+                        under: 6
                     )
                     .padding(.leading, numbers == nil ? 12 : 0)
                     .padding(.trailing, 12)
                 }
-                .padding(.vertical, 6)
+                .padding(.top, 6)
             }
         }
     }

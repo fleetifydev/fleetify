@@ -170,13 +170,15 @@ private struct ModelChip: View {
     var body: some View {
         let choices = composer.choices
         let isOpen = composer.open == .run
-        Press("Model: \(choices.model)", radius: 7, hint: isOpen ? nil : "Scroll to change the effort") {
+        let says = choices.routed?.title ?? "Scroll to change the effort"
+        let own = choices.groups.first { $0.id == choices.group }?.agent
+        Press("Model: \(choices.model)", radius: 7, hint: isOpen ? nil : says) {
             composer.turn(.run)
         } content: { isHovered in
             let isOn = isOpen || isHovered
             HStack(spacing: 6) {
-                if let group = choices.groups.first(where: { $0.id == choices.group }) {
-                    Logo(tool: group.agent, size: 13).opacity(isOn ? 1 : 0.85)
+                if let agent = choices.routed?.agent ?? own {
+                    Logo(tool: agent, size: 13).opacity(isOn ? 1 : 0.85)
                 }
                 HStack(spacing: 5) {
                     // Where there is too little room, its name gives way.

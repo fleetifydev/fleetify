@@ -3,12 +3,16 @@
 use std::sync::Arc;
 
 use fleetify_client::protocol::{Session, SessionChange};
-use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, AUTO};
-use fleetify_viewmodel::agents::modes::{self, is_allowed, permission_of, Mode};
+use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, Routed, AUTO};
+use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
+use fleetify_viewmodel::agents::reach;
 use fleetify_viewmodel::agents::{Group, Lineup, Model};
+use fleetify_viewmodel::remote::run::ModeCap;
 
-use super::state::{ComposerChoices, EffortChoice, ModeChoice, ModelChoice, ModelGroup};
-use super::{same, Came, Now};
+use super::state::{
+    ComposerChoices, ComposerRouted, EffortChoice, ModeChoice, ModelChoice, ModelGroup,
+};
+use super::{same, Came, Composer, Now};
 
 /// What the composer picks from, for the session as it is now.
 #[derive(Default)]
@@ -19,8 +23,12 @@ pub(super) struct Choices {
     listed: Vec<(String, String)>,
     groups: Vec<Group>,
     modes: Vec<Mode>,
+    /// What the server that it runs on lets it do.
+    cap: Option<ModeCap>,
     /// The levels of effort its model has.
     efforts: Vec<String>,
+    /// What the last turn ran with, on "Auto".
+    routed: Option<Routed>,
     /// The model's name.
     model: String,
     /// How many tokens a chat with it can hold.
@@ -61,7 +69,8 @@ impl Choices {
             short: mode.short().into_owned(),
             tone: mode.tone(),
             is_on,
-            is_locked: !is_on && !is_allowed(&mode.id, self.lineup.bypass_allowed),
+            lock: modes::lock(mode, self.lineup.bypass_allowed, self.cap.as_ref())
+                .filter(|_| !is_on),
         }
     }
 
@@ -112,12 +121,23 @@ impl Now {
                 sessions.find(|session| session.id == id).cloned()
             }
         };
+        let usage = links.chats.usage().snapshot();
+        let cap = {
+            let known = links.remote.watch();
+            let known = known.borrow();
+            let session = session.as_deref();
+            session.and_then(|session| ModeCap::of(session, &known.servers))
+        };
+        let turn = session.as_deref();
+        let turn = turn.and_then(|session| usage.routed(session)).cloned();
         let models = self.seen.models.iter().flat_map(|listed| &listed.models);
         let listed: Vec<_> = models
             .map(|model| (model.id.clone(), model.label.clone()))
             .collect();
         let had = &self.choices;
         let is_known = same(had.session.as_ref(), session.as_ref())
+            && had.cap == cap
+            && had.routed.as_ref().map(|routed| &routed.turn) == turn.as_ref()
             && had.lineup == lineup
             && had.listed == listed
             && self.choices_number > 0;
@@ -145,11 +165,22 @@ impl Now {
                 .spawn(async move { agents.discover_one(&agent).await });
         }
 
+        let routed = turn.map(|turn| Routed::of(&turn, &groups));
+        // The room in the chat is the model's that answers.
+        let (runs, on) = match &routed {
+            Some(Routed { turn, .. }) => (&*turn.agent, Some(&*turn.model)),
+            None => (agent, model),
+        };
         self.choices = Choices {
             efforts: models::efforts(&groups, agent, model),
-            model: models::label(&groups, agent, model),
-            context_window: lineup.context_window(agent, model),
+            model: match &routed {
+                Some(routed) => routed.model.clone(),
+                None => models::label(&groups, agent, model),
+            },
+            context_window: lineup.context_window(runs, on),
+            routed,
             modes,
+            cap,
             groups,
             session,
             lineup,
@@ -223,10 +254,18 @@ impl Now {
         let Some(mode) = choices.mode() else {
             return false;
         };
-        if let Some(next) = modes::next(&choices.modes, &mode.id, choices.lineup.bypass_allowed) {
+        let (bypass, cap) = (choices.lineup.bypass_allowed, choices.cap.as_ref());
+        if let Some(next) = modes::next(&choices.modes, &mode.id, bypass, cap) {
             self.set_mode(&next.id);
         }
         true
+    }
+
+    fn set_rules(&self, rules: String) {
+        self.change(SessionChange {
+            tool_overrides: Some(rules),
+            ..SessionChange::default()
+        });
     }
 
     pub(super) fn set_effort(&self, level: &str) {
@@ -238,6 +277,10 @@ impl Now {
 
     pub(super) fn turn_effort(&self, up: bool) {
         let choices = &self.choices;
+        // What the last turn got shows then, not what would change.
+        if choices.routed.is_some() {
+            return;
+        }
         if let Some(next) = step_effort(&choices.efforts, choices.effort(), up) {
             self.set_effort(next);
         }
@@ -276,12 +319,26 @@ impl Now {
             )
         });
         let levels = choices.efforts.iter();
+        // Fleet itself runs nothing.
+        let agents = session.filter(|_| self.links.map.is_none());
         ComposerChoices {
             model: choices.model.clone(),
-            effort: effort_label(effort).to_owned(),
+            effort: match &choices.routed {
+                Some(routed) => routed.effort.clone(),
+                None => effort_label(effort).to_owned(),
+            },
+            picked_effort: effort_label(effort).to_owned(),
+            routed: choices.routed.as_ref().map(|routed| ComposerRouted {
+                agent: routed.turn.agent.clone(),
+                title: routed.title.clone(),
+            }),
             mode: choices.mode().map(|mode| choices.mode_choice(mode)),
             groups: groups.unwrap_or_default(),
             group: on.map(|group| group.id.clone()),
+            modes_note: modes::note(choices.cap.as_ref()),
+            sandbox: agents.and_then(|session| reach::sandbox(&choices.lineup.agents, session)),
+            tool_rules: agents
+                .and_then(|session| reach::tool_rules(&choices.lineup.agents, session)),
             modes: choices
                 .modes
                 .iter()
@@ -299,5 +356,43 @@ impl Now {
             has_folder: self.links.map.is_none()
                 && session.is_some_and(|session| !session.project_path.is_empty()),
         }
+    }
+}
+
+#[uniffi::export]
+impl Composer {
+    /// Sets what the agent's commands can reach.
+    pub fn set_sandbox(&self, id: String) {
+        self.now().change(SessionChange {
+            sandbox: Some(Some(id)),
+            ..SessionChange::default()
+        });
+    }
+
+    /// Switches the sandbox of an agent on or off that has no more of it.
+    pub fn turn_sandbox(&self) {
+        let turned = {
+            let now = self.now();
+            let session = now.session();
+            let sandbox =
+                session.and_then(|session| reach::sandbox(&now.choices.lineup.agents, session));
+            sandbox.and_then(|sandbox| sandbox.turned())
+        };
+        if let Some(turned) = turned {
+            self.set_sandbox(turned.to_owned());
+        }
+    }
+
+    /// Sets the rule for one of the agent's tools, or leaves that to the agent.
+    pub fn set_tool_rule(&self, tool: &str, decision: Option<String>) {
+        let now = self.now();
+        if let Some(session) = now.session() {
+            let had = session.tool_overrides.as_deref();
+            now.set_rules(reach::with_rule(had, tool, decision.as_deref()));
+        }
+    }
+
+    pub fn reset_tool_rules(&self) {
+        self.now().set_rules(reach::NO_RULES.to_owned());
     }
 }

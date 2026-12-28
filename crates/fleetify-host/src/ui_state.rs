@@ -105,6 +105,8 @@ pub struct UiState {
     pub is_shut_inside: bool,
     /// The details of a session show beside its chat.
     pub shows_details: bool,
+    /// The sessions on the account's other devices are folded away.
+    pub folds_other_devices: bool,
 }
 
 /// Something shared, as what it is of.

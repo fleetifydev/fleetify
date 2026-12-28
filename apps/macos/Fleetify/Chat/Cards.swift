@@ -12,10 +12,19 @@ func cardFlow(_ card: ChatCard) -> Flow {
     case .signIn(let provider, let url, let inBrowser, let takesCode):
         Flow(top: 6, bottom: 6) { SignIn(provider: provider, url: url, inBrowser: inBrowser, takesCode: takesCode) }
     case .signedIn(let provider): Flow(top: 6, bottom: 6) { SignedIn(provider: provider) }
-    case .agentSignIn(let provider):
-        Flow(top: 6, bottom: 6) {
-            PlainCard(title: "Sign in to \(provider)", more: "You can sign in from Settings → Providers.")
+    // The room around it goes away with it.
+    case .agentSignIn(let card): Flow { AgentSignInCard(card: card) }
+    case .given(let who, let task): Flow(top: 2, bottom: 16) { GivenCard(who: who, task: task).fadesIn() }
+    case .givenResult(let who, let folder, let isDone, let summary):
+        Flow(top: 4, bottom: 20) {
+            GivenResultCard(who: who, folder: folder, isDone: isDone, summary: summary).fadesIn()
         }
+    case .report(let who, let folder, let level, let mark, let message):
+        Flow(top: 4, bottom: 14) {
+            ReportCard(who: who, folder: folder, level: level, mark: mark, message: message).fadesIn()
+        }
+    // The room around it goes away with it.
+    case .spawn(let message): Flow { SpawnCardView(message: message) }
     case .refusal(let refusal): Flow(top: 6, bottom: 6) { RefusalCardView(refusal: refusal) }
     case .info(let tone, let title, let message):
         tone == .error
@@ -286,9 +295,9 @@ private struct LongCode: View {
                     made.content, Typography.Size.s12, TextLook(color: look.high, isCode: true), leading: 1.7,
                     wrap: .never
                 ),
-                beside: 16
+                beside: 16, under: 14
             )
-            .padding(.vertical, 14)
+            .padding(.top, 14)
             .background(look.theme.color.surface.code.allowsHitTesting(false))
             .modifier(CutAt(height: isLong && !state.isOpen ? 200 : nil))
             if isLong {
@@ -334,21 +343,23 @@ private struct FirstRows: View {
 
     var body: some View {
         let rows = content.lines
-        VStack(alignment: .leading, spacing: 4) {
+        let hasMore = rows.count > Self.shown
+        VStack(alignment: .leading, spacing: 0) {
             WideText(
                 content: RichContent(
                     rows.prefix(Self.shown).joined(separator: "\n"), Typography.Size.s11_5,
                     TextLook(color: look.med, isCode: true), leading: 1.65, wrap: .never
                 ),
-                beside: 16
+                beside: 16, under: hasMore ? 4 : 12
             )
-            if rows.count > Self.shown {
+            if hasMore {
                 Line("… \(rows.count - Self.shown) more rows", Typography.Size.s11_5, isCode: true, leading: 1.65)
                     .foregroundStyle(look.ghost)
                     .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
             }
         }
-        .padding(.vertical, 12)
+        .padding(.top, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(look.theme.color.surface.code.allowsHitTesting(false))
     }
@@ -470,25 +481,5 @@ private struct CodeField: View {
             .onCard(radius: 6, look.srf2, line: look.line)
             .frame(maxWidth: 420)
         }
-    }
-}
-
-/// What an agent needs first, in words.
-private struct PlainCard: View {
-    let title: String
-    let more: String?
-
-    @Environment(\.look) private var look
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Paragraph(title, Typography.Size.s13, .semibold).foregroundStyle(look.high)
-            if let more { Paragraph(more, Typography.Size.s11_5).foregroundStyle(look.dim) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
-        .onCard(radius: 10, look.srf, line: look.line)
-        .frame(maxWidth: 520)
     }
 }

@@ -5,28 +5,33 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fleetify_content::directives::strip_streaming;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::CubicBezier;
+use fleetify_viewmodel::chat::working::Working;
 use fleetify_viewmodel::chat::Block;
 use fleetify_viewmodel::fleet::bar::{FleetLine, IDLE};
+use fleetify_viewmodel::steps::Names;
 use gpui::{
     deferred, div, linear_color_stop, linear_gradient, prelude::*, px, relative, Animation,
-    AnimationExt as _, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful,
-    Task, Window,
+    AnimationExt as _, AnyElement, App, Context, Div, FontWeight, MouseButton, SharedString,
+    Stateful, Task, Window,
 };
 
 use super::bar::Toolbar;
 use crate::assets::{mono, system_ui};
-use crate::chat::ink::{whole, Ink, Kept};
+use crate::chat::ink::{whole, Flow, Ink, Kept};
 use crate::chat::markdown::markdown;
+use crate::chat::message::written;
+use crate::chat::working::working as working_line;
 use crate::settings::parts::{filled, line};
 use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, pressable, ringed};
 use crate::ui::motion::Hover;
 use crate::ui::scroll::SmoothScroll;
-use crate::ui::selection::Texts;
 use crate::ui::text::{label, lettered, paragraph};
 use crate::ui::tooltip::titled;
+use crate::workspace::selecting::Selecting;
 
 const TITLE: &str = "The last reply (click to keep it open)";
 const FADES: Duration = Duration::from_millis(150);
@@ -53,13 +58,34 @@ enum Shows {
 }
 
 /// The last exchange while it shows.
-#[derive(Default)]
 pub struct Peek {
     shows: Option<Shows>,
     turning: Option<Task<()>>,
     scroll: SmoothScroll,
-    texts: Texts,
+    selecting: Selecting,
     kept: Rc<Kept>,
+}
+
+impl Peek {
+    /// One that doesn't show.
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            shows: None,
+            turning: None,
+            scroll: SmoothScroll::default(),
+            selecting: Selecting::new(cx),
+            kept: Rc::default(),
+        }
+    }
+
+    pub fn shows(&self) -> bool {
+        self.shows.is_some()
+    }
+
+    /// Forgets what is selected in it.
+    pub fn unselect(&self) {
+        self.selecting.texts.clear();
+    }
 }
 
 impl Toolbar {
@@ -67,7 +93,7 @@ impl Toolbar {
     pub fn close_peek(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = self.peek.shows.is_some();
         if was_open {
-            self.peek = Peek::default();
+            self.peek = Peek::new(cx);
             cx.notify();
         }
         was_open
@@ -80,6 +106,9 @@ impl Toolbar {
             let _ = this.update(cx, |this, cx| {
                 if this.peek.shows != Some(Shows::Pinned) {
                     this.peek.shows = on.then_some(Shows::Hovered);
+                    if !on {
+                        this.peek.unselect();
+                    }
                     cx.notify();
                 }
             });
@@ -225,6 +254,9 @@ impl Toolbar {
                     let is_pinned = this.peek.shows == Some(Shows::Pinned);
                     this.peek.turning = None;
                     this.peek.shows = (!is_pinned).then_some(Shows::Pinned);
+                    if is_pinned {
+                        this.peek.unselect();
+                    }
                     cx.notify();
                 }))
         } else {
@@ -240,6 +272,26 @@ impl Toolbar {
             .child(row.child(says).children(more))
             .children(peek)
             .into_any_element()
+    }
+
+    /// What there is of the answer so far, and what Fleet does now.
+    fn under_way(&self, ink: &Ink, window: &mut Window, cx: &mut Context<Self>) -> Vec<Flow> {
+        let now = self.transcript.read(cx).transcript().clone();
+        let last = now.answer.iter().rev().find_map(|block| block.text());
+        let last = last.map(strip_streaming).unwrap_or_default();
+        let mut flows = written(&now, &last, ink, window, cx);
+        let working = {
+            let state = ink.state.read(cx);
+            let server = |slug: &str| state.server_name(&ink.session, slug);
+            let agent = |id: &str| state.session(id).map(|session| session.title.clone());
+            let names = Names {
+                server: &server,
+                agent: &agent,
+            };
+            Working::of(&now, ink.reads, names)
+        };
+        flows.extend(working.map(|now| working_line(&now, ink, window, cx)));
+        flows
     }
 
     /// What the user wrote last, and what Fleet answered.
@@ -268,23 +320,18 @@ impl Toolbar {
                 .child(paragraph(asked).in_room_of(room * 0.8 - 22.0));
             div().flex().justify_end().child(own)
         });
-        let texts: Vec<String> = if let Some(live) = &self.exchange.live {
-            vec![live.clone()]
-        } else {
-            let reply = self.exchange.reply.iter();
-            let reply = reply.filter(|_| !self.exchange.is_thinking);
-            reply
-                .flat_map(|reply| reply.content.iter())
-                .filter_map(Block::text)
-                .map(str::to_owned)
-                .collect()
-        };
-        let texts = texts.into_iter().filter(|text| !text.trim().is_empty());
+        let live = self.exchange.live.as_ref();
+        let reply = self.exchange.reply.iter();
+        let texts = reply
+            .filter(|_| live.is_none() && !self.exchange.is_thinking)
+            .flat_map(|reply| reply.content.iter())
+            .filter_map(Block::text)
+            .map(str::to_owned);
+        let texts = texts.filter(|text| !text.trim().is_empty());
         let texts: Vec<SharedString> = texts.map(SharedString::from).collect();
-        let is_waiting = self.exchange.live.is_some() || self.exchange.is_thinking;
         let state = self.scene.read(cx).state.clone();
         let session: Arc<str> = state.read(cx).fleet_id().into();
-        let reply = if texts.is_empty() && is_waiting {
+        let reply = if live.is_none() && self.exchange.is_thinking {
             let waits = div()
                 .text_size(px(12.0))
                 .line_height(px(18.0))
@@ -292,11 +339,20 @@ impl Toolbar {
                 .child(label("Thinking…"));
             breathing("waits", waits, cx.reduce_motion())
         } else {
-            let (texts_of, kept) = (self.peek.texts.clone(), self.peek.kept.clone());
+            let (texts_of, kept) = (self.peek.selecting.texts.clone(), self.peek.kept.clone());
             let ink = Ink::new(palette, mono(cx), texts_of, kept, state, session, room);
             let ink = ink.zoomed(ZOOM);
-            let written = texts.iter().map(|text| markdown(text, &ink, window, cx));
-            whole(written.collect(), 0.0, ZOOM)
+            self.peek.selecting.texts.begin();
+            let flows = if live.is_some() {
+                self.under_way(&ink, window, cx)
+            } else {
+                let texts = texts.iter();
+                texts.map(|text| markdown(text, &ink, window, cx)).collect()
+            };
+            let written = div().child(whole(flows, 0.0, ZOOM));
+            let selecting: fn(&mut Self) -> &mut Selecting = |this| &mut this.peek.selecting;
+            let written = self.peek.selecting.in_area(written, selecting, cx);
+            written.into_any_element()
         };
         let body = self
             .peek

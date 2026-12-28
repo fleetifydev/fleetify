@@ -1,9 +1,11 @@
 //! What Swift sees of a composer.
 
-use fleetify_viewmodel::agents::modes::Tone;
+use fleetify_viewmodel::agents::modes::{Lock as ModeLock, Tone};
+use fleetify_viewmodel::agents::reach::{Sandbox, ToolRules};
 use fleetify_viewmodel::chat::branches::Side;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
+use fleetify_viewmodel::chat::limits::Limits;
 use fleetify_viewmodel::chat::pulls::{Outcome, Standing};
 use fleetify_viewmodel::help::Help;
 
@@ -18,6 +20,8 @@ pub struct ComposerState {
     /// What the window has to do now.
     pub effects: Vec<ComposerEffect>,
     pub presence: Presence,
+    /// Where the session is open outside the app, and what it does there.
+    pub elsewhere: Option<String>,
     /// What the empty field says.
     pub says: String,
     pub does: Does,
@@ -37,10 +41,9 @@ pub struct ComposerState {
     pub enhanced: ComposerEnhanced,
     pub can_enhance: bool,
     pub dictation: ComposerDictation,
-    /// How full the chat's context is.
-    pub context_percent: u64,
-    /// The same in tokens: "45k of 200k".
-    pub context: String,
+    /// The room in the chat and the windows of the agent's plan, once
+    /// something is known of them.
+    pub limits: Option<Limits>,
     pub can_compact: bool,
     /// The branches the session works on.
     pub place: Option<WorkPlace>,
@@ -436,12 +439,25 @@ pub struct WorkBranch {
     pub is_faint: bool,
 }
 
+/// What the last turn ran with on "Auto".
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ComposerRouted {
+    pub agent: String,
+    /// What it is, as a sentence.
+    pub title: String,
+}
+
 /// What a session's agent runs with, and what else it could.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ComposerChoices {
     /// The name of the model.
     pub model: String,
     pub effort: String,
+    /// The effort that the user picked. On "Auto" the last turn may have got
+    /// another.
+    pub picked_effort: String,
+    /// What the last turn ran with, on "Auto".
+    pub routed: Option<ComposerRouted>,
     /// The mode, for an agent with more than one.
     pub mode: Option<ModeChoice>,
     /// The models, by the agent or provider they are picked in.
@@ -449,6 +465,12 @@ pub struct ComposerChoices {
     /// The group that the session's model is in.
     pub group: Option<String>,
     pub modes: Vec<ModeChoice>,
+    /// What is said under the modes.
+    pub modes_note: String,
+    /// What the agent's commands can reach, and the rules for its tools, for one
+    /// that can be told that.
+    pub sandbox: Option<Sandbox>,
+    pub tool_rules: Option<ToolRules>,
     pub efforts: Vec<EffortChoice>,
     /// Drafts can be written better in this build.
     pub has_enhancer: bool,
@@ -492,8 +514,8 @@ pub struct ModeChoice {
     pub short: String,
     pub tone: Tone,
     pub is_on: bool,
-    /// The settings don't allow it.
-    pub is_locked: bool,
+    /// Why it can't be picked.
+    pub lock: Option<ModeLock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

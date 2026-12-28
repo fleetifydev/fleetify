@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use fleetify_client::protocol::{Session, SessionChange};
-use fleetify_viewmodel::agents::models;
+use fleetify_viewmodel::agents::models::{self, effort_label, Routed};
 use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
-use fleetify_viewmodel::agents::{Group, Lineup};
+use fleetify_viewmodel::agents::{Agent, Group, Lineup};
 use gpui::Context;
 
 use super::Composer;
 use fleetify_viewmodel::draft;
+use fleetify_viewmodel::remote::run::ModeCap;
 
 /// What the composer picks from, for the session as it is now.
 #[derive(Default)]
@@ -17,11 +18,15 @@ pub(super) struct Choices {
     session: Option<Arc<Session>>,
     lineup: Lineup,
     listed: Vec<(String, String)>,
+    /// What the server that it runs on lets it do.
+    pub cap: Option<ModeCap>,
     /// The models, by the agent or provider they are picked in.
     pub groups: Vec<Group>,
     pub modes: Vec<Mode>,
     /// The levels of effort its model has.
     pub efforts: Vec<String>,
+    /// What the last turn ran with, on "Auto".
+    pub routed: Option<Routed>,
     /// The model's name.
     pub model: String,
     /// How many tokens a chat with it can hold.
@@ -33,6 +38,15 @@ impl Choices {
         self.session.as_deref()
     }
 
+    /// The effort in a word: what the last turn got, where that was left open.
+    pub fn effort_word(&self) -> String {
+        let routed = self.routed.as_ref();
+        routed.map_or_else(
+            || effort_label(self.effort()).to_owned(),
+            |routed| routed.effort.clone(),
+        )
+    }
+
     /// Whether the session isn't started yet.
     pub fn is_draft(&self) -> bool {
         self.session()
@@ -41,6 +55,10 @@ impl Choices {
 
     pub fn is_linked(&self) -> bool {
         self.session().is_some_and(Session::is_linked)
+    }
+
+    pub fn agents(&self) -> &[Agent] {
+        &self.lineup.agents
     }
 
     pub fn bypass_allowed(&self) -> bool {
@@ -73,6 +91,12 @@ impl Composer {
     pub(super) fn look_at_choices(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let session = state.session_row(&self.session);
+        let usage = state.usage();
+        let servers = state.remote.read(cx).known();
+        let cap = session.as_deref();
+        let cap = cap.and_then(|session| ModeCap::of(session, servers));
+        let turn = session.as_deref();
+        let turn = turn.and_then(|session| usage.routed(session)).cloned();
         let models = self.seen.models.iter().flat_map(|listed| &listed.models);
         let listed: Vec<_> = models
             .map(|model| (model.id.clone(), model.label.clone()))
@@ -80,6 +104,8 @@ impl Composer {
         let had = &self.choices;
         let is_known = super::same_arc(&had.session, &session)
             && is_same(&had.lineup, state.lineup())
+            && had.cap == cap
+            && had.routed.as_ref().map(|routed| &routed.turn) == turn.as_ref()
             && had.listed == listed;
         if is_known {
             return;
@@ -105,11 +131,22 @@ impl Composer {
             runtime.spawn(async move { agents.discover_one(&agent).await });
         }
 
+        let routed = turn.map(|turn| Routed::of(&turn, &groups));
+        // The room in the chat is the model's that answers.
+        let (runs, on) = match &routed {
+            Some(Routed { turn, .. }) => (&*turn.agent, Some(&*turn.model)),
+            None => (agent, model),
+        };
         self.choices = Choices {
             efforts: models::efforts(&groups, agent, model),
-            model: models::label(&groups, agent, model),
-            context_window: lineup.context_window(agent, model),
+            model: match &routed {
+                Some(routed) => routed.model.clone(),
+                None => models::label(&groups, agent, model),
+            },
+            context_window: lineup.context_window(runs, on),
+            routed,
             modes,
+            cap,
             groups,
             session,
             lineup,
@@ -165,7 +202,8 @@ impl Composer {
             return false;
         };
         let bypass = self.choices.bypass_allowed();
-        if let Some(next) = modes::next(&self.choices.modes, &mode.id, bypass) {
+        let cap = self.choices.cap.as_ref();
+        if let Some(next) = modes::next(&self.choices.modes, &mode.id, bypass, cap) {
             self.set_mode(&next.id, cx);
         }
         true

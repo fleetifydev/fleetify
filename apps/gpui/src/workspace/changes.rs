@@ -1,5 +1,6 @@
 //! What a session's folder has changed (`workspace/panes/diff-view.tsx`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use fleetify_viewmodel::workspace::changes::{
 };
 use gpui::{
     div, prelude::*, px, relative, Animation, AnimationExt as _, AnyElement, App, ClipboardItem,
-    Context, DismissEvent, Div, Entity, Focusable as _, FontWeight, Hsla, MouseButton,
+    Context, DismissEvent, Div, Entity, Focusable as _, FontWeight, Hsla, MouseButton, Pixels,
     SharedString, Stateful, Task, Window,
 };
 use gpui_base::input::{Escape, InputEvent, InputState};
@@ -39,7 +40,7 @@ use crate::ui::field::{field, hinted};
 use crate::ui::icon::icon;
 use crate::ui::motion::over;
 use crate::ui::rich::{Frame, Look, Wrap};
-use crate::ui::scroll::SmoothScroll;
+use crate::ui::scroll::{wide_thumb, HeldThumb, SmoothScroll, SIDEWAYS};
 use crate::ui::text::{label, width_of};
 use crate::ui::tooltip::titled;
 
@@ -77,6 +78,8 @@ pub struct ChangesView {
     paints: HashMap<Arc<str>, Painted>,
     /// How far the lines of a file are scrolled sideways.
     sideways: HashMap<Arc<str>, f32>,
+    /// Whether the pointer does that, and where it took them.
+    held: RefCell<HashMap<Arc<str>, HeldThumb>>,
     search: Entity<InputState>,
     is_searching: bool,
     has_list: bool,
@@ -211,6 +214,7 @@ impl ChangesView {
             bodies: HashMap::new(),
             paints: HashMap::new(),
             sideways: HashMap::new(),
+            held: RefCell::default(),
             search,
             is_searching: false,
             has_list: false,
@@ -1275,6 +1279,24 @@ impl ChangesView {
                 lines = lines.child(div().absolute().top(px(*at)).left_0().w_full().child(shows));
             }
             let path = file.path.clone();
+            let held = self
+                .held
+                .borrow_mut()
+                .entry(path.clone())
+                .or_default()
+                .clone();
+            let thumb = {
+                let (this, path) = (cx.entity(), path.clone());
+                let to = move |before: Pixels, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.sideways.insert(path.clone(), f32::from(before));
+                        cx.notify();
+                    });
+                };
+                let (page, more, before) = (px(width), px(most), px(sideways));
+                wide_thumb(SIDEWAYS, page, more, before, &held, palette, to)
+            };
+            let lines = lines.group(SIDEWAYS).children(thumb);
             let lines =
                 lines.on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
                     let by = f32::from(event.delta.pixel_delta(px(LINE)).x);

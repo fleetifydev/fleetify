@@ -145,7 +145,9 @@ final class PageTexts {
             self.pointer = nil
             return false
         }
-        let page = area.convert(area.seenRect, to: nil)
+        // What scrolls, of which the texts may be only a part.
+        let seen = area.enclosingScrollView?.contentView ?? area
+        let page = seen.convert(seen.seenRect, to: nil)
         let past = pointer.y > page.maxY ? page.maxY - pointer.y : pointer.y < page.minY ? page.minY - pointer.y : 0
         if past != 0 {
             scroll(min(max(past * 0.2, -24), 24))
@@ -315,6 +317,31 @@ final class SelectionAreaView: NSView, NSUserInterfaceValidations {
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         item.action == #selector(copy(_:)) && texts.isAnySelected
+    }
+}
+
+extension View {
+    /// Has the texts in here be selected and copied, apart from the rest of the
+    /// page.
+    func selectsTexts() -> some View { modifier(SelectsTexts()) }
+}
+
+private struct SelectsTexts: ViewModifier {
+    /// Has the page scroll on while the pointer is past its edge.
+    @MainActor
+    private final class Page {
+        let texts = PageTexts()
+        let scroll = PageScroll(startsAtEnd: false, staysAtEnd: false)
+
+        init() { texts.scroll = { [weak self] in self?.scroll.move(by: $0) } }
+    }
+
+    @State private var page = Page()
+
+    func body(content: Content) -> some View {
+        content
+            .background(SelectionArea(texts: page.texts, scroll: page.scroll))
+            .environment(\.pageTexts, page.texts)
     }
 }
 

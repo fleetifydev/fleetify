@@ -7,8 +7,8 @@ use fleetify_content::links::{ImageSource, LinkTarget};
 use fleetify_content::markdown::{Content, Kind};
 use fleetify_tokens::typography::{size as sizes, tracking, weight};
 use gpui::{
-    div, img, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla,
-    SharedString, Window,
+    div, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla, SharedString,
+    Stateful, Window,
 };
 
 use crate::assets::{serif, Icon};
@@ -18,7 +18,9 @@ use crate::state::follow_link;
 use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
+use crate::ui::picture::{fitted, Fetched};
 use crate::ui::rich::{Frame, Look, Wrap};
+use crate::ui::scroll::Sideways;
 use crate::ui::text::label;
 
 /// How far a list's items are in.
@@ -415,7 +417,7 @@ impl Writer<'_> {
                 Piece::Image {
                     source,
                     description,
-                } => body.children(self.image(&source, description, window, cx)),
+                } => body.children(self.image(&source, description, width, window, cx)),
             };
         }
         body.into_any_element()
@@ -425,17 +427,34 @@ impl Writer<'_> {
         &self,
         source: &ImageSource,
         description: String,
-        _: &mut Window,
-        _: &mut App,
+        width: f32,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Option<AnyElement> {
         let ink = self.ink;
+        // The text is a column, so it needs a box (`fitted`).
+        let shown = |picture, window: &mut Window, cx: &mut App| {
+            let shown = fitted(picture, width, None, window, cx);
+            Some(div().child(shown).into_any_element())
+        };
         match source {
             ImageSource::Load(src) => {
                 let picture = ink.kept.picture(src)?;
-                Some(img(picture).max_w_full().into_any_element())
+                shown(picture, window, cx)
             }
             ImageSource::Ask { url, host } => {
-                let url = url.clone();
+                match ink.kept.fetched(url) {
+                    Some(Fetched::Here(picture)) => return shown(picture, window, cx),
+                    Some(Fetched::Missing) => {
+                        return Some(ink.plain(description, ink.palette.med()).into_any_element())
+                    }
+                    Some(Fetched::Underway) => return None,
+                    None => {}
+                }
+                // Its host learns then that the user looks at this.
+                let (kept, url) = (ink.kept.clone(), url.clone());
+                let runtime = ink.state.read(cx).runtime.clone();
+                let view = window.current_view();
                 let text = format!("Load image from {host}");
                 let button = pressable(ink.id("image"), text.clone())
                     .px(px(9.0))
@@ -447,7 +466,7 @@ impl Writer<'_> {
                     .text_color(ink.palette.med())
                     .text_size(px(sizes::S12))
                     .child(label(text))
-                    .on_click(move |_, _, cx| cx.open_url(&url));
+                    .on_click(move |_, _, cx| kept.fetch(url.clone(), &runtime, view, cx));
                 let title = (!description.is_empty()).then_some(description);
                 Some(match title {
                     Some(title) => crate::ui::tooltip::titled(button, title).into_any_element(),
@@ -681,6 +700,8 @@ impl Writer<'_> {
             .text_color(ink.palette.dim())
             .child(label("FLOW").spacing(tracking::PLUS_100))
             .child(ink.copy_button(text.clone(), window, cx));
+        let diagram = ink.text(parts, true).wrap(Wrap::Never);
+        let room = |text: Stateful<Div>| text.px(px(14.0)).pt(px(6.0)).pb(px(12.0));
         div()
             .w_full()
             .rounded(px(10.0))
@@ -690,10 +711,7 @@ impl Writer<'_> {
             .bg(ink.card().opacity(0.55))
             .child(head)
             .child(
-                wide(ink, ink.text(parts, true).wrap(Wrap::Never))
-                    .px(px(14.0))
-                    .pt(px(6.0))
-                    .pb(px(12.0))
+                wide(ink, diagram, room, window, cx)
                     .font_family(ink.mono.clone())
                     .text_size(px(sizes::S12_5))
                     .line_height(relative(1.5)),
@@ -752,15 +770,24 @@ pub fn task_box(on: bool) -> Div {
         )
 }
 
-/// A part that scrolls sideways when it is wider than its place.
-pub fn wide(ink: &Ink, content: impl IntoElement) -> gpui::Stateful<Div> {
-    div()
-        .id(ink.id("wide"))
+/// A part that scrolls sideways when it is wider than its place. `room` leaves
+/// what is to be free around the content.
+pub fn wide(
+    ink: &Ink,
+    content: impl IntoElement,
+    room: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let kept = window.use_keyed_state(ink.id("wide kept"), cx, |_, _| Sideways::default());
+    let kept = kept.read(cx).clone();
+    let area = kept
+        .area(ink.id("wide"))
         .w_full()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
         .flex()
-        .child(div().flex_none().child(content))
+        .child(div().flex_none().child(content));
+    kept.with_thumb(ink.id("wide thumb"), room(area), ink.palette)
+        .w_full()
 }
 
 /// A block of code, with its language and a button to copy it.
@@ -790,6 +817,7 @@ pub fn code_block(
     let code = ink
         .text(coloured(&text, language, ink, window, cx), true)
         .wrap(Wrap::Never);
+    let room = |code: Stateful<Div>| code.px(px(12.0)).pt(px(4.0)).pb(px(12.0));
     div()
         .w_full()
         .rounded(px(8.0))
@@ -800,10 +828,7 @@ pub fn code_block(
         .font_family(ink.mono.clone())
         .child(head)
         .child(
-            wide(ink, code)
-                .px(px(12.0))
-                .pt(px(4.0))
-                .pb(px(12.0))
+            wide(ink, code, room, window, cx)
                 .text_size(px(ink.sized(sizes::S12_5)))
                 .line_height(relative(1.6)),
         )

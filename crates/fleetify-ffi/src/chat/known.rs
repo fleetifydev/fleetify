@@ -13,7 +13,7 @@ use super::messages::AgentRun;
 
 /// Who the messages name. They are read again when it changes.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(super) struct Known {
+pub(crate) struct Known {
     /// By their IDs.
     pub sessions: HashMap<String, KnownSession>,
     pub mentions: Mentions,
@@ -26,13 +26,17 @@ pub(super) struct Known {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct KnownSession {
+pub(crate) struct KnownSession {
     pub title: String,
     pub folder: String,
+    /// Its agent.
+    pub tool: String,
+    /// The whole path of its folder.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct KnownAgent {
+pub(crate) struct KnownAgent {
     /// The call that started it.
     pub call: String,
     pub id: String,
@@ -61,6 +65,8 @@ impl Known {
                     let known = KnownSession {
                         title: session.title.clone(),
                         folder: folder(session),
+                        tool: session.tool.clone(),
+                        path: session.project_path.clone(),
                     };
                     (session.id.clone(), known)
                 })

@@ -60,7 +60,7 @@ struct SetUpView: View {
         }
         .scrollIndicators(.never)
         .frame(maxWidth: SetUpLook.width, maxHeight: .infinity)
-        .overlay(alignment: .topTrailing) { PageThumb(place: setUp.scroll.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: setUp.scroll) }
     }
 
     @ViewBuilder private func bubble(_ message: SetUpMessage, _ window: CGFloat) -> some View {
@@ -116,18 +116,18 @@ struct SetUpView: View {
 
 /// Has the scroll view that this is in be moved by `scroll`.
 struct HoldsScroll: NSViewRepresentable {
-    let scroll: PageScroll
+    let scroll: any MovesScroll
 
     func makeNSView(context _: Context) -> NSView { Holder(scroll: scroll) }
 
     func updateNSView(_: NSView, context _: Context) {}
 
     private final class Holder: NSView {
-        private let scroll: PageScroll
+        private let scroll: any MovesScroll
         /// The one it is in.
         private weak var page: NSScrollView?
 
-        init(scroll: PageScroll) {
+        init(scroll: any MovesScroll) {
             self.scroll = scroll
             super.init(frame: .zero)
         }

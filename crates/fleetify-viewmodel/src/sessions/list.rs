@@ -217,6 +217,23 @@ pub fn folder_name(path: &str) -> &str {
     last.unwrap_or(path)
 }
 
+/// Where a session is open outside the app, and what it does there: "Open in a
+/// terminal · Working" (`externalStatusText`).
+pub fn open_elsewhere(session: &Session) -> Option<String> {
+    let place = match session.external_where.as_deref()? {
+        "terminal" => "Open in a terminal",
+        "background" => "Running in the background",
+        _ => return None,
+    };
+    let does = match session.external_state.as_deref() {
+        Some("working") => "Working",
+        Some("idle") => "Idle",
+        Some("needs_you") => "Waiting for you",
+        _ => return Some(place.to_owned()),
+    };
+    Some(format!("{place} · {does}"))
+}
+
 /// The last two parts of a path.
 pub fn folder_tail(path: &str) -> String {
     let separator = if path.contains('\\') { "\\" } else { "/" };

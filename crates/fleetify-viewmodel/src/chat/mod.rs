@@ -1,6 +1,7 @@
 //! A session's chat.
 
 pub mod about;
+pub mod agent_sign_in;
 pub mod asking;
 mod board;
 pub mod branches;
@@ -14,8 +15,10 @@ pub mod dictation;
 pub mod element;
 pub mod export;
 mod fleet;
+pub mod given;
 mod glance;
 mod history;
+pub mod limits;
 mod live;
 mod message;
 pub mod notes;
@@ -30,11 +33,13 @@ pub mod pulls;
 pub mod reading;
 pub mod saved_prompts;
 mod send;
+pub mod spawn;
 mod state;
 mod transcript;
 mod turn;
 pub mod turns;
 mod vm;
+pub mod working;
 
 pub use context::EnhanceError;
 pub use live::{Live, LiveKind, LiveTone};

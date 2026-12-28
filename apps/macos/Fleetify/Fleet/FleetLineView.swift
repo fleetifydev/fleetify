@@ -146,6 +146,7 @@ private struct LastExchange: View {
     private static let zoom: CGFloat = 0.92
 
     @Environment(\.look) private var look
+    @Environment(\.chatType) private var type
 
     var body: some View {
         let width = min(640, window.width * 0.7)
@@ -193,7 +194,14 @@ private struct LastExchange: View {
     }
 
     @ViewBuilder private var answer: some View {
-        if last.texts.isEmpty, last.isWaiting {
+        if let working = last.working {
+            Zoomed(scale: Self.zoom) {
+                let working = Flow(top: 8, bottom: 8) { WorkingView(now: working) }
+                Whole(flows: Pieces(last.live, look, type).flows + [working])
+                    .environment(map.talk.chat)
+                    .scaleEffect(Self.zoom, anchor: .topLeading)
+            }
+        } else if last.texts.isEmpty, last.isWaiting {
             Line("Thinking…", 12).foregroundStyle(look.dim).modifier(Breathes())
         } else {
             Zoomed(scale: Self.zoom) {

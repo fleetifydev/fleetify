@@ -216,6 +216,7 @@ struct DeskBlocks: View {
                         .frame(width: 7, height: 7)
                     Words(choice.label, 12.5)
                     Spacer(minLength: 0)
+                    if let hint = choice.hint { Words(hint, 11).foregroundStyle(look.ghost) }
                 }
                 .foregroundStyle(choice.isOn ? look.high : look.dim)
                 .padding(.horizontal, 8)
@@ -332,7 +333,7 @@ private struct DeskRules: View {
     var body: some View {
         if control.rules != nil {
             CodeArea(
-                text: $control.rules, name: "FLEET.md", size: Self.size, line: Self.size * 1.55, rows: nil,
+                text: $control.rules, name: "FLEET.md", size: Self.size, line: Self.size * 1.55,
                 startsFocused: false, color: look.high, wash: look.theme.color.selection.normal
             ) { control.setFocus($0, of: .rules) }
                 .background(alignment: .topLeading) {

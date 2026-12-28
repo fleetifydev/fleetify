@@ -25,9 +25,10 @@ use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
 use fleetify_viewmodel::chat::element::Element;
+use fleetify_viewmodel::chat::turns::Reads;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Transcript};
 use fleetify_viewmodel::mentions::marked;
-use fleetify_viewmodel::sessions::list::folder_name;
+use fleetify_viewmodel::sessions::list::{folder_name, open_elsewhere};
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
 use fleetify_viewmodel::steps::Names;
 use tokio::runtime::Handle;
@@ -55,6 +56,7 @@ mod details;
 mod dictating;
 mod files;
 pub(crate) mod hub;
+mod limits;
 mod picking;
 mod prompts;
 pub(crate) mod sending;
@@ -99,6 +101,8 @@ pub(crate) struct Links {
     pub remembered: UiStateStore,
     pub whisper: WhisperModels,
     pub runtime: Handle,
+    /// How the user wants to read the chats.
+    pub reads: watch::Receiver<Reads>,
 }
 
 /// The composer as it is.
@@ -285,6 +289,7 @@ impl Composer {
         let looks_at_branches = self.links.runtime.spawn(branches);
         let looks_at_models = self.links.runtime.spawn(self.models_change());
         let looks_at_servers = self.links.runtime.spawn(self.servers_change());
+        let looks_at_limits = self.links.runtime.spawn(self.limits_change());
         Arc::new(ComposerUpdates {
             chat: Updates::of(self.links.chat.transcript()),
             sessions: Updates::of(self.links.sessions.sessions()),
@@ -293,6 +298,7 @@ impl Composer {
             looks_at_branches,
             looks_at_models,
             looks_at_servers,
+            looks_at_limits,
         })
     }
 
@@ -597,6 +603,7 @@ impl Now {
         let says = self.invites().unwrap_or(says);
         let context = self.context();
         let percent = context.percent();
+        let limits = self.limits(context);
         let running = self.seen.turn.running;
         let is_written = std::mem::take(&mut self.is_written);
         let does = self.does();
@@ -607,6 +614,7 @@ impl Now {
             }),
             effects: std::mem::take(&mut self.effects),
             presence,
+            elsewhere: self.session().and_then(open_elsewhere),
             says,
             does,
             is_running: running,
@@ -623,8 +631,7 @@ impl Now {
             enhanced: self.enhanced.shown(),
             can_enhance: self.can_enhance(),
             dictation: self.dictation(does),
-            context_percent: percent,
-            context: context.words(),
+            limits,
             can_compact: percent >= COMPACTS_FROM
                 && !running
                 && self.answering.is_none()
@@ -689,7 +696,7 @@ impl Now {
     }
 
     /// Does something with the names of the servers and sessions.
-    fn with_names<Made>(&self, make: impl FnOnce(Names<'_>) -> Made) -> Made {
+    pub(super) fn with_names<Made>(&self, make: impl FnOnce(Names<'_>) -> Made) -> Made {
         let sessions = &self.sessions.0;
         let agent = |id: &str| {
             let session = sessions.iter().find(|session| session.id == id);
@@ -750,6 +757,7 @@ pub struct ComposerUpdates {
     looks_at_branches: JoinHandle<()>,
     looks_at_models: JoinHandle<()>,
     looks_at_servers: JoinHandle<()>,
+    looks_at_limits: JoinHandle<()>,
 }
 
 #[uniffi::export]
@@ -799,6 +807,7 @@ impl ComposerUpdates {
         self.looks_at_branches.abort();
         self.looks_at_models.abort();
         self.looks_at_servers.abort();
+        self.looks_at_limits.abort();
         self.chat.close();
         self.sessions.close();
         self.lineup.close();
@@ -818,5 +827,6 @@ impl Drop for ComposerUpdates {
         self.looks_at_branches.abort();
         self.looks_at_models.abort();
         self.looks_at_servers.abort();
+        self.looks_at_limits.abort();
     }
 }

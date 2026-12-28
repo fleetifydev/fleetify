@@ -115,7 +115,7 @@ struct FileTree: View {
                 .background(HoldsScroll(scroll: files.tree))
             }
             .scrollIndicators(.never)
-            .overlay(alignment: .topTrailing) { PageThumb(place: files.tree.place) }
+            .overlay(alignment: .topTrailing) { PageThumb(scroll: files.tree) }
             .contentShape(Rectangle())
             // Also where macOS leads the keyboard only to fields.
             .focusable(true, interactions: .edit)

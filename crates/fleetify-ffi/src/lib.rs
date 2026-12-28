@@ -25,6 +25,7 @@ mod library;
 mod machine;
 mod memories;
 mod navigation;
+mod other_devices;
 mod palette;
 mod plugins;
 mod routines;
@@ -50,7 +51,11 @@ pub use changes::{
     ChangesBook, ChangesFound, ChangesLook, SearchedPart,
 };
 pub use chat::{
-    cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
+    agent_sign_in::{
+        gemini_keys_page, sign_in_done, sign_in_times, SignInCard, SignInCardUpdates, SignInLook,
+        SignInTimes,
+    },
+    cards::{ChatArtifact, ChatCard, OtherAgent, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
     markdown::{
         diagram_parts, read_markdown, read_plugin_markdown, DiagramPart, DiagramPartKind,
@@ -62,6 +67,7 @@ pub use chat::{
     },
     reads::{ChatReads, ChatStyle, ChatView},
     server::{RefusalFix, RefusalLook, ServerChip, ServerChipRow, TurnRefusal},
+    spawn::{SpawnCard, SpawnCardUpdates},
     AgentLook, Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
 pub use chat_export::{ExportFormat, SessionCopy};

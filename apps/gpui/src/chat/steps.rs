@@ -182,6 +182,7 @@ pub fn call(call: &Call<'_>, ink: &Ink, window: &mut Window, cx: &mut App) -> Fl
 
 /// An agent that the chat's own started.
 pub fn agent(
+    call: &str,
     title: String,
     status: Option<AgentStatus>,
     run: Option<String>,
@@ -236,7 +237,10 @@ pub fn agent(
                     .child(label(title).spacing(-0.005).cut()),
             )
     };
-    let bar = bar(row, text, ink, window, cx);
+    // While its message was being written, it was a call as any other.
+    let key = SharedString::from(format!("call {call}"));
+    let arrival = ink.part_arrival(&key, ARRIVES, window, cx);
+    let bar = arriving(arrival).child(bar(row, text, ink, window, cx));
     Flow::new(LINE, LINE, bar)
 }
 
@@ -331,6 +335,15 @@ fn server_badge(name: String, ink: &Ink) -> AnyElement {
     titled(badge, name).into_any_element()
 }
 
+/// What a row is in, on its way in.
+fn arriving(arrival: f32) -> Div {
+    div()
+        .relative()
+        .top(px(4.0 * (1.0 - arrival)))
+        .opacity(arrival)
+        .w_full()
+}
+
 /// A row, and below it what it opens onto.
 fn foldable(
     row: Row,
@@ -348,11 +361,7 @@ fn foldable(
     });
     let watched = ink.kept.watch(&row.key);
     let bar = bar(row, text, ink, window, cx);
-    let body = div()
-        .relative()
-        .top(px(4.0 * (1.0 - arrival)))
-        .opacity(arrival)
-        .w_full()
+    let body = arriving(arrival)
         .children(watched)
         .child(bar)
         .children(below);

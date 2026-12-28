@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
-use fleetify_client::protocol::{Effort, ListedModel, Session};
+use fleetify_client::protocol::{Effort, ListedModel, RoutedTurn, Session};
 use regex::Regex;
 
 use super::{Agent, Kind};
@@ -629,6 +629,38 @@ pub fn usable<'a>(listed: &'a [Model], model: Option<&str>) -> Use<'a> {
     default
         .or_else(|| usable.next())
         .map_or(Use::Yes, |model| Use::Instead(&model.id))
+}
+
+/// What a session on "Auto" ran its last turn with, as it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Routed {
+    pub turn: RoutedTurn,
+    /// "Auto → Opus 5.5".
+    pub model: String,
+    pub effort: String,
+    /// The same as a sentence.
+    pub title: String,
+}
+
+impl Routed {
+    pub fn of(turn: &RoutedTurn, groups: &[Group]) -> Self {
+        let model = label(groups, &turn.agent, Some(&turn.model));
+        let given = turn.effort.as_deref().filter(|level| !level.is_empty());
+        let effort = given.map_or("Default", effort_label);
+        let asked = turn.requested_effort.as_deref();
+        let asked = asked.filter(|level| !level.is_empty() && Some(*level) != given);
+        let asked = asked.map(|level| format!(" (asked: {})", effort_label(level)));
+        Self {
+            title: format!(
+                "Auto routed the last message to {model} ({}), effort {effort}{}",
+                turn.agent,
+                asked.unwrap_or_default()
+            ),
+            model: format!("Auto → {model}"),
+            effort: effort.to_owned(),
+            turn: turn.clone(),
+        }
+    }
 }
 
 /// How a level of effort is called. The backend and the agents write one of

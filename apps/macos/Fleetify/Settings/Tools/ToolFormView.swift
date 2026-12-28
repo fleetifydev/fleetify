@@ -82,11 +82,10 @@ struct ToolFormView: View {
         let name = "Args (one per line)"
         return ToolPart(name) {
             CodeArea(
-                text: $form.openArgs, name: name, size: 13, line: 19.5, rows: 3, startsFocused: false,
+                text: $form.openArgs, name: name, size: 13, line: 19.5, startsFocused: false,
                 color: look.high, wash: look.ink(0.2)
             )
-            .padding(.vertical, 7)
-            .padding(.horizontal, 10)
+            .stretches(from: 58.5, line: 19.5, EdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10))
             .onCard(radius: 7, look.srf, line: look.line)
             // It stands on a line of text there.
             .padding(.bottom, 5.5)

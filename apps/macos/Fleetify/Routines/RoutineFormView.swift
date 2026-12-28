@@ -201,7 +201,7 @@ private struct RoutineInstructions: View {
         let height = height ?? 4 * Self.line
         VStack(spacing: 0) {
             CodeArea(
-                text: $form.openInstructions, name: "Instructions", size: 12, line: Self.line, rows: nil,
+                text: $form.openInstructions, name: "Instructions", size: 12, line: Self.line,
                 // One that is made anew keeps the keyboard.
                 isCode: false, startsFocused: form.writesInstructions, color: look.high, wash: look.ink(0.2),
                 focused: { form.writesInstructions = $0 }

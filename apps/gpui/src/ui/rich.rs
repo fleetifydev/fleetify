@@ -386,8 +386,9 @@ impl Element for Rich {
     ) -> (LayoutId, Rc<Letters>) {
         let letters = Rc::new(self.set(window));
         let wrap = self.wrap;
-        // Lines that don't wrap are as many over any width.
-        let natural = (wrap == Wrap::Never).then(|| letters.width.ceil());
+        // Lines that don't wrap are the same over any width.
+        let natural =
+            (wrap == Wrap::Never).then(|| letters.widest(&letters.lines(wrap, px(0.0))).ceil());
         if let Some(width) = self.within.or(natural) {
             let lines = letters.lines(wrap, width).len().min(self.most);
             let lines = high(letters.line_height * lines as f32, window, cx);

@@ -83,19 +83,21 @@ struct RoutineRunView: View {
     private func activity(_ shown: RoutineRunShown) -> some View {
         if shown.count > 0 {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(shown.messages, id: \.id) { message in
+                ForEach(Array(shown.messages.enumerated()), id: \.element.id) { at, message in
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(message.parts.enumerated()), id: \.offset) { nth, part in
                             switch part {
-                            case .text(let text): Whole(flows: [markdown(text, look)])
+                            case .text(let text): Whole(flows: [markdown(text, look)]).place(nth)
                             case .tools(let summary, let lines):
                                 RoutineTools(run: run, id: "\(message.id) \(nth)", summary: summary, lines: lines)
                             }
                         }
                     }
+                    .place(at)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .selectsTexts()
         } else if let trouble = shown.trouble {
             Paragraph(trouble, 11.5)
                 .foregroundStyle(routineUneasy)

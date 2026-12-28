@@ -9,16 +9,18 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_desktop::host::DesktopHost;
-use fleetify_host::agent_setup::AgentSetup;
+use fleetify_host::agent_setup::{resume_chats, AgentSetup};
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::browser::Browser;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::other_devices::OtherDevices;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
 use fleetify_host::session_changes::Viewed;
 use fleetify_host::session_files::AllFiles;
 use fleetify_host::session_tasks::SessionTasks;
 use fleetify_host::side_chat::SideChats;
+use fleetify_host::spawn_cards::SpawnCards;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
@@ -165,6 +167,10 @@ pub struct AppState {
     pub voice: Entity<VoiceModels>,
     /// The user's servers.
     pub remote: Entity<RemoteServers>,
+    /// The cards on which Fleet asks where a new agent is to work.
+    pub spawns: SpawnCards,
+    /// The sessions on the account's other devices.
+    pub other_devices: OtherDevices,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
     /// The plugins, and where they come from.
@@ -197,7 +203,7 @@ pub struct AppState {
     accounts_read: Option<Instant>,
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
-    _tasks: [Task<()>; 7],
+    _tasks: [Task<()>; 8],
     _prepared: watch::Receiver<bool>,
     /// The sessions that are being deleted, which can take git a while.
     pub deleting: HashSet<String>,
@@ -245,6 +251,8 @@ impl AppState {
                 this.plugins.update(cx, PluginStore::set_up_github);
                 this.mcp.update(cx, McpStore::probe_github);
             }),
+            // A message that waited for a sign-in goes out again.
+            cx.background_spawn(resume_chats(setup.sign_ins(), chats.clone())),
             follow(vm.list().clone(), |this| &mut this.list, cx),
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
             follow(agents.lineup().clone(), |this| &mut this.lineup, cx),
@@ -278,6 +286,13 @@ impl AppState {
         let voice = cx.new(|cx| VoiceModels::new(runtime.clone(), cx));
         let remote = cx
             .new(|cx| RemoteServers::new(runtime.clone(), client.clone(), account.id.clone(), cx));
+        let spawns = SpawnCards::new(
+            client.clone(),
+            remote.read(cx).kept(),
+            vm.clone(),
+            runtime.clone(),
+        );
+        let other_devices = OtherDevices::new(&runtime);
         let mcp = cx.new(|cx| McpStore::new(runtime.clone(), client.clone(), cx));
         let library = cx.new(|cx| LibraryStore::new(runtime.clone(), client.clone(), cx));
         let plugins = {
@@ -333,7 +348,9 @@ impl AppState {
             account,
             routers: None,
             voice,
+            spawns,
             remote,
+            other_devices,
             mcp,
             plugins,
             planner,

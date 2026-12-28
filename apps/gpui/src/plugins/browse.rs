@@ -6,7 +6,7 @@ use std::time::Duration;
 use fleetify_viewmodel::plugins::{Provides, Search, Shelves};
 use gpui::{
     div, prelude::*, px, relative, AnyElement, Context, Div, FontWeight, Hsla, MouseButton, Pixels,
-    ScrollHandle, SharedString, Stateful, Window,
+    SharedString, Stateful, Window,
 };
 
 use super::card::{Card, Icons, Sheet};
@@ -20,7 +20,7 @@ use crate::ui::dashes::dashed;
 use crate::ui::field::hinted;
 use crate::ui::high;
 use crate::ui::icon::icon;
-use crate::ui::scroll::wide_thumb;
+use crate::ui::scroll::Sideways;
 use crate::ui::text::label;
 
 /// The plugins as the page lays them out, until the store or what the user
@@ -31,7 +31,7 @@ pub struct Catalog {
     counts: [usize; Provides::ALL.len()],
     shown: Shown,
     /// How far the row of picks is scrolled.
-    row: ScrollHandle,
+    row: Sideways,
 }
 
 enum Shown {
@@ -325,7 +325,7 @@ impl PluginsPage {
                 Layout::Wide => card.wide(on, window, cx).into_any_element(),
                 Layout::Row => {
                     let on = Sheet {
-                        row: Some(&self.catalog.row),
+                        row: Some(self.catalog.row.handle()),
                         ..*on
                     };
                     card.narrow(&on, window, cx).into_any_element()
@@ -346,20 +346,9 @@ impl PluginsPage {
         let cards = cards
             .into_iter()
             .map(|card| div().flex_none().w(px(WIDTH)).child(card));
-        let row = div()
-            .id(NAME)
-            .flex()
-            .gap(px(GAP))
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(&self.catalog.row)
-            .children(cards);
-        div()
-            .relative()
-            .group(NAME)
-            .pb(px(4.0))
-            .child(row)
-            .children(wide_thumb(NAME, &self.catalog.row, palette))
+        let row = &self.catalog.row;
+        let area = row.area(NAME).flex().gap(px(GAP)).children(cards);
+        div().child(row.with_thumb("picks thumb", area, palette).pb(px(4.0)))
     }
 }
 

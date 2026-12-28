@@ -41,6 +41,8 @@ pub struct Toolbar {
     facts: Entity<Facts>,
     /// What was said last between the user and Fleet.
     pub(super) exchange: Exchange,
+    /// Fleet's own chat.
+    pub(super) transcript: Entity<TranscriptView>,
     pub(super) peek: Peek,
     /// Where the button is that opens the menu.
     more: Rc<Cell<Bounds<Pixels>>>,
@@ -62,7 +64,8 @@ impl Toolbar {
             scene,
             bar: None,
             exchange: Exchange::default(),
-            peek: Peek::default(),
+            transcript: transcript.clone(),
+            peek: Peek::new(cx),
             more: Rc::default(),
         };
         this.listen(transcript, cx);
@@ -74,11 +77,18 @@ impl Toolbar {
     fn listen(&mut self, transcript: &Entity<TranscriptView>, cx: &mut Context<Self>) {
         let exchange = Exchange::of(transcript.read(cx).transcript()).without_directives();
         if self.exchange == exchange {
+            // What Fleet does or thinks may be new.
+            if exchange.live.is_some() && self.peek.shows() {
+                cx.notify();
+            }
             return;
         }
         let has_spoken = exchange.has_spoken();
         if exchange.is_empty() {
-            self.peek = Peek::default();
+            self.peek = Peek::new(cx);
+        } else if exchange.asked != self.exchange.asked {
+            // The answer to that is another text.
+            self.peek.unselect();
         }
         self.exchange = exchange;
         self.scene
@@ -101,7 +111,7 @@ impl Toolbar {
         if self.bar != bar {
             if !matches!(&bar, Some(Bar { head: Some(head), .. }) if head.who == Who::Fleet { all: None })
             {
-                self.peek = Peek::default();
+                self.peek = Peek::new(cx);
             }
             self.bar = bar;
             cx.notify();

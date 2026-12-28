@@ -242,13 +242,15 @@ struct SidebarGlyph: View {
 /// text around it.
 struct LogoMark: View {
     let size: CGFloat
+    /// How strong each of its lines is.
+    var seen: [Double] = [1, 0.85, 0.7]
 
     var body: some View {
         let scale = size / 24
         ZStack(alignment: .topLeading) {
-            line(18, y: 4, scale)
-            line(11, y: 10.5, scale).opacity(0.85)
-            line(7, y: 17, scale).opacity(0.7)
+            line(18, y: 4, scale).opacity(seen[0])
+            line(11, y: 10.5, scale).opacity(seen[1])
+            line(7, y: 17, scale).opacity(seen[2])
         }
         .frame(width: size, height: size, alignment: .topLeading)
         .accessibilityHidden(true)

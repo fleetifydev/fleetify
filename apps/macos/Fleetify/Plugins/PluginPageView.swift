@@ -67,7 +67,7 @@ struct PluginPageView: View {
         switch page.tab {
         case .overview:
             if let readme = about.readme {
-                PluginPaper { PluginProse(page: page, text: readme) }
+                PluginPaper { PluginProse(page: page, text: readme) }.selectsTexts()
             } else {
                 PluginNote(about.what, look.med, leading: 1.6, above: 13, beside: 14)
             }

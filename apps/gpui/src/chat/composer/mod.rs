@@ -17,11 +17,12 @@ mod presence;
 mod prompts;
 mod pull_dialog;
 mod pulls;
+mod reach;
 mod review_dialog;
 mod run_panel;
 mod sending;
 pub(in crate::chat) mod servers;
-mod setup;
+pub(super) mod setup;
 mod starting;
 mod tray;
 
@@ -33,9 +34,10 @@ use std::time::{Duration, Instant};
 use fleetify_client::protocol::PluginCommand;
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
+use fleetify_viewmodel::chat::limits::Limits;
 use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
-use fleetify_viewmodel::sessions::list::folder_name;
+use fleetify_viewmodel::sessions::list::{folder_name, open_elsewhere};
 use fleetify_viewmodel::steps::Names;
 use fleetify_viewmodel::tour::Spot;
 use gpui::{
@@ -71,6 +73,8 @@ pub use hub::Leaves;
 const SIDE: f32 = 16.0;
 /// How long the field says how long a turn took.
 const SAYS_DONE: Duration = Duration::from_secs(5);
+/// How often to look when a window of a plan starts over.
+const LOOKS_AT_LIMITS: Duration = Duration::from_secs(60);
 
 gpui::actions!(
     composer,
@@ -177,6 +181,8 @@ pub struct Composer {
     branches: Branches,
     /// What it has more of under Fleet's map.
     hub: Option<Hub>,
+    /// The limits when this last looked for others.
+    limited: Option<Limits>,
     /// Escape goes back to Fleet's map: it neither stops the agent nor says no.
     only_leaves: bool,
 }
@@ -230,6 +236,15 @@ impl Composer {
             }
             this.look_at_choices(cx);
             this.look_at_voice(false, cx);
+            this.look_at_limits(cx);
+        })
+        .detach();
+        // Their windows start over as time goes by.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(LOOKS_AT_LIMITS).await;
+            if this.update(cx, Self::look_at_limits).is_err() {
+                return;
+            }
         })
         .detach();
         let overlays = state.read(cx).overlays.clone();
@@ -241,7 +256,12 @@ impl Composer {
         })
         .detach();
         let remote = state.read(cx).remote.clone();
-        cx.observe(&remote, |_, _, cx| cx.notify()).detach();
+        cx.observe(&remote, |this, _, cx| {
+            // They may let the session do more now, or less.
+            this.look_at_choices(cx);
+            cx.notify();
+        })
+        .detach();
         // The servers that need the user are in the "…".
         let mcp = state.read(cx).mcp.clone();
         cx.observe(&mcp, |_, _, cx| cx.notify()).detach();
@@ -295,6 +315,7 @@ impl Composer {
             forgets_enhanced: Task::ready(()),
             dictation: Dictation::new(cx),
             attaching: Attaching::default(),
+            limited: None,
             setup: None,
             _warns: Task::ready(()),
             branches: Branches::default(),
@@ -313,6 +334,15 @@ impl Composer {
             this.setup = Some(setup);
         }
         this
+    }
+
+    /// Draws the limits anew, if they are others.
+    fn look_at_limits(&mut self, cx: &mut Context<Self>) {
+        let now = self.limits(cx);
+        if self.limited != now {
+            self.limited = now;
+            cx.notify();
+        }
     }
 
     /// What moves all the time, to lay over this.
@@ -549,7 +579,7 @@ impl Composer {
     ) -> impl IntoElement {
         let does = self.does();
         let arrow = self.arrow_width(does == Does::Listen, window, cx);
-        let room = arrow + self.servers_width(window, cx);
+        let room = arrow + self.servers_width(window, cx) + self.reach_width(palette, window);
         let field = self.field(room, palette, window, cx);
         let is_here = self.hub.is_none();
         let tools = is_here.then(|| self.tools(palette, window, cx));
@@ -648,6 +678,7 @@ impl Render for Composer {
             .map(|composer| self.with_keys(composer, cx))
             // What opens over the unit lies over it.
             .children(planned.map(|planned| div().w(px(self.width)).child(planned)))
+            .children(self.elsewhere(palette))
             .child(
                 div()
                     .relative()
@@ -662,6 +693,23 @@ impl Render for Composer {
 }
 
 impl Composer {
+    /// Says that the session is open outside the app
+    /// (`chat/external-status-line.tsx`).
+    fn elsewhere(&self, palette: Palette) -> Option<impl IntoElement> {
+        let says = open_elsewhere(self.choices.session()?)?;
+        Some(
+            div()
+                .flex()
+                .w(px(self.width))
+                .px(px(4.0))
+                .pb(px(6.0))
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(palette.low())
+                .child(label(says).cut()),
+        )
+    }
+
     /// What is open over the unit.
     fn over(
         &mut self,
@@ -674,6 +722,7 @@ impl Composer {
             .or_else(|| self.run_panel(palette, window, cx))
             .or_else(|| self.card(palette, window, cx))
             .or_else(|| self.servers_menu(palette, window, cx))
+            .or_else(|| self.sandbox_menu(palette, window, cx))
             .or_else(|| self.mode_menu(palette, window, cx))?;
         let above = div().absolute().left_0().right_0().bottom(relative(1.0));
         Some(above.child(shown))

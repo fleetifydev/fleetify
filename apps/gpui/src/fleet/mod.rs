@@ -26,7 +26,7 @@ mod panel;
 mod peek;
 mod planner;
 mod questions;
-mod scene;
+pub mod scene;
 mod talk;
 mod unavailable;
 mod welcome;

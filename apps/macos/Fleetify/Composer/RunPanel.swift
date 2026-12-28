@@ -50,7 +50,7 @@ struct RunPanel: View {
             VStack(spacing: 0) {
                 if !composer.isOnMap, let mode = choices.mode { permissions(mode) }
                 if !choices.efforts.isEmpty { effort }
-                if composer.state.contextPercent > 0 { Usage(composer: composer) }
+                if let limits = composer.state.limits { Usage(composer: composer, limits: limits) }
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 5)
@@ -70,24 +70,23 @@ struct RunPanel: View {
             Icon(icon(mode.tone), 14, stroke: 1.9).foregroundStyle(mode.tone == .red ? rgb(0xec6868) : look.dim)
         } content: {
             Segments(options: choices.modes.map(segment)) { option in
-                if option.isLocked {
-                    composer.pick { composer.leadsToBypass() }
-                } else {
-                    composer.act { $0.setMode(mode: option.id) }
+                switch choices.modes.first(where: { $0.id == option.id })?.lock {
+                case let lock? where lock.isServers: break
+                case .some: composer.pick { composer.leadsToBypass() }
+                case nil: composer.act { $0.setMode(mode: option.id) }
                 }
             }
             .padding(.horizontal, -2)
-            Line("Shift+Tab switches from the message box", Typography.Size.s11)
+            Paragraph(choices.modesNote, Typography.Size.s11)
                 .foregroundStyle(look.dim)
                 .padding(.top, 6)
         }
     }
 
     private func segment(_ mode: ModeChoice) -> Segment {
-        let off = "\(mode.label): turned off. Allow it in Settings → General → Permissions."
-        return Segment(
-            id: mode.id, name: mode.short, hint: mode.isLocked ? off : mode.label, isPicked: mode.isOn,
-            isLocked: mode.isLocked, isRed: mode.tone == .red
+        Segment(
+            id: mode.id, name: mode.short, hint: mode.lock?.says ?? mode.label, isPicked: mode.isOn,
+            isLocked: mode.lock != nil, isRed: mode.tone == .red
         )
     }
 
@@ -102,7 +101,7 @@ struct RunPanel: View {
     }
 
     private var effort: some View {
-        RunRowView(composer: composer, row: .effort, name: "Effort", value: choices.effort) {
+        RunRowView(composer: composer, row: .effort, name: "Effort", value: choices.pickedEffort) {
             Icon(.gauge, 14, stroke: 1.9).foregroundStyle(look.dim)
         } content: {
             let levels = choices.efforts.map { Segment(id: $0.id, name: $0.label, isPicked: $0.isOn) }
@@ -247,45 +246,49 @@ private struct RunRowView<Mark: View, Content: View>: View {
     }
 }
 
-/// How full the chat's context is, and the way to make it shorter.
+/// How full the chat is, with the way to make it shorter, and how much of the
+/// agent's plan is used.
 private struct Usage: View {
     let composer: ComposerModel
+    let limits: Limits
 
     @Environment(\.look) private var look
 
     var body: some View {
-        let state = composer.state
-        let percent = state.contextPercent
-        RunRowView(composer: composer, row: .usage, name: "Usage", value: "\(percent)%") {
-            UsageRing(percent: percent, size: 14)
+        RunRowView(composer: composer, row: .usage, name: "Usage", value: "\(limits.peak)%") {
+            UsageRing(limits: limits, size: 14)
         } content: {
             HStack(spacing: 8) {
-                Line("Usage limits", Typography.Size.s11_5).foregroundStyle(look.dim)
+                Line(limits.title, Typography.Size.s11_5).foregroundStyle(look.dim)
                 Spacer(minLength: 0)
-                if state.canCompact { compact }
+                if composer.state.canCompact { compact }
             }
             .frame(minHeight: 20)
             .padding(.top, 4)
+            ForEach(limits.all, id: \.id) { row($0).padding(.top, 9) }
+        }
+    }
+
+    private func row(_ limit: Limit) -> some View {
+        VStack(spacing: 5) {
             HStack(spacing: 8) {
-                Line("Context · this chat", Typography.Size.s12)
+                Line(limit.name, Typography.Size.s12)
                     .foregroundStyle(look.high)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Line(state.context, Typography.Size.s12).monospacedDigit().foregroundStyle(look.dim).fixedSize()
-                Line("\(percent)%", Typography.Size.s12, .medium)
+                Line(limit.note, Typography.Size.s12).monospacedDigit().foregroundStyle(look.dim).fixedSize()
+                Line(limit.says, Typography.Size.s12, .medium)
                     .monospacedDigit()
                     .foregroundStyle(look.low)
                     .fixedSize()
             }
-            .padding(.top, 9)
             GeometryReader { bar in
                 box(2)
-                    .fill(usageColor(percent) ?? rgb(0x6ea2e4))
-                    .frame(width: bar.size.width * CGFloat(min(percent, 100)) / 100)
-                    .moves(Motion.Easing.ease.animation(0.35), with: percent)
+                    .fill(limit.level.warning ?? rgb(0x6ea2e4))
+                    .frame(width: bar.size.width * CGFloat(min(limit.share, 100)) / 100)
+                    .moves(Motion.Easing.ease.animation(0.35), with: limit.share)
             }
             .frame(height: 4)
             .background(box(2).fill(look.ink(0.08)))
-            .padding(.top, 5)
         }
     }
 

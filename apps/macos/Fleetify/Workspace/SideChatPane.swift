@@ -25,7 +25,7 @@ struct SideChatPane: View {
                 }
                 .scrollIndicators(.never)
             }
-            .overlay(alignment: .topTrailing) { PageThumb(place: side.scroll.place) }
+            .overlay(alignment: .topTrailing) { PageThumb(scroll: side.scroll) }
             foot.disabled(chat.draft != nil)
         }
         .shows(side)
@@ -80,7 +80,7 @@ struct SideChatPane: View {
         let hint = sideChatHint(title: title)
         return VStack(spacing: 0) {
             CodeArea(
-                text: $side.written, name: hint, size: 14, line: 21, rows: nil, isCode: false,
+                text: $side.written, name: hint, size: 14, line: 21, isCode: false,
                 startsFocused: side.startsFocused, calls: side.calls,
                 color: look.high, wash: look.ink(0.2), most: 163, focused: { isWriting = $0 },
                 entered: { side.send() }

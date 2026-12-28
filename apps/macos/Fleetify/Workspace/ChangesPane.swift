@@ -130,7 +130,7 @@ struct ChangesPane: View {
             .overlay(alignment: .top) { HeadInSight(app: app, changes: changes, width: page.size.width) }
         }
         .clipped()
-        .overlay(alignment: .topTrailing) { PageThumb(place: changes.scroll.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: changes.scroll) }
         .background { StepWatch(changes: changes) }
     }
 }
@@ -441,7 +441,7 @@ private struct FileLines: View {
         Group {
             // One that has nowhere to go would keep the wheel from the page.
             if whole > width {
-                ScrollView(.horizontal) { rows }.scrollIndicators(.never)
+                SidewaysScroll { rows }
             } else {
                 rows
             }
@@ -589,7 +589,7 @@ private struct ChangesList: View {
             .background(HoldsScroll(scroll: changes.listScroll))
         }
         .scrollIndicators(.never)
-        .overlay(alignment: .topTrailing) { PageThumb(place: changes.listScroll.place) }
+        .overlay(alignment: .topTrailing) { PageThumb(scroll: changes.listScroll) }
     }
 
     private func row(_ file: ChangeFile, isLit: Bool) -> some View {

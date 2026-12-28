@@ -173,7 +173,7 @@ struct AtMost<Content: View>: View {
 
 /// Gives what scrolls its content's height, up to `most`. Left alone, it takes
 /// all the height it is offered.
-private struct NoHigher: Layout {
+struct NoHigher: Layout {
     let most: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {

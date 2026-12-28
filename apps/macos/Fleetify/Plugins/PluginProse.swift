@@ -157,11 +157,14 @@ private struct ProseBlocks: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                switch part {
-                case .line(let nodes): ProseLine(writer: writer, nodes: nodes)
-                case .block(let node): ProseBlock(writer: writer, node: node)
+            ForEach(Array(parts.enumerated()), id: \.offset) { nth, part in
+                Group {
+                    switch part {
+                    case .line(let nodes): ProseLine(writer: writer, nodes: nodes)
+                    case .block(let node): ProseBlock(writer: writer, node: node)
+                    }
                 }
+                .place(nth)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -180,7 +183,8 @@ private struct ProseBlock: View {
         case .quote, .list, .listItem: AnyView(ProseBlocks(writer: writer, nodes: node.inside))
         case .codeBlock(_, let text, _): code(text.hasSuffix("\n") ? String(text.dropLast()) : text)
         case .math(let tex, _): code("$$\n\(tex)\n$$")
-        case .table: ProseTable(writer: writer, node: node)
+        // Its cells can't be selected, as today.
+        case .table: ProseTable(writer: writer, node: node).environment(\.pageTexts, nil)
         case .rule: writer.look.theme.color.border.sidebar.frame(height: 1)
         default: EmptyView()
         }
@@ -205,7 +209,8 @@ private struct ProseBlock: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, TaskBox.side + 3.5)
                 .overlay(alignment: .topLeading) { TaskBox(isDone: isDone).padding(.top, 1) }
-            AnyView(ProseBlocks(writer: writer, nodes: nodes))
+                .place(0)
+            AnyView(ProseBlocks(writer: writer, nodes: nodes)).place(1)
         }
     }
 }
@@ -217,9 +222,9 @@ private struct ProseLine: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(writer.pieces(nodes).enumerated()), id: \.offset) { _, piece in
+            ForEach(Array(writer.pieces(nodes).enumerated()), id: \.offset) { nth, piece in
                 switch piece {
-                case .text(let runs): RichText(content: writer.content(runs), isOnSurface: true)
+                case .text(let runs): RichText(content: writer.content(runs), isOnSurface: true).place(nth)
                 case .picture(let node, let link): ProsePicture(page: writer.page, node: node, link: link)
                 }
             }

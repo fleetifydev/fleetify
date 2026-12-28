@@ -48,6 +48,13 @@ final class ChatModel {
     /// Counts what the core told, for what can't see by itself that it changed.
     private(set) var changes = 0
     @ObservationIgnored private var pictures: [String: NSImage?] = [:]
+    /// The cards that sign an agent in, by the message of each. What is typed there
+    /// stays while it is scrolled out of sight.
+    @ObservationIgnored private var signIns: [String: AgentSignInModel] = [:]
+    /// The cards on which Fleet asks where a new agent is to work, likewise.
+    @ObservationIgnored private var spawns: [String: SpawnModel] = [:]
+    /// The pictures of the web that the user had loaded, by their addresses.
+    private(set) var fetched: [String: FetchedPicture] = [:]
     @ObservationIgnored private lazy var frames = Frames { [weak self] in self?.type($0) ?? false }
 
     /// Something that is open or closed, by itself: only what shows it is drawn
@@ -90,7 +97,7 @@ final class ChatModel {
         self.core = core
         status = ChatStatus(
             running: false, loaded: false, hasOlder: false, loadingOlder: false, isLanding: draft != nil,
-            canClear: false, progress: [], agent: nil, agents: 0, agentWorks: false
+            canClear: false, progress: [], given: [:], agent: nil, agents: 0, agentWorks: false
         )
         composer = ComposerModel(core: core.composer(), isOnMap: isFleets)
         draft?.composer = composer
@@ -236,9 +243,35 @@ final class ChatModel {
     /// That is asked once: such an address is as long as its picture.
     func picture(_ key: String, _ address: () -> String?) -> NSImage? {
         if let known = pictures[key] { return known }
-        let picture = address().flatMap(readPicture)
+        let picture = address().flatMap { readPicture(in: $0) }
         pictures[key] = .some(picture)
         return picture
+    }
+
+    /// What the card that signs an agent in works with.
+    func signIn(_ card: SignInCard, core: Core) -> AgentSignInModel {
+        if let known = signIns[card.message] { return known }
+        let model = AgentSignInModel(core: core, card: card)
+        signIns[card.message] = model
+        return model
+    }
+
+    /// The card in this message on which Fleet asks where a new agent is to work.
+    func spawn(_ message: String) -> SpawnModel? {
+        if let known = spawns[message] { return known }
+        let model = core.spawnCard(messageId: message).map(SpawnModel.init)
+        spawns[message] = model
+        return model
+    }
+
+    /// Loads the picture at `address` on the web, once.
+    func fetch(_ address: String, from core: Core) {
+        guard fetched[address] == nil else { return }
+        fetched[address] = .underway
+        Task { [weak self] in
+            let picture = await core.fetchPicture(address)
+            self?.fetched[address] = picture
+        }
     }
 
     // MARK: What the core tells
@@ -371,19 +404,7 @@ func dataIn(_ address: String) -> Data? {
     return said.removingPercentEncoding.map { Data($0.utf8) }
 }
 
-/// The picture in a `data:` address. Drawings (SVG) aren't read: what an agent
-/// writes must not make the app look at other files.
-func readPicture(_ address: String) -> NSImage? {
-    let kinds = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "tiff"]
-    let head = address.prefix(20).lowercased()
-    guard
-        kinds.contains(where: { head.hasPrefix("data:image/\($0);") }),
-        let data = dataIn(address)
-    else { return nil }
-    return readPicture(data)
-}
-
-/// The same from its bytes. None if it has more than so many pixels.
+/// The picture that these bytes are. None if it has more than so many pixels.
 func readPicture(_ data: Data, most: Int = .max) -> NSImage? {
     guard let image = NSBitmapImageRep(data: data) else { return nil }
     guard image.pixelsWide * image.pixelsHigh <= most else { return nil }

@@ -45,6 +45,9 @@ pub(super) enum Menu {
     Fleet,
     /// The servers whose tools the agent gets.
     Servers,
+    /// What the agent's commands can reach, and the rules for its tools.
+    Sandbox,
+    Tools,
     /// The session's branch, or the one it comes from.
     Branches,
     /// The open pull requests, and the checks of the one that shows.
@@ -64,6 +67,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let sandbox = self.sandbox_button(palette, window, cx);
+        let tools = self.tools_button(palette, window, cx);
         let servers = self.servers_button(palette, window, cx);
         let attach = self.tool(Menu::Attach, palette, window, cx);
         let more = self.tool(Menu::More, palette, window, cx);
@@ -72,6 +77,8 @@ impl Composer {
             .flex_none()
             .items_end()
             .gap(px(2.0))
+            .children(sandbox)
+            .children(tools)
             .children(servers)
             .child(attach)
             .child(more)

@@ -6,7 +6,7 @@ use gpui::{
     div, prelude::*, px, relative, App, Context, DismissEvent, Div, Entity, EventEmitter,
     FocusHandle, Focusable, SharedString, Toggled, Window,
 };
-use gpui_base::input::{InputEditorStyle, InputState, TextareaState};
+use gpui_base::input::InputState;
 
 use super::kit::{
     buttons, dialog, error_box, outline, over, press, segment, segments, show_field, title, Dialog,
@@ -17,7 +17,8 @@ use crate::mcp::McpStore;
 use crate::settings::parts::{filled, line};
 use crate::settings::providers::kit::secret;
 use crate::theme::{palette, Palette};
-use crate::ui::field::{area, field, show_area};
+use crate::ui::body::{BodyField, Look};
+use crate::ui::field::field;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
@@ -29,7 +30,7 @@ const APART: f32 = 0.02;
 struct Fields {
     name: Entity<InputState>,
     command: Entity<InputState>,
-    args: Entity<TextareaState>,
+    args: Entity<BodyField>,
     url: Entity<InputState>,
     client_id: Entity<InputState>,
     client_secret: Entity<InputState>,
@@ -148,9 +149,28 @@ impl ServerDialog {
         const METADATA: &str = "https://auth.example.com/.well-known/oauth-authorization-server";
         const HELPER: &str = "a command that prints a JSON object of headers";
         let form = server.as_ref().map(Form::of).unwrap_or_default();
-        let args = cx.new(|cx| area(window, cx).rows(3));
+        let look = Look {
+            frame: |palette, cx| {
+                div()
+                    .py(px(FIELD.y))
+                    .px(px(FIELD.x))
+                    .rounded(px(FIELD.radius))
+                    .border_1()
+                    .border_color(line(palette))
+                    .bg(palette.srf())
+                    .font_family(mono(cx))
+                    .text_size(px(FIELD.size))
+                    .line_height(relative(1.5))
+                    .text_color(palette.high())
+            },
+            hint: None,
+            lines: 3,
+            line: FIELD.size * 1.5,
+            least: FIELD.size * 1.5,
+        };
+        let args = cx.new(|cx| BodyField::new(look, window, cx));
         let lines = form.args.clone();
-        args.update(cx, |args, cx| args.set_value(lines, window, cx));
+        args.update(cx, |args, cx| args.write(lines, window, cx));
         let client_secret = secret("", window, cx);
         set(&client_secret, &form.client_secret, window, cx);
         let mut input = |hint, value: &str| filled_in(hint, value, window, cx);
@@ -191,7 +211,7 @@ impl ServerDialog {
         Form {
             name: text(&fields.name),
             command: text(&fields.command),
-            args: fields.args.read(cx).value().to_string(),
+            args: fields.args.read(cx).text(cx),
             env: self.env.read(cx),
             url: text(&fields.url),
             headers: self.headers.read(cx),
@@ -284,26 +304,8 @@ impl ServerDialog {
     }
 
     /// The arguments, one on each line.
-    fn args(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        self.fields.args.update(cx, |args, _| {
-            args.set_editor_style(InputEditorStyle {
-                foreground: palette.high(),
-                caret: palette.high(),
-                selection: palette.fg(0.2),
-                ..InputEditorStyle::default()
-            });
-        });
-        let args = div()
-            .py(px(FIELD.y))
-            .px(px(FIELD.x))
-            .rounded(px(FIELD.radius))
-            .border_1()
-            .border_color(line(palette))
-            .bg(palette.srf())
-            .font_family(mono(cx))
-            .text_size(px(FIELD.size))
-            .text_color(palette.high())
-            .child(show_area(&self.fields.args));
+    fn args(&self, palette: Palette) -> Div {
+        let args = self.fields.args.clone();
         // It stands on a line of text there.
         named(
             "Args (one per line)",
@@ -495,7 +497,7 @@ impl Render for ServerDialog {
         let place = if self.form.kind == Kind::Stdio {
             div()
                 .child(self.field("Command", &self.fields.command, false, window, cx))
-                .child(self.args(palette, cx))
+                .child(self.args(palette))
                 .child(self.pairs(Group::Env, window, cx))
         } else {
             div()

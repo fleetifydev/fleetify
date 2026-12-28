@@ -477,8 +477,8 @@ struct ProgressLine: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            LogoMark(size: 13).foregroundStyle(look.high)
-            Line(progress.says, Typography.Size.s12, .medium, spacing: -0.01).foregroundStyle(look.med)
+            GlowingMark(size: 13).foregroundStyle(look.high)
+            LitLine(progress.says, Typography.Size.s12, .medium, spacing: -0.01)
             if let since = progress.since {
                 TimelineView(.periodic(from: .now, by: 1)) { time in
                     let seconds = Int(time.date.timeIntervalSince1970) - Int(since / 1000)

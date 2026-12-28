@@ -1,26 +1,31 @@
 //! A session's chat (`chat/chat-view.tsx`).
 
+mod agent_login;
 mod cards;
 mod code;
 mod composer;
 mod details;
 mod draft_menu;
+mod given;
 pub mod header;
 pub(crate) mod ink;
 pub(crate) mod landing;
 pub(crate) mod markdown;
 mod memory;
 mod menu;
-mod message;
+pub mod message;
 mod notices;
 mod outline;
 mod panel;
 mod refusal;
 mod server_chip;
+pub mod server_folders;
 mod share;
+mod spawn;
 mod steps;
 pub(crate) mod transcript;
 mod turn;
+pub mod working;
 
 use std::cell::Cell;
 use std::rc::Rc;

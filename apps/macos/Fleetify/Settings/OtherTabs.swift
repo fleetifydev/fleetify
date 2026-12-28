@@ -139,6 +139,7 @@ struct RulesTab: View {
                     RichText(content: RichContent(shown, 12.5, TextLook(color: look.med, isCode: true), leading: 1.55))
                         .padding(.vertical, 10)
                         .padding(.horizontal, 12)
+                        .selectsTexts()
                 }
                 .background(box(8).fill(look.srf))
                 .clipShape(box(8))
@@ -154,8 +155,9 @@ struct RulesTab: View {
 
     /// The field, and what is done with what is in it.
     @ViewBuilder private var editor: some View {
+        let line = 12.5 * 1.55
         CodeArea(
-            text: $rules.draft, name: "FLEET.md", size: 12.5, line: 12.5 * 1.55, rows: 10, color: look.high,
+            text: $rules.draft, name: "FLEET.md", size: 12.5, line: line, color: look.high,
             wash: look.theme.color.selection.normal
         )
         .background(alignment: .topLeading) {
@@ -166,8 +168,7 @@ struct RulesTab: View {
                     .padding(.top, 2)
             }
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
+        .stretches(from: 10 * line, line: line, EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
         .onCard(radius: 8, look.srf, line: look.line)
         if let error = rules.error { Paragraph(error, 11.5).foregroundStyle(settingsRed) }
         HStack(spacing: 8) {

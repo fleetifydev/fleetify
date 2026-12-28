@@ -15,10 +15,11 @@ struct Sidebar: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 TopRow(model: model, width: width)
-                ThinScroll {
+                ThinScroll(edge: ResizeEdge.width) {
                     VStack(alignment: .leading, spacing: 0) {
                         Pages(model: model)
                         AgentList(model: model).padding(.top, 16)
+                        OtherDevicesSection(model: model)
                     }
                     .padding(.top, 4)
                     .padding(.horizontal, 6)
@@ -38,6 +39,8 @@ struct Sidebar: View {
 
 /// The edge that makes the sidebar wider or narrower.
 private struct ResizeEdge: View {
+    static let width: CGFloat = 4
+
     let model: AppModel
 
     @State private var isHovered = false
@@ -47,7 +50,7 @@ private struct ResizeEdge: View {
     var body: some View {
         Rectangle()
             .fill(isHovered || isDragged ? look.sidebarLine : .clear)
-            .frame(width: 4)
+            .frame(width: Self.width)
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .pointer(.column)
@@ -262,9 +265,14 @@ private let scrollSpace = "scroll"
 
 /// What scrolls, with the app's own thin bar, which shows under the pointer.
 struct ThinScroll<Content: View>: View {
+    /// How far from the edge the bar is, where something else is taken there.
+    var edge: CGFloat = 0
     @ViewBuilder let content: Content
 
     @State private var isHovered = false
+    /// The pointer has the bar.
+    @State private var isHeld = false
+    @State private var scroll = PageScroll(startsAtEnd: false, staysAtEnd: false)
     /// How far it is scrolled, how high its content is, and how much shows.
     @State private var offset: CGFloat = 0
     @State private var height: CGFloat = 0
@@ -277,57 +285,15 @@ struct ThinScroll<Content: View>: View {
                 offset = -frame.minY
                 height = frame.height
             }
+            .background(HoldsScroll(scroll: scroll))
         }
         .scrollIndicators(.never)
         .coordinateSpace(.named(scrollSpace))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
         .overlay(alignment: .topTrailing) {
-            if isHovered, height > shown + 1, shown > 0 {
-                let thumb = max(24, shown * shown / height)
-                let way = min(max(offset / (height - shown), 0), 1)
-                Capsule()
-                    .fill(look.theme.color.border.strong)
-                    .frame(width: 4, height: thumb)
-                    .offset(y: way * (shown - thumb))
-                    .allowsHitTesting(false)
-            }
-        }
-        .onHover { isHovered = $0 }
-    }
-}
-
-/// The same for what scrolls to the side. It is as high as its content, and the
-/// window hands the wheel's other way on (`passesOn`).
-struct SidewaysScroll<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    @State private var isHovered = false
-    /// How far it is scrolled, how wide its content is, and how much shows.
-    @State private var offset: CGFloat = 0
-    @State private var width: CGFloat = 0
-    @State private var shown: CGFloat = 0
-    @Environment(\.look) private var look
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(scrollSpace)) } action: { frame in
-                offset = -frame.minX
-                width = frame.width
-            }
-        }
-        .scrollIndicators(.never)
-        .coordinateSpace(.named(scrollSpace))
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shown = $0 }
-        .overlay(alignment: .bottomLeading) {
-            if isHovered, width > shown + 1, shown > 0 {
-                let thumb = max(18, shown * shown / width)
-                let way = min(max(offset / (width - shown), 0), 1)
-                Capsule()
-                    .fill(look.theme.color.border.strong)
-                    .frame(width: thumb, height: 4)
-                    .offset(x: way * (shown - thumb))
-                    .allowsHitTesting(false)
+            if isHovered || isHeld {
+                Thumb(offset: offset, height: height, shown: shown, isHeld: $isHeld, to: scroll.hold)
+                    .padding(.trailing, edge)
             }
         }
         .onHover { isHovered = $0 }

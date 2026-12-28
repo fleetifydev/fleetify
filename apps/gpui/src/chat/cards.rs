@@ -9,15 +9,16 @@ use fleetify_client::protocol::Artifact;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::{size as sizes, weight};
 use fleetify_viewmodel::chat::reading::{host_of, size_of};
-use fleetify_viewmodel::chat::{Block, CliLogin, Page, PageKind};
+use fleetify_viewmodel::chat::{Block, Page, PageKind};
 use gpui::{
-    div, img, prelude::*, px, relative, rgb, AnyElement, App, ClipboardItem, Div, Entity,
-    FontWeight, Hsla, SharedString, Stateful, Subscription, Window,
+    div, prelude::*, px, relative, rgb, AnyElement, App, ClipboardItem, Div, Entity, FontWeight,
+    Hsla, SharedString, Stateful, Subscription, Window,
 };
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_base::motion::transition;
 
 use crate::assets::Icon;
+use crate::chat::agent_login::AgentLogin;
 use crate::chat::ink::{stacked, whole, Flow, Ink, GLIDE};
 use crate::chat::markdown::markdown;
 use crate::chat::notices::notice;
@@ -27,6 +28,7 @@ use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
 use crate::ui::motion::{over, Hover};
+use crate::ui::picture::fitted;
 use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
@@ -68,7 +70,15 @@ pub fn card(
                 sign_in(&asked, ink, window, cx)
             })
         }
-        Block::CliLogin(login) => cli_login(login, ink),
+        Block::CliLogin(login) => {
+            let shown = ink.kept.login(message, || {
+                let state = ink.state.clone();
+                cx.new(|cx| AgentLogin::new(state, login.clone(), message, window, cx))
+            });
+            let part = shown.update(cx, |shown, cx| shown.show(login, window, cx))?;
+            let around = AgentLogin::around(part);
+            Some(Flow::new(around, around, shown))
+        }
         Block::ResourceCard { card_kind, data } => notice(card_kind, data, ink, window, cx),
         Block::RemoteRefusal(card) => {
             let shown =
@@ -293,12 +303,12 @@ fn artifact(made: &Artifact, ink: &Ink, window: &mut Window, cx: &mut App) -> Fl
                     .into_any_element(),
             )
         }
-        "data" => Some(first_rows(made, end, ink)),
+        "data" => Some(first_rows(made, end, ink, window, cx)),
         "image" => ink.kept.picture(&made.content).map(|picture| {
             div()
                 .px(px(16.0))
                 .py(px(12.0))
-                .child(img(picture).max_w_full().rounded(px(6.0)))
+                .child(fitted(picture, inside.width, None, window, cx).rounded(px(6.0)))
                 .into_any_element()
         }),
         _ => None,
@@ -426,15 +436,14 @@ fn long_code(
     let text = ink
         .text(vec![(made.content.clone().into(), look)], true)
         .wrap(crate::ui::rich::Wrap::Never);
+    let room = |code: Stateful<Div>| code.px(px(16.0)).py(px(14.0));
     let code = div()
-        .px(px(16.0))
-        .py(px(14.0))
         .when(!is_long, |code| code.rounded_b(px(end)))
         .bg(hsla(palette.theme.color.surface.code))
         .text_size(px(sizes::S12))
         .line_height(relative(1.7))
         .font_family(ink.mono.clone())
-        .child(super::markdown::wide(ink, text));
+        .child(super::markdown::wide(ink, text, room, window, cx));
     let turned = transition(
         "artifact turn",
         if is_open { 270.0 } else { 90.0 },
@@ -482,7 +491,13 @@ fn long_code(
 }
 
 /// The first ten rows of a table's file.
-fn first_rows(made: &Artifact, end: f32, ink: &Ink) -> AnyElement {
+fn first_rows(
+    made: &Artifact,
+    end: f32,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     const SHOWN: usize = 10;
     let palette = ink.palette;
     let rows: Vec<_> = made.content.split('\n').collect();
@@ -491,23 +506,21 @@ fn first_rows(made: &Artifact, end: f32, ink: &Ink) -> AnyElement {
     let text = ink
         .plain(shown, palette.med())
         .wrap(crate::ui::rich::Wrap::Never);
+    let more = (more > 0).then(|| {
+        div()
+            .mt(px(4.0))
+            .text_color(palette.ghost())
+            .child(label(format!("… {more} more rows")))
+    });
+    let room = |rows: Stateful<Div>| rows.px(px(16.0)).py(px(12.0));
+    let rows = div().child(text).children(more);
     div()
-        .px(px(16.0))
-        .py(px(12.0))
         .rounded_b(px(end))
         .bg(hsla(palette.theme.color.surface.code))
         .text_size(px(sizes::S11_5))
         .line_height(relative(1.65))
         .font_family(ink.mono.clone())
-        .child(super::markdown::wide(ink, text))
-        .when(more > 0, |rows| {
-            rows.child(
-                div()
-                    .mt(px(4.0))
-                    .text_color(palette.ghost())
-                    .child(label(format!("… {more} more rows"))),
-            )
-        })
+        .child(super::markdown::wide(ink, rows, room, window, cx))
         .into_any_element()
 }
 
@@ -747,44 +760,4 @@ fn code_field(url: &str, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyEle
                 }),
         )
         .into_any_element()
-}
-
-/// An agent that isn't signed in. The settings sign it in.
-fn cli_login(login: &CliLogin, ink: &Ink) -> Option<Flow> {
-    if login.signed_in {
-        return None;
-    }
-    let title = format!("Sign in to {}", login.provider);
-    let how = "You can sign in from Settings → Providers.";
-    Some(plain_card(&title, Some(how), ink))
-}
-
-fn plain_card(title: &str, below: Option<&'static str>, ink: &Ink) -> Flow {
-    let palette = ink.palette;
-    let card = div()
-        .flex()
-        .flex_col()
-        .gap(px(9.0))
-        .max_w(px(520.0))
-        .px(px(13.0))
-        .py(px(11.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(ink.line())
-        .bg(palette.srf())
-        .child(
-            div()
-                .text_size(px(sizes::S13))
-                .font_weight(SEMIBOLD)
-                .text_color(palette.high())
-                .child(paragraph(title.to_owned())),
-        )
-        .children(below.map(|below| {
-            div()
-                .text_size(px(sizes::S11_5))
-                .line_height(relative(1.5))
-                .text_color(palette.dim())
-                .child(paragraph(below))
-        }));
-    Flow::new(6.0, 6.0, card)
 }

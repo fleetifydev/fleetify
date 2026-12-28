@@ -4,7 +4,7 @@
 mod branches;
 mod container;
 mod history;
-pub(super) mod parts;
+pub(in crate::chat) mod parts;
 mod remote;
 mod source;
 
@@ -46,7 +46,7 @@ enum Open {
 }
 
 /// What the user picked for a session that is there already.
-pub(super) enum Picked {
+pub(in crate::chat) enum Picked {
     /// Another place to work.
     Place(Box<Draft>),
     /// The tools of a server, from this folder there.

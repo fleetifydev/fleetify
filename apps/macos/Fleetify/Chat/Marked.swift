@@ -433,10 +433,9 @@ struct CodeBlock: View {
                     runs: colors.runs(of: text, in: language, look), size: Typography.Size.s12_5,
                     leading: 1.6, wrap: .never, isCode: true
                 ),
-                beside: 12
+                beside: 12, under: 12
             )
             .padding(.top, 4)
-            .padding(.bottom, 12)
         }
         .onCard(radius: 8, look.theme.color.surface.sidebar, line: look.cardLine)
     }
@@ -460,10 +459,9 @@ private struct Diagram: View {
                 content: RichContent(
                     runs: runs, size: Typography.Size.s12_5, leading: 1.5, wrap: .never, isCode: true
                 ),
-                beside: 14
+                beside: 14, under: 12
             )
             .padding(.top, 6)
-            .padding(.bottom, 12)
         }
         .onCard(radius: 10, look.theme.color.surface.sidebar.opacity(0.55), line: look.cardLine)
     }
@@ -492,7 +490,7 @@ private struct KeptPicture: View {
         ZStack {
             if let picture { Picture(picture, says: says) }
         }
-        .onAppear { if picture == nil { picture = readPicture(address) } }
+        .onAppear { if picture == nil { picture = readPicture(in: address) } }
     }
 }
 
@@ -515,10 +513,36 @@ private struct MarkedImage: View {
                 KeptPicture(address: address, says: description)
             }
         case .ask(let url, let host):
+            // Another one waits for a press of its own.
+            AskedPicture(address: url, host: host, description: description).id(url)
+        case .description: EmptyView()
+        }
+    }
+}
+
+/// A picture on another server. That one learns that the user looks at this once
+/// it is loaded, so a button asks first.
+private struct AskedPicture: View {
+    let address: String
+    let host: String
+    let description: String
+
+    /// Where no chat keeps it.
+    @State private var own: FetchedPicture?
+    @Environment(\.look) private var look
+    @Environment(\.chatType) private var type
+    @Environment(AppModel.self) private var app: AppModel?
+    @Environment(ChatModel.self) private var chat: ChatModel?
+
+    var body: some View {
+        switch chat.map({ $0.fetched[address] }) ?? own {
+        case .here(let picture): Picture(picture, says: description)
+        case .missing: Paragraph(description, type.size).foregroundStyle(look.med)
+        // It appears once it is here, and something has to until then.
+        case .underway: Color.clear.frame(width: 0, height: 0)
+        case nil:
             let name = "Load image from \(host)"
-            Press(name, radius: 6, hint: description.isEmpty ? nil : description) {
-                openPage(url)
-            } content: { _ in
+            Press(name, radius: 6, hint: description.isEmpty ? nil : description, action: load) { _ in
                 Words(name, Typography.Size.s12)
                     .foregroundStyle(look.med)
                     .frame(height: Typography.Size.s12 * 1.5)
@@ -526,8 +550,14 @@ private struct MarkedImage: View {
                     .padding(.vertical, 3)
                     .onCard(radius: 6, look.srf, line: look.cardLine)
             }
-        case .description: EmptyView()
         }
+    }
+
+    private func load() {
+        guard let app else { return }
+        if let chat { return chat.fetch(address, from: app.core) }
+        own = .underway
+        Task { own = await app.core.fetchPicture(address) }
     }
 }
 

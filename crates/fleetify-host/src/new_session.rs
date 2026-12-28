@@ -54,7 +54,7 @@ pub async fn start(client: &Client, draft: &Draft) -> Result<Session, String> {
     if let Some(change) = draft.after() {
         let changed = client.update_session(&session.id, &change).await;
         if let Err(error) = &changed {
-            tracing::warn!(%error, "couldn't set a new session's sandbox");
+            tracing::warn!(%error, "couldn't set a new session's sandbox and tools");
         }
         return Ok(changed.unwrap_or(session));
     }

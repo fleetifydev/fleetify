@@ -5,15 +5,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use fleetify_host::agent_setup::AgentSetup;
+use fleetify_host::agent_setup::{resume_chats, AgentSetup};
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::library::LibraryStore;
 use fleetify_host::mcp_servers::McpStore;
+use fleetify_host::other_devices::OtherDevices;
 use fleetify_host::plugins::PluginStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::{Routines, Running};
+use fleetify_host::spawn_cards::SpawnCards;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_host::{Link, ViewModels};
@@ -90,15 +92,26 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         runtime.clone(),
     );
     let runs = routines.start(link.started());
+    let agent_setup = AgentSetup::new(client.clone(), services.clone(), runtime.clone());
     let followers = [
+        // A message that waited for a sign-in goes out again.
+        runtime.spawn(resume_chats(agent_setup.sign_ins(), chats.clone())),
         runtime.spawn(remember_list(sessions.clone(), remembered.clone())),
         runtime.spawn(remember_usage(chats.clone(), remembered.clone())),
         runtime.spawn(follow_github(github.clone(), plugins.clone(), mcp.clone())),
     ];
+    let servers = RemoteServers::new(client.clone(), runtime.clone());
+    let spawns = SpawnCards::new(
+        client.clone(),
+        servers.clone(),
+        sessions.clone(),
+        runtime.clone(),
+    );
     let core = Core {
         planning: Arc::new(Planning::new(&link, sessions.clone())),
         fleets_own: Arc::new(Own::new(&link, sessions, chats)),
-        servers: RemoteServers::new(client.clone(), runtime.clone()),
+        servers,
+        spawns,
         plugins,
         github,
         routines,
@@ -108,8 +121,9 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         }),
         is_over: AtomicBool::new(false),
         mcp,
+        other_devices: OtherDevices::new(link.handle()),
         library: LibraryStore::new(client.clone(), runtime.clone()),
-        agent_setup: AgentSetup::new(client.clone(), services.clone(), runtime.clone()),
+        agent_setup,
         routing: RouterServices::new(client, services, runtime.clone()),
         whisper: WhisperModels::new(runtime),
         pulls: boot.pulls.clone(),
@@ -180,8 +194,12 @@ pub struct Core {
     pub(crate) routing: RouterServices,
     /// The user's servers, and ssh's questions.
     pub(crate) servers: RemoteServers,
+    /// The cards on which Fleet asks where a new agent is to work.
+    pub(crate) spawns: SpawnCards,
     /// The MCP servers that every agent gets.
     pub(crate) mcp: McpStore,
+    /// The sessions on the account's other devices.
+    pub(crate) other_devices: OtherDevices,
     /// The plugins.
     pub(crate) plugins: PluginStore,
     /// The sign-in to GitHub.

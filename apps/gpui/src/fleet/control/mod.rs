@@ -251,6 +251,7 @@ impl Control {
             servers: state.mcp.read(cx).known().all(),
             keys: self.keys.as_ref(),
             camera: scene.stage.map.camera_mode(),
+            mode: state.remembered.get().fleet_mode,
             effort: self.default.effort.as_deref(),
             model: model.map(|(agent, model)| (agent.as_str(), model.as_str())),
             rules: match &self.rules {
@@ -638,6 +639,10 @@ impl Control {
             Deed::OpenAccounts | Deed::OpenProviders => open(Tab::Providers, cx),
             Deed::CheckSignIn => self.state.update(cx, |state, _| state.read_accounts()),
             Deed::SaveRules => self.save_rules(cx),
+            Deed::Mode(mode) => self.state.update(cx, |state, cx| {
+                state.remembered.update(|kept| kept.fleet_mode = mode);
+                cx.notify();
+            }),
             Deed::Effort(effort) => {
                 self.default.effort = Some(effort.to_owned());
                 self.save_default(window, cx);

@@ -476,7 +476,14 @@ fn take_back(session: &mut Session, before: &Session, after: &Session) {
             }
         )+};
     }
-    back!(tool, model_name, effort, permission_mode, sandbox);
+    back!(
+        tool,
+        model_name,
+        effort,
+        permission_mode,
+        sandbox,
+        tool_overrides
+    );
 }
 
 /// Whether a session is the one behind Fleet's own chat.

@@ -37,11 +37,27 @@ private func wash(_ look: Look, isOnSurface: Bool) -> NSColor {
 }
 
 /// Text whose lines never wrap. What is wider than its place scrolls sideways,
-/// with `beside` left free at both ends.
-struct WideText: NSViewRepresentable {
+/// with `beside` left free at both ends, and `under` below, where its bar is.
+struct WideText: View {
     let content: RichContent
     var beside: CGFloat = 0
+    var under: CGFloat = 0
     var isOnSurface = true
+
+    @State private var place = SidePlace()
+
+    var body: some View {
+        WideTextArea(content: content, beside: beside, isOnSurface: isOnSurface, place: place)
+            .padding(.bottom, under)
+            .modifier(SideBar(place: place))
+    }
+}
+
+private struct WideTextArea: NSViewRepresentable {
+    let content: RichContent
+    let beside: CGFloat
+    let isOnSurface: Bool
+    let place: SidePlace
 
     @Environment(\.look) private var look
     @Environment(\.textPath) private var path
@@ -49,7 +65,7 @@ struct WideText: NSViewRepresentable {
     @Environment(\.followLink) private var follow
     @Environment(\.isUnderneath) private var isUnderneath
 
-    func makeNSView(context _: Context) -> WideTextView { WideTextView() }
+    func makeNSView(context _: Context) -> WideTextView { WideTextView(side: place) }
 
     func updateNSView(_ view: WideTextView, context _: Context) {
         view.isHidden = isUnderneath
@@ -234,7 +250,10 @@ final class WideTextView: NSScrollView {
         override var isFlipped: Bool { true }
     }
 
-    init() {
+    private let side: SidePlace
+
+    init(side: SidePlace) {
+        self.side = side
         super.init(frame: .zero)
         drawsBackground = false
         hasHorizontalScroller = false
@@ -246,6 +265,11 @@ final class WideTextView: NSScrollView {
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError("made in code only") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { side.letGo(of: self) } else { side.hold(self) }
+    }
 
     /// How large it is with nothing out of sight.
     var whole: CGSize {

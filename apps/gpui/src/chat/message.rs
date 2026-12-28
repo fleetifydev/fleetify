@@ -14,19 +14,22 @@ use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::steps;
 use gpui::{
-    div, img, prelude::*, px, relative, rgb, svg, AnyElement, App, FontWeight, Hsla, SharedString,
+    div, prelude::*, px, relative, rgb, svg, AnyElement, App, FontWeight, Hsla, SharedString,
     TextStyleRefinement, Window,
 };
 use gpui_base::motion::transition;
 
 use crate::assets::Icon;
+use crate::chat::given;
 use crate::chat::ink::{folded, whole, CopyLook, Flow, Folding, Ink, Pictured};
 use crate::chat::markdown::markdown;
 use crate::chat::steps::{agent, call, group, AgentStatus, Call};
 use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
+use crate::ui::light::{glowing_mark, lit};
 use crate::ui::motion::{over, Hover};
+use crate::ui::picture::fitted;
 use crate::ui::rich::{Frame, Look};
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
@@ -52,7 +55,7 @@ pub fn message(
             Some(summary) => compacted(message, summary, ink, window, cx),
             None => agents(message, transcript, ink, window, cx),
         }),
-        Role::System => Some(systems(message, ink, window, cx)),
+        Role::System => systems(message, transcript, ink, window, cx),
     }
 }
 
@@ -197,7 +200,7 @@ fn users(
         div().flex().flex_wrap().gap(px(8.0)).mb(px(gap)).children(
             pictures
                 .into_iter()
-                .map(|picture| img(picture).max_w_full().max_h(px(240.0)).rounded(px(7.0))),
+                .map(|picture| fitted(picture, most, Some(240.0), window, cx).rounded(px(7.0))),
         )
     });
     let is_command = is_command(&text);
@@ -354,7 +357,7 @@ fn agent_row(
         SubagentStatus::Stopped => AgentStatus::Stopped,
     });
     let run = known.map(|known| known.id.clone());
-    agent(title, status, run, ink, window, cx)
+    agent(tool_id, title, status, run, ink, window, cx)
 }
 
 /// A turn's work, folded, under its answer.
@@ -802,17 +805,41 @@ fn compacted(
 }
 
 /// What the app says in a chat.
-fn systems(message: &Message, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElement {
+fn systems(
+    message: &Message,
+    transcript: &Transcript,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let mut given = message.content.iter();
+    if let Some(card) =
+        given.find_map(|block| given::card(&message.id, block, transcript, ink, window, cx))
+    {
+        return Some(fading_in(&message.id, card, ink, window, cx).into_any_element());
+    }
     let mut cards = message.content.iter();
     if let Some(card) =
         cards.find_map(|block| super::cards::card(&message.id, block, ink, window, cx))
     {
-        return whole(vec![card], 0.0, ink.palette.scale);
+        return Some(whole(vec![card], 0.0, ink.palette.scale));
+    }
+    // A sign-in goes away once it worked, and the card for a new agent once the user
+    // called it off. What another session asks shows beside the map.
+    let is_silent = |block: &Block| {
+        matches!(
+            block,
+            Block::CliLogin(_) | Block::DispatchPermission { .. } | Block::SpawnForm(_)
+        )
+    };
+    if message.content.iter().any(is_silent) {
+        return None;
     }
     let text = message.first_text();
     if let Some(why) = text.strip_prefix("Task failed:") {
         let card = error(why.trim_start(), "ERROR", ink);
-        return fading_in(&message.id, card, ink, window, cx).into_any_element();
+        let card = fading_in(&message.id, card, ink, window, cx);
+        return Some(card.into_any_element());
     }
     let shown = if text.starts_with("Task complete:") {
         Icon::CircleCheck
@@ -841,7 +868,7 @@ fn systems(message: &Message, ink: &Ink, window: &mut Window, cx: &mut App) -> A
                 .line_height(relative(1.5))
                 .child(ink.plain(collapsed(text), dim).within(px(width))),
         );
-    fading_in(&message.id, line, ink, window, cx).into_any_element()
+    Some(fading_in(&message.id, line, ink, window, cx).into_any_element())
 }
 
 /// Text as HTML shows it: spaces and line ends in a row are one space.
@@ -905,6 +932,19 @@ pub fn live(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let flows = written(transcript, typed, ink, window, cx);
+    let content = div().child(whole(flows, own::GAP, ink.palette.scale));
+    fading_in("live", content, ink, window, cx).into_any_element()
+}
+
+/// The parts of that, `typed` in place of the text that grows.
+pub fn written(
+    transcript: &Transcript,
+    typed: &str,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Flow> {
     let blocks = &transcript.answer;
     let last_text = blocks.iter().rposition(|block| block.text().is_some());
     let result = |id: &str| {
@@ -969,13 +1009,18 @@ pub fn live(
             body.row(call(&one, ink, window, cx));
         }
     }
-    let content = div().child(whole(body.flows, own::GAP, ink.palette.scale));
-    fading_in("live", content, ink, window, cx).into_any_element()
+    body.flows
 }
 
 /// A line that says what goes on: that the conversation is compacted, or that
 /// a container starts.
-pub fn progress(says: String, part: Option<f64>, after: Option<String>, ink: &Ink) -> AnyElement {
+pub fn progress(
+    says: String,
+    part: Option<f64>,
+    after: Option<String>,
+    ink: &Ink,
+    cx: &App,
+) -> AnyElement {
     let palette = ink.palette;
     let share = part.map(|part| part.clamp(0.0, 1.0) as f32);
     let bar = share.map(|share| {
@@ -1007,15 +1052,14 @@ pub fn progress(says: String, part: Option<f64>, after: Option<String>, ink: &In
         .flex()
         .items_center()
         .gap(px(7.0))
-        .child(logo_mark(13.0, palette.high()))
+        .child(glowing_mark(13.0, palette.high(), cx))
         .child(
             div()
                 .flex()
                 .min_w_0()
                 .text_size(px(sizes::S12))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.med())
-                .child(label(says).spacing(-0.01).cut()),
+                .child(lit(says, -0.01, palette, cx)),
         )
         .children(after.map(|after| {
             div()

@@ -1,13 +1,15 @@
 //! How the next message runs (`chat/run-panel.tsx`): the model by provider,
 //! and under it the permissions, the effort and the usage.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::agents::models::{effort_label, group_of, step_effort, AUTO};
-use fleetify_viewmodel::agents::modes::{is_allowed, Mode, Tone};
+use fleetify_viewmodel::agents::modes::{lock, note, Mode, Tone};
 use fleetify_viewmodel::agents::{Group, Model};
+use fleetify_viewmodel::chat::limits::{Level, Limit, Limits};
 use gpui::{
     div, prelude::*, px, relative, svg, Animation, AnimationExt as _, AnyElement, Context, Div,
     FontWeight, Hsla, MouseButton, MouseDownEvent, SharedString, Stateful, Task, Window,
@@ -23,7 +25,7 @@ use crate::ui::logo::logo;
 use crate::ui::motion::{over, Hover};
 use crate::ui::scroll::SmoothScroll;
 use crate::ui::segments::{segments, Segment};
-use crate::ui::text::label;
+use crate::ui::text::{label, paragraph};
 use crate::ui::tooltip::titled;
 
 const WIDTH: f32 = 300.0;
@@ -360,16 +362,16 @@ impl Composer {
         let mode = self.choices.mode()?;
         let bypass = self.choices.bypass_allowed();
         let is_red = |mode: &Mode| mode.tone() == Tone::Red;
+        let cap = self.choices.cap.as_ref();
+        // Nothing the user could change in the settings.
+        let mut on_server = HashSet::new();
         let options = self.choices.modes.iter().map(|option| {
-            let is_locked = !is_allowed(&option.id, bypass) && option.id != mode.id;
-            let title = if is_locked {
-                format!(
-                    "{}: turned off. Allow it in Settings → General → Permissions.",
-                    option.label
-                )
-            } else {
-                option.label.clone()
-            };
+            let lock = lock(option, bypass, cap).filter(|_| option.id != mode.id);
+            if lock.as_ref().is_some_and(|lock| lock.is_servers) {
+                on_server.insert(option.id.clone());
+            }
+            let is_locked = lock.is_some();
+            let title = lock.map_or_else(|| option.label.clone(), |lock| lock.says);
             Segment {
                 title: Some(title.into()),
                 is_locked,
@@ -381,16 +383,20 @@ impl Composer {
                 )
             }
         });
+        let options: Vec<_> = options.collect();
         let this = cx.weak_entity();
         let state = self.state.clone();
         let picks = segments(
             "modes",
-            options.collect(),
+            options,
             INNER + 4.0,
             palette,
             window,
             cx,
             move |id, is_locked, _, cx| {
+                if on_server.contains(&**id) {
+                    return;
+                }
                 if is_locked {
                     return state.update(cx, |state, cx| state.point_at_bypass(cx));
                 }
@@ -414,7 +420,7 @@ impl Composer {
                 .mt(px(6.0))
                 .text_size(px(sizes::S11))
                 .text_color(palette.dim())
-                .child(label("Shift+Tab switches from the message box")),
+                .child(paragraph(note(cap)).in_room_of(INNER)),
         );
         Some(row(panel, head, body, palette, window, cx))
     }
@@ -467,11 +473,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let context = self.context(cx);
-        let percent = context.percent();
-        if percent == 0 {
-            return None;
-        }
+        let limits = self.limits(cx)?;
+        let percent = self.context(cx).percent();
         let can_compact = percent >= COMPACTS_FROM
             && !self.seen.turn.running
             && self.answering.is_none()
@@ -500,50 +503,13 @@ impl Composer {
             .min_h(px(20.0))
             .text_size(px(sizes::S11_5))
             .text_color(palette.dim())
-            .child(label("Usage limits"))
+            .child(label(limits.title.clone()))
             .children(compact);
-        let fill = gpui::rgb(match percent {
-            90.. => RED,
-            70.. => AMBER,
-            _ => BLUE,
-        });
-        let share = window.with_id("bar", |window| {
-            let slides = over(Duration::from_millis(350), easing::EASE);
-            transition("share", percent as f32 / 100.0, slides, window, cx)
-        });
-        let bar = div()
-            .h(px(4.0))
-            .w_full()
-            .rounded(px(2.0))
-            .overflow_hidden()
-            .bg(palette.fg(0.08))
-            .child(div().h_full().w(relative(share)).rounded(px(2.0)).bg(fill));
-        let line = div()
-            .flex()
-            .items_baseline()
-            .justify_between()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .text_color(palette.high())
-                    .child(label("Context · this chat").cut()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(8.0))
-                    .text_color(palette.dim())
-                    .child(label(context.words()).tabular())
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.low())
-                            .child(label(format!("{percent}%")).tabular()),
-                    ),
-            );
+        let rows: Vec<_> = limits
+            .all
+            .iter()
+            .map(|limit| limit_row(limit, palette, window, cx))
+            .collect();
         let body = div()
             .flex()
             .flex_col()
@@ -551,18 +517,22 @@ impl Composer {
             .pt(px(4.0))
             .text_size(px(sizes::S12))
             .child(head)
-            .child(div().flex().flex_col().gap(px(5.0)).child(line).child(bar));
+            .children(rows);
         let head = RowHead {
             row: Row::Usage,
             name: "Usage",
-            value: format!("{percent}%"),
-            mark: usage_ring(percent, 14.0, palette),
+            value: format!("{}%", limits.peak),
+            mark: usage_ring(&limits, 14.0, palette),
         };
         Some(row(panel, head, body, palette, window, cx))
     }
 
     /// Changes the effort a step, as the wheel does over the button.
     pub(super) fn turn_effort(&self, up: bool, cx: &mut Context<Self>) {
+        // What the last turn got shows then, not what would change.
+        if self.choices.routed.is_some() {
+            return;
+        }
         let next = step_effort(&self.choices.efforts, self.choices.effort(), up);
         if let Some(next) = next.map(str::to_owned) {
             self.set_effort(&next, cx);
@@ -745,23 +715,85 @@ fn fades(is_open: bool) -> Transition {
     }
 }
 
-/// How full the context is, as a ring `across` px wide.
-pub(super) fn usage_ring(percent: u64, across: f32, palette: Palette) -> Div {
+/// A limit with how much of it is used.
+fn limit_row(
+    limit: &Limit,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut Context<Composer>,
+) -> Div {
+    let fill = warns(limit.level).unwrap_or(BLUE);
+    let id = SharedString::from(limit.id.clone());
+    let share = window.with_id(id, |window| {
+        let slides = over(Duration::from_millis(350), easing::EASE);
+        let share = limit.share.min(100) as f32 / 100.0;
+        transition("share", share, slides, window, cx)
+    });
+    let bar = div()
+        .h(px(4.0))
+        .w_full()
+        .rounded(px(2.0))
+        .overflow_hidden()
+        .bg(palette.fg(0.08))
+        .child(
+            div()
+                .h_full()
+                .w(relative(share))
+                .rounded(px(2.0))
+                .bg(gpui::rgb(fill)),
+        );
+    let line = div()
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .text_color(palette.high())
+                .child(label(limit.name.clone()).cut()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(8.0))
+                .text_color(palette.dim())
+                .child(label(limit.note.clone()).tabular())
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.low())
+                        .child(label(limit.says.clone()).tabular()),
+                ),
+        );
+    div().flex().flex_col().gap(px(5.0)).child(line).child(bar)
+}
+
+/// The colour that warns of a limit that is near.
+fn warns(level: Level) -> Option<u32> {
+    match level {
+        Level::Short => Some(RED),
+        Level::Near => Some(AMBER),
+        Level::Fine => None,
+    }
+}
+
+/// How much of the tightest limit is used, as a ring `across` px wide.
+pub(super) fn usage_ring(limits: &Limits, across: f32, palette: Palette) -> Div {
     let around = std::f32::consts::TAU * 6.0;
     let ring = |more: &str| {
         format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="#000" stroke-width="2.2"{more}/></svg>"##
         )
     };
-    let filled = around * percent.min(100) as f32 / 100.0;
+    let filled = around * limits.peak.min(100) as f32 / 100.0;
     let arc = ring(&format!(
         r#" stroke-linecap="round" stroke-dasharray="{filled} {around}" transform="rotate(-90 8 8)""#
     ));
-    let color: Hsla = match percent {
-        90.. => gpui::rgb(RED).into(),
-        70.. => gpui::rgb(AMBER).into(),
-        _ => palette.med(),
-    };
+    let warning = warns(limits.level).map(|color| Hsla::from(gpui::rgb(color)));
+    let color = warning.unwrap_or_else(|| palette.med());
     let whole = || svg().absolute().inset_0().size(px(across));
     div()
         .relative()

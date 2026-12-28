@@ -155,6 +155,7 @@ pub enum FleetDeskSign {
     Stop,
     Archive,
     Fit,
+    Mode,
     Camera,
     Rules,
     Effort,
@@ -181,6 +182,7 @@ impl From<&Sign> for FleetDeskSign {
             Sign::Errand(Errand::Stop) => Self::Stop,
             Sign::Errand(Errand::Archive) => Self::Archive,
             Sign::Errand(Errand::Fit) => Self::Fit,
+            Sign::Setting(Setting::Mode) => Self::Mode,
             Sign::Setting(Setting::Camera) => Self::Camera,
             Sign::Setting(Setting::Rules) => Self::Rules,
             Sign::Setting(Setting::Effort) => Self::Effort,
@@ -519,6 +521,8 @@ impl From<&Mini> for FleetDeskAgent {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FleetDeskChoice {
     pub label: String,
+    /// What it means, in a few words.
+    pub hint: Option<String>,
     pub is_on: bool,
 }
 
@@ -526,6 +530,7 @@ impl From<&Choice> for FleetDeskChoice {
     fn from(choice: &Choice) -> Self {
         Self {
             label: choice.label.to_owned(),
+            hint: choice.hint.map(str::to_owned),
             is_on: choice.is_on,
         }
     }
