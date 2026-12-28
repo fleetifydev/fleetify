@@ -84,15 +84,19 @@ impl Workspace {
 }
 
 /// The views that can be opened. One that `is_started` has all of them, and
-/// works in `folder`.
+/// works in `folder`, with a dev server at `server` if it has one.
 #[uniffi::export]
-pub fn workspace_entries(is_started: bool, folder: &str) -> Vec<WorkspaceEntry> {
+pub fn workspace_entries(
+    is_started: bool,
+    folder: &str,
+    server: Option<String>,
+) -> Vec<WorkspaceEntry> {
     let has = |view: &View| is_started || *view == View::Browser;
     let entry = |view: View| WorkspaceEntry {
         view,
         name: view.name().to_owned(),
         starts_group: view.starts_group(),
-        note: vm::note(view, folder).map(str::to_owned),
+        note: vm::note(view, folder, server.as_deref()),
     };
     View::LISTED.into_iter().filter(has).map(entry).collect()
 }
@@ -100,10 +104,4 @@ pub fn workspace_entries(is_started: bool, folder: &str) -> Vec<WorkspaceEntry> 
 #[uniffi::export]
 pub fn workspace_view_name(view: View) -> String {
     view.name().to_owned()
-}
-
-/// What stands in the place of a view that the app doesn't have yet.
-#[uniffi::export]
-pub fn workspace_view_missing(view: View) -> String {
-    view.missing()
 }

@@ -286,6 +286,7 @@ impl Launch {
             tasks: models.tasks,
             viewed: models.viewed,
             files: models.files,
+            browser: models.browser,
             prepared: models.prepared,
             setup: AgentSetup::new(client.clone(), link.services(), runtime.clone()),
             routing: RouterServices::new(client.clone(), link.services(), runtime.clone()),

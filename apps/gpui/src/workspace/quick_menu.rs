@@ -33,6 +33,8 @@ pub enum Entry {
 /// What a row does.
 pub enum Does {
     Act(Act),
+    /// Turns something on or off, and the menu stays.
+    Turn(bool, Act),
     /// Shows these instead.
     Page(Vec<Entry>),
 }
@@ -56,6 +58,19 @@ impl Entry {
         let mut entry = Self::new(name, |_, _| {});
         if let Self::Row { act, .. } = &mut entry {
             *act = Does::Page(page);
+        }
+        entry
+    }
+
+    /// What can be on or off.
+    pub fn switch(
+        name: impl Into<SharedString>,
+        is_on: bool,
+        turn: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        let mut entry = Self::new(name, |_, _| {});
+        if let Self::Row { act, .. } = &mut entry {
+            *act = Does::Turn(is_on, Rc::new(turn));
         }
         entry
     }
@@ -182,6 +197,13 @@ impl QuickMenu {
                     window.defer(cx, move |window, cx| act(window, cx));
                 })
             }
+            Does::Turn(is_on, act) => {
+                let act = act.clone();
+                shown.switched(*is_on).on_press(move |_, window, cx| {
+                    act(window, cx);
+                    let _ = menu.update(cx, |this, cx| this.turned(nth, cx));
+                })
+            }
             Does::Page(_) => shown.more().on_press(move |_, _, cx| {
                 let _ = menu.update(cx, |this, cx| {
                     this.page = Some(nth);
@@ -190,6 +212,25 @@ impl QuickMenu {
             }),
         };
         shown.into_any_element()
+    }
+
+    /// A row of the page that shows was turned on or off.
+    fn turned(&mut self, nth: usize, cx: &mut Context<Self>) {
+        let page = match self.page.and_then(|page| self.entries.get_mut(page)) {
+            Some(Entry::Row {
+                act: Does::Page(page),
+                ..
+            }) => page,
+            _ => &mut self.entries,
+        };
+        if let Some(Entry::Row {
+            act: Does::Turn(is_on, _),
+            ..
+        }) = page.get_mut(nth)
+        {
+            *is_on = !*is_on;
+        }
+        cx.notify();
     }
 
     /// The page that shows, with its name, or the first one.

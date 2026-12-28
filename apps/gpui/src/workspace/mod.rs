@@ -1,6 +1,7 @@
 //! What is open beside a chat, in tabs (`workspace/panes/tabs.tsx`).
 
 mod agent;
+mod browser;
 mod changes;
 mod files;
 mod launch;
@@ -29,6 +30,7 @@ use gpui::{
 pub use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
+use self::browser::BrowserView;
 use self::changes::ChangesView;
 use self::files::FilesView;
 use self::memories::MemoriesView;
@@ -83,8 +85,9 @@ pub fn listed(state: &AppState) -> Vec<View> {
 
 /// What is said beside a view in a list.
 pub fn note_of(view: View, state: &AppState) -> Option<String> {
-    let folder = &state.open()?.project_path;
-    fleetify_viewmodel::workspace::note(view, folder).map(str::to_owned)
+    let open = state.open()?;
+    let server = state.browser.server_at(&open.id);
+    fleetify_viewmodel::workspace::note(view, &open.project_path, server.as_deref())
 }
 
 /// A square button of a head, 28 px high.
@@ -195,6 +198,8 @@ pub struct WorkspacePanel {
     memories: Option<Entity<MemoriesView>>,
     changes: Option<Entity<ChangesView>>,
     files: Option<Entity<FilesView>>,
+    /// For as long as its view is open.
+    browser: Option<Entity<BrowserView>>,
     /// The view that showed in the last frame.
     shown: Option<View>,
     /// How far the tabs are scrolled, and the last that was brought in sight.
@@ -222,6 +227,7 @@ impl WorkspacePanel {
             memories: None,
             changes: None,
             files: None,
+            browser: None,
             shown: None,
             tabs: ScrollHandle::new(),
             tab_in_sight: None,
@@ -237,7 +243,7 @@ impl WorkspacePanel {
     }
 
     /// Shows what is beside the chat of this session.
-    pub fn turn_to(&mut self, session: &str) {
+    pub fn turn_to(&mut self, session: &str, cx: &mut Context<Self>) {
         if self.session != session {
             session.clone_into(&mut self.session);
             self.agent = None;
@@ -246,6 +252,9 @@ impl WorkspacePanel {
             self.memories = None;
             self.changes = None;
             self.files = None;
+            if let Some(browser) = &self.browser {
+                browser.update(cx, |browser, _| browser.turn_to(session));
+            }
         }
     }
 
@@ -289,6 +298,12 @@ impl WorkspacePanel {
         files
     }
 
+    fn browser(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<BrowserView> {
+        let (state, session) = (&self.state, &self.session);
+        let make = || cx.new(|cx| BrowserView::new(state.clone(), session, window, cx));
+        self.browser.get_or_insert_with(make).clone()
+    }
+
     fn changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChangesView> {
         let (state, session) = (&self.state, &self.session);
         let make = || cx.new(|cx| ChangesView::new(state.clone(), session, window, cx));
@@ -306,6 +321,9 @@ impl WorkspacePanel {
         let state = self.state.read(cx);
         if !state.workspace.views().contains(&View::Terminal) {
             self.terminals.clear();
+        }
+        if !state.workspace.views().contains(&View::Browser) {
+            self.browser = None;
         }
         // It is still drawn while it slides away.
         let is_there = state.workspace.is_open() || state.workspace_takes > 0.0;
@@ -568,37 +586,29 @@ impl WorkspacePanel {
             if let Some(changes) = self.changes.as_ref().filter(|_| view == View::Changes) {
                 changes.read(cx).come_back();
             }
+            if let Some(browser) = self.browser.as_ref().filter(|_| view == View::Browser) {
+                browser.update(cx, |browser, _| browser.come_back());
+            }
             if let Some(files) = &self.files {
                 let shows = view == View::Files;
                 files.update(cx, |files, cx| files.turn(shows, window, cx));
             }
         }
-        let shown = if view == View::Terminal {
-            self.terminals(cx).into_any_element()
-        } else if view == View::Files {
-            self.files(window, cx).into_any_element()
-        } else if view == View::Changes {
-            self.changes(window, cx).into_any_element()
-        } else if view == View::Memories {
-            self.memories(window, cx).into_any_element()
-        } else if view == View::Tasks {
-            self.tasks(cx).into_any_element()
-        } else if view == View::SideChat {
-            self.side_chat(window, cx).into_any_element()
-        } else if view == View::Agent {
-            let (state, session) = (self.state.clone(), self.session.clone());
-            self.agent
-                .get_or_insert_with(|| cx.new(|cx| AgentView::new(state, &session, cx)))
-                .clone()
-                .into_any_element()
-        } else {
-            empty(
-                icon_of(view),
-                &view.missing(),
-                "This part of Fleetify hasn't moved to the native app so far.",
-                palette,
-            )
-            .into_any_element()
+        let shown = match view {
+            View::Terminal => self.terminals(cx).into_any_element(),
+            View::Files => self.files(window, cx).into_any_element(),
+            View::Changes => self.changes(window, cx).into_any_element(),
+            View::Memories => self.memories(window, cx).into_any_element(),
+            View::Tasks => self.tasks(cx).into_any_element(),
+            View::SideChat => self.side_chat(window, cx).into_any_element(),
+            View::Browser => self.browser(window, cx).into_any_element(),
+            View::Agent => {
+                let (state, session) = (self.state.clone(), self.session.clone());
+                self.agent
+                    .get_or_insert_with(|| cx.new(|cx| AgentView::new(state, &session, cx)))
+                    .clone()
+                    .into_any_element()
+            }
         };
         let shows = Animation::new(SHOWS).with_easing(curve(easing::EASE));
         div()

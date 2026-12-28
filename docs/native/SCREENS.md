@@ -2322,8 +2322,8 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   `fleetify-host` follows it only while somebody looks: it asks every four seconds whether
   the servers still answer, and an open card reads the output of a command that runs every
   one and a half. A command's output shows while its turn still runs, where today it only
-  does once the turn is a message. "Open in Browser" opens the user's own browser, until
-  the workspace has one.
+  does once the turn is a message. The dev servers that the user started in a terminal are
+  among them. "Open in Browser" opens the workspace's, or in the GPUI app the user's own.
 - **The memories** (`workspace/panes/memories-view.tsx`) are the notes that Fleetify keeps
   for the project, the agent's own notes, and the CLAUDE.md and AGENTS.md that it reads. A
   card opens to be read, or to be written in place; the bin asks once whether it is meant.
@@ -2359,18 +2359,40 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   being written, or all lines that are selected around it.
 - **Another than today:** a file that is renamed or deleted in the tree is followed, or
   closed; and every language that has colours in the chat has them here.
+- **The browser** (`workspace/views/browser-view.tsx`) has one page for all sessions, for as
+  long as its view is open. In the address field an address opens and anything else is
+  searched for, with visited pages under it; there are bookmarks, the pages of this run,
+  the dev servers, and widths for the page. `workspace/browser.rs` says what an address
+  means and keeps all that; `browser.rs` in `fleetify-host` asks the backend's policy
+  whether an address may be opened. A terminal of this computer's tells which dev server
+  was started in its folder (`Terminal::tells`), and that shows beside the browser's name
+  in the lists too.
+- **Its page in the macOS app** is a `WKWebView` with a store of its own
+  (`Model/BrowserModel.swift`, `Workspace/BrowserPane.swift`). Nothing is put into a page
+  that it could call back with. Where it goes, also in its frames, is asked of the core
+  first. An agent that reads or opens a page gets the one that shows (`OpenPage`), and
+  the page that an agent opened where nobody sees it is shown here. The menus lie over the
+  live page, where today a picture of it takes its place.
+- **In the GPUI app a page opens in the user's own browser**, the way out that
+  [ADR-0008](adr/0008-webview-strategy.md) names for Linux: on Wayland nothing can put a web
+  page into the window. Windows could have it, and doesn't yet. What needs the page is left
+  out there: the way back and forward, the widths, its picture, WebKit's tools and clearing
+  what pages keep. Agents use the browser that nobody sees.
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
   where today it closes them, which ends what runs in them. A view that is open already
   comes to the front.
 - **The tab in front** is brought in sight where there is no room for all of them.
+- **Another than today, in the browser:** a page that doesn't load says why; a link that
+  asks for a window of its own opens in the same page, where today nothing happens; the
+  developer tools open in a release too; and a page that the user opened isn't loaded a
+  second time for the agents, who are given it anyway.
 
-**Left out:** the browser, which says so in its place; folding code, and the arrows that
-do that beside the lines; a dev server that was started in a terminal; how many lines
-the branch changed, how many agents work and the dev server's address beside a view's
-name, and finding that address in a terminal's output; the workspace inside an agent on
-Fleet's map; and in the chat's head the session's details.
+**Left out:** in the browser picking an element of the page for the chat, and marking the
+page up; folding code, and the arrows that do that beside the lines; how many lines the
+branch changed and how many agents work beside a view's name; the workspace inside an
+agent on Fleet's map; and in the chat's head the session's details.
 
 **Checked on Linux:** the GPUI app beside today's, dark: the empty list, the tabs and the
 menu. Without today's: an agent's run while it works, failed, with sample text in it, and
@@ -2387,11 +2409,14 @@ list and the search; and gaps that open, scrolling sideways, marking files as vi
 copying lines that are out of sight. The files beside today's, dark: the tree, a file and a
 Markdown page; and both searches, the menus, a line that is gone to, and making and renaming
 a file; writing, saving by itself and by hand, a save that fails and works later, finding,
-replacing and undoing, and lines that are named in the chat.
-The macOS app's models without a window.
+replacing and undoing, and lines that are named in the chat. The browser without today's:
+an address, a search, what is suggested, bookmarks and their bar, the menus, a server that
+is added and one that a terminal told of.
+The macOS app's models without a window, the browser's with a stand-in for WebKit.
 
 **Not checked:** changes on a server; an agent's run, a side chat and tasks with a real
-agent, one that is a session of its own; and the macOS app beyond CI's pictures.
+agent, one that is a session of its own; an agent that reads or opens the browser's page;
+and the macOS app beyond CI's pictures.
 
 ## Sharing a session
 
@@ -2428,7 +2453,8 @@ that a new session is set up with, under a session that has started.
 terminal. The GPUI app beside today's: the chip, its menu, and the card of an agent that
 isn't installed. Without today's: "Check again" before and after, the install that ends
 well, a server that can't be reached and one that allows no port forwarding. The macOS
-app's model over the same, without a window.
+app's model over the same, without a window; and in CI's pictures the chip, its menu and a
+turn that a server which can't be reached refused.
 
 **Not checked:** a real server, an agent's real sign-in or install there.
 

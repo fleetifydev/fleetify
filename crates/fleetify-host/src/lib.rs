@@ -13,6 +13,7 @@ pub mod attachments;
 pub mod backend;
 pub mod backend_ready;
 pub mod branches;
+pub mod browser;
 pub mod chat_export;
 pub mod containers;
 pub mod environment;

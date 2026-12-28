@@ -27,6 +27,15 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<!-- The pages in the browser beside a chat may be http ones, dev servers most
+	     of all. Nothing else of the app's may. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 The Fleetify Authors</string>
 	<!-- What macOS says when it asks for the microphone, as in src-tauri/Info.plist. -->

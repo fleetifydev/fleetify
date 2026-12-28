@@ -11,6 +11,7 @@ use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_desktop::host::DesktopHost;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
+use fleetify_host::browser::Browser;
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
@@ -70,6 +71,7 @@ pub struct Core {
     pub tasks: SessionTasks,
     pub viewed: Viewed,
     pub files: AllFiles,
+    pub browser: Browser,
     /// The agents' models are asked for while somebody has this.
     pub prepared: watch::Receiver<bool>,
     pub client: Client,
@@ -106,6 +108,7 @@ pub struct AppState {
     /// The changed files that the user has looked at.
     pub viewed: Viewed,
     pub files: AllFiles,
+    pub browser: Browser,
     pub setup: AgentSetup,
     /// Reads the services that route, and changes them.
     pub routing: RouterServices,
@@ -206,6 +209,7 @@ impl AppState {
             tasks,
             viewed,
             files,
+            browser,
             prepared,
             client,
             services,
@@ -286,6 +290,7 @@ impl AppState {
             tasks,
             viewed,
             files,
+            browser,
             setup,
             routing,
             github,

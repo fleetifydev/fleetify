@@ -12,6 +12,8 @@ pub const FAMILY: &str = "Geist Static";
 
 /// Lucide's stroke width, which the icon files have.
 const FILE_STROKE: &str = "stroke-width=\"2\"";
+/// After the width in the path of an icon whose shape is filled.
+const FILLED: &str = "+";
 
 macro_rules! icons {
     ($($name:ident = $file:literal),+ $(,)?) => {
@@ -213,6 +215,7 @@ icons! {
     Smartphone = "smartphone",
     Sparkles = "sparkles",
     Square = "square",
+    Star = "star",
     SquareTerminal = "square-terminal",
     Store = "store",
     StickyNote = "sticky-note",
@@ -247,6 +250,11 @@ impl Icon {
     /// Lucide's grid of 24.
     pub fn path(self, stroke: f32) -> SharedString {
         format!("icons/{}@{stroke}.svg", self.name()).into()
+    }
+
+    /// The same with its shape filled.
+    pub fn filled_path(self, stroke: f32) -> SharedString {
+        format!("icons/{}@{stroke}{FILLED}.svg", self.name()).into()
     }
 }
 
@@ -318,8 +326,16 @@ impl AssetSource for Assets {
             .and_then(|path| path.split_once('@'))
             .and_then(|(name, stroke)| Some((Icon::source(name)?, stroke)));
         Ok(icon.map(|(source, stroke)| {
+            let (stroke, is_filled) = match stroke.strip_suffix(FILLED) {
+                Some(stroke) => (stroke, true),
+                None => (stroke, false),
+            };
             let stroke = format!("stroke-width=\"{stroke}\"");
-            source.replacen(FILE_STROKE, &stroke, 1).into_bytes().into()
+            let mut source = source.replacen(FILE_STROKE, &stroke, 1);
+            if is_filled {
+                source = source.replacen("fill=\"none\"", "fill=\"#000\"", 1);
+            }
+            source.into_bytes().into()
         }))
     }
 

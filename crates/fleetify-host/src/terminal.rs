@@ -1,7 +1,7 @@
 //! A terminal: a program, and the screen that it writes to
 //! (`workspace/xterm-shell.tsx`, `remote/remote-terminal-dialog.tsx`).
 
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
+use crate::browser::KnownServers;
 use crate::servers;
 
 /// How long a size has to stay before the program hears of it: each makes a
@@ -104,6 +105,8 @@ struct Own {
     runtime: Handle,
     /// What is said once the program ended.
     after: &'static str,
+    /// Hears of the dev servers that are started here, in a folder.
+    servers: OnceLock<(KnownServers, String)>,
 }
 
 struct State {
@@ -137,6 +140,9 @@ impl EventSink for Hears {
         if event.starts_with("pty:data:") {
             let text = payload["data"].as_str().unwrap_or_default();
             let answer = own.state().screen.write(text.as_bytes());
+            if let Some((servers, folder)) = own.servers.get() {
+                servers.hear(folder, text);
+            }
             if let Some(pty) = payload["id"].as_str() {
                 own.write(pty, answer);
             }
@@ -205,6 +211,7 @@ impl Terminal {
             written: writer(),
             runtime: runtime.clone(),
             after: if restarts { RESTARTS } else { "" },
+            servers: OnceLock::new(),
         });
         let hears = Arc::new(Hears(Arc::downgrade(&own)));
         let opened = Arc::downgrade(&own);
@@ -244,6 +251,14 @@ impl Terminal {
             own.tell();
         });
         Self { own }
+    }
+
+    /// Lets `servers` hear of the dev servers that the user starts here. The
+    /// terminal works in `folder`.
+    pub fn tells(&self, servers: &KnownServers, folder: &str) {
+        let heard = (servers.clone(), folder.to_owned());
+        // It was told before.
+        let _ = self.own.servers.set(heard);
     }
 
     /// Counts what changed on the screen.

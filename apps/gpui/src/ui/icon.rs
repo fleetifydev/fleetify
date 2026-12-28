@@ -15,6 +15,7 @@ pub struct IconView {
     size: f32,
     stroke: f32,
     turned: f32,
+    is_filled: bool,
 }
 
 /// `icon` at `size` px, its lines as wide as Lucide draws them.
@@ -24,6 +25,7 @@ pub fn icon(icon: Icon, size: f32) -> IconView {
         size,
         stroke: 2.0,
         turned: 0.0,
+        is_filled: false,
     }
 }
 
@@ -31,6 +33,12 @@ impl IconView {
     /// Lucide's `strokeWidth`, on its grid of 24.
     pub fn stroke(mut self, width: f32) -> Self {
         self.stroke = width;
+        self
+    }
+
+    /// Fills its shape too.
+    pub fn filled(mut self) -> Self {
+        self.is_filled = true;
         self
     }
 
@@ -90,7 +98,12 @@ impl Element for IconView {
         cx: &mut App,
     ) {
         let turn = turned_about(bounds.center(), self.turned, window.scale_factor());
-        paint_svg(bounds, self.icon.path(self.stroke), None, turn, window, cx);
+        let path = if self.is_filled {
+            self.icon.filled_path(self.stroke)
+        } else {
+            self.icon.path(self.stroke)
+        };
+        paint_svg(bounds, path, None, turn, window, cx);
     }
 }
 
