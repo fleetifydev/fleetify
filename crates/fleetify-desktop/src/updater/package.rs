@@ -196,6 +196,42 @@ const RPM_MANAGERS: &[&[&str]] = &[
     &["rpm", "-U"],
 ];
 
+/// Puts `file`, a `.deb` or an `.rpm`, in with a package manager that brings what
+/// it needs besides. For the Tauri app, whose updater runs `dpkg -i` or `rpm -U`:
+/// the native app that takes its place needs libraries that it doesn't.
+///
+/// `None` where that updater has to do it as before: for another kind of file, where
+/// there is no such manager, and where `pkexec` can't ask for the password, since
+/// that updater has a window of its own for it.
+pub fn install_with_manager(file: &[u8]) -> Option<anyhow::Result<()>> {
+    let (managers, name) = if Kind::Deb.is_of(file) {
+        (DEB_MANAGERS, "update.deb")
+    } else if Kind::Rpm.is_of(file) {
+        (RPM_MANAGERS, "update.rpm")
+    } else {
+        return None;
+    };
+    let (_, managers) = managers.split_last()?;
+    let is_there = |program: &str| which::which(program).is_ok();
+    if !is_there("pkexec") || !managers.iter().any(|manager| is_there(manager[0])) {
+        return None;
+    }
+    match with_manager(managers, name, file) {
+        Err(error) if error.is::<NotAuthorized>() => None,
+        done => Some(done),
+    }
+}
+
+/// `pkexec` couldn't get the right to run the manager: nothing on this desktop
+/// asks for the password, or it was wrong. A user who closes the question is
+/// another thing, which it tells apart (pkexec(1)).
+#[derive(Debug, thiserror::Error)]
+#[error("pkexec wasn't given the right to install")]
+struct NotAuthorized;
+
+/// What `pkexec` ends with then.
+const NOT_AUTHORIZED: i32 = 127;
+
 /// Has the system's package manager put `file` in. The system asks the user for
 /// that; Fleetify itself never takes a password.
 fn with_manager(managers: &[&[&str]], name: &str, file: &[u8]) -> anyhow::Result<()> {
@@ -208,6 +244,7 @@ fn with_manager(managers: &[&[&str]], name: &str, file: &[u8]) -> anyhow::Result
     let mut asks = command("pkexec");
     let ended = asks.args(*manager).arg(&package).status();
     let ended = ended.context("pkexec couldn't be started")?;
+    ensure!(ended.code() != Some(NOT_AUTHORIZED), NotAuthorized);
     ensure!(ended.success(), "{} ended with {ended}", manager[0]);
     Ok(())
 }
