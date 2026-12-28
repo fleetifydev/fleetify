@@ -2,7 +2,8 @@
 /**
  * Writes the icons and agent logos the GPUI app ships, from the same places
  * the React UI takes them: `lucide-react`, and `agent-icons` and `router-icons`
- * in `ui/src/components/ui`.
+ * in `ui/src/components/ui`. The brands of MCP servers come from
+ * `ui/src/lib/brand-icons.ts`.
  *
  *     npm ci
  *     node scripts/native/gpui-icons.mjs
@@ -14,7 +15,7 @@
  * draws in its own code (`provider-logo.tsx`, `logo-mark.tsx`) are in `assets/logos/drawn`,
  * written by hand.
  */
-import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -84,5 +85,16 @@ for (const [to, from] of Object.entries(LOGOS)) {
     copyFileSync(join(logos, name), join(out, "logos", to, name));
     count += 1;
   }
+}
+
+/** The brands of MCP servers, from Simple Icons (CC0). */
+const brands = readFileSync(join(root, "ui/src/lib/brand-icons.ts"), "utf8");
+mkdirSync(join(out, "logos/brands"), { recursive: true });
+for (const [, name, path] of brands.matchAll(/^export const si(\w+): BrandIcon = .* path: "([^"]+)" \};$/gm)) {
+  writeFileSync(
+    join(out, "logos/brands", `${name.toLowerCase()}.svg`),
+    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="${path}"/></svg>\n`,
+  );
+  count += 1;
 }
 console.log(`${ICONS.length} icons, ${count} logos`);

@@ -90,6 +90,15 @@ impl Composer {
         look.unwrap_or_default()
     }
 
+    /// Asks whether a pull request is to be made of the branch, if one can be.
+    pub fn ask_pull(&mut self, cx: &mut Context<Self>) {
+        let making = self.look().making;
+        if making.is_some_and(|making| making.button.can_press) {
+            self.open = Some(Open::Menu(Menu::Making));
+            cx.notify();
+        }
+    }
+
     fn is_menu_open(&self, which: Menu) -> bool {
         matches!(&self.open, Some(Open::Menu(open)) if *open == which)
     }

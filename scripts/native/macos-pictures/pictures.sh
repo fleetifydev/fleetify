@@ -525,8 +525,25 @@ picture order-diff 3
 # The details of the session: a column, and a card beside its changes.
 hand click 952 53
 picture details 3
-hand click 770 325
+hand click 770 353
 picture details-context 2
+hand click 770 353
+sleep 1
+# Its end: the menu of the changes, and a command under its program.
+hand scroll 860 500 3000
+sleep 1
+hand click 994 653
+picture details-menu 2
+hand key escape
+hand click 760 344
+sleep 1
+hand click 780 380
+sleep 1
+hand click 800 407
+picture details-tools 2
+hand click 760 344
+hand scroll 860 500 -3000
+sleep 1
 hand key . cmd shift
 picture details-floating 3
 hand key . cmd shift

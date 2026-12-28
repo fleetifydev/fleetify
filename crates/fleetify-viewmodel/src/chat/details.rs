@@ -4,19 +4,24 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use fleetify_client::protocol::Session;
+use fleetify_client::protocol::{McpServer, McpStatus, Session};
+use indexmap::IndexMap;
 use regex::{Captures, Regex};
 use serde_json::Value;
 
 use super::branches::Git;
+use super::brands;
 use super::message::{Block, Message, Role};
 use super::orders::Context;
+use super::programs;
 use super::pulls::{Outcome, State, Status};
 use super::transcript::{Subagent, SubagentStatus, Transcript};
 use crate::clock;
 use crate::fleet::face::agent_name;
 use crate::fleet::text::model_name;
 use crate::js;
+use crate::workspace::browser::host_of;
+use crate::workspace::tasks::Heard;
 
 /// A path of three parts or more, and the last of them.
 static LONG_PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -50,9 +55,17 @@ pub struct Facts<'a> {
     pub rules: Option<&'a str>,
     /// `None` until git was asked, or without a folder here.
     pub git: Option<&'a Git>,
+    /// The MCP servers of the user, once they are known.
+    pub connectors: Option<&'a [McpServer]>,
+    /// Where the terminals of the session's folder say that a server is.
+    pub served_at: Option<&'a str>,
     pub pull: Option<&'a Status>,
     /// The pull request is being marked ready.
     pub is_marking: bool,
+    /// A pull request can be made of the session's branch.
+    pub can_create: bool,
+    /// The other folders that its nested sessions work in.
+    pub folders: &'a [FolderLines],
     pub is_mac: bool,
     pub now: i64,
 }
@@ -66,6 +79,12 @@ pub struct DetailSection {
     /// Its title opens and closes it. It is closed at first.
     pub folds: bool,
     pub rows: Vec<DetailRow>,
+    /// How many of them show at first, if there are more.
+    pub first: Option<u32>,
+    /// What shows over them while the user looks at what failed.
+    pub failed: Vec<DetailPart>,
+    /// What else is in it, below them.
+    pub parts: Vec<DetailPart>,
     /// How full the context is, in its own section.
     pub context: Option<DetailContext>,
     pub pull: Option<DetailPull>,
@@ -80,6 +99,11 @@ pub enum DetailEnd {
     Nothing,
     Says {
         text: String,
+    },
+    /// Its second part turns to what failed.
+    Failed {
+        text: String,
+        failed: String,
     },
     /// Shows while the section is closed. From 0 to 100.
     Meter {
@@ -97,7 +121,14 @@ pub struct DetailRow {
     pub note: Option<String>,
     /// The lines that were added and taken away.
     pub lines: Option<DetailLines>,
+    /// How much of all it is.
+    pub share: Option<String>,
     pub end: Option<String>,
+    /// How it stands, where that isn't as it should be.
+    pub mark: Option<DetailMark>,
+    /// A button of its own, and what a menu beside that has.
+    pub button: Option<DetailButton>,
+    pub menu: Vec<DetailButton>,
     /// That one is what the row is about, and stands out.
     pub is_value: bool,
     /// What the row stands for in full.
@@ -114,6 +145,10 @@ pub enum DetailIcon {
     Named { name: String },
     /// The logo of an agent.
     Agent { tool: String },
+    /// The logo of a brand, in its colour unless that is too dark to be read.
+    Brand { name: String, color: Option<u32> },
+    /// The initial of one without a logo.
+    Letter { letter: String, color: Option<u32> },
     /// It works.
     Spinner,
 }
@@ -140,6 +175,10 @@ pub enum DetailDeed {
     OpenFolder {
         path: String,
     },
+    /// The same, with this file picked.
+    ShowFile {
+        path: String,
+    },
     OpenPage {
         url: String,
     },
@@ -156,6 +195,15 @@ pub enum DetailDeed {
     },
     OpenMemories,
     OpenChanges,
+    /// In the browser beside the chat.
+    OpenServer {
+        address: String,
+    },
+    /// Asks whether a pull request is to be made of the branch.
+    CreatePull,
+    RefreshPull,
+    /// The settings of the MCP servers.
+    ManageConnectors,
     /// Turns to the session's own rules.
     EditRules,
     Copy {
@@ -190,6 +238,22 @@ pub enum DetailPart {
     },
     Buttons {
         buttons: Vec<DetailButton>,
+    },
+    /// Names beside each other.
+    Chips {
+        names: Vec<String>,
+    },
+    /// Commands of the shell by their program, each of which opens
+    /// (`Trail::terminal_of`).
+    Programs {
+        programs: Vec<DetailProgram>,
+    },
+    /// A command and what it printed.
+    Terminal {
+        command: String,
+        /// `None` while it runs.
+        printed: Option<String>,
+        failed: bool,
     },
     /// Calls of the agent's, each of which opens (`Trail::parts_of`).
     Calls {
@@ -240,6 +304,25 @@ pub struct DetailCall {
     pub when: String,
 }
 
+/// What an agent ran of one program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DetailProgram {
+    pub name: String,
+    /// By its name in Lucide.
+    pub icon: String,
+    /// What it did: "status, commit", "searched twice".
+    pub note: String,
+    /// "2 failed"
+    pub failed: Option<String>,
+    pub is_running: bool,
+    /// "×4"
+    pub times: Option<String>,
+    pub when: String,
+    /// Its commands, without the program.
+    pub calls: Vec<DetailCall>,
+}
+
 /// How full the context is, and of what.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -284,6 +367,15 @@ pub struct DetailTotal {
     pub value: String,
 }
 
+/// What has changed in a folder that a nested session works in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderLines {
+    pub folder: String,
+    pub name: String,
+    pub plus: u64,
+    pub minus: u64,
+}
+
 /// The pull request of the session's branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -297,7 +389,10 @@ pub struct DetailPull {
     pub state: String,
     pub is_merged: bool,
     pub is_draft: bool,
+    pub lines: Option<DetailLines>,
     pub mark: Option<DetailMark>,
+    /// What its menu has.
+    pub menu: Vec<DetailButton>,
     /// "2 of 5 checks failing"
     pub checks: Option<String>,
     pub runs: Vec<DetailRun>,
@@ -336,6 +431,8 @@ pub struct Trail {
     compacted: Option<usize>,
     /// How many letters were said since: about four are a token.
     letters: usize,
+    /// The dev servers that its commands told of, with what they were started by.
+    served: Vec<(String, String)>,
 }
 
 /// Where a call is: the message, and the block in it.
@@ -388,6 +485,11 @@ impl Trail {
             }
         }
         trail.calls.reverse();
+        let heard = Heard::of(messages, &[]);
+        let served = heard.servers();
+        trail.served = served
+            .map(|(at, by)| (at.to_owned(), by.to_owned()))
+            .collect();
         trail.messages = messages.clone();
         trail
     }
@@ -454,7 +556,123 @@ impl Trail {
     }
 }
 
+impl Trail {
+    /// What the command `id` opens onto in a list of commands.
+    pub fn terminal_of(&self, id: &str) -> Vec<DetailPart> {
+        let call = self.calls().find(|call| call.id == id);
+        let parts = call.map(|call| {
+            let command = text_of(call.input, &["command"]).unwrap_or_default().trim();
+            let command = command.to_owned();
+            let mut buttons = vec![DetailButton {
+                label: "Copy command".to_owned(),
+                is_primary: false,
+                does: DetailDeed::Copy {
+                    text: command.clone(),
+                },
+            }];
+            let printed = call.answer.map(|(printed, _)| printed);
+            if let Some(printed) = printed.filter(|printed| !printed.is_empty()) {
+                buttons.push(DetailButton {
+                    label: "Copy output".to_owned(),
+                    is_primary: false,
+                    does: DetailDeed::Copy {
+                        text: printed.to_owned(),
+                    },
+                });
+            }
+            vec![
+                DetailPart::Terminal {
+                    command: start_of(&command, MOST_GIVEN),
+                    printed: printed.map(|printed| end_of(printed, MOST_ANSWERED)),
+                    failed: call.answer.is_some_and(|(_, failed)| failed),
+                },
+                DetailPart::Buttons { buttons },
+            ]
+        });
+        parts.unwrap_or_default()
+    }
+
+    /// The commands of `calls`, by their program.
+    fn programs<'a>(calls: impl Iterator<Item = Call<'a>>, now: i64) -> Vec<DetailProgram> {
+        let mut all: IndexMap<String, Vec<DetailCall>> = IndexMap::new();
+        for call in calls {
+            let command = text_of(call.input, &["command"]).unwrap_or_default();
+            let (program, rest) = programs::program_of(command);
+            all.entry(program).or_default().push(DetailCall {
+                text: short_command(&rest),
+                ..call.shown(now)
+            });
+        }
+        all.into_iter()
+            .map(|(name, calls)| program(name, calls))
+            .collect()
+    }
+}
+
+fn program(name: String, mut calls: Vec<DetailCall>) -> DetailProgram {
+    let count = calls.len();
+    let mut deeds: Vec<&str> = Vec::new();
+    if programs::has_deeds(&name) {
+        let firsts = calls
+            .iter()
+            .filter_map(|call| call.text.split_whitespace().next());
+        for deed in firsts.filter(|deed| !deed.starts_with('-')) {
+            if !deeds.contains(&deed) {
+                deeds.push(deed);
+            }
+        }
+    }
+    let note = if !deeds.is_empty() {
+        deeds.truncate(3);
+        deeds.join(", ")
+    } else if programs::searches(&name) {
+        match count {
+            1 => "searched once".to_owned(),
+            count => format!("searched {count} times"),
+        }
+    } else if count > 1 {
+        format!("{count} times")
+    } else {
+        let rest = &calls[0].text;
+        if rest.is_empty() || js::len(rest) > 28 {
+            "once".to_owned()
+        } else {
+            rest.clone()
+        }
+    };
+    let failed = calls.iter().filter(|call| call.mark == DetailMark::Failed);
+    let failed = failed.count();
+    let has_deeds = !deeds.is_empty();
+    let is_running = calls.iter().any(|call| call.mark == DetailMark::Waiting);
+    // Its age, whatever became of it.
+    let when = match &*calls[0].when {
+        "failed" | "running" => String::new(),
+        when => when.to_owned(),
+    };
+    for call in &mut calls {
+        if call.text.is_empty() {
+            call.text.clone_from(&name);
+        }
+    }
+    DetailProgram {
+        icon: programs::icon_of(&name).to_owned(),
+        note,
+        failed: (failed > 0).then(|| format!("{failed} failed")),
+        is_running,
+        times: (has_deeds && count > 1).then(|| format!("×{count}")),
+        when,
+        calls,
+        name,
+    }
+}
+
 impl Call<'_> {
+    fn reads(&self) -> Option<&str> {
+        const TOOLS: [&str; 4] = ["read", "read_file", "view", "notebookread"];
+        let path = text_of(self.input, &["file_path", "path"])?;
+        TOOLS.contains(&&*self.tool.to_lowercase()).then_some(path)
+    }
+
     fn writes(&self) -> bool {
         const TOOLS: [&str; 9] = [
             "write",
@@ -714,7 +932,11 @@ fn row(key: &str, icon: &str, label: impl Into<String>) -> DetailRow {
         label: label.into(),
         note: None,
         lines: None,
+        share: None,
         end: None,
+        mark: None,
+        button: None,
+        menu: Vec::new(),
         is_value: false,
         tip: None,
         does: None,
@@ -729,6 +951,9 @@ fn section(key: &str, title: &str, rows: Vec<DetailRow>) -> DetailSection {
         end: DetailEnd::Nothing,
         folds: false,
         rows,
+        first: None,
+        failed: Vec::new(),
+        parts: Vec::new(),
         context: None,
         pull: None,
         empty: None,
@@ -748,8 +973,14 @@ pub fn sections(facts: &Facts<'_>) -> Vec<DetailSection> {
     [
         Some(environment(facts)),
         Some(context(facts)),
+        Some(connectors(facts)),
         (!agents.is_empty()).then(|| section("agents", "Agents", agents)),
         Some(activity(facts)),
+        Some(servers(facts)),
+        Some(background(facts)),
+        tools(facts),
+        Some(outputs(facts)),
+        read(facts),
         Some(changes(facts)),
     ]
     .into_iter()
@@ -1126,6 +1357,370 @@ fn activity(facts: &Facts<'_>) -> DetailSection {
     section("activity", "Activity", rows)
 }
 
+/// The MCP servers, and how each stands.
+fn connectors(facts: &Facts<'_>) -> DetailSection {
+    let mut section = section("connectors", "Connectors", Vec::new());
+    section.folds = true;
+    let all = facts.connectors;
+    let stands = |server: &McpServer| server.status.status;
+    if let Some(all) = all {
+        let count = |of: &[McpStatus]| all.iter().filter(|one| of.contains(&stands(one))).count();
+        let to_do = count(&[McpStatus::AuthNeeded, McpStatus::Failed]);
+        section.end = DetailEnd::Says {
+            text: match (all.is_empty(), to_do) {
+                (true, _) => "None".to_owned(),
+                (_, 0) => format!("{} connected", all.len()),
+                (_, to_do) => format!("{to_do} to reconnect"),
+            },
+        };
+    }
+    let rows = all.unwrap_or_default().iter();
+    section.rows = rows.map(|one| connector(one, facts.now)).collect();
+    section.rows.push(DetailRow {
+        does: Some(DetailDeed::ManageConnectors),
+        ..row("manage", "plug", "Manage connectors")
+    });
+    section
+}
+
+fn connector(server: &McpServer, now: i64) -> DetailRow {
+    let probe = &server.status;
+    let (says, mark) = match probe.status {
+        McpStatus::Connected if probe.tool_count > 0 => {
+            (format!("{} tools", probe.tool_count), None)
+        }
+        McpStatus::Connected => ("Connected".to_owned(), None),
+        McpStatus::AuthNeeded => ("Sign in again".to_owned(), Some(DetailMark::Waiting)),
+        McpStatus::Failed => ("Failed".to_owned(), Some(DetailMark::Failed)),
+        McpStatus::Checking => ("Checking…".to_owned(), None),
+        McpStatus::Unknown => ("Not checked".to_owned(), None),
+    };
+    let kind = server.config["type"].as_str().unwrap_or("stdio");
+    let mut parts = vec![pair("Kind", kind)];
+    let probed = probe.probed_at.as_deref().and_then(|at| ago(at, now));
+    parts.extend(probed.map(|ago| pair("Checked", ago)));
+    if let Some(error) = probe.error.as_deref().filter(|error| !error.is_empty()) {
+        parts.push(caption("Error"));
+        parts.push(DetailPart::Text {
+            text: start_of(error, 1200),
+            tone: DetailTone::Error,
+        });
+    }
+    if let Some(hint) = probe.auth_hint.as_deref().filter(|hint| !hint.is_empty()) {
+        parts.push(DetailPart::Text {
+            text: hint.to_owned(),
+            tone: DetailTone::Prose,
+        });
+    }
+    if !probe.tools.is_empty() {
+        parts.push(caption(&format!("{} tools", probe.tools.len())));
+        let names = probe.tools.iter().take(40).map(|tool| tool.name.clone());
+        parts.push(DetailPart::Chips {
+            names: names.collect(),
+        });
+    }
+    parts.push(DetailPart::Buttons {
+        buttons: vec![button("Manage", false, DetailDeed::ManageConnectors)],
+    });
+    DetailRow {
+        end: Some(says),
+        mark,
+        parts,
+        icon: brands::mark_of(server),
+        ..row(
+            &format!("connector {}", server.name),
+            "",
+            server.name.clone(),
+        )
+    }
+}
+
+/// The dev servers that the agent started, or a terminal.
+fn servers(facts: &Facts<'_>) -> DetailSection {
+    let bare = |address: &str| address.trim_end_matches('/').to_owned();
+    let mut all: Vec<(&str, &str)> = facts.served_at.iter().map(|at| (*at, "Terminal")).collect();
+    for (address, by) in &facts.trail.served {
+        if all.iter().all(|(had, _)| bare(had) != bare(address)) {
+            all.push((address, by));
+        }
+    }
+    let rows = all.into_iter().map(|(address, by)| {
+        let is_found = by == "Terminal";
+        // What said so, in full.
+        let started = facts.trail.calls().find(|call| {
+            let says = call
+                .answer
+                .is_some_and(|(said, _)| said.contains(&bare(address)));
+            says && text_of(call.input, &["command"]).is_some()
+        });
+        let started = started.and_then(|call| text_of(call.input, &["command"]));
+        let mut parts = vec![
+            DetailPart::Meta {
+                tool: None,
+                mark: Some(DetailMark::Done),
+                text: "Running".to_owned(),
+                dim: if is_found {
+                    "· found in the terminal"
+                } else {
+                    "· started by the agent"
+                }
+                .to_owned(),
+            },
+            pair("Address", address),
+        ];
+        if let Some(started) = started {
+            parts.push(caption("Started with"));
+            parts.push(DetailPart::Text {
+                text: start_of(started, MOST_GIVEN),
+                tone: DetailTone::Given,
+            });
+        }
+        let (url, text) = (address.to_owned(), address.to_owned());
+        parts.push(DetailPart::Buttons {
+            buttons: vec![
+                button(
+                    "Open in the browser",
+                    true,
+                    DetailDeed::OpenServer {
+                        address: address.to_owned(),
+                    },
+                ),
+                button("Open in browser", false, DetailDeed::OpenPage { url }),
+                button("Copy", false, DetailDeed::Copy { text }),
+            ],
+        });
+        DetailRow {
+            end: Some(host_of(address)),
+            parts,
+            ..row(&format!("server {address}"), "server", by)
+        }
+    });
+    let mut section = section("servers", "Servers", rows.collect());
+    if section.rows.is_empty() {
+        section.empty = Some("No dev server running".to_owned());
+    }
+    section
+}
+
+/// The commands that the agent left running.
+fn background(facts: &Facts<'_>) -> DetailSection {
+    let calls = facts.trail.calls();
+    let left = calls.filter(|call| {
+        programs::is_shell(call.tool)
+            && text_of(call.input, &["command"]).is_some()
+            && call.input["run_in_background"] == true
+    });
+    let programs = Trail::programs(left, facts.now);
+    let mut section = section("background", "Background tasks", Vec::new());
+    if programs.is_empty() {
+        section.empty = Some("Nothing left running".to_owned());
+    } else {
+        section.parts = vec![DetailPart::Programs { programs }];
+    }
+    section
+}
+
+fn tools(facts: &Facts<'_>) -> Option<DetailSection> {
+    let mut all: IndexMap<&str, Vec<Call<'_>>> = IndexMap::new();
+    let calls: Vec<_> = facts.trail.calls().collect();
+    let count = calls.len();
+    let failed: Vec<_> = calls
+        .iter()
+        .filter(|call| call.mark() == DetailMark::Failed)
+        .map(|call| call.shown(facts.now))
+        .collect();
+    for call in calls {
+        all.entry(call.tool).or_default().push(call);
+    }
+    if all.is_empty() {
+        return None;
+    }
+    all.sort_by(|_, one, _, other| other.len().cmp(&one.len()));
+    let rows = all.into_iter().map(|(name, calls)| {
+        let (icon, label, server) = programs::tool(name);
+        let share = calls.len() as f64 / count as f64;
+        let own = calls.len();
+        let parts = if programs::is_shell(name) {
+            DetailPart::Programs {
+                programs: Trail::programs(calls.into_iter(), facts.now),
+            }
+        } else {
+            DetailPart::Calls {
+                calls: calls.iter().map(|call| call.shown(facts.now)).collect(),
+                first: 8,
+            }
+        };
+        DetailRow {
+            note: server,
+            share: Some(format!("{}%", (share * 100.0).round())),
+            end: Some(own.to_string()),
+            parts: vec![parts],
+            ..row(&format!("tool {name}"), icon, label)
+        }
+    });
+    let mut section = section("tools", "Tools", rows.collect());
+    let says = match count {
+        1 => "1 call".to_owned(),
+        count => format!("{count} calls"),
+    };
+    section.end = if failed.is_empty() {
+        DetailEnd::Says { text: says }
+    } else {
+        DetailEnd::Failed {
+            text: format!("{says} · "),
+            failed: format!("{} failed", failed.len()),
+        }
+    };
+    if !failed.is_empty() {
+        section.failed = vec![DetailPart::Calls {
+            calls: failed,
+            first: 12,
+        }];
+    }
+    section.first = Some(6);
+    Some(section)
+}
+
+/// The calls of `all` by the file that `path` says, the newest first.
+fn by_file<'a>(
+    all: impl Iterator<Item = Call<'a>>,
+    now: i64,
+    path: impl Fn(&Call<'a>) -> Option<String>,
+) -> IndexMap<String, Vec<DetailCall>> {
+    let mut files: IndexMap<String, Vec<DetailCall>> = IndexMap::new();
+    for call in all {
+        if let Some(path) = path(&call) {
+            files.entry(path).or_default().push(call.shown(now));
+        }
+    }
+    files
+}
+
+/// The files that the agent wrote.
+fn outputs(facts: &Facts<'_>) -> DetailSection {
+    let path = |call: &Call<'_>| text_of(call.input, &PATHS).map(str::to_owned);
+    let files = by_file(facts.trail.writes(), facts.now, path);
+    let is_away = facts.session.exec_mode == "ssh";
+    let count = files.len();
+    let rows = files.into_iter().map(|(path, calls)| {
+        let is_picture = [
+            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico",
+        ]
+        .iter()
+        .any(|end| path.to_lowercase().ends_with(end));
+        let own = |path: &str| path.to_owned();
+        let mut buttons = vec![button(
+            "Open",
+            true,
+            DetailDeed::OpenFile { path: own(&path) },
+        )];
+        if !is_away {
+            let label = match facts.is_mac {
+                true => "Show in Finder",
+                false => "Show in folder",
+            };
+            buttons.push(button(
+                label,
+                false,
+                DetailDeed::ShowFile { path: own(&path) },
+            ));
+        }
+        buttons.push(button(
+            "Copy path",
+            false,
+            DetailDeed::Copy { text: own(&path) },
+        ));
+        let edits = calls.len();
+        DetailRow {
+            end: (edits > 1).then(|| format!("{edits} edits")),
+            tip: Some(DetailTip {
+                head: last_of(&path).to_owned(),
+                sub: own(&path),
+            }),
+            parts: vec![
+                DetailPart::Path { path: own(&path) },
+                DetailPart::Buttons { buttons },
+                caption(&match edits {
+                    1 => "Written once".to_owned(),
+                    edits => format!("{edits} writes and edits"),
+                }),
+                DetailPart::Calls { calls, first: 6 },
+            ],
+            ..row(
+                &format!("output {path}"),
+                if is_picture { "image" } else { "file-text" },
+                last_of(&path),
+            )
+        }
+    });
+    let mut section = section("outputs", "Outputs", rows.collect());
+    if count == 0 {
+        section.empty = Some("No files written yet".to_owned());
+    } else {
+        section.end = DetailEnd::Says {
+            text: count.to_string(),
+        };
+        section.first = Some(5);
+    }
+    section
+}
+
+/// The files that the agent read.
+fn read(facts: &Facts<'_>) -> Option<DetailSection> {
+    let files = by_file(facts.trail.calls(), facts.now, |call| {
+        call.reads().map(str::to_owned)
+    });
+    let count = files.len();
+    let rows = files.into_iter().map(|(path, calls)| {
+        let own = |path: &str| path.to_owned();
+        let times = calls.len();
+        DetailRow {
+            tip: Some(DetailTip {
+                head: last_of(&path).to_owned(),
+                sub: own(&path),
+            }),
+            parts: vec![
+                DetailPart::Path { path: own(&path) },
+                DetailPart::Buttons {
+                    buttons: vec![
+                        button("Open", true, DetailDeed::OpenFile { path: own(&path) }),
+                        button("Copy path", false, DetailDeed::Copy { text: own(&path) }),
+                    ],
+                },
+                caption(&match times {
+                    1 => "Read once".to_owned(),
+                    times => format!("Read {times} times"),
+                }),
+                DetailPart::Calls { calls, first: 4 },
+            ],
+            ..row(&format!("read {path}"), "file-text", last_of(&path))
+        }
+    });
+    let mut section = section("read", "Read", rows.collect());
+    section.end = DetailEnd::Says {
+        text: match count {
+            1 => "1 file".to_owned(),
+            count => format!("{count} files"),
+        },
+    };
+    section.first = Some(5);
+    (count > 0).then_some(section)
+}
+
+fn button(label: &str, is_primary: bool, does: DetailDeed) -> DetailButton {
+    DetailButton {
+        label: label.to_owned(),
+        is_primary,
+        does,
+    }
+}
+
+fn caption(text: &str) -> DetailPart {
+    DetailPart::Caption {
+        text: text.to_owned(),
+    }
+}
+
 fn changes(facts: &Facts<'_>) -> DetailSection {
     let session = facts.session;
     let mut section = section("changes", "Changes", Vec::new());
@@ -1134,17 +1729,49 @@ fn changes(facts: &Facts<'_>) -> DetailSection {
             "" => "Changes",
             name => name,
         };
+        let can_create = facts.can_create;
+        let page = git
+            .repository
+            .clone()
+            .map(|url| DetailDeed::OpenPage { url });
+        let page = page.map(|does| button("Open repository", false, does));
+        let menu = [button("Review changes", false, DetailDeed::OpenChanges)];
+        let menu = menu.into_iter().chain(page);
         section.rows.push(DetailRow {
             lines: Some(DetailLines {
                 plus: git.plus,
                 minus: git.minus,
             }),
             does: Some(DetailDeed::OpenChanges),
+            button: can_create.then(|| button("Create PR", false, DetailDeed::CreatePull)),
+            menu: if can_create {
+                menu.collect()
+            } else {
+                Vec::new()
+            },
             ..row("lines", "file-diff", name)
         });
     }
+    let changed = facts.folders.iter();
+    let changed = changed.filter(|folder| folder.plus > 0 || folder.minus > 0);
+    section.rows.extend(changed.map(|folder| DetailRow {
+        lines: Some(DetailLines {
+            plus: folder.plus,
+            minus: folder.minus,
+        }),
+        does: Some(DetailDeed::OpenChanges),
+        tip: Some(DetailTip {
+            head: folder.name.clone(),
+            sub: folder.folder.clone(),
+        }),
+        ..row(
+            &format!("lines {}", folder.folder),
+            "file-diff",
+            folder.name.clone(),
+        )
+    }));
     section.pull = facts.pull.map(|pull| pull_of(pull, facts));
-    if section.rows.is_empty() && section.pull.is_none() {
+    if section.rows.is_empty() && section.pull.is_none() && facts.folders.is_empty() {
         let has_folder = facts.git.is_some() || !session.project_path.is_empty();
         let why = if has_folder {
             "No changes yet"
@@ -1180,6 +1807,13 @@ fn pull_of(pull: &Status, facts: &Facts<'_>) -> DetailPull {
         _ => (DetailMark::Done, format!("{all} checks passing")),
     };
     let is_open = pull.state == State::Open;
+    let opens = pull.url.clone().into_iter().flat_map(|url| {
+        let text = url.clone();
+        [
+            button("Open on GitHub", false, DetailDeed::OpenPage { url }),
+            button("Copy link", false, DetailDeed::Copy { text }),
+        ]
+    });
     let runs = pull.checks.iter().map(|check| DetailRun {
         name: check.name.clone(),
         mark: mark(check.outcome),
@@ -1201,6 +1835,10 @@ fn pull_of(pull: &Status, facts: &Facts<'_>) -> DetailPull {
         }
         .to_owned(),
         is_merged: pull.state == State::Merged,
+        lines: pull.lines.map(|(plus, minus)| DetailLines { plus, minus }),
+        menu: opens
+            .chain([button("Refresh", false, DetailDeed::RefreshPull)])
+            .collect(),
         is_draft: pull.is_draft && is_open,
         mark: (all > 0).then_some(stands),
         checks: (all > 0).then_some(says),

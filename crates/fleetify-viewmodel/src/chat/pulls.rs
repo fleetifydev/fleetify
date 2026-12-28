@@ -42,6 +42,8 @@ pub struct Status {
     pub conflicts: bool,
     /// What GitHub says of merging it, by the rules of the branch.
     pub merging: String,
+    /// The lines that it adds and takes away, where GitHub said that.
+    pub lines: Option<(u64, u64)>,
     pub checks: Vec<Check>,
 }
 
@@ -211,6 +213,7 @@ impl Status {
             base: text(pull, "baseRefName").unwrap_or_else(|| "main".to_owned()),
             conflicts: upper("mergeable") == "CONFLICTING" || merging == "DIRTY",
             merging,
+            lines: pull["additions"].as_u64().zip(pull["deletions"].as_u64()),
             checks: runs.into_iter().flatten().map(Check::read).collect(),
         }))
     }

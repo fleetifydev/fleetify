@@ -261,11 +261,14 @@ pointer the marks list the last sixteen, and a press goes there, or to the start
 `chat/outline.rs` in the view models says what counts.
 
 **The list button in the header shows the session's details:** where its agent works, with
-the user's own rules for it, how full the context is, the agents that it started, how long it
-worked and what it wrote, and its changes with their pull request. They are a column beside
+the user's own rules for it, how full the context is, how the MCP servers stand, the agents
+that it started, how long it worked, its dev servers, what it left running, its tools with
+every call, the shell's by their program, the files that it wrote and read, and its changes
+with their pull request. They are a column beside
 the chat, or a card over it while the workspace is open. `chat/details.rs` in the view models
-says what is in them, as rows that both apps draw, and `details.rs` in `fleetify-host` reads
-the rules and what the session has used.
+says what is in them, as rows that both apps draw, `programs.rs` and `brands.rs` have the
+programs' icons and the servers' logos, and `details.rs` in `fleetify-host` reads the rules,
+what the session has used and what changed in the folders of its nested sessions.
 
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
@@ -284,9 +287,6 @@ These say that they aren't here yet where the user can reach them.
 
 - **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, and split
   panes.
-- **In the session's details:** its connectors, dev servers, background tasks, tools, outputs
-  and the files that it read; the changes of the sessions that it started; "Create PR" and the
-  pull request's menu, which are under the composer.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
   its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
@@ -330,7 +330,9 @@ These say that they aren't here yet where the user can reach them.
   says of `/memory` what the app does with it.
 - **The session's details** say "A server" for a session that works on one, where today's say
   "This Mac" everywhere, and leave out the folder on this computer that it hasn't. What was
-  read from the cache and written to it is one number, as the backend counts it.
+  read from the cache and written to it is one number, as the backend counts it. "Create PR"
+  asks first, as the button under the composer does, where today it starts at once, and it is
+  there when a pull request can be made. A menu without room under its button opens over it.
 - **The outline** brings a message under the header; today it ends up behind that.
 - **Files that were added** stay for the next message when a command of the app's is sent.
   Today they are gone.
@@ -405,7 +407,8 @@ and calls tools on command.
   closed by Escape and by a press beside it.
 - **Dark only:** the session's details as a column and as a card: a call and a pull request
   that open, rules that are written and saved, the context before and after a turn, and an
-  agent that begins and ends.
+  agent that begins and ends; a server's error, a dev server, a command under its program,
+  the menu of the changes and "Create PR".
 - **Dark only:** the outline of a chat with nine messages of the user's: the mark that is
   on, the list, the first one, one in the middle, the last but one and the start.
 - **Dark only:** the saved prompts in a chat and in a draft: the keys, a search that finds

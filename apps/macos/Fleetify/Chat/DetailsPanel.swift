@@ -60,7 +60,7 @@ struct DetailsPanel: View {
             self.details = details
             await details.follow()
         }
-        .onChange(of: chat.changes) { details?.read() }
+        .onChange(of: chat.changes) { details?.look() }
         .onChange(of: app.list.entries) { details?.read() }
     }
 
@@ -87,6 +87,7 @@ private struct DetailSectionView: View {
     @Environment(\.look) private var look
 
     private var isOpen: Bool { !section.folds || details.open.contains(section.key) }
+    private var failedKey: String { "\(section.key) failed" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -130,6 +131,17 @@ private struct DetailSectionView: View {
         switch section.end {
         case .nothing: EmptyView()
         case .says(let text): Line(text, 12.5).monospacedDigit().foregroundStyle(look.dim).fixedSize()
+        case .failed(let text, let failed):
+            HStack(spacing: 0) {
+                Line(text, 12.5).foregroundStyle(look.dim)
+                Press(failed, radius: 4) {
+                    details.turn(failedKey)
+                } content: { _ in
+                    Line(failed, 12.5).underline().foregroundStyle(rgb(DetailsPanel.red))
+                }
+            }
+            .monospacedDigit()
+            .fixedSize()
         case .meter(let percent):
             if !isOpen {
                 HStack(spacing: 10) {
@@ -147,9 +159,19 @@ private struct DetailSectionView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(section.rows, id: \.key) { row in
+            if !section.failed.isEmpty { failed }
+            let first = section.first.map(Int.init) ?? section.rows.count
+            let wholeKey = "\(section.key) rows"
+            let isWhole = details.whole.contains(wholeKey)
+            ForEach(section.rows.prefix(isWhole ? section.rows.count : first), id: \.key) { row in
                 DetailRowView(details: details, row: row)
                 if row.does == .editRules, details.rules != nil { RulesField(details: details) }
+            }
+            if section.rows.count > first {
+                DetailMore(details: details, key: wholeKey, says: isWhole ? "Show less" : "Show more")
+            }
+            if !section.parts.isEmpty {
+                DetailParts(details: details, key: section.key, parts: section.parts, isInRow: false)
             }
             if let context = section.context { DetailContextView(details: details, context: context) }
             if let pull = section.pull { DetailPullView(details: details, pull: pull) }
@@ -161,6 +183,124 @@ private struct DetailSectionView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var failed: some View {
+        Unfold(
+            isOpen: details.open.contains(failedKey), height: Motion.Easing.snap.animation(0.3),
+            fade: Motion.Easing.ease.animation(0.22)
+        ) {
+            DetailParts(details: details, key: failedKey, parts: section.failed)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .background(box(10).fill(rgb(DetailsPanel.red).opacity(0.06)))
+                .overlay(box(10).strokeBorder(rgb(DetailsPanel.red).opacity(0.14)))
+                .padding(.bottom, 8)
+        }
+    }
+}
+
+/// Shows all of a list, or its first ones again.
+private struct DetailMore: View {
+    let details: DetailsModel
+    let key: String
+    let says: String
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Press(says, radius: 6) {
+            details.turnWhole(key)
+        } content: { isHovered in
+            Line(says, 13)
+                .foregroundStyle(isHovered ? look.high : look.dim)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+        }
+        .fixedSize()
+        .padding(.leading, 22)
+        .padding(.top, 2)
+    }
+}
+
+/// The button of a row, and its menu: one piece of two parts.
+private struct DetailSplit: View {
+    let details: DetailsModel
+    let button: DetailButton
+    let menu: [DetailButton]
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Press(button.label, radius: 8) {
+                details.run(button.does)
+            } content: { isHovered in
+                Line(button.label, 13, .medium)
+                    .foregroundStyle(look.high)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(look.ink(isHovered ? 0.06 : 0))
+            }
+            look.ink(0.12).frame(width: 1, height: 28)
+            DetailMenuButton(app: details.app, name: "More", icon: .chevronDown, rows: menu, height: 28)
+        }
+        .background(look.ink(0.09))
+        .clipShape(box(8))
+        .fixedSize()
+    }
+}
+
+/// A button that opens a menu under it.
+private struct DetailMenuButton: View {
+    let app: AppModel
+    let name: String
+    let icon: Glyph
+    let rows: [DetailButton]
+    var height: CGFloat = 26
+
+    @State private var place = CGRect.zero
+    @Environment(\.look) private var look
+
+    private var isOpen: Bool {
+        guard case .details(let open, let by) = app.menu else { return false }
+        return open == rows && by == place
+    }
+
+    var body: some View {
+        Press(name, radius: 7, hint: isOpen ? "" : name) {
+            if isOpen { app.closeMenu() } else { app.open(.details(rows, by: place)) }
+        } content: { isHovered in
+            let isLit = isHovered || isOpen
+            Icon(icon, 15)
+                .foregroundStyle(isLit ? look.high : look.dim)
+                .frame(width: 26, height: height)
+                .background(box(7).fill(look.ink(isLit ? 0.08 : 0)))
+        }
+        .fixedSize()
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { place = $0 }
+    }
+}
+
+/// What a row of the details has more of.
+struct DetailMenu: View {
+    static let width: CGFloat = 200
+
+    let app: AppModel
+    let rows: [DetailButton]
+
+    /// How high one with `count` rows is.
+    static func height(of count: Int) -> CGFloat { 30 * CGFloat(count) + 10 }
+
+    var body: some View {
+        MenuPageView {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                MenuRow(row.label) {
+                    app.closeMenu()
+                    app.details?.run(row.does)
+                }
+            }
+        }
     }
 }
 
@@ -198,6 +338,11 @@ private struct DetailRowView: View {
                 line(opens: false, isOpen: false)
             }
         }
+        .overlay(alignment: .trailing) {
+            if let button = row.button {
+                DetailSplit(details: details, button: button, menu: row.menu).padding(.trailing, 6)
+            }
+        }
         .padding(.horizontal, -6)
         if opens {
             Unfold(
@@ -213,15 +358,23 @@ private struct DetailRowView: View {
 
     private func line(opens: Bool, isOpen: Bool) -> some View {
         HStack(spacing: 10) {
-            DetailSign(icon: row.icon).frame(width: 18).foregroundStyle(look.dim)
+            DetailSign(icon: row.icon)
+                .frame(width: 18)
+                .foregroundStyle(look.dim)
+                .overlay(alignment: .bottomTrailing) {
+                    if let mark = row.mark { DetailDot(mark: mark).offset(x: 1, y: 3) }
+                }
             HStack(spacing: 0) {
                 Line(row.label, 13.5)
                     .foregroundStyle(row.lines == nil ? look.high : look.dim)
                     .layoutPriority(1)
                 if let note = row.note { Line(" · \(note)", 13.5).foregroundStyle(look.dim) }
-                if let lines = row.lines { counts(lines) }
+                if let lines = row.lines { DetailCounts(lines: lines, size: 13.5, gap: 4).padding(.leading, 4) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let share = row.share {
+                Line(share, 11.5).monospacedDigit().foregroundStyle(look.ghost).fixedSize()
+            }
             if let end = row.end {
                 Line(end, row.isValue ? 13 : 12.5)
                     .monospacedDigit()
@@ -229,21 +382,36 @@ private struct DetailRowView: View {
                     .fixedSize()
             }
             if row.key == "place" { DetailSettings(details: details) }
+            // Room for the one that is over the row, which is a button itself.
+            if let button = row.button {
+                DetailSplit(details: details, button: button, menu: row.menu)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             if opens { DetailChevron(isOpen: isOpen, size: 13, color: look.ghost) }
         }
         .padding(.horizontal, 6)
         .frame(height: 30)
     }
+}
 
-    private func counts(_ lines: DetailLines) -> some View {
+/// How many lines were added and taken away.
+private struct DetailCounts: View {
+    let lines: DetailLines
+    let size: CGFloat
+    let gap: CGFloat
+
+    @Environment(\.look) private var look
+
+    var body: some View {
         let green = look.pick(dark: rgb(DetailsPanel.green), light: rgb(0x1a7f37))
         let red = look.pick(dark: rgb(DetailsPanel.red), light: rgb(0xcf222e))
-        return HStack(spacing: 4) {
-            Line("+\(lines.plus.formatted())", 13.5).foregroundStyle(green)
-            Line("−\(lines.minus.formatted())", 13.5).foregroundStyle(red)
+        HStack(spacing: gap) {
+            Line("+\(lines.plus.formatted())", size).foregroundStyle(green)
+            Line("−\(lines.minus.formatted())", size).foregroundStyle(red)
         }
         .monospacedDigit()
-        .padding(.leading, 4)
         .fixedSize()
     }
 }
@@ -255,8 +423,12 @@ private struct DetailSign: View {
 
     var body: some View {
         switch icon {
-        case .named(let name): if let glyph = Glyph(rawValue: name) { Icon(glyph, 15) }
+        case .named(let name): Icon(named: name, 15)
         case .agent(let tool): Logo(tool: tool, size: 15)
+        case .brand(let name, let color):
+            Logo(tool: "brand/\(name)", size: 15).foregroundStyle(color.map { rgb($0) } ?? look.med)
+        case .letter(let letter, let color):
+            Line(letter, 14, .semibold).foregroundStyle(color.map { rgb($0) } ?? look.med).fixedSize()
         case .spinner: Spinner(size: 13, stroke: 1.7, color: look.med).fixedSize()
         }
     }
@@ -360,6 +532,7 @@ private struct DetailParts: View {
     let details: DetailsModel
     let key: String
     let parts: [DetailPart]
+    var isInRow = true
 
     @Environment(\.look) private var look
 
@@ -373,7 +546,7 @@ private struct DetailParts: View {
     }
 
     @ViewBuilder
-    private func view(of part: DetailPart, nth _: Int) -> some View {
+    private func view(of part: DetailPart, nth: Int) -> some View {
         switch part {
         case .meta(let tool, let mark, let text, let dim):
             HStack(spacing: 7) {
@@ -402,6 +575,27 @@ private struct DetailParts: View {
                 }
             }
             .padding(.top, 2)
+        case .chips(let names):
+            Wrapped(gap: 4) {
+                ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                    Line(name, 11.5)
+                        .foregroundStyle(look.med)
+                        .padding(.vertical, 2)
+                        .padding(.horizontal, 7)
+                        .background(box(6).fill(look.ink(0.06)))
+                }
+            }
+        case .programs(let programs):
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(programs, id: \.name) { program in
+                    DetailProgramView(details: details, key: "\(key) program \(program.name)", program: program)
+                }
+            }
+            .padding(.leading, -6)
+            // What a row opens is cut at its edges.
+            .padding(.trailing, isInRow ? 0 : -6)
+        case .terminal(let command, let printed, let failed):
+            DetailTerminal(command: command, printed: printed, failed: failed).id(nth)
         case .calls(let calls, let first):
             DetailCalls(details: details, key: key, calls: calls, first: Int(first))
         }
@@ -450,16 +644,7 @@ private struct DetailCalls: View {
                 DetailCallView(details: details, key: "\(key) call \(call.id)", call: call)
             }
             if calls.count > first {
-                Press(isWhole ? "Show less" : "Show all \(calls.count)", radius: 6) {
-                    details.turnWhole(key)
-                } content: { isHovered in
-                    Line(isWhole ? "Show less" : "Show all \(calls.count)", 13)
-                        .foregroundStyle(isHovered ? look.high : look.dim)
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 6)
-                }
-                .fixedSize()
-                .padding(.leading, 22)
+                DetailMore(details: details, key: key, says: isWhole ? "Show less" : "Show all \(calls.count)")
             }
         }
         // What folds away is cut at its edges.
@@ -514,6 +699,135 @@ private struct DetailCallView: View {
             .lineLimit(2)
             .multilineTextAlignment(.leading)
             .frame(minHeight: 18)
+    }
+}
+
+/// What was run of one program.
+private struct DetailProgramView: View {
+    let details: DetailsModel
+    let key: String
+    let program: DetailProgram
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let isOpen = details.open.contains(key)
+        VStack(alignment: .leading, spacing: 0) {
+            Press(program.name, radius: 8) {
+                details.turn(key)
+            } content: { isHovered in
+                head.background(box(8).fill(look.ink(isOpen || isHovered ? 0.05 : 0)))
+            }
+            Unfold(
+                isOpen: isOpen, height: Motion.Easing.snap.animation(0.3), fade: Motion.Easing.ease.animation(0.22)
+            ) {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(program.calls, id: \.id) { call in
+                        DetailCommandView(details: details, key: "\(key) call \(call.id)", call: call)
+                    }
+                }
+                .padding(EdgeInsets(top: 0, leading: 28, bottom: 6, trailing: 0))
+            }
+        }
+    }
+
+    private var head: some View {
+        HStack(spacing: 10) {
+            Icon(named: program.icon, 15).foregroundStyle(look.dim).frame(width: 18)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Line(program.name, 13, .medium).foregroundStyle(look.high).layoutPriority(1)
+                Line(program.note, 12).foregroundStyle(look.dim)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let failed = program.failed {
+                Line(failed, 11.5).foregroundStyle(rgb(DetailsPanel.red)).fixedSize()
+            }
+            if program.isRunning { Circle().fill(rgb(DetailsPanel.green)).frame(width: 6, height: 6) }
+            if let times = program.times { Line(times, 11.5).foregroundStyle(look.ghost).fixedSize() }
+            Line(program.when, 11.5).foregroundStyle(look.ghost).fixedSize()
+        }
+        .monospacedDigit()
+        .padding(.horizontal, 6)
+        .frame(minHeight: 30)
+    }
+}
+
+/// One command of a program.
+private struct DetailCommandView: View {
+    let details: DetailsModel
+    let key: String
+    let call: DetailCall
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let isOpen = details.open.contains(key)
+        let id = DetailsModel.command + call.id
+        let hasFailed = call.mark == .failed
+        let red = rgb(DetailsPanel.red)
+        VStack(alignment: .leading, spacing: 0) {
+            Press(call.text, radius: 7) {
+                details.turn(key, call: id)
+            } content: { isHovered in
+                HStack(spacing: 8) {
+                    Text(verbatim: call.text)
+                        .font(.code(11.5))
+                        .lineLimit(1)
+                        .foregroundStyle(hasFailed ? red : look.ink(0.7))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Line(call.when, 11)
+                        .monospacedDigit()
+                        .foregroundStyle(hasFailed ? red : look.ghost)
+                        .fixedSize()
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(box(7).fill(look.ink(isOpen || isHovered ? 0.05 : 0)))
+            }
+            if isOpen, let parts = details.parts[id] {
+                DetailParts(details: details, key: key, parts: parts)
+                    .padding(EdgeInsets(top: 3, leading: 0, bottom: 6, trailing: 0))
+            }
+        }
+    }
+}
+
+/// A command and what it printed, as a terminal shows them.
+private struct DetailTerminal: View {
+    let command: String
+    let printed: String?
+    let failed: Bool
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 0) {
+                Text(verbatim: "$")
+                    .font(.code(11.5))
+                    .foregroundStyle(look.pick(dark: rgb(0x7ee787), light: rgb(0x1a7f37)).opacity(0.8))
+                    .frame(width: 16, height: 17.25, alignment: .leading)
+                text(command, look.ink(0.92))
+            }
+            if printed?.isEmpty == true {
+                Text(verbatim: "No output").font(.code(11.5)).foregroundStyle(look.ghost).padding(.leading, 16)
+            } else if let printed {
+                AtMost(height: 200) {
+                    text(printed, failed ? rgb(0xf0806b) : look.ink(0.56)).padding(.leading, 16)
+                }
+            }
+        }
+        .padding(EdgeInsets(top: 9, leading: 11, bottom: 10, trailing: 11))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(box(9).fill(look.pick(dark: Color.black.opacity(0.28), light: look.ink(0.04))))
+        .overlay(box(9).strokeBorder(look.ink(0.06)))
+    }
+
+    private func text(_ text: String, _ color: Color) -> some View {
+        RichText(
+            content: RichContent(text, 11.5, TextLook(color: color, isCode: true), leading: 1.5), isOnSurface: true
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -631,16 +945,20 @@ private struct DetailPullView: View {
         HStack(alignment: .top, spacing: 10) {
             Icon(icon, 15).foregroundStyle(color).frame(width: 18, height: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Press(pull.title, radius: 4, hint: "Open the pull request") {
-                    if let url = pull.url { details.show(url) }
-                } content: { isHovered in
-                    Line(pull.title, 13.5)
-                        .underline(isHovered)
-                        .foregroundStyle(look.high)
-                        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                HStack(spacing: 6) {
+                    Press(pull.title, radius: 4, hint: "Open the pull request") {
+                        if let url = pull.url { details.show(url) }
+                    } content: { isHovered in
+                        Line(pull.title, 13.5)
+                            .underline(isHovered)
+                            .foregroundStyle(look.high)
+                            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    }
+                    DetailMenuButton(app: details.app, name: "Pull request", icon: .ellipsis, rows: pull.menu)
                 }
                 HStack(spacing: 7) {
                     Line(pull.place, 12.5).foregroundStyle(look.med)
+                    if let lines = pull.lines { DetailCounts(lines: lines, size: 12.5, gap: 7) }
                     Line(pull.state, 12.5).foregroundStyle(look.dim).fixedSize()
                     Spacer(minLength: 0)
                     if let mark = pull.mark { DetailDot(mark: mark).padding(.trailing, 9) }
