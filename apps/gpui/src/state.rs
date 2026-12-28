@@ -483,6 +483,17 @@ impl AppState {
         Some(Used::of(session, chat.as_ref(), self.usage(), now))
     }
 
+    /// Stops all agents that work on this computer, but for Fleet's own.
+    pub fn stop_everything(&self) {
+        let works = |session: &&Arc<Session>| {
+            let is_live = matches!(&*session.status, "running" | "waiting" | "starting");
+            is_live && !self.is_fleets(&session.id)
+        };
+        for session in self.sessions().filter(works) {
+            self.stop(&session.id);
+        }
+    }
+
     /// The servers attached to a session, as far as they were asked for.
     pub fn attached(&self, id: &str) -> &[Attachment] {
         self.servers.get(id).map_or(&[], |servers| &**servers)

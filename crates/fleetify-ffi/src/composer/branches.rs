@@ -5,7 +5,7 @@ use std::sync::Arc;
 use fleetify_client::protocol::Session;
 use fleetify_host::branches::{folder_of, Links, Made, Review, SessionBranches, Written};
 use fleetify_viewmodel::chat::branches::{
-    cut_in_the_middle, place, Branch, Doing, Place, Side, Strip, WAITS,
+    cut_in_the_middle, place, Branch, Doing, GitKey, Place, PushQuestion, Side, Strip, WAITS,
 };
 
 use fleetify_viewmodel::chat::pulls::{Asking, Button, Look, Status, Tally};
@@ -113,6 +113,44 @@ impl Composer {
     pub fn run_again(&self, number: u64, check: Option<String>) {
         self.now()
             .with_branches(|branches| branches.run_again(number, check.as_deref()));
+    }
+
+    /// Brings the branch up to its base, where that needs no merge.
+    pub fn pull_base(&self) {
+        self.now().change_branches(SessionBranches::pull_base);
+    }
+
+    /// What the user is to agree to before `commit_and_push`.
+    pub fn push_question(&self) -> Option<PushQuestion> {
+        let branches = self.now().branches.clone()?;
+        let question = branches.now().git.push_question();
+        if question.is_none() {
+            let why = "There is no branch here that could be pushed.";
+            self.links.chat.note_error(why);
+        }
+        question
+    }
+
+    pub fn commit_and_push(&self) {
+        self.now().with_branches(SessionBranches::commit_and_push);
+    }
+
+    /// Opens the page of the branch's pull request.
+    pub fn open_pull_page(&self) {
+        self.now().with_branches(SessionBranches::open_page);
+    }
+
+    /// The pull request to ask about before it is merged. The chat says why there
+    /// is none.
+    pub fn merges(&self) -> Option<u64> {
+        let now = self.now();
+        let branches = now.branches.clone()?;
+        let look = Look::of(&branches.now(), now.session()?, now.seen.turn.running);
+        let merges = look.merges();
+        if let Err(why) = &merges {
+            self.links.chat.note_error(why);
+        }
+        merges.ok()
     }
 
     /// The app is in front again: the branches may be others.
@@ -429,4 +467,10 @@ impl ComposerUpdates {
             }
         }
     }
+}
+
+/// What the key with this letter does with git, together with Shift and Command.
+#[uniffi::export]
+pub fn git_key(letter: &str) -> Option<GitKey> {
+    GitKey::of(letter)
 }

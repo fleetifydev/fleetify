@@ -14,7 +14,7 @@ use fleetify_desktop::events::EventSink;
 use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::{git, head_watcher};
 use fleetify_viewmodel::chat::branches::{new_branch, Doing, Git, Menu, Side, Strip};
-use fleetify_viewmodel::chat::ChatTranscriptVm;
+use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, Role};
 use fleetify_viewmodel::draft::{self, branches::Branches};
 use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::{json, Value};
@@ -245,9 +245,70 @@ impl SessionBranches {
         });
     }
 
+    /// Brings the branch up to its base's remote, where that needs no merge.
+    pub fn pull_base(&self) {
+        let base = self.kept.now.borrow().git.base.clone();
+        let base = base.unwrap_or_else(|| "main".to_owned());
+        let folder = self.kept.folder.clone();
+        let done = format!("Up to date with {base}");
+        let pull = async move { git::pull_latest(&folder, &base).await };
+        self.act_and_say(Doing::Syncing, "Pull failed".to_owned(), Some(done), pull);
+    }
+
+    /// Commits what isn't yet, and pushes the branch. The user agreed to that.
+    pub fn commit_and_push(&self) {
+        let now = self.kept.now.borrow().git.clone();
+        let folder = self.kept.folder.clone();
+        let branch = now.branch.as_deref().unwrap_or("branch");
+        let done = format!("Pushed {branch} to its remote");
+        let push = async move {
+            // The user may have changed something since it was read. Git has
+            // nothing to commit otherwise, and says that it failed.
+            if read(&folder).await.is_dirty {
+                let said = git::commit(&folder, &now.push_message()).await;
+                if said["ok"] != true {
+                    return said;
+                }
+            }
+            git::push(&folder).await
+        };
+        self.act_and_say(Doing::Pushing, "Push failed".to_owned(), Some(done), push);
+    }
+
+    /// Opens the page of the branch's pull request, or that of all of them.
+    pub fn open_page(&self) {
+        let own = self
+            .kept
+            .now
+            .borrow()
+            .pulls
+            .of_branch()
+            .map(|own| own.number);
+        let number = own.and_then(|number| i64::try_from(number).ok());
+        let kept = self.kept.clone();
+        self.kept.links.runtime.spawn(async move {
+            let said = git::open_pr(&kept.folder, number).await;
+            if said["ok"] != true {
+                let why = said["error"].as_str().unwrap_or("The page didn't open");
+                kept.links.chat.note_error(why);
+            }
+        });
+    }
+
     /// Does one thing with the folder, unless another is still being done, and
     /// says what went wrong with it: git's words, else `failed`.
     fn act(&self, doing: Doing, failed: String, act: impl Future<Output = Value> + Send + 'static) {
+        self.act_and_say(doing, failed, None, act);
+    }
+
+    /// The same, and says in the chat once it is `done`.
+    fn act_and_say(
+        &self,
+        doing: Doing,
+        failed: String,
+        done: Option<String>,
+        act: impl Future<Output = Value> + Send + 'static,
+    ) {
         let is_free = self.kept.now.send_if_modified(|now| {
             let is_free = now.doing.is_none() && now.pulls.doing.is_none();
             if is_free {
@@ -259,19 +320,32 @@ impl SessionBranches {
             is_free
         });
         if !is_free {
+            // The others have a button that says so.
+            if done.is_some() {
+                let why = "Something else is being done with this folder. Try again after that.";
+                self.kept.links.chat.note_error(why);
+            }
             return;
         }
         let kept = self.kept.clone();
-        // Syncing isn't in a menu.
-        let is_sync = self.kept.now.borrow().doing == Some(Doing::Syncing);
-        let menu = self.kept.menu().filter(|_| !is_sync);
+        // These aren't in a menu.
+        let is_alone = matches!(
+            self.kept.now.borrow().doing,
+            Some(Doing::Syncing | Doing::Pushing)
+        );
+        let menu = self.kept.menu().filter(|_| !is_alone);
         self.kept.links.runtime.spawn(async move {
             let said = act.await;
             let git = read(&kept.folder).await;
             let why = (said["ok"] != true).then(|| {
-                let why = said["error"].as_str().map(str::trim);
-                let why = why.filter(|why| !why.is_empty()).unwrap_or(&failed);
-                why.to_owned()
+                let why = said["error"].as_str().unwrap_or_default().lines();
+                // What git tells who uses it by hand.
+                let why = why.filter(|line| !line.starts_with("hint:"));
+                let why = why.collect::<Vec<_>>().join("\n");
+                match why.trim() {
+                    "" => failed,
+                    why => why.to_owned(),
+                }
             });
             // Whatever is being read says what was before.
             kept.ended.fetch_add(1, Ordering::Relaxed);
@@ -288,6 +362,8 @@ impl SessionBranches {
                 tracing::warn!(%why, "the branches stay as they are");
                 kept.say(menu, &why);
                 kept.links.chat.note_error(&why);
+            } else if let Some(text) = done {
+                kept.links.chat.note(Role::System, Block::Text { text });
             }
         });
     }

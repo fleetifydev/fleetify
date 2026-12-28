@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_tokens::motion::easing;
+use fleetify_viewmodel::chat::branches::GitKey;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use fleetify_viewmodel::tour::Spot;
@@ -55,7 +56,9 @@ actions!(
         TogglePanel,
         NewSession,
         OpenPalette,
-        OpenSettings
+        OpenSettings,
+        /// Stops all agents, whatever lies over the page.
+        StopEverything
     ]
 );
 
@@ -68,6 +71,11 @@ pub struct OpenNth(pub u8);
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = fleetify, no_json)]
 pub struct OpenView(pub View);
+
+/// Does something with git in the folder of the open session.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = fleetify, no_json)]
+pub struct PressGit(pub GitKey);
 
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
@@ -87,6 +95,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f", OpenView(View::Files), None),
         KeyBinding::new("ctrl-`", OpenView(View::Terminal), None),
         KeyBinding::new("ctrl-;", OpenView(View::SideChat), None),
+        KeyBinding::new("ctrl-shift-y", PressGit(GitKey::Push), None),
+        KeyBinding::new("ctrl-shift-m", PressGit(GitKey::Merge), None),
+        KeyBinding::new("ctrl-shift-l", PressGit(GitKey::Pull), None),
+        KeyBinding::new("ctrl-shift-g", PressGit(GitKey::OpenPull), None),
+        KeyBinding::new("ctrl-shift-a", StopEverything, None),
         KeyBinding::new("escape", Cancel, Some("Shell")),
     ]);
     const NTHS: [&str; 9] = [
@@ -894,6 +907,19 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, OpenView(view): &OpenView, window, cx| {
                 this.open_view(*view, window, cx);
+            }))
+            .on_action(cx.listener(|this, PressGit(key): &PressGit, window, cx| {
+                // Held, it does so once.
+                if this.is_busy(cx) || this.state.read(cx).held.is_repeated() {
+                    return;
+                }
+                if let Some(chat) = &this.chat {
+                    let composer = chat.read(cx).composer_view().clone();
+                    composer.update(cx, |composer, cx| composer.git_key(*key, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StopEverything, _, cx| {
+                this.state.read(cx).stop_everything();
             }))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 if !this.is_busy(cx) {

@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use fleetify_host::branches::SessionBranches;
 use fleetify_tokens::typography::size as sizes;
+use fleetify_viewmodel::chat::branches::GitKey;
 use fleetify_viewmodel::chat::pulls::{
     Asking, Button, Check, Cluster, Look, Merged, Outcome, PullRow, Standing, Tally,
 };
 use gpui::{
     div, prelude::*, px, svg, Animation, AnimationExt as _, AnyElement, BoxShadow, Context, Div,
-    FontWeight, Hsla, MouseButton, MouseDownEvent, SharedString, Stateful,
+    FontWeight, Hsla, MouseButton, MouseDownEvent, SharedString, Stateful, Window,
 };
 
 use super::branches::coming;
@@ -21,6 +22,7 @@ use crate::assets::{mono, Icon};
 use crate::state::open_page;
 use crate::theme::{hsla, Palette};
 use crate::ui::button::pressable;
+use crate::ui::dialog::Question as Asked;
 use crate::ui::icon::icon;
 use crate::ui::mark::loader;
 use crate::ui::text::{label, paragraph};
@@ -96,6 +98,40 @@ impl Composer {
         if making.is_some_and(|making| making.button.can_press) {
             self.open = Some(Open::Menu(Menu::Making));
             cx.notify();
+        }
+    }
+
+    /// Does what a key of git means for the folder of the session.
+    pub fn git_key(&mut self, key: GitKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(of) = self.branches.of.clone() else {
+            return;
+        };
+        match key {
+            GitKey::Pull => self.change_branches(SessionBranches::pull_base),
+            GitKey::OpenPull => of.open_page(),
+            GitKey::Merge => match self.look().merges() {
+                Ok(number) => {
+                    self.open = Some(Open::Menu(Menu::Merging(number)));
+                    cx.notify();
+                }
+                Err(why) => self.chat.note_error(&why),
+            },
+            GitKey::Push => {
+                let Some(asked) = of.now().git.push_question() else {
+                    let why = "There is no branch here that could be pushed.";
+                    return self.chat.note_error(why);
+                };
+                let question = Asked {
+                    title: asked.title.into(),
+                    message: Some(asked.says.into()),
+                    agree: asked.agrees.into(),
+                    ..Asked::default()
+                };
+                let overlays = self.state.read(cx).overlays.clone();
+                overlays.update(cx, |overlays, cx| {
+                    overlays.ask(question, move |_, _, _| of.commit_and_push(), window, cx);
+                });
+            }
         }
     }
 

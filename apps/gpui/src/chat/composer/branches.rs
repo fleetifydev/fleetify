@@ -193,7 +193,7 @@ impl Composer {
 
     /// Does something that changes the files of the folder, unless the agent is
     /// at them.
-    fn change_branches(&self, act: impl FnOnce(&SessionBranches)) {
+    pub(super) fn change_branches(&self, act: impl FnOnce(&SessionBranches)) {
         if let Some(of) = self.branches.of.as_ref().filter(|_| !self.is_running()) {
             act(of);
         }

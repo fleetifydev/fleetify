@@ -698,6 +698,17 @@ impl Look {
             making,
         }
     }
+
+    /// The pull request that can be merged, or why none can.
+    pub fn merges(&self) -> Result<u64, String> {
+        let cluster = self.cluster.as_ref();
+        let cluster = cluster.ok_or("There is no open pull request. Create one first.")?;
+        if cluster.button.can_press {
+            Ok(cluster.number)
+        } else {
+            Err(cluster.button.hint.clone())
+        }
+    }
 }
 
 impl Cluster {
