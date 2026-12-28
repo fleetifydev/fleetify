@@ -1,10 +1,9 @@
 //! Settings → Rules: `FLEET.md`, and the files that each agent reads itself.
 
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, Context, Div, Entity, FontWeight, SharedString,
-    Window,
+    div, prelude::*, px, relative, AnyElement, Context, Div, Entity, Focusable as _, FontWeight,
+    SharedString, Window,
 };
-use gpui_base::input::{InputEditorStyle, InputEvent, TextareaState};
 
 use super::parts::{
     button, card, code, filled, heading, intro, line, medium, row, small_text, strong, value, Tone,
@@ -13,7 +12,7 @@ use super::parts::{
 use crate::assets::{mono, Icon};
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
-use crate::ui::field::{area, show_area};
+use crate::ui::body::{self, BodyField, Written};
 use crate::ui::icon::icon;
 use crate::ui::rich::{rich, Look};
 use crate::ui::scroll::SmoothScroll;
@@ -48,7 +47,7 @@ pub struct Rules {
     /// written over.
     has_failed: bool,
     /// What the user writes, while they do.
-    draft: Option<Entity<TextareaState>>,
+    draft: Option<Entity<BodyField>>,
     is_saving: bool,
     error: Option<SharedString>,
     scroll: SmoothScroll,
@@ -91,20 +90,36 @@ impl Rules {
     }
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const SIZE: f32 = 12.5;
+        const LEADING: f32 = 1.55;
         const HINT: &str =
             "e.g. Always summarize what each agent did before dispatching the next task.";
         let saved = self.saved.clone().unwrap_or_default();
-        let draft = cx.new(|cx| area(window, cx).rows(10).placeholder(HINT));
-        draft.update(cx, |draft, cx| {
-            draft.set_value(saved, window, cx);
-            draft.focus(window, cx);
-        });
-        cx.subscribe(&draft, |_, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })
-        .detach();
+        let look = body::Look {
+            frame: |palette, cx| {
+                div()
+                    .w_full()
+                    .py(px(10.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(line(palette))
+                    .bg(palette.srf())
+                    .font_family(mono(cx))
+                    .text_size(px(SIZE))
+                    .line_height(relative(LEADING))
+                    .text_color(palette.high())
+            },
+            hint: Some(HINT),
+            lines: 10,
+            line: SIZE * LEADING,
+            least: SIZE * LEADING,
+        };
+        let draft = cx.new(|cx| BodyField::new(look, window, cx));
+        draft.update(cx, |draft, cx| draft.write(saved.to_string(), window, cx));
+        draft.focus_handle(cx).focus(window, cx);
+        cx.subscribe(&draft, |_, _, _: &Written, cx| cx.notify())
+            .detach();
         self.draft = Some(draft);
         self.error = None;
         cx.notify();
@@ -122,8 +137,8 @@ impl Rules {
         };
         self.is_saving = true;
         self.error = None;
-        let sent = draft.read(cx).value();
-        let rules = sent.to_string();
+        let sent = draft.read(cx).text(cx);
+        let rules = sent.clone();
         let (client, runtime) = {
             let state = self.state.read(cx);
             (state.client.clone(), state.runtime.clone())
@@ -136,7 +151,7 @@ impl Rules {
                 if let Ok(Ok(rules)) = saved {
                     this.saved = Some(rules.into());
                     // The user may have cancelled, and started another, or typed on.
-                    if draft.read(cx).value() == sent {
+                    if draft.read(cx).text(cx) == sent {
                         this.draft.take_if(|open| *open == draft);
                     }
                 } else if this.draft.as_ref() == Some(&draft) {
@@ -213,35 +228,14 @@ impl Rules {
     /// The field, and what is done with what is in it.
     fn editor(
         &self,
-        draft: &Entity<TextareaState>,
+        draft: &Entity<BodyField>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        draft.update(cx, |draft, _| {
-            draft.set_editor_style(InputEditorStyle {
-                foreground: palette.high(),
-                muted_foreground: palette.dim(),
-                caret: palette.high(),
-                selection: palette.fg(0.2),
-                ..InputEditorStyle::default()
-            });
-        });
-        let is_changed = Some(draft.read(cx).value()) != self.saved;
+        let is_changed = Some(&*draft.read(cx).text(cx)) != self.saved.as_deref();
         let can_save = is_changed && !self.is_saving;
-        let field = div()
-            .w_full()
-            .py(px(10.0))
-            .px(px(12.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(line(palette))
-            .bg(palette.srf())
-            .font_family(mono(cx))
-            .text_size(px(12.5))
-            .line_height(relative(1.55))
-            .text_color(palette.high())
-            .child(show_area(draft));
+        let field = draft.clone();
         let sized = |button: gpui::Stateful<Div>, weight| {
             button
                 .py(px(6.0))

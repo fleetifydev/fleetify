@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// A field for several lines of code, or of other words that macOS is to leave
-/// as they are typed.
+/// as they are typed. It is as high as its place.
 struct CodeArea: NSViewRepresentable {
     /// `nil` once the field is closed.
     @Binding var text: String?
@@ -11,8 +11,6 @@ struct CodeArea: NSViewRepresentable {
     let size: CGFloat
     /// The height of a line.
     let line: CGFloat
-    /// How many lines it is high, or without them as high as its place.
-    let rows: Int?
     var isCode = true
     /// It gets the keyboard as it appears.
     var startsFocused = true
@@ -33,9 +31,6 @@ struct CodeArea: NSViewRepresentable {
         view.isCode = isCode
         view.startsFocused = startsFocused
         view.calls = calls
-        // A press under the last line is one on the field.
-        view.minSize = NSSize(width: 0, height: height ?? 0)
-        view.fills = rows == nil
         view.setAccessibilityLabel(name)
         let scroll = CodeAreaScroll(frame: .zero)
         scroll.drawsBackground = false
@@ -44,14 +39,12 @@ struct CodeArea: NSViewRepresentable {
         return scroll
     }
 
-    private var height: CGFloat? { rows.map { CGFloat($0) * line } }
-
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context _: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
         if let most, let view = nsView.documentView as? CodeAreaView {
             return CGSize(width: width, height: min(max(view.height(within: width), line), most))
         }
-        return CGSize(width: width, height: height ?? proposal.height ?? line)
+        return CGSize(width: width, height: proposal.height ?? line)
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -73,9 +66,11 @@ private final class CodeAreaScroll: NSScrollView {
     /// Whether what the fingers do now, until they start anew, is the text's.
     private var isOwn = false
 
+    /// The text is at least as high as this: a press under its last line is one
+    /// on the field.
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
-        guard let view = documentView as? CodeAreaView, view.fills, view.minSize.height != size.height else { return }
+        guard let view = documentView as? CodeAreaView, view.minSize.height != size.height else { return }
         view.minSize.height = size.height
         view.sizeToFit()
     }
@@ -107,8 +102,6 @@ final class CodeAreaView: NSTextView {
     fileprivate var typed: (String) -> Void = { _ in }
     fileprivate var entered: (@MainActor () -> Void)?
     fileprivate var focused: @MainActor (Bool) -> Void = { _ in }
-    /// It is at least as high as what it scrolls in.
-    fileprivate var fills = false
     fileprivate var isCode = true
     fileprivate var startsFocused = true
     fileprivate var calls = 0

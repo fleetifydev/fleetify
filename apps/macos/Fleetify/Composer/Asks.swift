@@ -53,15 +53,17 @@ struct QuestionPanel: View {
                     .scrollContentBackground(.hidden)
                     // Its text starts 5 points in.
                     .padding(.horizontal, -5)
-                    .frame(height: 75)
                     .background(alignment: .topLeading) {
                         if own.text.isEmpty { Line(own.hint, Typography.Size.s12_5).foregroundStyle(hint) }
                     }
+                    .stretches(from: 75, line: 18.75, EdgeInsets(top: 8, leading: 11, bottom: 8, trailing: 11))
             } else {
                 TextField("", text: $composer.ownAnswer, prompt: Text(verbatim: own.hint).foregroundStyle(hint))
                     .textFieldStyle(.plain)
                     .onSubmit { composer.goOnWithOwnAnswer() }
                     .frame(height: 18.75)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
             }
         }
         .font(.geist(Typography.Size.s12_5))
@@ -69,8 +71,6 @@ struct QuestionPanel: View {
         .tint(look.high)
         .focused($isInOwn)
         .accessibilityLabel("Your own answer")
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
         .onCard(radius: 7, look.ink(isOn ? 0.07 : 0), line: isOn ? look.theme.color.border.strong : look.line)
     }
 

@@ -18,10 +18,10 @@ use fleetify_viewmodel::chat::details::{
 use fleetify_viewmodel::workspace::View;
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, Animation,
-    AnimationExt as _, AnyElement, ClipboardItem, Context, DismissEvent, Div, Entity, FontWeight,
-    Hsla, Pixels, SharedString, Stateful, Task, Window,
+    AnimationExt as _, AnyElement, ClipboardItem, Context, DismissEvent, Div, Entity,
+    Focusable as _, FontWeight, Hsla, Pixels, SharedString, Stateful, Task, Window,
 };
-use gpui_base::input::{Escape, TextareaState};
+use gpui_base::input::Escape;
 
 use super::composer::Composer;
 use super::transcript::TranscriptView;
@@ -29,9 +29,9 @@ use crate::assets::{mono, Icon, FAMILY};
 use crate::settings::Tab;
 use crate::state::{open_file, AppState};
 use crate::theme::{cast, curve, hsla, palette, Palette};
+use crate::ui::body::{BodyField, Look};
 use crate::ui::button::pressable;
 use crate::ui::collapse::collapse;
-use crate::ui::field::{area, show_area};
 use crate::ui::icon::icon;
 use crate::ui::logo::logo;
 use crate::ui::mark::spinner;
@@ -89,7 +89,7 @@ pub struct DetailsPanel {
     /// What the calls that are open show.
     parts: HashMap<String, Vec<DetailPart>>,
     /// The user's rules for the session, while they are written.
-    rules: Option<Entity<TextareaState>>,
+    rules: Option<Entity<BodyField>>,
     /// The menu that is open, and what it belongs to.
     menu: Option<(String, Entity<QuickMenu>)>,
     scroll: SmoothScroll,
@@ -335,14 +335,30 @@ impl DetailsPanel {
             let Some(rules) = self.details.rules() else {
                 return;
             };
+            const LINE: f32 = 18.75;
+            let look = Look {
+                frame: |palette, _| {
+                    div()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(9.0))
+                        .bg(hsla(palette.theme.color.surface.float))
+                        .shadow(palette.shadows(palette.theme.shadow.float_ring))
+                        .text_size(px(12.5))
+                        .line_height(px(LINE))
+                        .text_color(palette.high())
+                },
+                hint: Some("Rules for this session only. The agent reads them on its next start."),
+                lines: 5,
+                line: LINE,
+                least: LINE,
+            };
             let field = cx.new(|cx| {
-                let mut field = area(window, cx).placeholder(
-                    "Rules for this session only. The agent reads them on its next start.",
-                );
-                field.set_value(rules, window, cx);
+                let mut field = BodyField::new(look, window, cx).hinted(|palette| palette.ghost());
+                field.write(rules, window, cx);
                 field
             });
-            field.update(cx, |field, cx| field.focus(window, cx));
+            field.focus_handle(cx).focus(window, cx);
             self.rules = Some(field);
         }
         cx.notify();
@@ -350,7 +366,7 @@ impl DetailsPanel {
 
     fn save_rules(&mut self, cx: &mut Context<Self>) {
         if let Some(field) = self.rules.take() {
-            self.details.save_rules(&field.read(cx).value());
+            self.details.save_rules(&field.read(cx).text(cx));
         }
         cx.notify();
     }
@@ -383,20 +399,7 @@ impl DetailsPanel {
                 this.rules = None;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .h(px(110.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(9.0))
-                    .bg(hsla(palette.theme.color.surface.float))
-                    .shadow(palette.shadows(palette.theme.shadow.float_ring))
-                    .text_size(px(12.5))
-                    .line_height(relative(1.5))
-                    .text_color(palette.high())
-                    .overflow_hidden()
-                    .child(show_area(field)),
-            )
+            .child(field.clone())
             .child(bar);
         Some(rules)
     }

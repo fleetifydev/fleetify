@@ -467,7 +467,7 @@ private struct RulesField: View {
         )
         VStack(alignment: .trailing, spacing: 6) {
             CodeArea(
-                text: text, name: "Instructions", size: 12.5, line: 1.5, rows: nil, isCode: false,
+                text: text, name: "Instructions", size: 12.5, line: 18.75, isCode: false,
                 color: look.high, wash: look.ink(0.2), focused: { _ in }
             )
             .background(alignment: .topLeading) {
@@ -479,9 +479,7 @@ private struct RulesField: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(height: 94)
-            .padding(.vertical, 8)
-            .padding(.horizontal, 10)
+            .stretches(from: 93.75, line: 18.75, EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
             .background(box(9).fill(look.theme.color.surface.float))
             .shadows(look.theme.shadow.floatRing, radius: 9)
             HStack(spacing: 6) {

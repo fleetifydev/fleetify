@@ -2,8 +2,8 @@
 
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, App, Bounds, Context, CursorStyle, Div,
-    DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, Pixels,
-    Window,
+    DragMoveEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Hsla,
+    MouseButton, Pixels, SharedString, Window,
 };
 use gpui_base::input::{InputEditorStyle, InputEvent, TextareaState};
 
@@ -26,8 +26,8 @@ pub struct Look {
     pub least: f32,
 }
 
-/// The corner, while it is dragged.
-struct Corner;
+/// The corner of this field, while it is dragged.
+struct Corner(EntityId);
 
 /// What was written changed.
 pub struct Written;
@@ -35,6 +35,9 @@ pub struct Written;
 pub struct BodyField {
     area: Entity<TextareaState>,
     look: Look,
+    hint: Option<SharedString>,
+    /// The colour of the hint.
+    hinted: fn(Palette) -> Hsla,
     /// How high the text's part of it is.
     height: f32,
     /// Where the pointer was the last time while the corner is dragged.
@@ -55,6 +58,8 @@ impl BodyField {
         Self {
             area,
             height: look.line * f32::from(look.lines),
+            hint: look.hint.map(SharedString::new_static),
+            hinted: |palette| palette.dim(),
             look,
             at: px(0.0),
         }
@@ -64,9 +69,20 @@ impl BodyField {
         self.area.read(cx).value().to_string()
     }
 
+    /// Has the hint in another colour.
+    pub fn hinted(mut self, color: fn(Palette) -> Hsla) -> Self {
+        self.hinted = color;
+        self
+    }
+
+    /// What the text is in, for who hears its keys.
+    pub fn area(&self) -> &Entity<TextareaState> {
+        &self.area
+    }
+
     /// Asks for something else while nothing is written.
-    pub fn ask(&mut self, hint: &'static str, cx: &mut Context<Self>) {
-        self.look.hint = Some(hint);
+    pub fn ask(&mut self, hint: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.hint = Some(hint.into());
         cx.notify();
     }
 
@@ -77,6 +93,10 @@ impl BodyField {
     }
 
     fn resize(&mut self, event: &DragMoveEvent<Corner>, _: &mut Window, cx: &mut Context<Self>) {
+        // Every field on screen hears of it.
+        if event.drag(cx).0 != cx.entity_id() {
+            return;
+        }
         let now = event.event.position.y;
         let more = f32::from(now - std::mem::replace(&mut self.at, now));
         self.height = (self.height + more).max(self.look.least);
@@ -143,16 +163,16 @@ impl Render for BodyField {
                     window.prevent_default();
                 }),
             )
-            .on_drag(Corner, |_, _, _, cx| cx.new(|_| Empty));
+            .on_drag(Corner(cx.entity_id()), |_, _, _, cx| cx.new(|_| Empty));
         let area = self.area.clone();
-        let hint = self.look.hint;
+        let hint = self.hint.clone();
         let hint = hint.filter(|_| area.read(cx).value().is_empty());
         let hint = hint.map(|hint| {
             div()
                 .absolute()
                 .inset_0()
                 .overflow_hidden()
-                .text_color(palette.dim())
+                .text_color((self.hinted)(palette))
                 .child(paragraph(hint))
         });
         (self.look.frame)(palette, cx)

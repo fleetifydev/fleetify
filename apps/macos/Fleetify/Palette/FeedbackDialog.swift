@@ -122,7 +122,7 @@ private struct FeedbackForm: View {
     private var text: some View {
         let height = height ?? 5 * Self.line
         return CodeArea(
-            text: $feedback.openText, name: "Feedback", size: 13, line: Self.line, rows: nil, isCode: false,
+            text: $feedback.openText, name: "Feedback", size: 13, line: Self.line, isCode: false,
             color: look.high, wash: look.ink(0.2), focused: { isWriting = $0 }
         )
         .background(alignment: .topLeading) {
