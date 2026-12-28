@@ -540,8 +540,10 @@ pub async fn prewarm_remote_catalog() {
 /// command a private server that ends with it. Should OpenCode refuse the
 /// flag (OpenCode 1 has no such flag), the list is asked for again without it.
 async fn discover_opencode_models() -> ModelList {
-    let bin =
-        cli_auth::resolve_bin("opencode", "opencode").unwrap_or_else(|| "opencode".to_string());
+    // Never by the bare name: that may be OpenCode's desktop app.
+    let Some(bin) = cli_auth::resolve_bin("opencode", "opencode") else {
+        return Vec::new();
+    };
     let out = match opencode_models(&bin, &["models", "--standalone"]).await {
         Some(Ok(out)) => out,
         Some(Err(())) => match opencode_models(&bin, &["models"]).await {

@@ -278,9 +278,15 @@ impl OpenCodeBridge {
             }) => {
                 // Where detection and model discovery found it too: PATH,
                 // else the dir OpenCode's installer uses, which a desktop
-                // app's PATH lacks.
-                let bin = crate::providers::cli_auth::resolve_bin("opencode", "opencode")
-                    .unwrap_or_else(|| "opencode".to_string());
+                // app's PATH lacks. The container has its own.
+                let bin = match crate::providers::cli_auth::resolve_bin("opencode", "opencode") {
+                    Some(bin) => bin,
+                    None if *in_container => "opencode".to_string(),
+                    // Not by the bare name: that may be its desktop app.
+                    None => anyhow::bail!(
+                        "OpenCode CLI not found. Install: npm install -g @opencode/cli"
+                    ),
+                };
                 // Multi-account isolation (no-op for the System account).
                 // OpenCode reads XDG paths, which `account_env` relocates
                 // alongside HOME — host paths all, so they stop at the
